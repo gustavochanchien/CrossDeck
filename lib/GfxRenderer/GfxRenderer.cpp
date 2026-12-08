@@ -2638,6 +2638,38 @@ void GfxRenderer::displayBuffer(const HalDisplay::RefreshMode refreshMode, const
   display.displayBuffer(refreshMode, fadingFix || turnOffScreen);
 }
 
+void GfxRenderer::displayRegion(int x, int y, int w, int h, const HalDisplay::RefreshMode refreshMode,
+                                const bool turnOffScreen) const {
+#if defined(SIMULATOR)
+  (void)x;
+  (void)y;
+  (void)w;
+  (void)h;
+  displayBuffer(refreshMode, turnOffScreen);
+#else
+  if (w <= 0 || h <= 0 || refreshMode != HalDisplay::FAST_REFRESH) {
+    displayBuffer(refreshMode, turnOffScreen);
+    return;
+  }
+  const int screenW = getScreenWidth();
+  const int screenH = getScreenHeight();
+  const int x0 = std::max(0, x);
+  const int y0 = std::max(0, y);
+  const int x1 = std::min(screenW, x + w);
+  const int y1 = std::min(screenH, y + h);
+  if (x1 <= x0 || y1 <= y0) return;
+
+  const AlignedMemRect mem = screenRectToAlignedMemRect(orientation, static_cast<uint16_t>(x0),
+                                                        static_cast<uint16_t>(y0), static_cast<uint16_t>(x1 - x0),
+                                                        static_cast<uint16_t>(y1 - y0), panelWidth, panelHeight);
+  if (!mem.valid) {
+    displayBuffer(refreshMode, turnOffScreen);
+    return;
+  }
+  display.displayRegion(mem.x, mem.y, mem.w, mem.h, refreshMode, fadingFix || turnOffScreen);
+#endif
+}
+
 size_t GfxRenderer::readFramebufferRegion(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint8_t* dst,
                                           size_t dstCapacity) const {
   if (frameBuffer == nullptr || dst == nullptr || w == 0 || h == 0) return 0;

@@ -40,6 +40,9 @@ class HomeActivity final : public Activity {
   std::unique_ptr<CoverGridHomeUi> coverGridUi;
   std::unique_ptr<HubHomeUi> hubHomeUi;
   int hubBookIndex = 0;
+  int lastHubRenderedSelector = -1;
+  int lastHubRenderedBook = -1;
+  bool lastHubRecentsLoaded = false;
   int hubLastCol = 0;
   bool gridHasContinueReading = false;
   int selectorIndex = 0;

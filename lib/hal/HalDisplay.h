@@ -56,6 +56,13 @@ class HalDisplay {
                             bool fromProgmem = false) const;
 
   void displayBuffer(RefreshMode mode = RefreshMode::FAST_REFRESH, bool turnOffScreen = false);
+  // Hardware partial-window B/W refresh for aligned physical panel coordinates;
+  // falls back to displayBuffer() on unsupported panels.
+  void displayRegion(uint16_t x, uint16_t y, uint16_t w, uint16_t h, RefreshMode mode = RefreshMode::FAST_REFRESH,
+                     bool turnOffScreen = false);
+  void setFastUiMode(bool enabled);
+  bool hasPendingMaintenance() const;
+  void runMaintenance();
   // Persistently invert panel output while leaving framebuffer drawing in its
   // normal logical colors.
   void setInverted(bool inverted);

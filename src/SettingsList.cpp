@@ -55,6 +55,8 @@ void forEachBaseSetting(SettingVisitor visitor, void* context) {
                           "libraryUseMetadata", StrId::STR_CAT_DISPLAY));
   add(SettingInfo::Toggle(StrId::STR_SUNLIGHT_FADING_FIX, &CrossPointSettings::fadingFix, "fadingFix",
                           StrId::STR_CAT_DISPLAY));
+  add(SettingInfo::Toggle(StrId::STR_FAST_UI_REFRESH, &CrossPointSettings::fastUiRefresh, "fastUiRefresh",
+                          StrId::STR_CAT_DISPLAY));
   add(SettingInfo::Toggle(StrId::STR_RESTORE_LIGHT_ON_WAKE, &CrossPointSettings::frontlightRestoreOnWake,
                           "frontlightRestoreOnWake", StrId::STR_CAT_DISPLAY));
   // Kept in the shared catalog for persistence and the web API. On-device,

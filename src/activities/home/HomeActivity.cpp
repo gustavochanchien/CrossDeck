@@ -809,6 +809,9 @@ void HomeActivity::onEnter() {
 
   selectorIndex = 0;
   hubBookIndex = 0;
+  lastHubRenderedSelector = -1;
+  lastHubRenderedBook = -1;
+  lastHubRecentsLoaded = false;
   hubLastCol = 0;
   lastCarouselBookIndex = 0;
   carouselCoverTouchDownIndex = -1;
@@ -972,6 +975,9 @@ void HomeActivity::showNextRecentBookOnHome() {
   std::rotate(recentBooks.begin(), recentBooks.begin() + 1, recentBooks.end());
   selectorIndex = 0;
   hubBookIndex = 0;
+  lastHubRenderedSelector = -1;
+  lastHubRenderedBook = -1;
+  lastHubRecentsLoaded = false;
   hubLastCol = 0;
   lastCarouselBookIndex = 0;
   bookStatsCached = false;
@@ -2260,7 +2266,29 @@ void HomeActivity::render(RenderLock&&) {
     const char* readLabel = recentBooks.empty() ? "" : tr(STR_READ);
     const auto labels = mappedInput.mapLabels(readLabel, tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-    displayHomeBuffer();
+
+    // Partial-window fast update when only the Hub focus moved between tiles/hero.
+    const bool focusOnlyChange = !quickActionsPopup.isActive() && initialRefreshMode == HalDisplay::FAST_REFRESH &&
+                                 lastHubRenderedSelector >= 0 && lastHubRenderedSelector != selectorIndex &&
+                                 lastHubRenderedBook == hubBookIndex && lastHubRecentsLoaded == recentsLoaded;
+    if (focusOnlyChange) {
+      const Rect prevR = hubHomeUi->itemRect(lastHubRenderedSelector);
+      const Rect nextR = hubHomeUi->itemRect(selectorIndex);
+      if (prevR.width > 0 && nextR.width > 0) {
+        const int ux0 = std::min(prevR.x, nextR.x) - 2;
+        const int uy0 = std::min(prevR.y, nextR.y) - 2;
+        const int ux1 = std::max(prevR.x + prevR.width, nextR.x + nextR.width) + 2;
+        const int uy1 = std::max(prevR.y + prevR.height, nextR.y + nextR.height) + 2;
+        renderer.displayRegion(ux0, uy0, ux1 - ux0, uy1 - uy0, HalDisplay::FAST_REFRESH);
+      } else {
+        displayHomeBuffer();
+      }
+    } else {
+      displayHomeBuffer();
+    }
+    lastHubRenderedSelector = selectorIndex;
+    lastHubRenderedBook = hubBookIndex;
+    lastHubRecentsLoaded = recentsLoaded;
 
     if (!recentsLoaded && !recentsLoading) {
       recentsLoading = true;
