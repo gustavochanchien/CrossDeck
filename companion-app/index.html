@@ -1,0 +1,377 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f1115">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="CrossInk">
+  <title>CrossInk Send</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/app/icon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="stylesheet" href="/app/app.css?v=1">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img class="brand-mark" src="/app/icon.svg" alt="CrossInk">
+        <div>
+          <div class="brand-title">CrossInk Send</div>
+          <button id="statusPill" class="status-pill" type="button" title="Tap to reconnect">
+            <span class="status-dot"></span>
+            <span id="statusText">Connecting…</span>
+          </button>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <a class="link-btn" href="/legacy">Portal</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="tabs" aria-label="Views">
+      <button id="tabSend" class="tab-btn active" type="button">Send &amp; Convert</button>
+      <button id="tabDevice" class="tab-btn" type="button">On Device</button>
+    </nav>
+
+    <div id="bannerBox" class="banner hidden" role="status"></div>
+
+    <!-- SEND & CONVERT VIEW -->
+    <section id="viewSend" class="view-section">
+      <!-- File Picker -->
+      <div id="pickerWrap">
+        <label id="dropzone" class="dropzone" for="fileInput">
+          <div class="dropzone-icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+          </div>
+          <h2>Pick Book, PDF, Manga, or Photo</h2>
+          <p>Everything converts offline right on your phone before fast Wi-Fi upload.</p>
+          <div class="format-tags">
+            <span class="format-tag">PDF → XTCH / EPUB</span>
+            <span class="format-tag">CBZ / ZIP → XTCH</span>
+            <span class="format-tag">EPUB Optimize</span>
+            <span class="format-tag">Photo → Sleep BMP</span>
+          </div>
+        </label>
+        <input id="fileInput" type="file" multiple class="hidden"
+               accept=".pdf,.cbz,.zip,.epub,.xtc,.xtch,.txt,.md,.jpg,.jpeg,.png,.webp,.bmp,.gif,application/pdf,application/epub+zip,image/*">
+      </div>
+
+      <!-- Selected File Card -->
+      <div id="selectedFileCard" class="card hidden">
+        <div class="file-summary">
+          <div class="file-meta">
+            <div id="fileNameLabel" class="file-name"></div>
+            <div id="fileSubLabel" class="file-sub"></div>
+          </div>
+          <button id="changeFileBtn" class="btn btn-sm" type="button">Change</button>
+        </div>
+      </div>
+
+      <!-- Preset Selector -->
+      <div id="presetCard" class="card hidden">
+        <div class="card-header">
+          <h3 class="card-title">Conversion Mode</h3>
+          <span id="targetScreenBadge" class="stats-chip">528×792</span>
+        </div>
+        <div id="presetGrid" class="preset-grid"></div>
+        <p id="presetHint" class="preset-hint"></p>
+      </div>
+
+      <!-- Live E-Ink Preview -->
+      <div id="previewCard" class="card hidden">
+        <div class="card-header">
+          <h3 class="card-title">Live E-Ink Preview</h3>
+          <span id="previewEstimate" class="stats-chip"></span>
+        </div>
+        <div class="preview-stage">
+          <div class="eink-bezel">
+            <div id="einkViewport" class="eink-viewport">
+              <canvas id="previewCanvas" width="528" height="792"></canvas>
+              <div id="previewBusy" class="preview-busy hidden">Rendering…</div>
+            </div>
+          </div>
+          <div class="preview-controls">
+            <div id="pageNavRow" class="page-nav">
+              <button id="prevPageBtn" class="btn btn-sm" type="button">‹ Prev</button>
+              <div id="pageNavLabel" class="page-label">Page 1 / 1</div>
+              <button id="nextPageBtn" class="btn btn-sm" type="button">Next ›</button>
+            </div>
+            <input id="pageScrubber" type="range" min="1" max="1" value="1" class="hidden">
+            <div id="sliceRow" class="preview-toggles hidden"></div>
+            <div class="preview-toggles">
+              <button id="paperToneBtn" class="pill-btn active" type="button">E-Ink Paper Tone</button>
+              <button id="zoomToggleBtn" class="pill-btn" type="button">1:1 Pixel Loupe</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Image & Dithering Tuning -->
+      <details id="imageTuningPanel" class="accordion hidden" open>
+        <summary>Dithering, Layout &amp; Clarity</summary>
+        <div class="accordion-body">
+          <div class="field-group">
+            <div class="field-row">
+              <span class="field-label">Dithering Algorithm</span>
+              <span id="ditherHintLabel" class="field-sub"></span>
+            </div>
+            <div id="ditherGrid" class="preset-grid"></div>
+          </div>
+
+          <div id="bitDepthGroup" class="field-group">
+            <span class="field-label">Output Depth</span>
+            <div class="preset-grid">
+              <button class="pill-btn" data-bitdepth="2" type="button">2-bit Grayscale (XTCH)</button>
+              <button class="pill-btn" data-bitdepth="1" type="button">1-bit Crisp B&amp;W (XTC)</button>
+            </div>
+          </div>
+
+          <div id="layoutControls" class="field-group">
+            <div class="field-row">
+              <div>
+                <div class="field-label">Auto-Trim White Margins</div>
+                <div class="field-sub">Crops blank page borders to maximize readability</div>
+              </div>
+              <label class="switch">
+                <input id="autoTrimToggle" type="checkbox" checked>
+                <span class="switch-track"></span>
+              </label>
+            </div>
+
+            <div class="two-col">
+              <div class="field-group">
+                <label class="field-label" for="layoutModeSelect">Page Layout</label>
+                <select id="layoutModeSelect">
+                  <option value="portrait">Portrait Fit</option>
+                  <option value="cover">Fill / Cover Crop</option>
+                  <option value="landscape-2half">Landscape 2-Half (792px wide)</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="spreadSplitSelect">2-Page Spread Split</label>
+                <select id="spreadSplitSelect">
+                  <option value="off">Off</option>
+                  <option value="rtl">RTL (Manga)</option>
+                  <option value="ltr">LTR (Western)</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="readDirRow" class="field-row">
+              <span class="field-label">Reading Direction</span>
+              <div class="preset-grid">
+                <button class="pill-btn" data-readdir="0" type="button">LTR</button>
+                <button class="pill-btn" data-readdir="1" type="button">RTL (Manga)</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tone & Clarity sliders -->
+          <div class="field-group">
+            <div class="field-row">
+              <label class="field-label" for="contrastRange">Contrast</label>
+              <span id="contrastVal" class="field-val">0</span>
+            </div>
+            <input id="contrastRange" type="range" min="-50" max="100" step="2" value="0">
+          </div>
+
+          <div class="field-group">
+            <div class="field-row">
+              <label class="field-label" for="gammaRange">Gamma (Midtones / Text Weight)</label>
+              <span id="gammaVal" class="field-val">1.00</span>
+            </div>
+            <input id="gammaRange" type="range" min="0.5" max="2.0" step="0.05" value="1.0">
+          </div>
+
+          <div class="field-group">
+            <div class="field-row">
+              <label class="field-label" for="whitePointRange">White Point (Clean Paper Background)</label>
+              <span id="whitePointVal" class="field-val">255</span>
+            </div>
+            <input id="whitePointRange" type="range" min="170" max="255" step="1" value="255">
+          </div>
+
+          <div class="field-group">
+            <div class="field-row">
+              <label class="field-label" for="blackPointRange">Black Point (Deepen Ink)</label>
+              <span id="blackPointVal" class="field-val">0</span>
+            </div>
+            <input id="blackPointRange" type="range" min="0" max="100" step="1" value="0">
+          </div>
+
+          <div class="field-group">
+            <div class="field-row">
+              <label class="field-label" for="sharpenRange">Sharpen (Crisper Small Text)</label>
+              <span id="sharpenVal" class="field-val">0</span>
+            </div>
+            <input id="sharpenRange" type="range" min="0" max="100" step="5" value="0">
+          </div>
+
+          <div class="field-row">
+            <span class="field-label">Invert Colors (Dark Mode)</span>
+            <label class="switch">
+              <input id="invertToggle" type="checkbox">
+              <span class="switch-track"></span>
+            </label>
+          </div>
+        </div>
+      </details>
+
+      <!-- EPUB Optimizer Panel -->
+      <div id="epubOptionsCard" class="card hidden">
+        <div class="card-header">
+          <h3 class="card-title">EPUB Optimization (ESP32-C3 Safe)</h3>
+        </div>
+        <div class="field-group">
+          <div class="field-row">
+            <div>
+              <div class="field-label">Fix &amp; Resize Images</div>
+              <div class="field-sub">Converts progressive JPEGs &amp; WebP to baseline grayscale ≤ screen size</div>
+            </div>
+            <label class="switch">
+              <input id="epubGrayscaleToggle" type="checkbox" checked>
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="field-row">
+            <div>
+              <div class="field-label">Strip Embedded Fonts</div>
+              <div class="field-sub">Slashes file size and uses your CrossInk reader font</div>
+            </div>
+            <label class="switch">
+              <input id="epubStripFontsToggle" type="checkbox">
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="field-group">
+            <div class="field-row">
+              <label class="field-label" for="epubQualityRange">Image Quality</label>
+              <span id="epubQualityVal" class="field-val">82%</span>
+            </div>
+            <input id="epubQualityRange" type="range" min="55" max="95" step="1" value="82">
+          </div>
+        </div>
+      </div>
+
+      <!-- Output, Page Range & Device Profile -->
+      <details id="outputDetailsPanel" class="accordion hidden">
+        <summary>Pages, Metadata &amp; Target Screen</summary>
+        <div class="accordion-body">
+          <div id="pageRangeRow" class="two-col">
+            <div class="field-group">
+              <label class="field-label" for="pageFromInput">From Page</label>
+              <input id="pageFromInput" type="number" min="1" value="1">
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="pageToInput">To Page</label>
+              <input id="pageToInput" type="number" min="1" value="1">
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="field-group">
+              <label class="field-label" for="metaTitleInput">Title</label>
+              <input id="metaTitleInput" type="text" placeholder="Book title">
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="metaAuthorInput">Author</label>
+              <input id="metaAuthorInput" type="text" placeholder="Optional">
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="outputFilenameInput">Output Filename</label>
+            <input id="outputFilenameInput" type="text">
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="deviceProfileSelect">Target Screen Size</label>
+            <select id="deviceProfileSelect">
+              <option value="auto">Auto-detect from reader</option>
+              <option value="528x792">Xteink X3 (528 × 792)</option>
+              <option value="480x800">Xteink X4 / Classic (480 × 800)</option>
+              <option value="552x768">EEGO A4 (552 × 768)</option>
+            </select>
+          </div>
+        </div>
+      </details>
+
+      <!-- Destination & Action Card -->
+      <div id="sendCard" class="card hidden">
+        <div class="card-header">
+          <h3 class="card-title">Destination on SD Card</h3>
+        </div>
+        <div id="folderChips" class="preset-grid">
+          <button class="pill-btn" data-folder="/Books" type="button">/Books</button>
+          <button class="pill-btn" data-folder="/Manga" type="button">/Manga</button>
+          <button class="pill-btn" data-folder="/Textbooks" type="button">/Textbooks</button>
+          <button class="pill-btn" data-folder="/sleep" type="button">/sleep</button>
+          <button class="pill-btn" data-folder="/" type="button">/</button>
+        </div>
+
+        <div class="field-group" style="margin-top: 12px;">
+          <input id="folderInput" type="text" value="/Books" placeholder="/Books">
+        </div>
+
+        <div class="field-row" style="margin-top: 12px;">
+          <span class="field-label">Replace if file already exists</span>
+          <label class="switch">
+            <input id="overwriteToggle" type="checkbox" checked>
+            <span class="switch-track"></span>
+          </label>
+        </div>
+
+        <div id="progressBox" class="progress-box hidden" style="margin-top: 14px;">
+          <div class="progress-head">
+            <span id="progressLabel">Preparing…</span>
+            <button id="cancelBtn" class="btn btn-sm btn-danger" type="button">Cancel</button>
+          </div>
+          <div class="progress-track">
+            <div id="progressFill" class="progress-fill"></div>
+          </div>
+          <div class="progress-sub">
+            <span id="progressDetail"></span>
+            <span id="progressPercent">0%</span>
+          </div>
+        </div>
+
+        <div class="action-stack">
+          <button id="primarySendBtn" class="btn btn-primary" type="button">Convert &amp; Send to Reader</button>
+          <button id="saveLocalBtn" class="btn" type="button">Save Converted File to Phone / Mac</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ON DEVICE FILE MANAGER VIEW -->
+    <section id="viewDevice" class="view-section hidden">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">SD Card Files</h3>
+          <div style="display:flex;gap:8px;">
+            <button id="newFolderBtn" class="btn btn-sm" type="button">+ Folder</button>
+            <button id="refreshFilesBtn" class="btn btn-sm" type="button">Refresh</button>
+          </div>
+        </div>
+        <div class="path-bar">
+          <button id="upDirBtn" class="btn btn-sm" type="button">↑ Up</button>
+          <div id="devicePathLabel" class="path-text">/</div>
+        </div>
+        <div id="deviceFileList" class="file-list">
+          <div class="muted-center">Connect to your reader to browse files.</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/app/app.js?v=1"></script>
+</body>
+</html>

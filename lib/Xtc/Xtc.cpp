@@ -70,7 +70,7 @@ void yieldDuringThumbnail(uint8_t& rowsSinceYield) {
 constexpr char XTCH_SOURCE_CACHE_NAME[] = "cover_src_xtch_v1.bin";
 constexpr char XTCH_SOURCE_CACHE_TMP_NAME[] = "cover_src_xtch_v1.tmp";
 constexpr uint8_t XTCH_SOURCE_CACHE_SCHEMA = 1;
-constexpr size_t XTCH_STREAM_CHUNK_SIZE = 1024;
+constexpr size_t XTCH_STREAM_CHUNK_SIZE = 2048;
 constexpr uint16_t XTCH_SOURCE_BAND_ROWS = 8;
 
 struct __attribute__((packed)) XtchSourceCacheHeader {

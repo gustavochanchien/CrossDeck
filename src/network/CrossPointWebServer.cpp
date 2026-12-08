@@ -25,9 +25,11 @@
 #include "util/FirmwareIdentity.h"
 #ifdef SIMULATOR
 #include <ArduinoJsonStringCompat.h>
+#include <SimulatorNetworkPorts.h>
 #endif
 #include <Epub.h>
 #include <FsHelpers.h>
+#include <HalDisplay.h>
 #include <HalGPIO.h>
 #include <HalStorage.h>
 #include <Logging.h>
@@ -159,7 +161,8 @@ bool isWebSettingAvailable(const SettingInfo& setting) {
     return false;
   }
 
-  if (setting.nameId == StrId::STR_MENU_NAVIGATION && !deviceHasFrontButtons()) {
+  if ((setting.nameId == StrId::STR_MENU_NAVIGATION || setting.nameId == StrId::STR_SIDE_HOLD_SELECT) &&
+      !deviceHasFrontButtons()) {
     return false;
   }
 
@@ -395,7 +398,76 @@ bool isProtectedPath(const String& path) {
 
   return false;
 }
+
+bool endsWithIgnoreCase(const std::string& str, const char* suffix) {
+  const size_t suffixLen = strlen(suffix);
+  if (str.size() < suffixLen) return false;
+  return strncasecmp(str.c_str() + str.size() - suffixLen, suffix, suffixLen) == 0;
+}
+
+const char* companionContentType(const std::string& path) {
+  if (endsWithIgnoreCase(path, ".html")) return "text/html; charset=utf-8";
+  if (endsWithIgnoreCase(path, ".js") || endsWithIgnoreCase(path, ".mjs")) {
+    return "application/javascript; charset=utf-8";
+  }
+  if (endsWithIgnoreCase(path, ".css")) return "text/css; charset=utf-8";
+  if (endsWithIgnoreCase(path, ".json") || endsWithIgnoreCase(path, ".webmanifest")) {
+    return "application/json; charset=utf-8";
+  }
+  if (endsWithIgnoreCase(path, ".svg")) return "image/svg+xml";
+  if (endsWithIgnoreCase(path, ".png")) return "image/png";
+  if (endsWithIgnoreCase(path, ".ico")) return "image/x-icon";
+  if (endsWithIgnoreCase(path, ".wasm")) return "application/wasm";
+  if (endsWithIgnoreCase(path, ".woff2")) return "font/woff2";
+  return "application/octet-stream";
+}
+
+bool sanitizeCompanionRelPath(const String& rawPath, std::string& outRel) {
+  outRel.clear();
+  const std::string raw = rawPath.c_str();
+  if (raw.empty() || raw.size() > 160) return false;
+
+  size_t pos = 0;
+  while (pos < raw.size() && raw[pos] == '/') pos++;
+  if (pos >= raw.size()) return false;
+
+  while (pos < raw.size()) {
+    size_t slash = raw.find('/', pos);
+    if (slash == std::string::npos) slash = raw.size();
+    const size_t segLen = slash - pos;
+    if (segLen == 0) return false;
+    if (raw[pos] == '.') return false;
+
+    for (size_t i = pos; i < slash; ++i) {
+      const unsigned char c = static_cast<unsigned char>(raw[i]);
+      if (c < 32 || c >= 127 || c == '\\' || c == '~') return false;
+    }
+
+    if (!outRel.empty()) outRel.push_back('/');
+    outRel.append(raw, pos, segLen);
+    pos = slash + 1;
+  }
+
+  return !outRel.empty();
+}
 }  // namespace
+
+class CompanionAppRequestHandler final : public RequestHandler {
+ public:
+  explicit CompanionAppRequestHandler(const CrossPointWebServer& owner) : owner_(owner) {}
+
+  bool canHandle(WebServer& /*server*/, HTTPMethod method, const String& uri) override {
+    return (method == HTTP_GET || method == HTTP_HEAD) && uri.startsWith("/app/");
+  }
+
+  bool handle(WebServer& /*server*/, HTTPMethod /*method*/, const String& uri) override {
+    owner_.serveCompanionAsset(uri.substring(5), true);
+    return true;
+  }
+
+ private:
+  const CrossPointWebServer& owner_;
+};
 
 namespace webtransfer {
 bool isWebSocketUploadInProgress() { return wsUploadInProgress; }
@@ -474,6 +546,12 @@ void CrossPointWebServer::begin() {
 
   // Setup routes
   server->on("/", HTTP_GET, [this] { handleRoot(); });
+  server->on("/legacy", HTTP_GET, [this] { handleLegacyRoot(); });
+  server->on("/send", HTTP_GET, [this] { handleCompanionIndex(); });
+  server->on("/manifest.json", HTTP_GET, [this] { serveCompanionAsset("manifest.json", true); });
+  server->on("/apple-touch-icon.png", HTTP_GET, [this] {
+    if (!serveCompanionAsset("apple-touch-icon.png", false)) handleLogo();
+  });
   server->on("/files", HTTP_GET, [this] { handleFileList(); });
   server->on("/js/jszip.min.js", HTTP_GET, [this] { handleJszip(); });
   server->on("/style.css", HTTP_GET, [this] { handleStyleCss(); });
@@ -603,10 +681,11 @@ void CrossPointWebServer::begin() {
 
   server->onNotFound([this] { handleNotFound(); });
 
-  // Collect WebDAV headers and register handler
+  // Collect WebDAV headers and register handlers (companion app /app/* before catch-all WebDAV)
   const char* davHeaders[] = {"Depth",      "Destination", "Overwrite",     "If",
                               "Lock-Token", "Timeout",     "If-None-Match", "Host"};
   server->collectHeaders(davHeaders, 8);
+  server->addHandler(new CompanionAppRequestHandler(*this));
   server->addHandler(new WebDAVHandler());  // Note: WebDAVHandler will be deleted by WebServer when server is stopped
 
   server->begin();
@@ -820,7 +899,74 @@ static void sendStaticContent(WebServer* server, const char* data, size_t len, c
 }
 
 void CrossPointWebServer::handleRoot() const {
+  if (hasCompanionApp() && serveCompanionAsset("index.html", false)) {
+    return;
+  }
+  handleLegacyRoot();
+}
+
+void CrossPointWebServer::handleLegacyRoot() const {
   sendStaticContent(server.get(), HomePageHtml, sizeof(HomePageHtml), HomePageHtmlETag);
+}
+
+void CrossPointWebServer::handleCompanionIndex() const {
+  if (serveCompanionAsset("index.html", false)) {
+    return;
+  }
+  server->sendHeader("Cache-Control", "no-cache");
+  server->send(200, "text/html; charset=utf-8",
+               "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
+               "<body style='font-family:-apple-system,sans-serif;padding:24px;max-width:520px;margin:auto'>"
+               "<h2>Companion App Not Installed</h2>"
+               "<p>Copy the <code>companion-app/</code> files to <code>/.crossink/app/</code> on your SD card, "
+               "then reload this page.</p>"
+               "<p><a href='/legacy'>Open built-in CrossInk portal</a></p></body>");
+}
+
+bool CrossPointWebServer::hasCompanionApp() const {
+  return Storage.exists("/.crossink/app/index.html") || Storage.exists("/.crossink/app/index.html.gz");
+}
+
+bool CrossPointWebServer::serveCompanionAsset(const String& relPath, const bool sendNotFound) const {
+  std::string cleanRel;
+  if (!sanitizeCompanionRelPath(relPath, cleanRel)) {
+    if (sendNotFound) server->send(400, "text/plain", "Invalid companion asset path");
+    return false;
+  }
+
+  const std::string basePath = std::string("/.crossink/app/") + cleanRel;
+  std::string openPath = basePath;
+  bool isGzipped = false;
+  if (!Storage.exists(openPath.c_str())) {
+    const std::string gzPath = basePath + ".gz";
+    if (Storage.exists(gzPath.c_str())) {
+      openPath = gzPath;
+      isGzipped = true;
+    } else {
+      if (sendNotFound) server->send(404, "text/plain", "Not found");
+      return false;
+    }
+  }
+
+  HalFile f = Storage.open(openPath.c_str(), O_RDONLY);
+  if (!f || !f.isOpen() || f.isDirectory()) {
+    if (f) f.close();
+    if (sendNotFound) server->send(404, "text/plain", "Not found");
+    return false;
+  }
+
+  const bool isImmutable = (cleanRel.rfind("vendor/", 0) == 0) || server->hasArg("v");
+  server->sendHeader("Cache-Control", isImmutable ? "public, max-age=31536000, immutable" : "no-cache");
+  if (isGzipped) {
+    server->sendHeader("Content-Encoding", "gzip");
+  }
+  server->setContentLength(f.size());
+  server->send(200, companionContentType(cleanRel), "");
+  if (server->method() != HTTP_HEAD) {
+    streamFileToClient(f);
+  }
+  f.close();
+  return true;
 }
 
 void CrossPointWebServer::handleJszip() const {
@@ -908,6 +1054,17 @@ void CrossPointWebServer::handleStatus() const {
   } else {
     doc["serial"] = "Not found";
   }
+
+  const uint16_t panelW = display.getDisplayWidth();
+  const uint16_t panelH = display.getDisplayHeight();
+  doc["screenWidth"] = std::min(panelW, panelH);
+  doc["screenHeight"] = std::max(panelW, panelH);
+  doc["companionApp"] = hasCompanionApp();
+#ifdef SIMULATOR
+  doc["wsPort"] = crosspoint_simulator::mapFirmwarePort(wsPort);
+#else
+  doc["wsPort"] = wsPort;
+#endif
 
   String response;
   serializeJson(doc, response);

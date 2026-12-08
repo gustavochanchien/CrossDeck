@@ -104,8 +104,14 @@ class CrossPointWebServer {
   String formatFileSize(size_t bytes) const;
   bool isEpubFile(const String& filename) const;
 
+  friend class CompanionAppRequestHandler;
+
   // Request handlers
   void handleRoot() const;
+  void handleLegacyRoot() const;
+  void handleCompanionIndex() const;
+  bool hasCompanionApp() const;
+  bool serveCompanionAsset(const String& relPath, bool sendNotFound = true) const;
   void handleJszip() const;
   void handleStyleCss() const;
   void handleLogo() const;

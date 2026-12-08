@@ -1,0 +1,23 @@
+{
+  "name": "CrossInk Send",
+  "short_name": "CrossInk",
+  "description": "Convert and send PDFs, manga, EPUBs, and sleep screens to your CrossInk e-reader",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#111214",
+  "theme_color": "#111214",
+  "icons": [
+    {
+      "src": "/app/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}
