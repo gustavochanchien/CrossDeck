@@ -15,6 +15,7 @@
 #include "activities/reader/BookReadingStats.h"
 #include "activities/reader/GlobalReadingStats.h"
 #include "components/CoverGridHomeUi.h"
+#include "components/HubHomeUi.h"
 #include "components/OptionPopup.h"
 #include "util/ButtonNavigator.h"
 
@@ -37,6 +38,9 @@ class HomeActivity final : public Activity {
 #endif
   ButtonNavigator buttonNavigator;
   std::unique_ptr<CoverGridHomeUi> coverGridUi;
+  std::unique_ptr<HubHomeUi> hubHomeUi;
+  int hubBookIndex = 0;
+  int hubLastCol = 0;
   bool gridHasContinueReading = false;
   int selectorIndex = 0;
   int lastCarouselBookIndex = 0;  // remembered position when leaving carousel row
@@ -111,6 +115,7 @@ class HomeActivity final : public Activity {
   void onLibraryOpen();
   void onSettingsOpen();
   void onFileTransferOpen();
+  void onHotspotOpen();
   void onPluginsOpen();
   void onReadingStatsOpen();
   void onSavedItemsOpen();
@@ -139,6 +144,7 @@ class HomeActivity final : public Activity {
   // Returns true when Home needs a repaint for new artwork or to clear progress.
   bool loadCoverGridThumbnails();
   void activateCoverGridSelection();
+  void activateHubSelection();
   void loadAllBookStats();
   void loadRecentCovers(int coverHeight);
 

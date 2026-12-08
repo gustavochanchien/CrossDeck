@@ -94,6 +94,8 @@ class KeyboardEntryActivity : public Activity {
   bool downLongHandled = false;
   bool rightHeld = false;
   bool rightLongHandled = false;
+  bool backHeld = false;
+  bool backLongHandled = false;
   size_t savedCursorPos = 0;
   size_t rightStartCursorPos = 0;
 

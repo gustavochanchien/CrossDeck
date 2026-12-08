@@ -377,7 +377,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     MINIMAL = 5,
     DASHBOARD = 6,
     COVER_GRID = 7,
-    UI_THEME_COUNT = 8
+    HUB = 8,
+    UI_THEME_COUNT = 9
   };
   enum RECENT_BOOKS_VIEW { RECENT_BOOKS_LIST = 0, RECENT_BOOKS_GRID = 1, RECENT_BOOKS_VIEW_COUNT };
 
@@ -582,10 +583,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t sideButtonDownLong = SIDE_NEXT_CHAPTER;
   // Front button remap (logical -> hardware)
   // Used by MappedInputManager to translate logical buttons into physical front buttons.
-  uint8_t frontButtonBack = FRONT_HW_BACK;
+  // Default bottom-4 order (left to right): Down (0), Select (1), Delete/Back (2), Up (3).
+  uint8_t frontButtonBack = FRONT_HW_LEFT;
   uint8_t frontButtonConfirm = FRONT_HW_CONFIRM;
-  uint8_t frontButtonLeft = FRONT_HW_LEFT;
-  uint8_t frontButtonRight = FRONT_HW_RIGHT;
+  uint8_t frontButtonLeft = FRONT_HW_RIGHT;
+  uint8_t frontButtonRight = FRONT_HW_BACK;
+  // Hold Right edge button to trigger Select/Confirm in menus and lists.
+  uint8_t sideHoldSelectEnabled = 1;
+  uint8_t customNavProfileVersion = 1;
   // Reader-specific front button remap (overrides system mapping while in reader activities).
   // readerFrontButtonsEnabled = 0 means the reader uses the system mapping above.
   uint8_t readerFrontButtonsEnabled = 0;
@@ -636,7 +641,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t frontButtonLeftLong = IGNORE;
   uint8_t frontButtonRightLong = IGNORE;
   // UI Theme
-  uint8_t uiTheme = LYRA;
+  uint8_t uiTheme = HUB;
   uint8_t swapLibraryFileBrowser = 0;
   bool supportsLibraryFileBrowserSwap() const { return uiTheme == MINIMAL || uiTheme == DASHBOARD; }
   bool isLibraryFileBrowserSwapped() const { return supportsLibraryFileBrowserSwap() && swapLibraryFileBrowser; }

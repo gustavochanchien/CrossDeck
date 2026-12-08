@@ -124,6 +124,12 @@ void MappedInputManager::setMenuMode(const bool enabled) {
                           std::memory_order_relaxed);
 }
 
+bool MappedInputManager::isSideHoldSelectActive() const {
+  return !readerMode && SETTINGS.sideHoldSelectEnabled != 0 && !hasTouch() && deviceHasFrontButtons();
+}
+
+bool MappedInputManager::usesContextualDeleteButton() const { return !hasTouch() && deviceHasFrontButtons(); }
+
 void MappedInputManager::update() const {
   gpio.update();
   expireReleaseSuppressions();
@@ -132,6 +138,50 @@ void MappedInputManager::update() const {
   }
   if (!gpio.isPressed(HalGPIO::BTN_UP) && !gpio.wasReleased(HalGPIO::BTN_UP)) suppressPhysicalUpRelease = false;
   if (!gpio.isPressed(HalGPIO::BTN_DOWN) && !gpio.wasReleased(HalGPIO::BTN_DOWN)) suppressPhysicalDownRelease = false;
+
+  synthConfirmPress = false;
+  synthConfirmRelease = pendingSynthConfirmRelease;
+  pendingSynthConfirmRelease = false;
+  synthDownPress = false;
+  synthDownRelease = pendingSynthDownRelease;
+  pendingSynthDownRelease = false;
+
+  if (!isSideHoldSelectActive()) {
+    rightEdgeTracking = false;
+    rightEdgeHoldFired = false;
+    return;
+  }
+
+  const ButtonIndex physRightEdge = mappedSideButtonFor(Button::Down);
+  const bool suppressed = (physRightEdge == HalGPIO::BTN_DOWN && suppressPhysicalDownRelease) ||
+                          (physRightEdge == HalGPIO::BTN_UP && suppressPhysicalUpRelease);
+  if (suppressed || gpio.isPressed(HalGPIO::BTN_POWER)) {
+    rightEdgeTracking = false;
+    rightEdgeHoldFired = false;
+    return;
+  }
+
+  if (gpio.wasPressed(physRightEdge)) {
+    rightEdgeTracking = true;
+    rightEdgeHoldFired = false;
+    rightEdgePressedAt = buttonSampleTime();
+  }
+
+  if (rightEdgeTracking) {
+    const unsigned long now = buttonSampleTime();
+    if (!rightEdgeHoldFired && gpio.isPressed(physRightEdge) && (now - rightEdgePressedAt) >= SIDE_HOLD_SELECT_MS) {
+      rightEdgeHoldFired = true;
+      synthConfirmPress = true;
+      pendingSynthConfirmRelease = true;
+    } else if (gpio.wasReleased(physRightEdge) || !gpio.isPressed(physRightEdge)) {
+      if (!rightEdgeHoldFired) {
+        synthDownPress = true;
+        pendingSynthDownRelease = true;
+      }
+      rightEdgeTracking = false;
+      rightEdgeHoldFired = false;
+    }
+  }
 }
 
 void MappedInputManager::suppressNextFrontRelease(const Button button) {
@@ -889,7 +939,7 @@ bool MappedInputManager::wasPressed(const Button button) const {
 #endif
 
   if (button == Button::Confirm) {
-    if (mapButton(button, &HalGPIO::wasPressed)) {
+    if (synthConfirmPress || mapButton(button, &HalGPIO::wasPressed)) {
       return true;
     }
     if (wasFrontButtonHintTouchedDown(mappedFrontButtonFor(button))) {
@@ -913,6 +963,10 @@ bool MappedInputManager::wasPressed(const Button button) const {
 
   if (button == Button::Back && wasBackGesture()) {
     return true;
+  }
+
+  if (button == Button::Down && isSideHoldSelectActive()) {
+    return synthDownPress;
   }
 
   const uint8_t frontButton = mappedFrontButtonFor(button);
@@ -955,7 +1009,7 @@ bool MappedInputManager::wasReleased(const Button button) const {
   }
 
   if (button == Button::Confirm) {
-    if (simulatedRelease || mapButton(button, &HalGPIO::wasReleased) ||
+    if (synthConfirmRelease || simulatedRelease || mapButton(button, &HalGPIO::wasReleased) ||
         wasFrontButtonHintTapped(mappedFrontButtonFor(button))) {
       if (releaseSuppression.consumeConfirmRelease()) {
         return false;
@@ -1009,6 +1063,10 @@ bool MappedInputManager::wasReleased(const Button button) const {
   }
 #endif
 
+  if (button == Button::Down && isSideHoldSelectActive()) {
+    return synthDownRelease || simulatedRelease;
+  }
+
   const uint8_t frontButton = mappedFrontButtonFor(button);
   return simulatedRelease || mapButton(button, &HalGPIO::wasReleased) ||
          (frontButton != kNoButton && wasFrontButtonHintTapped(frontButton));
@@ -1029,7 +1087,7 @@ bool MappedInputManager::isPressed(const Button button) const {
 #endif
 
   if (button == Button::Confirm) {
-    if (mapButton(button, &HalGPIO::isPressed)) {
+    if (synthConfirmPress || mapButton(button, &HalGPIO::isPressed)) {
       return true;
     }
 
@@ -1041,6 +1099,10 @@ bool MappedInputManager::isPressed(const Button button) const {
     return !isPowerButtonActionAvailableOutsideReader(
                static_cast<CrossPointSettings::SHORT_PWRBTN>(SETTINGS.shortPwrBtn)) ||
            gpio.getHeldTime() >= SETTINGS.getPowerButtonLongPressDuration();
+  }
+
+  if (button == Button::Down && isSideHoldSelectActive()) {
+    return synthDownPress;
   }
 
   return mapButton(button, &HalGPIO::isPressed);
@@ -1066,6 +1128,10 @@ bool MappedInputManager::hasPendingActivity() const {
   if (simulatorTouch.pressed || simulatorTouch.pressedThisFrame || simulatorTouch.releasedThisFrame) return true;
 #endif
 #endif
+  if (rightEdgeTracking || synthConfirmPress || synthConfirmRelease || pendingSynthConfirmRelease || synthDownPress ||
+      synthDownRelease || pendingSynthDownRelease) {
+    return true;
+  }
   // Avoid mapped tap/release helpers: they can consume gesture suppression.
   if (gpio.wasAnyPressed() || gpio.wasAnyReleased()) return true;
   for (size_t i = 0; i < BUTTON_COUNT; ++i) {

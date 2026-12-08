@@ -1287,12 +1287,33 @@ void FileBrowserActivity::loop() {
     return;
   }
 
+  const bool contextualDelete = mappedInput.usesContextualDeleteButton() && mode == Mode::Books && entryCount() > 0;
+  const bool canDeleteSelected = contextualDelete && selectorIndex < entryCount() &&
+                                 entryNameAt(selectorIndex) != "../" && entryNameAt(selectorIndex) != "..";
+
+  // Left edge button acts as Back on button devices when contextual Delete is active
+  // (and always in File Browser on X3-style layouts).
+  if (mappedInput.usesContextualDeleteButton() && mappedInput.wasReleased(MappedInputManager::Button::Up)) {
+    navigateBack();
+    return;
+  }
+
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     if (longPressBackHandled) {
       longPressBackHandled = false;
       return;
     }
     if (mappedInput.getHeldTime() < GO_HOME_MS) {
+      if (canDeleteSelected) {
+        const std::string entry = entryNameAt(selectorIndex);
+        const std::string fullPath = buildFullPath(basepath, entry);
+        if (entry.back() == '/') {
+          promptDeleteDirectory(fullPath, entry);
+        } else {
+          promptDeleteFile(fullPath, entry);
+        }
+        return;
+      }
       navigateBack();
     }
   }
@@ -1379,6 +1400,15 @@ void FileBrowserActivity::loop() {
     buttonNavigator.onRelease({MappedInputManager::Button::Up}, movePrevious);
     buttonNavigator.onContinuous({MappedInputManager::Button::Down}, pageNext);
     buttonNavigator.onContinuous({MappedInputManager::Button::Up}, pagePrevious);
+  } else if (mappedInput.usesContextualDeleteButton()) {
+    // Bottom 1 (Right) = Down, Bottom 4 (Left) = Up; Right edge tap (Down) = page forward (hold = Select).
+    buttonNavigator.onRelease({MappedInputManager::Button::Right, MappedInputManager::Button::Right}, moveNext);
+    buttonNavigator.onRelease({MappedInputManager::Button::Left, MappedInputManager::Button::Left}, movePrevious);
+    buttonNavigator.onContinuous({MappedInputManager::Button::Right, MappedInputManager::Button::Right}, pageNext);
+    buttonNavigator.onContinuous({MappedInputManager::Button::Left, MappedInputManager::Button::Left}, pagePrevious);
+    if (mappedInput.wasReleased(MappedInputManager::Button::Down)) {
+      pageNext();
+    }
   } else {
     buttonNavigator.onNextRelease(moveNext);
     buttonNavigator.onPreviousRelease(movePrevious);
@@ -1658,9 +1688,14 @@ void FileBrowserActivity::render(RenderLock&&) {
   uiReady = true;
 
   const size_t visibleEntries = entryCount();
-  const auto backLabel = (basepath == "/") ? (mode == Mode::Books ? mappedInput.withBackArrow(tr(STR_HOME))
-                                                                  : mappedInput.withBackArrow(tr(STR_BACK)))
-                                           : mappedInput.withBackArrow(tr(STR_BACK));
+  const bool canDeleteSelected = mappedInput.usesContextualDeleteButton() && mode == Mode::Books && visibleEntries > 0 &&
+                                 selectorIndex < visibleEntries && entryNameAt(selectorIndex) != "../" &&
+                                 entryNameAt(selectorIndex) != "..";
+  const auto backLabel = canDeleteSelected
+                             ? MappedInputManager::Label(tr(STR_DELETE))
+                             : ((basepath == "/") ? (mode == Mode::Books ? mappedInput.withBackArrow(tr(STR_HOME))
+                                                                         : mappedInput.withBackArrow(tr(STR_BACK)))
+                                                  : mappedInput.withBackArrow(tr(STR_BACK)));
   // In PickFirmware mode, Confirm on a .bin returns the path to the caller (not "open"); show
   // STR_SELECT instead. Directories in the same picker still descend, so keep STR_OPEN there.
   const bool selectingFirmwareFile =

@@ -247,6 +247,10 @@ class MappedInputManager {
   // Upper increases on vertical layouts; right increases on horizontal layouts.
   Button sliderIncreaseButton() const;
   Button sliderDecreaseButton() const { return sliderIncreaseButton() == Button::Up ? Button::Down : Button::Up; }
+  // True when Right edge hold triggers Select/Confirm and short press triggers Forward.
+  bool isSideHoldSelectActive() const;
+  // True on button-based devices where Bottom 3 acts as Delete on deletable screens and Back elsewhere.
+  bool usesContextualDeleteButton() const;
   // Non-consuming: queued edges, held keys/fingers, or input in this frame.
   bool hasPendingActivity() const;
   bool wasAnyPressed() const;
@@ -304,6 +308,16 @@ class MappedInputManager {
 #endif
   mutable bool suppressPhysicalUpRelease = false;
   mutable bool suppressPhysicalDownRelease = false;
+  static constexpr unsigned long SIDE_HOLD_SELECT_MS = 350;
+  mutable bool rightEdgeTracking = false;
+  mutable bool rightEdgeHoldFired = false;
+  mutable unsigned long rightEdgePressedAt = 0;
+  mutable bool synthConfirmPress = false;
+  mutable bool synthConfirmRelease = false;
+  mutable bool pendingSynthConfirmRelease = false;
+  mutable bool synthDownPress = false;
+  mutable bool synthDownRelease = false;
+  mutable bool pendingSynthDownRelease = false;
   static constexpr size_t LABEL_BUFFER_SIZE = 128;
   mutable std::array<std::array<char, LABEL_BUFFER_SIZE>, 4> labelBuffers{};
   // One-frame synthetic releases let a chord route through the existing

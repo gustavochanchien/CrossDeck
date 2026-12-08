@@ -331,7 +331,24 @@ void EpubReaderClippingListActivity::loop() {
     }
     return;
   }
+  const bool canDeleteClipping =
+      mappedInput.usesContextualDeleteButton() && !detailMode && CLIPPINGS.clippingCount() > 0;
+  if (mappedInput.usesContextualDeleteButton() && mappedInput.wasReleased(MappedInputManager::Button::Up)) {
+    if (detailMode) {
+      closeDetail();
+      return;
+    }
+    ActivityResult result;
+    result.isCancelled = true;
+    setResult(std::move(result));
+    finish();
+    return;
+  }
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    if (canDeleteClipping) {
+      showClippingActionMenu(false);
+      return;
+    }
     if (detailMode) {
       closeDetail();
       return;
@@ -464,16 +481,36 @@ void EpubReaderClippingListActivity::loop() {
     topIndex = followListSelection(selectedIndex, topIndex, visibleRows, total);
     requestUpdate();
   };
-  buttonNavigator.onNextRelease(
-      [this, total, &moveSelection] { moveSelection(ButtonNavigator::nextIndex(selectedIndex, total)); });
-  buttonNavigator.onPreviousRelease(
-      [this, total, &moveSelection] { moveSelection(ButtonNavigator::previousIndex(selectedIndex, total)); });
-  buttonNavigator.onNextContinuous([this, total, &moveSelection] {
-    moveSelection(ButtonNavigator::nextPageIndex(selectedIndex, total, visibleRows));
-  });
-  buttonNavigator.onPreviousContinuous([this, total, &moveSelection] {
-    moveSelection(ButtonNavigator::previousPageIndex(selectedIndex, total, visibleRows));
-  });
+  if (mappedInput.usesContextualDeleteButton()) {
+    buttonNavigator.onRelease(
+        {MappedInputManager::Button::Right, MappedInputManager::Button::Right},
+        [this, total, &moveSelection] { moveSelection(ButtonNavigator::nextIndex(selectedIndex, total)); });
+    buttonNavigator.onRelease(
+        {MappedInputManager::Button::Left, MappedInputManager::Button::Left},
+        [this, total, &moveSelection] { moveSelection(ButtonNavigator::previousIndex(selectedIndex, total)); });
+    buttonNavigator.onContinuous({MappedInputManager::Button::Right, MappedInputManager::Button::Right},
+                                 [this, total, &moveSelection] {
+                                   moveSelection(ButtonNavigator::nextPageIndex(selectedIndex, total, visibleRows));
+                                 });
+    buttonNavigator.onContinuous({MappedInputManager::Button::Left, MappedInputManager::Button::Left},
+                                 [this, total, &moveSelection] {
+                                   moveSelection(ButtonNavigator::previousPageIndex(selectedIndex, total, visibleRows));
+                                 });
+    if (mappedInput.wasReleased(MappedInputManager::Button::Down)) {
+      moveSelection(ButtonNavigator::nextPageIndex(selectedIndex, total, visibleRows));
+    }
+  } else {
+    buttonNavigator.onNextRelease(
+        [this, total, &moveSelection] { moveSelection(ButtonNavigator::nextIndex(selectedIndex, total)); });
+    buttonNavigator.onPreviousRelease(
+        [this, total, &moveSelection] { moveSelection(ButtonNavigator::previousIndex(selectedIndex, total)); });
+    buttonNavigator.onNextContinuous([this, total, &moveSelection] {
+      moveSelection(ButtonNavigator::nextPageIndex(selectedIndex, total, visibleRows));
+    });
+    buttonNavigator.onPreviousContinuous([this, total, &moveSelection] {
+      moveSelection(ButtonNavigator::previousPageIndex(selectedIndex, total, visibleRows));
+    });
+  }
 }
 
 void EpubReaderClippingListActivity::onRowEvent(const fui::ActionEvent& event, void* user) {
@@ -653,9 +690,10 @@ void EpubReaderClippingListActivity::render(RenderLock&&) {
   renderUiApp(app, uiTarget);
   uiReady = true;
 
-  const auto labels =
-      mappedInput.mapLabels(mappedInput.withBackArrow(tr(STR_BACK)), CLIPPINGS.clippingCount() == 0 ? "" : tr(STR_OPEN),
-                            tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  const bool canDeleteClipping = mappedInput.usesContextualDeleteButton() && CLIPPINGS.clippingCount() > 0;
+  const auto labels = mappedInput.mapLabels(
+      canDeleteClipping ? MappedInputManager::Label(tr(STR_DELETE)) : mappedInput.withBackArrow(tr(STR_BACK)),
+      CLIPPINGS.clippingCount() == 0 ? "" : tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, true);
   renderer.displayBuffer();
 }

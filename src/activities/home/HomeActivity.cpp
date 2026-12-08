@@ -507,6 +507,7 @@ static_assert(HomeActivity::kMaxCachedBooks >= LyraCarouselMetrics::values.homeR
 
 int HomeActivity::getMenuItemCount() const {
   if (coverGridUi) return static_cast<int>(recentBooks.size()) + (4 + hasPlugins);
+  if (hubHomeUi) return HubHomeUi::TOTAL_ITEMS;
   const auto& metrics = UITheme::getInstance().getMetrics();
   int count = 4;  // File Browser, Library, File transfer, Settings
   if (!metrics.homeContinueReadingInMenu && !recentBooks.empty()) {
@@ -795,6 +796,9 @@ void HomeActivity::onEnter() {
   if (UITheme::hasCoverGridHome()) {
     coverGridUi = makeUniqueNoThrow<CoverGridHomeUi>(renderer);
     if (!coverGridUi) LOG_ERR("HOME", "Cannot allocate cover grid UI; using standard Home");
+  } else if (UITheme::hasHubHome()) {
+    hubHomeUi = makeUniqueNoThrow<HubHomeUi>(renderer);
+    if (!hubHomeUi) LOG_ERR("HOME", "Cannot allocate Hub Home UI; using standard Home");
   }
   const bool isCarouselTheme =
       static_cast<CrossPointSettings::UI_THEME>(SETTINGS.uiTheme) == CrossPointSettings::UI_THEME::LYRA_CAROUSEL;
@@ -804,6 +808,8 @@ void HomeActivity::onEnter() {
   hasClippings = ClippingStore::hasAnyClippings();
 
   selectorIndex = 0;
+  hubBookIndex = 0;
+  hubLastCol = 0;
   lastCarouselBookIndex = 0;
   carouselCoverTouchDownIndex = -1;
   carouselCoverTouchDownWasSelected = false;
@@ -819,7 +825,9 @@ void HomeActivity::onEnter() {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int recentBooksToLoad =
       coverGridUi ? CoverGridHomeUi::MAX_BOOKS
-                  : std::min(kMaxCachedBooks, std::max(metrics.homeRecentBooksCount, HOME_BOOK_SWAP_RECENT_COUNT));
+                  : (hubHomeUi ? kMaxCachedBooks
+                               : std::min(kMaxCachedBooks,
+                                          std::max(metrics.homeRecentBooksCount, HOME_BOOK_SWAP_RECENT_COUNT)));
   RECENT_BOOKS.ensureLoaded();
   loadRecentBooks(recentBooksToLoad);
   gridHasContinueReading = !recentBooks.empty();
@@ -880,6 +888,33 @@ void HomeActivity::onEnter() {
     }
     coverGridUi->begin(recentBooks, hasPlugins, gridHasContinueReading,
                        gridHasContinueReading ? loadRecentBookProgress(recentBooks.front()) : -1.0f);
+  } else if (hubHomeUi) {
+    hubBookIndex = recentBooks.empty() ? 0 : std::clamp(selectorIndex, 0, static_cast<int>(recentBooks.size()) - 1);
+    selectorIndex = recentBooks.empty() ? 1 : 0;
+    switch (initialMenuItem) {
+      case HomeMenuItem::LIBRARY:
+        selectorIndex = 1;
+        hubLastCol = 0;
+        break;
+      case HomeMenuItem::FILE_BROWSER:
+        selectorIndex = 2;
+        hubLastCol = 1;
+        break;
+      case HomeMenuItem::FILE_TRANSFER:
+        selectorIndex = 3;
+        hubLastCol = 2;
+        break;
+      case HomeMenuItem::PLUGINS:
+        selectorIndex = 4;
+        hubLastCol = 0;
+        break;
+      case HomeMenuItem::SETTINGS_MENU:
+        selectorIndex = 6;
+        hubLastCol = 2;
+        break;
+      case HomeMenuItem::NONE:
+        break;
+    }
   } else if (initialMenuItem != HomeMenuItem::NONE) {
     const bool includeContinueReading = metrics.homeContinueReadingInMenu && !recentBooks.empty();
     const auto menuItems =
@@ -911,6 +946,9 @@ int HomeActivity::getHighlightedBookIndex() const {
   if (coverGridUi) {
     return selectorIndex < static_cast<int>(recentBooks.size()) ? selectorIndex : 0;
   }
+  if (hubHomeUi) {
+    return std::clamp(hubBookIndex, 0, static_cast<int>(recentBooks.size()) - 1);
+  }
 
   const int visibleBookCount = getVisibleRecentBookCount();
   const int highlightedBookIdx = (selectorIndex < visibleBookCount) ? selectorIndex : lastCarouselBookIndex;
@@ -918,11 +956,12 @@ int HomeActivity::getHighlightedBookIndex() const {
 }
 
 int HomeActivity::getVisibleRecentBookCount() const {
-  return coverGridUi ? static_cast<int>(recentBooks.size()) : ::getVisibleRecentBookCount(recentBooks);
+  return (coverGridUi || hubHomeUi) ? static_cast<int>(recentBooks.size()) : ::getVisibleRecentBookCount(recentBooks);
 }
 
 bool HomeActivity::canSwapHomeBook() const {
-  return !coverGridUi && UITheme::getInstance().getMetrics().homeRecentBooksCount == 1 && recentBooks.size() > 1;
+  return !coverGridUi && !hubHomeUi && UITheme::getInstance().getMetrics().homeRecentBooksCount == 1 &&
+         recentBooks.size() > 1;
 }
 
 void HomeActivity::showNextRecentBookOnHome() {
@@ -932,6 +971,8 @@ void HomeActivity::showNextRecentBookOnHome() {
 
   std::rotate(recentBooks.begin(), recentBooks.begin() + 1, recentBooks.end());
   selectorIndex = 0;
+  hubBookIndex = 0;
+  hubLastCol = 0;
   lastCarouselBookIndex = 0;
   bookStatsCached = false;
   updateHighlightedBookContext();
@@ -1055,6 +1096,7 @@ void HomeActivity::onExit() {
   Activity::onExit();
 
   coverGridUi.reset();
+  hubHomeUi.reset();
   carouselMenuTouchDownIndex = -1;
   freeCoverBuffer();
   gCarouselCache.invalidate();
@@ -1411,6 +1453,100 @@ void HomeActivity::loop() {
     buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right}, [this, &cycleBand] {
       cycleBand(static_cast<int>(recentBooks.size()), 4 + hasPlugins, 1);
     });
+    return;
+  }
+
+  if (hubHomeUi) {
+    int tx = 0;
+    int ty = 0;
+    if (mappedInput.wasScreenTapped(tx, ty)) {
+      const int hit = hubHomeUi->hitTest(tx, ty);
+      if (hit >= 0 && hit < HubHomeUi::TOTAL_ITEMS) {
+        selectorIndex = hit;
+        if (hit >= 1) hubLastCol = (hit - 1) % HubHomeUi::GRID_COLS;
+        activateHubSelection();
+        return;
+      }
+    }
+
+    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+      backPressSeen = true;
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back) && backPressSeen && !recentBooks.empty()) {
+      const int idx = std::clamp(hubBookIndex, 0, static_cast<int>(recentBooks.size()) - 1);
+      onSelectBook(recentBooks[idx].path);
+      return;
+    }
+
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      activateHubSelection();
+      return;
+    }
+
+    const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
+    const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
+    const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
+    const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
+
+    if (mappedInput.wasPressed(navDown)) {
+      if (selectorIndex == 0) {
+        selectorIndex = 1 + hubLastCol;
+      } else if (selectorIndex <= HubHomeUi::GRID_COLS) {
+        selectorIndex += HubHomeUi::GRID_COLS;
+      } else {
+        selectorIndex = 0;
+      }
+      requestUpdate();
+      return;
+    }
+
+    if (mappedInput.wasPressed(navUp)) {
+      if (selectorIndex == 0) {
+        selectorIndex = 1 + HubHomeUi::GRID_COLS + hubLastCol;
+      } else if (selectorIndex > HubHomeUi::GRID_COLS) {
+        selectorIndex -= HubHomeUi::GRID_COLS;
+      } else {
+        selectorIndex = 0;
+      }
+      requestUpdate();
+      return;
+    }
+
+    if (mappedInput.wasPressed(navLeft)) {
+      if (selectorIndex == 0) {
+        if (recentBooks.size() > 1) {
+          hubBookIndex = (hubBookIndex + static_cast<int>(recentBooks.size()) - 1) % static_cast<int>(recentBooks.size());
+          updateHighlightedBookContext(false);
+          requestUpdate();
+        }
+      } else {
+        const int tileIdx = selectorIndex - 1;
+        const int row = tileIdx / HubHomeUi::GRID_COLS;
+        const int col = (tileIdx % HubHomeUi::GRID_COLS + HubHomeUi::GRID_COLS - 1) % HubHomeUi::GRID_COLS;
+        hubLastCol = col;
+        selectorIndex = 1 + row * HubHomeUi::GRID_COLS + col;
+        requestUpdate();
+      }
+      return;
+    }
+
+    if (mappedInput.wasPressed(navRight)) {
+      if (selectorIndex == 0) {
+        if (recentBooks.size() > 1) {
+          hubBookIndex = (hubBookIndex + 1) % static_cast<int>(recentBooks.size());
+          updateHighlightedBookContext(false);
+          requestUpdate();
+        }
+      } else {
+        const int tileIdx = selectorIndex - 1;
+        const int row = tileIdx / HubHomeUi::GRID_COLS;
+        const int col = (tileIdx % HubHomeUi::GRID_COLS + 1) % HubHomeUi::GRID_COLS;
+        hubLastCol = col;
+        selectorIndex = 1 + row * HubHomeUi::GRID_COLS + col;
+        requestUpdate();
+      }
+      return;
+    }
     return;
   }
 
@@ -2001,6 +2137,45 @@ void HomeActivity::activateCoverGridSelection() {
   }
 }
 
+void HomeActivity::activateHubSelection() {
+  if (!hubHomeUi) return;
+  if (selectorIndex == 0) {
+    if (!recentBooks.empty()) {
+      const int idx = std::clamp(hubBookIndex, 0, static_cast<int>(recentBooks.size()) - 1);
+      onSelectBook(recentBooks[idx].path);
+    } else {
+      onFileBrowserOpen();
+    }
+    return;
+  }
+  const int tileIndex = selectorIndex - 1;
+  if (tileIndex < 0 || tileIndex >= HubHomeUi::TILE_COUNT) return;
+  switch (hubHomeUi->tileActionAt(tileIndex, SETTINGS.shouldTrackReadingStats(), hasPlugins)) {
+    case HubHomeUi::TileAction::Library:
+      onLibraryOpen();
+      break;
+    case HubHomeUi::TileAction::Files:
+      onFileBrowserOpen();
+      break;
+    case HubHomeUi::TileAction::Hotspot:
+      onHotspotOpen();
+      break;
+    case HubHomeUi::TileAction::Saved:
+      onSavedItemsOpen();
+      break;
+    case HubHomeUi::TileAction::Stats:
+      if (SETTINGS.shouldTrackReadingStats()) {
+        onReadingStatsOpen();
+      } else {
+        onFileTransferOpen();
+      }
+      break;
+    case HubHomeUi::TileAction::Settings:
+      onSettingsOpen();
+      break;
+  }
+}
+
 bool HomeActivity::handleShortcutAction(const CrossPointSettings::SHORT_PWRBTN action) {
   if (action == CrossPointSettings::SHORT_PWRBTN::FILE_BROWSER) {
     onFileBrowserOpen();
@@ -2067,6 +2242,29 @@ void HomeActivity::render(RenderLock&&) {
     if (!recentsLoaded && !recentsLoading && loadCoverGridThumbnails()) {
       coverGridUi->refreshCoverPaths();
       requestUpdate();
+    }
+    return;
+  }
+
+  if (hubHomeUi) {
+    renderer.clearScreen();
+    HubHomeUi::State state;
+    state.recentBooks = &recentBooks;
+    state.bookIndex = hubBookIndex;
+    state.selectorIndex = selectorIndex;
+    state.bookProgressPercent = currentBookProgressPercent;
+    state.hasPlugins = hasPlugins;
+    state.statsEnabled = SETTINGS.shouldTrackReadingStats();
+    hubHomeUi->render(state);
+
+    const char* readLabel = recentBooks.empty() ? "" : tr(STR_READ);
+    const auto labels = mappedInput.mapLabels(readLabel, tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    displayHomeBuffer();
+
+    if (!recentsLoaded && !recentsLoading) {
+      recentsLoading = true;
+      loadRecentCovers(hubHomeUi->heroCoverHeight());
     }
     return;
   }
@@ -2308,6 +2506,8 @@ void HomeActivity::onLibraryOpen() { activityManager.goToLibrary(); }
 void HomeActivity::onSettingsOpen() { activityManager.goToSettings(); }
 
 void HomeActivity::onFileTransferOpen() { activityManager.goToFileTransfer(); }
+
+void HomeActivity::onHotspotOpen() { activityManager.goToHotspotFileTransfer(); }
 
 void HomeActivity::onPluginsOpen() { activityManager.goToPlugins(); }
 

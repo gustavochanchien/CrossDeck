@@ -642,13 +642,17 @@ void KeyboardEntryActivity::loop() {
   }
 #endif
 
-  if (!cursorMode && mappedInput.wasPressed(MappedInputManager::Button::Up)) {
+  const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
+  const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
+  const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
+  const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
+
+  if (!cursorMode && mappedInput.wasPressed(navUp)) {
     upHeld = true;
     upLongHandled = false;
   }
 
-  if (upHeld && !upLongHandled && mappedInput.isPressed(MappedInputManager::Button::Up) &&
-      mappedInput.getHeldTime() > LONG_PRESS_MS) {
+  if (upHeld && !upLongHandled && mappedInput.isPressed(navUp) && mappedInput.getHeldTime() > LONG_PRESS_MS) {
     cursorMode = true;
     upLongHandled = true;
     hintVisible = true;
@@ -656,7 +660,7 @@ void KeyboardEntryActivity::loop() {
     requestUpdate();
   }
 
-  if (mappedInput.wasReleased(MappedInputManager::Button::Up)) {
+  if (mappedInput.wasReleased(navUp)) {
     if (upHeld && !upLongHandled && !cursorMode) {
       moveSelectionRow(-1);
       requestUpdate();
@@ -665,7 +669,7 @@ void KeyboardEntryActivity::loop() {
     upLongHandled = false;
   }
 
-  if (mappedInput.wasPressed(MappedInputManager::Button::Down)) {
+  if (mappedInput.wasPressed(navDown)) {
     downHeld = true;
     if (cursorMode) {
       togglePos = false;
@@ -680,7 +684,7 @@ void KeyboardEntryActivity::loop() {
     }
   }
 
-  if (mappedInput.wasReleased(MappedInputManager::Button::Down)) {
+  if (mappedInput.wasReleased(navDown)) {
     if (downHeld && !downLongHandled && !cursorMode) {
       moveSelectionRow(1);
       requestUpdate();
@@ -689,13 +693,13 @@ void KeyboardEntryActivity::loop() {
     downLongHandled = false;
   }
 
-  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this] {
+  buttonNavigator.onPressAndContinuous({navLeft, navLeft}, [this] {
     if (cursorMode) return;
     moveSelectionCol(-1);
     requestUpdate();
   });
 
-  if (mappedInput.wasReleased(MappedInputManager::Button::Left)) {
+  if (mappedInput.wasReleased(navLeft)) {
     if (cursorMode) {
       if (togglePos) {
         cursorPos = savedCursorPos;
@@ -708,7 +712,7 @@ void KeyboardEntryActivity::loop() {
     }
   }
 
-  if (mappedInput.wasPressed(MappedInputManager::Button::Right)) {
+  if (mappedInput.wasPressed(navRight)) {
     if (cursorMode && inputType == InputType::Password && !togglePos) {
       rightHeld = true;
       rightLongHandled = false;
@@ -716,14 +720,13 @@ void KeyboardEntryActivity::loop() {
     }
   }
 
-  buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right}, [this] {
+  buttonNavigator.onPressAndContinuous({navRight, navRight}, [this] {
     if (cursorMode) return;
     moveSelectionCol(1);
     requestUpdate();
   });
 
-  if (rightHeld && !rightLongHandled && mappedInput.isPressed(MappedInputManager::Button::Right) &&
-      mappedInput.getHeldTime() > LONG_PRESS_MS) {
+  if (rightHeld && !rightLongHandled && mappedInput.isPressed(navRight) && mappedInput.getHeldTime() > LONG_PRESS_MS) {
     if (cursorMode && inputType == InputType::Password && !togglePos) {
       savedCursorPos = rightStartCursorPos;
       togglePos = true;
@@ -732,7 +735,7 @@ void KeyboardEntryActivity::loop() {
     }
   }
 
-  if (mappedInput.wasReleased(MappedInputManager::Button::Right)) {
+  if (mappedInput.wasReleased(navRight)) {
     if (cursorMode && inputType == InputType::Password) {
       rightHeld = false;
       rightLongHandled = false;
@@ -789,9 +792,30 @@ void KeyboardEntryActivity::loop() {
     confirmLongHandled = false;
   }
 
+  const bool canBackspace = mappedInput.usesContextualDeleteButton() && !text.empty() && cursorPos > 0;
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (canBackspace) {
+      backHeld = true;
+      backLongHandled = false;
+    } else {
+      mappedInput.suppressNextBackRelease();
+      onCancel();
+      return;
+    }
+  }
+  if (backHeld && !backLongHandled && mappedInput.isPressed(MappedInputManager::Button::Back) &&
+      mappedInput.getHeldTime() >= LONG_PRESS_MS) {
+    backLongHandled = true;
     mappedInput.suppressNextBackRelease();
     onCancel();
+    return;
+  }
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    if (backHeld && !backLongHandled && backspaceUtf8()) {
+      requestUpdate();
+    }
+    backHeld = false;
+    backLongHandled = false;
   }
 
   if (hintVisible && !cursorMode && millis() - hintShowTime > 4000) {
@@ -1145,11 +1169,15 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   interactions.publish();
   interactionsReady.store(true, std::memory_order_release);
 
-  const auto labels = mappedInput.mapLabels(mappedInput.withBackArrow(tr(STR_BACK)), tr(STR_SELECT), tr(STR_DIR_LEFT),
-                                            tr(STR_DIR_RIGHT));
+  const bool canBackspace = mappedInput.usesContextualDeleteButton() && !text.empty() && cursorPos > 0;
+  const bool verticalFront = mappedInput.menuButton(MappedInputManager::Button::Up) == MappedInputManager::Button::Left;
+  const auto labels = mappedInput.mapLabels(
+      canBackspace ? MappedInputManager::Label(tr(STR_DELETE)) : mappedInput.withBackArrow(tr(STR_BACK)),
+      tr(STR_SELECT), verticalFront ? tr(STR_DIR_UP) : tr(STR_DIR_LEFT),
+      verticalFront ? tr(STR_DIR_DOWN) : tr(STR_DIR_RIGHT));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 
-  GUI.drawSideButtonHints(renderer, ">", "<");
+  GUI.drawSideButtonHints(renderer, verticalFront ? "<" : ">", verticalFront ? ">" : "<");
 
   renderer.displayBuffer();
 #if CROSSINK_APP_CAP_TOUCH

@@ -1254,7 +1254,9 @@ void SettingsActivity::loop() {
     }
   }
 
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+  if (mappedInput.wasPressed(MappedInputManager::Button::Back) ||
+      ((isFileBrowserView() || activeSubmenu != SettingAction::None) && mappedInput.usesContextualDeleteButton() &&
+       mappedInput.wasReleased(MappedInputManager::Button::Up))) {
     if (isFileBrowserView()) {
       closeRootSettings();
       return;

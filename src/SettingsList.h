@@ -682,9 +682,11 @@ inline std::vector<SettingInfo> getSettingsList(const SdCardFontRegistry* regist
     }
   }
   if (!deviceHasFrontButtons()) {
-    v.erase(
-        std::remove_if(v.begin(), v.end(), [](const SettingInfo& s) { return s.nameId == StrId::STR_MENU_NAVIGATION; }),
-        v.end());
+    v.erase(std::remove_if(v.begin(), v.end(),
+                           [](const SettingInfo& s) {
+                             return s.nameId == StrId::STR_MENU_NAVIGATION || s.nameId == StrId::STR_SIDE_HOLD_SELECT;
+                           }),
+            v.end());
   }
   const bool hasTouch = gpio.hasTouch();
   if (!hasTouch) {

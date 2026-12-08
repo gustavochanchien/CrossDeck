@@ -530,6 +530,8 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   doc["frontButtonConfirm"] = frontButtonConfirm;
   doc["frontButtonLeft"] = frontButtonLeft;
   doc["frontButtonRight"] = frontButtonRight;
+  doc["sideHoldSelectEnabled"] = sideHoldSelectEnabled;
+  doc["customNavProfileVersion"] = customNavProfileVersion;
   doc["readerFrontButtonsEnabled"] = readerFrontButtonsEnabled;
   doc["readerFrontButtonBack"] = readerFrontButtonBack;
   doc["readerFrontButtonConfirm"] = readerFrontButtonConfirm;
@@ -948,14 +950,26 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc, bool importingCrossPoint
   }
 
   frontButtonBack =
-      clamp(doc["frontButtonBack"] | static_cast<uint8_t>(FRONT_HW_BACK), FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_BACK);
+      clamp(doc["frontButtonBack"] | static_cast<uint8_t>(FRONT_HW_LEFT), FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_LEFT);
   frontButtonConfirm = clamp(doc["frontButtonConfirm"] | static_cast<uint8_t>(FRONT_HW_CONFIRM),
                              FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_CONFIRM);
   frontButtonLeft =
-      clamp(doc["frontButtonLeft"] | static_cast<uint8_t>(FRONT_HW_LEFT), FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_LEFT);
-  frontButtonRight = clamp(doc["frontButtonRight"] | static_cast<uint8_t>(FRONT_HW_RIGHT), FRONT_BUTTON_HARDWARE_COUNT,
-                           FRONT_HW_RIGHT);
+      clamp(doc["frontButtonLeft"] | static_cast<uint8_t>(FRONT_HW_RIGHT), FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_RIGHT);
+  frontButtonRight = clamp(doc["frontButtonRight"] | static_cast<uint8_t>(FRONT_HW_BACK), FRONT_BUTTON_HARDWARE_COUNT,
+                           FRONT_HW_BACK);
   validateFrontButtonMapping(*this);
+  sideHoldSelectEnabled = clamp(doc["sideHoldSelectEnabled"] | static_cast<uint8_t>(1), 2, 1);
+  customNavProfileVersion = doc["customNavProfileVersion"] | static_cast<uint8_t>(0);
+  if (customNavProfileVersion < 1 && !gpio.hasTouch()) {
+    frontButtonBack = FRONT_HW_LEFT;
+    frontButtonConfirm = FRONT_HW_CONFIRM;
+    frontButtonLeft = FRONT_HW_RIGHT;
+    frontButtonRight = FRONT_HW_BACK;
+    sideHoldSelectEnabled = 1;
+    uiTheme = HUB;
+    customNavProfileVersion = 1;
+    needsResave = true;
+  }
   readerFrontButtonsEnabled = clamp(doc["readerFrontButtonsEnabled"] | static_cast<uint8_t>(0), 2, 0);
   readerFrontButtonBack = clamp(doc["readerFrontButtonBack"] | static_cast<uint8_t>(FRONT_HW_BACK),
                                 FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_BACK);
@@ -1117,6 +1131,15 @@ bool CrossPointSettings::loadFromFile() {
       topReaderStatusBar.batteryStyle = legacyBatteryStyle(hideBatteryPercentage, false);
       bottomReaderStatusBar.batteryStyle = legacyBatteryStyle(hideBatteryPercentage, false);
       displayStatusBar.batteryStyle = legacyBatteryStyle(hideBatteryPercentage, true);
+      if (!gpio.hasTouch()) {
+        frontButtonBack = FRONT_HW_LEFT;
+        frontButtonConfirm = FRONT_HW_CONFIRM;
+        frontButtonLeft = FRONT_HW_RIGHT;
+        frontButtonRight = FRONT_HW_BACK;
+        sideHoldSelectEnabled = 1;
+        uiTheme = HUB;
+        customNavProfileVersion = 1;
+      }
       migrateLanguageBinaryFile();
       if (saveToFile()) {
         Storage.rename(SETTINGS_FILE_BIN, SETTINGS_FILE_BAK);

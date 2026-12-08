@@ -111,12 +111,18 @@ void EpubReaderBookmarkListActivity::loop() {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
   const Rect header = TouchHeaderBackButton::headerRect(renderer, mappedInput, safe);
+  const bool canDeleteBookmark = mappedInput.usesContextualDeleteButton() && !bookmarks.empty();
   if (TouchHeaderBackButton::wasTapped(mappedInput, header) ||
-      mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      (mappedInput.usesContextualDeleteButton() && mappedInput.wasReleased(MappedInputManager::Button::Up)) ||
+      (!canDeleteBookmark && mappedInput.wasReleased(MappedInputManager::Button::Back))) {
     ActivityResult result;
     result.isCancelled = true;
     setResult(std::move(result));
     finish();
+    return;
+  }
+  if (canDeleteBookmark && mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    showBookmarkDeletePopup();
     return;
   }
   if (!bookmarks.empty() && mappedInput.isPressed(MappedInputManager::Button::Confirm) &&
@@ -165,13 +171,29 @@ void EpubReaderBookmarkListActivity::loop() {
     topIndex = followListSelection(selectedIndex, topIndex, visibleRows, total);
     requestUpdate();
   };
-  buttonNavigator.onNextRelease([this, total, &move] { move(ButtonNavigator::nextIndex(selectedIndex, total)); });
-  buttonNavigator.onPreviousRelease(
-      [this, total, &move] { move(ButtonNavigator::previousIndex(selectedIndex, total)); });
-  buttonNavigator.onNextContinuous(
-      [this, total, &move] { move(ButtonNavigator::nextPageIndex(selectedIndex, total, visibleRows)); });
-  buttonNavigator.onPreviousContinuous(
-      [this, total, &move] { move(ButtonNavigator::previousPageIndex(selectedIndex, total, visibleRows)); });
+  if (mappedInput.usesContextualDeleteButton()) {
+    buttonNavigator.onRelease({MappedInputManager::Button::Right, MappedInputManager::Button::Right},
+                              [this, total, &move] { move(ButtonNavigator::nextIndex(selectedIndex, total)); });
+    buttonNavigator.onRelease({MappedInputManager::Button::Left, MappedInputManager::Button::Left},
+                              [this, total, &move] { move(ButtonNavigator::previousIndex(selectedIndex, total)); });
+    buttonNavigator.onContinuous(
+        {MappedInputManager::Button::Right, MappedInputManager::Button::Right},
+        [this, total, &move] { move(ButtonNavigator::nextPageIndex(selectedIndex, total, visibleRows)); });
+    buttonNavigator.onContinuous(
+        {MappedInputManager::Button::Left, MappedInputManager::Button::Left},
+        [this, total, &move] { move(ButtonNavigator::previousPageIndex(selectedIndex, total, visibleRows)); });
+    if (mappedInput.wasReleased(MappedInputManager::Button::Down)) {
+      move(ButtonNavigator::nextPageIndex(selectedIndex, total, visibleRows));
+    }
+  } else {
+    buttonNavigator.onNextRelease([this, total, &move] { move(ButtonNavigator::nextIndex(selectedIndex, total)); });
+    buttonNavigator.onPreviousRelease(
+        [this, total, &move] { move(ButtonNavigator::previousIndex(selectedIndex, total)); });
+    buttonNavigator.onNextContinuous(
+        [this, total, &move] { move(ButtonNavigator::nextPageIndex(selectedIndex, total, visibleRows)); });
+    buttonNavigator.onPreviousContinuous(
+        [this, total, &move] { move(ButtonNavigator::previousPageIndex(selectedIndex, total, visibleRows)); });
+  }
 }
 
 void EpubReaderBookmarkListActivity::provideRow(void* user, const uint16_t index, fui::ListItem& item) {
@@ -240,8 +262,10 @@ void EpubReaderBookmarkListActivity::render(RenderLock&&) {
   renderUiApp(app, uiTarget);
   uiReady = true;
   if (confirmPopup.processRender(renderer, mappedInput)) return;
-  const auto labels = mappedInput.mapLabels(mappedInput.withBackArrow(tr(STR_BACK)),
-                                            bookmarks.empty() ? "" : tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  const bool canDeleteBookmark = mappedInput.usesContextualDeleteButton() && !bookmarks.empty();
+  const auto labels = mappedInput.mapLabels(
+      canDeleteBookmark ? MappedInputManager::Label(tr(STR_DELETE)) : mappedInput.withBackArrow(tr(STR_BACK)),
+      bookmarks.empty() ? "" : tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, true);
   renderer.displayBuffer();
 }
