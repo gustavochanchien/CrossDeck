@@ -964,20 +964,20 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc, bool importingCrossPoint
   frontButtonConfirm = clamp(doc["frontButtonConfirm"] | static_cast<uint8_t>(FRONT_HW_CONFIRM),
                              FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_CONFIRM);
   frontButtonLeft =
-      clamp(doc["frontButtonLeft"] | static_cast<uint8_t>(FRONT_HW_RIGHT), FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_RIGHT);
-  frontButtonRight = clamp(doc["frontButtonRight"] | static_cast<uint8_t>(FRONT_HW_BACK), FRONT_BUTTON_HARDWARE_COUNT,
-                           FRONT_HW_BACK);
+      clamp(doc["frontButtonLeft"] | static_cast<uint8_t>(FRONT_HW_BACK), FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_BACK);
+  frontButtonRight = clamp(doc["frontButtonRight"] | static_cast<uint8_t>(FRONT_HW_RIGHT), FRONT_BUTTON_HARDWARE_COUNT,
+                           FRONT_HW_RIGHT);
   validateFrontButtonMapping(*this);
   sideHoldSelectEnabled = clamp(doc["sideHoldSelectEnabled"] | static_cast<uint8_t>(1), 2, 1);
   customNavProfileVersion = doc["customNavProfileVersion"] | static_cast<uint8_t>(0);
-  if (customNavProfileVersion < 1 && !gpio.hasTouch()) {
+  if (customNavProfileVersion < 2 && !gpio.hasTouch()) {
     frontButtonBack = FRONT_HW_LEFT;
     frontButtonConfirm = FRONT_HW_CONFIRM;
-    frontButtonLeft = FRONT_HW_RIGHT;
-    frontButtonRight = FRONT_HW_BACK;
+    frontButtonLeft = FRONT_HW_BACK;
+    frontButtonRight = FRONT_HW_RIGHT;
     sideHoldSelectEnabled = 1;
     uiTheme = HUB;
-    customNavProfileVersion = 1;
+    customNavProfileVersion = 2;
     needsResave = true;
   }
   readerFrontButtonsEnabled = clamp(doc["readerFrontButtonsEnabled"] | static_cast<uint8_t>(0), 2, 0);
@@ -1144,11 +1144,11 @@ bool CrossPointSettings::loadFromFile() {
       if (!gpio.hasTouch()) {
         frontButtonBack = FRONT_HW_LEFT;
         frontButtonConfirm = FRONT_HW_CONFIRM;
-        frontButtonLeft = FRONT_HW_RIGHT;
-        frontButtonRight = FRONT_HW_BACK;
+        frontButtonLeft = FRONT_HW_BACK;
+        frontButtonRight = FRONT_HW_RIGHT;
         sideHoldSelectEnabled = 1;
         uiTheme = HUB;
-        customNavProfileVersion = 1;
+        customNavProfileVersion = 2;
       }
       migrateLanguageBinaryFile();
       if (saveToFile()) {

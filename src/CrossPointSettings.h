@@ -583,14 +583,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t sideButtonDownLong = SIDE_NEXT_CHAPTER;
   // Front button remap (logical -> hardware)
   // Used by MappedInputManager to translate logical buttons into physical front buttons.
-  // Default bottom-4 order (left to right): Down (0), Select (1), Delete/Back (2), Up (3).
+  // Default bottom-4 order (left to right): Up (0), Select (1), Delete/Back (2), Down (3).
   uint8_t frontButtonBack = FRONT_HW_LEFT;
   uint8_t frontButtonConfirm = FRONT_HW_CONFIRM;
-  uint8_t frontButtonLeft = FRONT_HW_RIGHT;
-  uint8_t frontButtonRight = FRONT_HW_BACK;
+  uint8_t frontButtonLeft = FRONT_HW_BACK;
+  uint8_t frontButtonRight = FRONT_HW_RIGHT;
   // Hold Right edge button to trigger Select/Confirm in menus and lists.
   uint8_t sideHoldSelectEnabled = 1;
-  uint8_t customNavProfileVersion = 1;
+  uint8_t customNavProfileVersion = 2;
   // Reader-specific front button remap (overrides system mapping while in reader activities).
   // readerFrontButtonsEnabled = 0 means the reader uses the system mapping above.
   uint8_t readerFrontButtonsEnabled = 0;

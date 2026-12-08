@@ -52,6 +52,18 @@ def check_settings_and_dashboard_defaults() -> None:
     assert "uint8_t sleepScreen = DASHBOARD_SLEEP;" in settings_h, (
         "Default sleepScreen must be DASHBOARD_SLEEP."
     )
+    assert "uint8_t frontButtonLeft = FRONT_HW_BACK;" in settings_h, (
+        "Bottom key pos 0 (far left) must be Up (frontButtonLeft = FRONT_HW_BACK)."
+    )
+    assert "uint8_t frontButtonConfirm = FRONT_HW_CONFIRM;" in settings_h, (
+        "Bottom key pos 1 must be Select (frontButtonConfirm = FRONT_HW_CONFIRM)."
+    )
+    assert "uint8_t frontButtonBack = FRONT_HW_LEFT;" in settings_h, (
+        "Bottom key pos 2 must be Back (frontButtonBack = FRONT_HW_LEFT)."
+    )
+    assert "uint8_t frontButtonRight = FRONT_HW_RIGHT;" in settings_h, (
+        "Bottom key pos 3 (far right) must be Down (frontButtonRight = FRONT_HW_RIGHT)."
+    )
     settings_list = (ROOT / "src/SettingsList.h").read_text(encoding="utf-8")
     assert "STR_FAST_UI_REFRESH" in settings_list, (
         "Fast UI Refresh must be exposed in SettingsList.h Display menu."

@@ -181,7 +181,8 @@ def test_ui_anki_settings_and_sleep(tmp_sd: Path):
     assert (shots / "sleep_ok.bmp").exists() and (shots / "sleep_ok.bmp").stat().st_size > 100000
 
     # 2) Settings -> Display -> Fast UI Refresh toggle persists
-    env["CROSSPOINT_SIM_INPUT_SCRIPT"] = "900:BACK:80;1300:UP:80;1700:CONFIRM:80;2300:RIGHT:80;2900:CONFIRM:80;3600:QUIT"
+    # Bottom-4 order: BACK(pos0)=Up, CONFIRM(pos1)=Select, LEFT(pos2)=Back, RIGHT(pos3)=Down
+    env["CROSSPOINT_SIM_INPUT_SCRIPT"] = "900:RIGHT:80;1300:UP:80;1700:CONFIRM:80;2300:BACK:80;2900:CONFIRM:80;3600:QUIT"
     env.pop("CROSSPOINT_SIM_SCREENSHOTS", None)
     res2 = subprocess.run([str(SIM_BIN)], env=env, capture_output=True, text=True, timeout=15)
     assert res2.returncode == 0
@@ -202,12 +203,12 @@ def test_ui_anki_settings_and_sleep(tmp_sd: Path):
     assert res3.returncode == 0
     assert (shots / "sleep_expired.bmp").exists() and (shots / "sleep_expired.bmp").stat().st_size > 100000
 
-    # 4) Keyboard Entry E2E: Settings -> System -> Device Name -> navigate rows/cols & type 'w1' -> OK
+    # 4) Keyboard Entry E2E: Settings -> System -> Device Name -> navigate rows/cols & type 'w1'
     env["CROSSPOINT_SIM_INPUT_SCRIPT"] = (
-        "600:BACK:80;900:UP:80;1200:CONFIRM:80;"
-        "1700:DOWN:80;2000:DOWN:80;2300:DOWN:80;2600:BACK:80;2900:CONFIRM:80;"
+        "600:RIGHT:80;900:UP:80;1200:CONFIRM:80;"
+        "1700:DOWN:80;2000:DOWN:80;2300:DOWN:80;2600:RIGHT:80;2900:CONFIRM:80;"
         "3900:CONFIRM:80;"
-        "4600:BACK:80;5000:DOWN:80;5400:CONFIRM:80;5800:UP:80;6200:RIGHT:80;6600:CONFIRM:80;"
+        "4600:RIGHT:80;5000:DOWN:80;5400:CONFIRM:80;5800:UP:80;6200:BACK:80;6600:CONFIRM:80;"
         "7300:QUIT"
     )
     env["CROSSPOINT_SIM_SCREENSHOTS"] = f"7000:{shots}/keyboard_typed.bmp"
