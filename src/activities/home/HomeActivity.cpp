@@ -2616,8 +2616,10 @@ void HomeActivity::onSavedItemsOpen() {
 void HomeActivity::refreshHubDashData() {
   hubAnkiSummary = anki::loadSummary();
   hubWeather = weather::resolveNow();
+  // Storage.totalBytes() is O(1); avoid Storage.usedBytes() on Home entry since
+  // FAT32 freeClusterCount() can block SPI for several seconds on large SD cards.
   hubSdTotalBytes = Storage.totalBytes();
-  hubSdUsedBytes = Storage.usedBytes();
+  hubSdUsedBytes = 0;
   hubTodayReadingSeconds = 0;
   hubReadingStreakDays = 0;
 

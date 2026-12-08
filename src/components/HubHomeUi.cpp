@@ -414,10 +414,14 @@ void HubHomeUi::render(const State& state) {
   }
 
   char filesSub[32];
-  if (state.sdTotalBytes > 0 && state.sdTotalBytes >= state.sdUsedBytes) {
+  if (state.sdTotalBytes > 0 && state.sdUsedBytes > 0 && state.sdTotalBytes >= state.sdUsedBytes) {
     char freeBuf[16];
     formatGb(state.sdTotalBytes - state.sdUsedBytes, freeBuf, sizeof(freeBuf));
     std::snprintf(filesSub, sizeof(filesSub), "%s free", freeBuf);
+  } else if (state.sdTotalBytes > 0) {
+    char totBuf[16];
+    formatGb(state.sdTotalBytes, totBuf, sizeof(totBuf));
+    std::snprintf(filesSub, sizeof(filesSub), "%s SD", totBuf);
   } else {
     std::snprintf(filesSub, sizeof(filesSub), "SD Card");
   }

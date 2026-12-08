@@ -122,8 +122,8 @@ uint8_t sampleButtons(uint8_t& pulses, uint32_t& heldMs, uint32_t& powerMs) {
 }
 
 void captureButtons(void*) {
-  constexpr uint32_t ANALOG_IDLE_BACKOFF_AFTER_MS = 2000;
-  constexpr uint32_t ANALOG_IDLE_POLL_MS = 50;
+  constexpr uint32_t ANALOG_IDLE_BACKOFF_AFTER_MS = 2500;
+  constexpr uint32_t ANALOG_IDLE_POLL_MS = 25;
   uint32_t lastButtonActivityMs = millis();
 
   for (;;) {

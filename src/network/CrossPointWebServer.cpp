@@ -1087,7 +1087,16 @@ void CrossPointWebServer::handleStatus() const {
   doc["screenHeight"] = std::max(panelW, panelH);
   doc["companionApp"] = hasCompanionApp();
   doc["sdTotalBytes"] = Storage.totalBytes();
-  doc["sdUsedBytes"] = Storage.usedBytes();
+  {
+    // Avoid stalling /api/status on repeated FAT32 cluster scans.
+    static bool sdUsedCached = false;
+    static uint64_t sdUsedVal = 0;
+    if (!sdUsedCached) {
+      sdUsedVal = Storage.usedBytes();
+      sdUsedCached = true;
+    }
+    doc["sdUsedBytes"] = sdUsedVal;
+  }
   {
     const anki::Summary as = anki::loadSummary();
     doc["ankiDecks"] = as.deckCount;

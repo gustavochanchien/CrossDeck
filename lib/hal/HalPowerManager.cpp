@@ -83,15 +83,19 @@ void HalPowerManager::begin() {
   assert(modeMutex != nullptr);
 
 #if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
-  const int minFreqMhz = std::min(normalFreq, 40);
+  // Keep automatic light sleep disabled on ESP32-C3: light sleep gates the SAR
+  // ADC and USB-Serial-JTAG domains, which breaks XteinkAdcLadder button reads
+  // after IDLE_POWER_SAVING_MS. Dynamic frequency scaling (DFS) still lowers
+  // idle/busy-wait clocks safely without disturbing ADC or USB.
+  const int minFreqMhz = std::min(normalFreq, 20);
   esp_pm_config_t pmCfg = {};
   pmCfg.max_freq_mhz = normalFreq;
   pmCfg.min_freq_mhz = minFreqMhz;
-  pmCfg.light_sleep_enable = true;
+  pmCfg.light_sleep_enable = false;
   if (esp_pm_configure(&pmCfg) == ESP_OK) {
     pmConfigured = true;
   } else {
-    pmCfg.light_sleep_enable = false;
+    pmCfg.min_freq_mhz = std::min(normalFreq, 40);
     pmConfigured = (esp_pm_configure(&pmCfg) == ESP_OK);
   }
   if (pmConfigured) {
@@ -101,8 +105,7 @@ void HalPowerManager::begin() {
     if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "crossink-nosleep", &noLightSleepLock) == ESP_OK) {
       pmNoSleepLockHeld = (esp_pm_lock_acquire(noLightSleepLock) == ESP_OK);
     }
-    LOG_INF("PWR", "ESP-IDF PM enabled (%d-%d MHz, light_sleep=%d)", minFreqMhz, normalFreq,
-            pmCfg.light_sleep_enable ? 1 : 0);
+    LOG_INF("PWR", "ESP-IDF DFS enabled (%d-%d MHz, light_sleep=0)", pmCfg.min_freq_mhz, normalFreq);
   } else {
     LOG_ERR("PWR", "esp_pm_configure failed; falling back to static clocks");
   }
