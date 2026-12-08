@@ -2300,11 +2300,13 @@ void loop() {
   if (activityManager.isHomeActivity() && !buttonShortcutController.isQuickLocked() && millis() > 3500) {
     static unsigned long lastWeatherPollCheckMs = 0;
     if (lastWeatherPollCheckMs == 0 || millis() - lastWeatherPollCheckMs >= 60000UL) {
-      lastWeatherPollCheckMs = millis();
       bool weatherUpdated = false;
       {
         RenderLock lock(RenderLock::Mode::Try);
-        if (lock.ownsLock()) weatherUpdated = weather::tryDailyHomeWifiSync(false);
+        if (lock.ownsLock()) {
+          lastWeatherPollCheckMs = millis();
+          weatherUpdated = weather::tryDailyHomeWifiSync(false);
+        }
       }
       if (weatherUpdated) activityManager.goHome();
     }
