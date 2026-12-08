@@ -1,0 +1,146 @@
+#!/usr/bin/env node
+// Automated Node test for CrossInk Companion App Anki (.apkg SQLite + CSV/TSV) & chunking.
+// Builds a real Anki .apkg ZIP containing an authentic SQLite collection.anki21 database
+// using the exact offline vendor/sql-wasm.{js,wasm} and vendor/jszip.min.js bundled for the X3.
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+import {
+  buildStarterDeck,
+  cardsToJsonlChunks,
+  cleanAnkiHtml,
+  parseApkgBuffer,
+  parseCsvTsvText,
+  sanitizeDeckId,
+} from '../../companion-app/anki-tools.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const vendorDir = path.resolve(__dirname, '../../companion-app/vendor');
+
+// Provide minimal browser globals so anki-tools.js loads the real bundled vendor JS/WASM offline.
+const jszipSrc = fs.readFileSync(path.join(vendorDir, 'jszip.min.js'), 'utf8');
+const sqlJsSrc = fs.readFileSync(path.join(vendorDir, 'sql-wasm.js'), 'utf8');
+const sqlWasmBytes = fs.readFileSync(path.join(vendorDir, 'sql-wasm.wasm'));
+
+const sandboxGlobals = globalThis;
+sandboxGlobals.window = sandboxGlobals;
+sandboxGlobals.require = createRequire(import.meta.url);
+sandboxGlobals.__dirname = vendorDir;
+vm.runInThisContext(jszipSrc, { filename: 'jszip.min.js' });
+vm.runInThisContext(sqlJsSrc, { filename: 'sql-wasm.js' });
+
+// Wrap initSqlJs so WASM loads directly from local disk instead of HTTP '/app/vendor/sql-wasm.wasm'.
+const origInitSqlJs = globalThis.initSqlJs;
+globalThis.initSqlJs = (opts = {}) => origInitSqlJs({ ...opts, wasmBinary: sqlWasmBytes });
+
+async function runTests() {
+  // 1. HTML cleaning & Cloze preservation
+  assert.equal(
+    cleanAnkiHtml('<style>.x{color:red}</style><div>Capital:<br><b>{{c1::Paris}}</b> &amp; Lyon [sound:a.mp3]</div>'),
+    'Capital:\n{{c1::Paris}} & Lyon'
+  );
+  assert.equal(sanitizeDeckId('Japanese::Core 2k/6k!'), 'japanese_core_2k_6k');
+
+  // 2. CSV & TSV parsing (with quoted commas + header skipping)
+  const csvDecks = parseCsvTsvText(
+    'Front,Back\n"Hello, world","Hola, mundo"\n"{{c1::Water}}","H2O"\n',
+    'Spanish'
+  );
+  assert.equal(csvDecks.length, 1);
+  assert.equal(csvDecks[0].id, 'spanish');
+  assert.equal(csvDecks[0].cards.length, 2);
+  assert.equal(csvDecks[0].cards[0].f, 'Hello, world');
+  assert.equal(csvDecks[0].cards[0].b, 'Hola, mundo');
+
+  const tsvDecks = parseCsvTsvText('Term\tDefinition\nE-Ink\tElectrophoretic display\n', 'Hardware');
+  assert.equal(tsvDecks.length, 1);
+  assert.equal(tsvDecks[0].cards.length, 1);
+  assert.equal(tsvDecks[0].cards[0].f, 'E-Ink');
+
+  // 3. Starter deck & 14KB JSONL chunking
+  const starter = buildStarterDeck();
+  assert.equal(starter.cards.length, 6);
+  const chunks = cardsToJsonlChunks(starter.cards, 400);
+  assert.ok(chunks.length >= 2, 'Expected multiple chunks when maxChunkBytes=400');
+  const reparsed = chunks
+    .join('')
+    .trim()
+    .split('\n')
+    .map((l) => JSON.parse(l));
+  assert.equal(reparsed.length, 6);
+
+  // 4. Full real .apkg SQLite ZIP round-trip via bundled sql-wasm.wasm + JSZip
+  const SQL = await globalThis.initSqlJs();
+  const db = new SQL.Database();
+  const colCrtSec = 1700000000;
+  const colCrtDay = Math.floor(colCrtSec / 86400);
+  const decksJson = JSON.stringify({
+    '10': { id: 10, name: 'Biology 101' },
+    '20': { id: 20, name: 'History' },
+  });
+
+  db.run(`
+    CREATE TABLE col (crt INTEGER, decks TEXT);
+    CREATE TABLE notes (id INTEGER PRIMARY KEY, flds TEXT);
+    CREATE TABLE cards (
+      id INTEGER PRIMARY KEY, nid INTEGER, did INTEGER,
+      type INTEGER, queue INTEGER, due INTEGER,
+      ivl INTEGER, factor INTEGER, reps INTEGER, lapses INTEGER
+    );
+  `);
+  db.run('INSERT INTO col VALUES (?, ?)', [colCrtSec, decksJson]);
+  db.run('INSERT INTO notes VALUES (100, ?)', ['What is the powerhouse of the cell?\x1f<b>Mitochondria</b>']);
+  db.run('INSERT INTO notes VALUES (101, ?)', ['{{c1::DNA::molecule}} carries genetic info.\x1fDeoxyribonucleic acid']);
+  db.run('INSERT INTO notes VALUES (102, ?)', ['Suspended question\x1fShould be skipped']);
+  db.run('INSERT INTO notes VALUES (103, ?)', ['Year of Magna Carta?\x1f1215']);
+
+  // Card 1: Review card due 50 days after col.crt, ease 2.60 (2600)
+  db.run('INSERT INTO cards VALUES (9001, 100, 10, 2, 2, 50, 14, 2600, 5, 1)');
+  // Card 2: New cloze card
+  db.run('INSERT INTO cards VALUES (9002, 101, 10, 0, 0, 1, 0, 0, 0, 0)');
+  // Card 3: Suspended (queue = -1) -> must be excluded!
+  db.run('INSERT INTO cards VALUES (9003, 102, 10, 0, -1, 2, 0, 0, 0, 0)');
+  // Card 4: Second deck ("History")
+  db.run('INSERT INTO cards VALUES (9004, 103, 20, 0, 0, 3, 0, 2500, 0, 0)');
+
+  const sqliteBytes = db.export();
+  db.close();
+
+  const zip = new globalThis.JSZip();
+  zip.file('collection.anki21', sqliteBytes);
+  const apkgBuf = await zip.generateAsync({ type: 'arraybuffer' });
+
+  const parsedDecks = await parseApkgBuffer(apkgBuf, 'Bundle.apkg');
+  assert.equal(parsedDecks.length, 2, 'Expected 2 decks unpacked from .apkg');
+
+  const bio = parsedDecks.find((d) => d.id === 'biology_101');
+  const hist = parsedDecks.find((d) => d.id === 'history');
+  assert.ok(bio && hist, 'Expected Biology 101 and History decks');
+  assert.equal(bio.cards.length, 2, 'Suspended card must be excluded');
+  assert.equal(bio.cards[0].cid, 9001);
+  assert.equal(bio.cards[0].b, 'Mitochondria');
+  assert.equal(bio.cards[0].due, colCrtDay + 50);
+  assert.equal(bio.cards[0].ivl, 14);
+  assert.equal(bio.cards[0].ease, 260);
+  assert.equal(bio.cards[1].f, '{{c1::DNA::molecule}} carries genetic info.');
+  assert.equal(hist.cards.length, 1);
+  assert.equal(hist.cards[0].b, '1215');
+
+  // 5. Helpful error when given zstd-only .anki21b archive
+  const zstdZip = new globalThis.JSZip();
+  zstdZip.file('collection.anki21b', new Uint8Array([0x28, 0xb5, 0x2f, 0xfd]));
+  const zstdBuf = await zstdZip.generateAsync({ type: 'arraybuffer' });
+  await assert.rejects(() => parseApkgBuffer(zstdBuf, 'Modern.apkg'), /older Anki versions/i);
+
+  console.log('ALL Companion App Anki/SQLite/CSV/APKG tests PASSED (5/5 suites).');
+}
+
+runTests().catch((err) => {
+  console.error('TEST FAILED:', err);
+  process.exit(1);
+});

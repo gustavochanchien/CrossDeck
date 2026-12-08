@@ -98,9 +98,9 @@ std::string sanitizeDeckId(const std::string& raw) {
   out.reserve(std::min<size_t>(raw.size(), 32));
   for (char ch : raw) {
     const unsigned char c = static_cast<unsigned char>(ch);
-    if (std::isalnum(c)) {
+    if (std::isalnum(c) || c == '-') {
       out.push_back(static_cast<char>(std::tolower(c)));
-    } else if (c == '-' || c == '_' || c == ' ') {
+    } else {
       if (!out.empty() && out.back() != '_') out.push_back('_');
     }
     if (out.size() >= 32) break;

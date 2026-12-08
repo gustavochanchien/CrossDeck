@@ -1,0 +1,262 @@
+#include <CrossPointSettings.h>
+#include <GfxRenderer.h>
+#include <HalClock.h>
+#include <HalStorage.h>
+#include <gtest/gtest.h>
+
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "util/AnkiStore.h"
+#include "util/WeatherStore.h"
+
+namespace {
+
+class WeatherAnkiStoreTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    fake_storage::clear();
+    SETTINGS.clockUtcOffsetQ = 48;  // UTC+0
+    halClock.available = true;
+    halClock.year = 2026;
+    halClock.month = 12;
+    halClock.day = 7;
+    halClock.hour = 15;
+    halClock.minute = 0;
+  }
+};
+
+std::string buildOpenMeteoPayload(const int startDay) {
+  std::string times, codes, highs, lows, precips;
+  for (int i = 0; i < 14; ++i) {
+    char d[16];
+    std::snprintf(d, sizeof(d), "\"2026-12-%02d\"", startDay + i);
+    if (i > 0) {
+      times += ",";
+      codes += ",";
+      highs += ",";
+      lows += ",";
+      precips += ",";
+    }
+    times += d;
+    codes += std::to_string((i == 0) ? 2 : (i % 2 == 0 ? 61 : 0));
+    highs += std::to_string(50 - i);
+    lows += std::to_string(35 - i);
+    precips += std::to_string(i * 10);  // includes >100 to verify clamping
+  }
+  return "{\"current\":{\"temperature_2m\":47.6,\"weather_code\":2},"
+         "\"daily\":{\"time\":[" +
+         times + "],\"weather_code\":[" + codes + "],\"temperature_2m_max\":[" + highs +
+         "],\"temperature_2m_min\":[" + lows + "],\"precipitation_probability_max\":[" + precips + "]}}";
+}
+
+// ============================================================================
+// WeatherStore Tests
+// ============================================================================
+
+TEST_F(WeatherAnkiStoreTest, Parses14DayOpenMeteoAndClampsPrecip) {
+  weather::WeatherData data;
+  std::strcpy(data.location, "New York");
+  data.lat = 40.71;
+  data.lon = -74.01;
+  data.hasCoords = true;
+  data.useCelsius = false;
+
+  const std::string json = buildOpenMeteoPayload(7);
+  ASSERT_TRUE(weather::parseOpenMeteoJson(json.c_str(), json.size(), "2026-12-07", 1796655600, data));
+  EXPECT_EQ(data.dayCount, 14);
+  EXPECT_TRUE(data.hasCurrent);
+  EXPECT_EQ(data.currentTemp, 48);  // rounded 47.6 -> 48
+  EXPECT_EQ(data.currentCode, 2);
+  EXPECT_STREQ(data.fetchedDay, "2026-12-07");
+  EXPECT_EQ(data.days[0].tempHi, 50);
+  EXPECT_EQ(data.days[0].tempLo, 35);
+  EXPECT_EQ(data.days[13].precipPct, 100);  // clamped from 130 -> 100
+  EXPECT_STREQ(data.location, "New York");  // preserved
+}
+
+TEST_F(WeatherAnkiStoreTest, ResolvesLiveTodayOfflineCachedDaysAndExpiredPrompt) {
+  weather::WeatherData data;
+  std::strcpy(data.location, "Boston");
+  data.lat = 42.36;
+  data.lon = -71.06;
+  data.hasCoords = true;
+  const std::string json = buildOpenMeteoPayload(7);
+  ASSERT_TRUE(weather::parseOpenMeteoJson(json.c_str(), json.size(), "2026-12-07", 1796655600, data));
+  ASSERT_TRUE(weather::save(data));
+
+  // Day 0 (fetched today) -> LiveToday + 3-day outlook
+  halClock.day = 7;
+  auto r0 = weather::resolveNow();
+  EXPECT_EQ(r0.freshness, weather::Freshness::LiveToday);
+  EXPECT_EQ(r0.displayTemp, 48);
+  EXPECT_EQ(r0.tempHi, 50);
+  EXPECT_EQ(r0.cacheAgeDays, 0);
+  EXPECT_EQ(r0.outlookCount, 3);
+  EXPECT_STREQ(r0.outlook[0].date, "2026-12-08");
+  EXPECT_FALSE(weather::shouldAutoFetchToday(data));  // Max 1x/day guard!
+
+  // Day 5 offline -> CachedDay (advances automatically to Dec 12!)
+  halClock.day = 12;
+  auto r5 = weather::resolveNow();
+  EXPECT_EQ(r5.freshness, weather::Freshness::CachedDay);
+  EXPECT_EQ(r5.displayTemp, 45);  // 50 - 5
+  EXPECT_EQ(r5.tempLo, 30);       // 35 - 5
+  EXPECT_EQ(r5.cacheAgeDays, 5);
+  EXPECT_EQ(r5.outlookCount, 3);
+  EXPECT_STREQ(r5.outlook[0].date, "2026-12-13");
+  EXPECT_TRUE(weather::shouldAutoFetchToday(data));  // New calendar day allows 1 fetch
+
+  // Day 15 (Dec 22, past Dec 20 end of 14-day table) -> Expired!
+  halClock.day = 22;
+  auto r15 = weather::resolveNow();
+  EXPECT_EQ(r15.freshness, weather::Freshness::Expired);
+}
+
+TEST_F(WeatherAnkiStoreTest, LocalTimezoneRolloverAndWeekdayAndIcons) {
+  // 2026-12-07 23:30 UTC + UTC+2 (offsetQ = 48 + 8 = 56) -> 2026-12-08 local!
+  halClock.year = 2026;
+  halClock.month = 12;
+  halClock.day = 7;
+  halClock.hour = 23;
+  halClock.minute = 30;
+  SETTINGS.clockUtcOffsetQ = 56;
+  char ymd[11] = {0};
+  ASSERT_TRUE(weather::currentLocalDateYmd(ymd));
+  EXPECT_STREQ(ymd, "2026-12-08");
+
+  // 2026-12-07 is Monday
+  EXPECT_STREQ(weather::shortWeekdayFromYmd("2026-12-07"), "Mon");
+  EXPECT_STREQ(weather::shortWeekdayFromYmd("2026-12-08"), "Tue");
+  // Leap year check: 2024-02-29 is valid and 1 day after 2024-02-28
+  EXPECT_EQ(weather::parseYmdToEpochDay("2024-02-29") - weather::parseYmdToEpochDay("2024-02-28"), 1);
+
+  // Every weather icon category renders cleanly without crashing
+  GfxRenderer renderer;
+  for (uint8_t code : {uint8_t{0}, uint8_t{2}, uint8_t{3}, uint8_t{45}, uint8_t{61}, uint8_t{71}, uint8_t{95}}) {
+    const int before = renderer.drawOps;
+    weather::drawIcon(renderer, 10, 10, 44, code, false);
+    EXPECT_GT(renderer.drawOps, before);
+  }
+}
+
+// ============================================================================
+// AnkiStore SM-2, Cloze & Disk Round-Trip Tests
+// ============================================================================
+
+TEST_F(WeatherAnkiStoreTest, SanitizesDeckIdsAndFormatsClozeCards) {
+  EXPECT_EQ(anki::sanitizeDeckId("Spanish Core::Unit 1!"), "spanish_core_unit_1");
+  EXPECT_EQ(anki::sanitizeDeckId("Japanese::Core 2k/6k!"), "japanese_core_2k_6k");
+  EXPECT_EQ(anki::sanitizeDeckId("My-Deck"), "my-deck");
+  EXPECT_EQ(anki::sanitizeDeckId("   "), "deck");
+
+  EXPECT_EQ(anki::formatClozeText("Capital of Japan is {{c1::Tokyo}}.", false), "Capital of Japan is [...].");
+  EXPECT_EQ(anki::formatClozeText("Capital of Japan is {{c1::Tokyo::city}}.", false),
+            "Capital of Japan is [city].");
+  EXPECT_EQ(anki::formatClozeText("Capital of Japan is {{c1::Tokyo::city}}.", true),
+            "Capital of Japan is [Tokyo].");
+}
+
+TEST_F(WeatherAnkiStoreTest, Sm2SchedulingAndIntervalFormatting) {
+  const int32_t today = 20794;
+  anki::Card c;
+  c.id = 1;
+  c.ease = 250;
+
+  // First Good -> 1d, Second Good -> 6d, Third Good -> 6 * 2.5 = 15d
+  const anki::Card g1 = anki::computeNextSchedule(c, anki::Rating::Good, today);
+  EXPECT_EQ(g1.interval, 1);
+  EXPECT_EQ(g1.reps, 1);
+  EXPECT_EQ(g1.dueDay, today + 1);
+
+  const anki::Card g2 = anki::computeNextSchedule(g1, anki::Rating::Good, today + 1);
+  EXPECT_EQ(g2.interval, 6);
+  EXPECT_EQ(g2.reps, 2);
+
+  const anki::Card g3 = anki::computeNextSchedule(g2, anki::Rating::Good, today + 7);
+  EXPECT_EQ(g3.interval, 15);
+  EXPECT_EQ(g3.reps, 3);
+
+  // Easy on new card -> 4d and ease increases to 265
+  const anki::Card e1 = anki::computeNextSchedule(c, anki::Rating::Easy, today);
+  EXPECT_EQ(e1.interval, 4);
+  EXPECT_EQ(e1.ease, 265);
+
+  // Again resets reps=0, interval=0, increments lapses, drops ease by 20 (floored at 130)
+  const anki::Card a1 = anki::computeNextSchedule(g3, anki::Rating::Again, today + 22);
+  EXPECT_EQ(a1.reps, 0);
+  EXPECT_EQ(a1.interval, 0);
+  EXPECT_EQ(a1.lapses, 1);
+  EXPECT_EQ(a1.ease, 230);
+
+  // Interval formatting
+  char buf[16];
+  anki::formatInterval(0, buf, sizeof(buf));
+  EXPECT_STREQ(buf, "10m");
+  anki::formatInterval(6, buf, sizeof(buf));
+  EXPECT_STREQ(buf, "6d");
+  anki::formatInterval(14, buf, sizeof(buf));
+  EXPECT_STREQ(buf, "2w");
+  anki::formatInterval(90, buf, sizeof(buf));
+  EXPECT_STREQ(buf, "3mo");
+  anki::formatInterval(400, buf, sizeof(buf));
+  EXPECT_STREQ(buf, "1.1y");
+}
+
+TEST_F(WeatherAnkiStoreTest, FullDeckUploadStudyReviewStreakAndCleanup) {
+  const std::string jsonl =
+      "{\"id\":1,\"cid\":55501,\"f\":\"Q1 {{c1::A1}}\",\"b\":\"Ans1\",\"due\":0,\"ivl\":0,\"ease\":250,\"reps\":0,\"lapses\":0}\n"
+      "{\"id\":2,\"cid\":55502,\"f\":\"Q2\",\"b\":\"Ans2\",\"due\":0,\"ivl\":0,\"ease\":250,\"reps\":0,\"lapses\":0}\n";
+
+  anki::DeckInfo info;
+  ASSERT_TRUE(anki::saveUploadedDeck("spanish", "Spanish Basics", jsonl, &info));
+  EXPECT_EQ(info.total, 2);
+  EXPECT_EQ(info.newCount, 2);
+  EXPECT_EQ(info.due, 0);
+
+  std::vector<anki::Card> q;
+  ASSERT_TRUE(anki::loadSessionQueue("spanish", q));
+  ASSERT_EQ(q.size(), 2u);
+  EXPECT_EQ(q[0].ankiCardId, 55501);
+
+  // Study Card 1 -> Good (1 day) on Dec 7
+  const int32_t day1 = anki::currentEpochDay();
+  const anki::Card updated1 = anki::computeNextSchedule(q[0], anki::Rating::Good, day1);
+  ASSERT_TRUE(anki::recordReview("spanish", "Spanish Basics", updated1, anki::Rating::Good));
+
+  auto sum1 = anki::loadSummary();
+  EXPECT_EQ(sum1.deckCount, 1);
+  EXPECT_EQ(sum1.totalCards, 2);
+  EXPECT_EQ(sum1.totalNew, 1);
+  EXPECT_EQ(sum1.totalDue, 0);
+  EXPECT_EQ(sum1.doneToday, 1);
+  EXPECT_EQ(sum1.streakDays, 1);
+
+  // Verify reviews.jsonl captured cid=55501 rating=3 for AnkiConnect sync
+  std::string revLog;
+  ASSERT_TRUE(Storage.readFileToString("TEST", anki::REVIEWS_LOG_FILE, 8192, revLog));
+  EXPECT_NE(revLog.find("\"cid\":55501"), std::string::npos);
+  EXPECT_NE(revLog.find("\"rating\":3"), std::string::npos);
+
+  // Advance clock to next day (Dec 8): Card 1 is now due, studying Card 2 increments streak to 2!
+  halClock.day = 8;
+  ASSERT_TRUE(anki::recountDeck("spanish", "Spanish Basics", &info));
+  EXPECT_EQ(info.due, 1);
+  EXPECT_EQ(info.newCount, 1);
+
+  const anki::Card updated2 = anki::computeNextSchedule(q[1], anki::Rating::Easy, anki::currentEpochDay());
+  ASSERT_TRUE(anki::recordReview("spanish", "Spanish Basics", updated2, anki::Rating::Easy));
+  auto sum2 = anki::loadSummary();
+  EXPECT_EQ(sum2.doneToday, 1);   // rolled over for new day!
+  EXPECT_EQ(sum2.streakDays, 2);  // consecutive-day streak incremented!
+
+  // Clear review log + delete deck
+  EXPECT_TRUE(anki::clearReviewsLog());
+  EXPECT_FALSE(Storage.exists(anki::REVIEWS_LOG_FILE));
+  EXPECT_TRUE(anki::deleteDeck("spanish"));
+  EXPECT_EQ(anki::loadSummary().deckCount, 0);
+}
+
+}  // namespace

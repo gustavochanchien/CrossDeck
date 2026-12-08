@@ -167,3 +167,21 @@ TEST_F(HalPowerManagerTest, FailedFrequencyChangeCanBeRetried) {
   powerManager.setPowerSaving(true);
   EXPECT_EQ(power_test::frequency, HalPowerManager::LOW_POWER_FREQ);
 }
+
+TEST_F(HalPowerManagerTest, BusyWaitIdleDropsAndRestoresFrequencyWhenWifiOff) {
+  powerManager.setPowerSaving(false);
+  EXPECT_EQ(power_test::frequency, 160);
+  powerManager.enterBusyWaitIdle();
+  EXPECT_EQ(power_test::frequency, HalPowerManager::LOW_POWER_FREQ);
+  powerManager.exitBusyWaitIdle();
+  EXPECT_EQ(power_test::frequency, 160);
+}
+
+TEST_F(HalPowerManagerTest, BusyWaitIdleRespectsActiveWifi) {
+  WiFi.value = WIFI_MODE_STA;
+  powerManager.setPowerSaving(false);
+  powerManager.enterBusyWaitIdle();
+  EXPECT_EQ(power_test::frequency, 160);
+  powerManager.exitBusyWaitIdle();
+  EXPECT_EQ(power_test::frequency, 160);
+}

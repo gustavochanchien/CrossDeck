@@ -238,6 +238,8 @@ find_program(NODE_EXECUTABLE node)
 if(NODE_EXECUTABLE)
   add_test(NAME TransferWebSocketRegression
     COMMAND ${NODE_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_transfer_websocket.cjs)
+  add_test(NAME CompanionAnkiWeatherRegression
+    COMMAND ${NODE_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_companion_anki_weather.mjs)
 endif()
 add_subdirectory(progress_sync)
 add_test(NAME WebDavCredentialsRegression
@@ -250,3 +252,6 @@ add_subdirectory(xtc_parser)
 
 add_test(NAME EegoPanelIdleRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_eego_panel_idle.py)
+add_subdirectory(weather_anki_store)
+add_test(NAME PersonalHubRegressions
+  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_personal_hub_regressions.py)

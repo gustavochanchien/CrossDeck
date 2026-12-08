@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""
+End-to-end integration test against the compiled `simulator-X3` binary:
+  1. Boots simulator-X3 into Hotspot/WebServer mode (http://127.0.0.1:8080) and exercises:
+     - GET  /api/status (screen size, SD storage, Anki & weather fields)
+     - POST /api/time
+     - POST /api/weather + GET /api/weather (14-day forecast persistence)
+     - POST /api/anki/deck (single-shot + multi-chunk append/finalize)
+     - GET  /api/anki/decks
+     - POST /api/anki/stats (dailyGoal)
+     - DELETE /api/anki/deck
+     - Serving Companion App assets (/app/index.html, /app/anki-tools.js, /app/sync-hub.js, /app/vendor/sql-wasm.wasm)
+  2. Boots simulator-X3 through full UI navigation:
+     - Hub Home -> Anki Deck List -> Study Card Front -> Flip -> Rate Good -> verify reviews.jsonl & stats.json
+     - Settings -> Display -> Fast UI Refresh toggle -> verify crossink-settings.json persistence
+     - Sleep -> Default Daily Dashboard Sleep Screen (populated + expired-weather fallback)
+"""
+
+import datetime
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+SIM_BIN = REPO_ROOT / ".pio" / "build" / "simulator-X3" / "program"
+COMPANION_DIR = REPO_ROOT / "companion-app"
+
+
+def http_json(base: str, path: str, method: str = "GET", payload=None, content_type="application/json"):
+    data = None
+    headers = {}
+    if payload is not None:
+        if isinstance(payload, (dict, list)):
+            data = json.dumps(payload).encode("utf-8")
+        elif isinstance(payload, str):
+            data = payload.encode("utf-8")
+        else:
+            data = payload
+        headers["Content-Type"] = content_type
+    req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
+    with urllib.request.urlopen(req, timeout=8) as resp:
+        raw = resp.read()
+        return resp.status, resp.headers.get("Content-Type", ""), raw
+
+
+def wait_for_server(base: str, timeout_s: float = 10.0):
+    t0 = time.time()
+    while time.time() - t0 < timeout_s:
+        try:
+            code, _, raw = http_json(base, "/api/status")
+            if code == 200:
+                return json.loads(raw.decode("utf-8"))
+        except Exception:
+            time.sleep(0.2)
+    raise RuntimeError(f"Simulator web server did not come up on {base} within {timeout_s}s")
+
+
+def test_live_http_api(tmp_sd: Path):
+    print("[E2E 1/2] Testing live simulator-X3 WebServer APIs & Companion App routes...")
+    # Copy companion-app onto simulated SD at /.crossink/app
+    dest_app = tmp_sd / ".crossink" / "app"
+    shutil.copytree(COMPANION_DIR, dest_app)
+
+    # Boot simulator-X3 and tap Hotspot tile (Library=1 -> DOWN(Right)->Anki=2 -> DOWN(Right)->Hotspot=3 -> CONFIRM)
+    env = os.environ.copy()
+    env["CROSSPOINT_SIM_SD"] = str(tmp_sd)
+    env["CROSSPOINT_SIM_INPUT_SCRIPT"] = "800:DOWN:80;1150:DOWN:80;1500:CONFIRM:80"
+    proc = subprocess.Popen([str(SIM_BIN)], env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    base = "http://127.0.0.1:8080"
+    try:
+        st = wait_for_server(base, timeout_s=12.0)
+        assert st["screenWidth"] == 528 and st["screenHeight"] == 792, f"Unexpected dims: {st}"
+        assert st["companionApp"] is True, f"Companion app not detected: {st}"
+        assert st["sdTotalBytes"] > 0, f"Expected sdTotalBytes > 0: {st}"
+
+        # Companion assets & WASM MIME type
+        code, ctype, raw = http_json(base, "/")
+        assert code == 200 and b"tabAnki" in raw and b"tabSync" in raw, "Companion index missing Anki/Weather tabs"
+        code, ctype, raw = http_json(base, "/app/vendor/sql-wasm.wasm")
+        assert code == 200 and "wasm" in ctype and raw[:4] == b"\x00asm", f"Bad WASM response: {code} {ctype}"
+
+        # POST /api/time
+        code, _, raw = http_json(base, "/api/time", "POST", {"epoch": int(time.time()), "utcOffsetMin": -300})
+        assert code == 200 and json.loads(raw)["ok"] is True
+
+        # POST /api/weather + GET /api/weather (14-day forecast)
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        days = [
+            {"d": (today + datetime.timedelta(days=i)).isoformat(), "c": 2 if i == 0 else 0, "hi": 55 - i, "lo": 38 - i, "p": 10}
+            for i in range(14)
+        ]
+        w_payload = {
+            "location": "Test City",
+            "lat": 40.71,
+            "lon": -74.01,
+            "unit": "F",
+            "fetchedDay": today.isoformat(),
+            "fetchedEpoch": int(time.time()),
+            "currentTemp": 51,
+            "currentCode": 2,
+            "days": days,
+        }
+        code, _, raw = http_json(base, "/api/weather", "POST", w_payload)
+        assert code == 200 and json.loads(raw)["days"] == 14
+        code, _, raw = http_json(base, "/api/weather", "GET")
+        w_got = json.loads(raw)
+        assert w_got["location"] == "Test City" and len(w_got["days"]) == 14
+
+        # POST /api/anki/deck (chunked append=0 then append=1&finalize=1)
+        c1 = json.dumps({"id": 1, "cid": 7001, "f": "2 + 2 = {{c1::4}}", "b": "4", "due": 0, "ivl": 0, "ease": 250, "reps": 0, "lapses": 0}) + "\n"
+        c2 = json.dumps({"id": 2, "cid": 7002, "f": "Color of sky?", "b": "Blue", "due": 0, "ivl": 0, "ease": 250, "reps": 0, "lapses": 0}) + "\n"
+        code, _, raw = http_json(base, "/api/anki/deck?id=math&name=Math%20Deck&append=0&finalize=0", "POST", c1, "application/x-ndjson")
+        assert code == 200 and json.loads(raw)["ok"] is True
+        code, _, raw = http_json(base, "/api/anki/deck?id=math&name=Math%20Deck&append=1&finalize=1", "POST", c2, "application/x-ndjson")
+        resp = json.loads(raw)
+        assert code == 200 and resp["total"] == 2 and resp["newCount"] == 2, f"Unexpected deck upload resp: {resp}"
+
+        # POST /api/anki/stats (dailyGoal)
+        code, _, raw = http_json(base, "/api/anki/stats", "POST", {"dailyGoal": 25})
+        assert code == 200 and json.loads(raw)["ok"] is True
+
+        # GET /api/anki/decks
+        code, _, raw = http_json(base, "/api/anki/decks")
+        decks_doc = json.loads(raw)
+        assert decks_doc["stats"]["dailyGoal"] == 25
+        assert len(decks_doc["decks"]) == 1 and decks_doc["decks"][0]["id"] == "math"
+
+        # GET /api/status reflects new weather & Anki counts
+        code, _, raw = http_json(base, "/api/status")
+        st2 = json.loads(raw)
+        assert st2["ankiDecks"] == 1 and st2["ankiNew"] == 2 and st2["weatherLocation"] == "Test City"
+
+        # Upload & delete a second throwaway deck
+        code, _, _ = http_json(base, "/api/anki/deck?id=temp&name=Temp", "POST", c1, "application/x-ndjson")
+        assert code == 200
+        code, _, raw = http_json(base, "/api/anki/deck?id=temp", "DELETE")
+        assert code == 200 and json.loads(raw)["ok"] is True
+
+        print("    HTTP API & Companion App asset checks PASSED.")
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+
+def test_ui_anki_settings_and_sleep(tmp_sd: Path):
+    print("[E2E 2/2] Testing simulator-X3 Hub -> Anki Study -> Settings -> Default Daily Dashboard Sleep...")
+    shots = tmp_sd / "_shots"
+    shots.mkdir(exist_ok=True)
+
+    # 1) Hub -> Anki -> Study Card 1 -> Flip -> Rate Good -> Sleep Dashboard
+    env = os.environ.copy()
+    env["CROSSPOINT_SIM_SD"] = str(tmp_sd)
+    env["CROSSPOINT_SIM_INPUT_SCRIPT"] = (
+        "900:DOWN:80;1300:CONFIRM:80;1900:CONFIRM:80;2500:CONFIRM:80;"
+        "3100:LEFT:80;3700:UP:80;4200:LEFT:80;4800:SLEEP;5800:QUIT"
+    )
+    env["CROSSPOINT_SIM_SCREENSHOTS"] = f"5500:{shots}/sleep_ok.bmp"
+    res = subprocess.run([str(SIM_BIN)], env=env, capture_output=True, text=True, timeout=15)
+    assert res.returncode == 0, f"Simulator UI run failed:\n{res.stdout}\n{res.stderr}"
+
+    # Verify Anki review persisted to reviews.jsonl & stats.json
+    rev_file = tmp_sd / ".crossink" / "anki" / "reviews.jsonl"
+    assert rev_file.exists(), "Expected reviews.jsonl to be created after rating card"
+    rev = json.loads(rev_file.read_text("utf-8").splitlines()[0])
+    assert rev["cid"] == 7001 and rev["rating"] == 3 and rev["ivl"] == 1, f"Unexpected review log: {rev}"
+
+    stats = json.loads((tmp_sd / ".crossink" / "anki" / "stats.json").read_text("utf-8"))
+    assert stats["doneToday"] == 1 and stats["streakDays"] >= 1, f"Unexpected stats: {stats}"
+    assert (shots / "sleep_ok.bmp").exists() and (shots / "sleep_ok.bmp").stat().st_size > 100000
+
+    # 2) Settings -> Display -> Fast UI Refresh toggle persists
+    env["CROSSPOINT_SIM_INPUT_SCRIPT"] = "900:BACK:80;1300:UP:80;1700:CONFIRM:80;2300:RIGHT:80;2900:CONFIRM:80;3600:QUIT"
+    env.pop("CROSSPOINT_SIM_SCREENSHOTS", None)
+    res2 = subprocess.run([str(SIM_BIN)], env=env, capture_output=True, text=True, timeout=15)
+    assert res2.returncode == 0
+    settings_json = json.loads((tmp_sd / ".crosspoint" / "crossink-settings.json").read_text("utf-8"))
+    assert settings_json.get("fastUiRefresh") == 1, f"Expected fastUiRefresh=1: {settings_json}"
+
+    # 3) Expired weather cache -> Sleep Dashboard renders cleanly without crash
+    w_path = tmp_sd / ".crossink" / "weather.json"
+    w_obj = json.loads(w_path.read_text("utf-8"))
+    old = datetime.date(2025, 1, 1)
+    w_obj["fetchedDay"] = old.isoformat()
+    w_obj["days"] = [{"d": (old + datetime.timedelta(days=i)).isoformat(), "c": 0, "hi": 50, "lo": 40, "p": 0} for i in range(14)]
+    w_path.write_text(json.dumps(w_obj), encoding="utf-8")
+
+    env["CROSSPOINT_SIM_INPUT_SCRIPT"] = "900:SLEEP;1900:QUIT"
+    env["CROSSPOINT_SIM_SCREENSHOTS"] = f"1600:{shots}/sleep_expired.bmp"
+    res3 = subprocess.run([str(SIM_BIN)], env=env, capture_output=True, text=True, timeout=15)
+    assert res3.returncode == 0
+    assert (shots / "sleep_expired.bmp").exists() and (shots / "sleep_expired.bmp").stat().st_size > 100000
+
+    print("    UI Anki Study, Fast UI Refresh setting, and Sleep Dashboard E2E checks PASSED.")
+
+
+def main():
+    if not SIM_BIN.exists():
+        print(f"ERROR: simulator-X3 binary not found at {SIM_BIN}. Run `pio run -e simulator-X3` first.", file=sys.stderr)
+        sys.exit(1)
+    with tempfile.TemporaryDirectory(prefix="crossink_e2e_") as td:
+        tmp_sd = Path(td)
+        test_live_http_api(tmp_sd)
+        test_ui_anki_settings_and_sleep(tmp_sd)
+    print("ALL simulator-X3 Personal Hub E2E integration tests PASSED!")
+
+
+if __name__ == "__main__":
+    main()
