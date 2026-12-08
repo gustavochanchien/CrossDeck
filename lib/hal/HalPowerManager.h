@@ -9,6 +9,10 @@
 
 #include <cassert>
 
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+#include <esp_pm.h>
+#endif
+
 #include "HalGPIO.h"
 
 #if FREEINK_DEVICE_PICCO
@@ -43,7 +47,16 @@ class HalPowerManager {
 #endif
 
   uint32_t lockCount = 0;                 // Overlapping jobs keep full speed until the last lock ends.
+  bool inBusyWait = false;                // True while panel BUSY wait allows lower CPU clock.
   SemaphoreHandle_t modeMutex = nullptr;  // Protect access to lockCount and CPU mode
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+  bool pmConfigured = false;
+  esp_pm_lock_handle_t activeCpuLock = nullptr;
+  esp_pm_lock_handle_t noLightSleepLock = nullptr;
+  bool pmCpuLockHeld = false;
+  bool pmNoSleepLockHeld = false;
+  void updatePmLocksLocked();
+#endif
 
  public:
 #if defined(BOARD_HAS_PSRAM)
@@ -60,8 +73,12 @@ class HalPowerManager {
   // Returns true while another short calibration step is needed.
   bool updateBatteryCalibration();
 
-  // Control CPU frequency for power saving
+  // Control CPU frequency / light-sleep locks for power saving
   void setPowerSaving(bool enabled);
+
+  // Drop CPU clock while waiting on long e-ink panel BUSY intervals (>20 ms)
+  void enterBusyWaitIdle();
+  void exitBusyWaitIdle();
 
   // Setup wake up GPIO and enter deep sleep
   // Should be called inside main loop() to handle the lockCount

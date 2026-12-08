@@ -122,6 +122,10 @@ uint8_t sampleButtons(uint8_t& pulses, uint32_t& heldMs, uint32_t& powerMs) {
 }
 
 void captureButtons(void*) {
+  constexpr uint32_t ANALOG_IDLE_BACKOFF_AFTER_MS = 2000;
+  constexpr uint32_t ANALOG_IDLE_POLL_MS = 50;
+  uint32_t lastButtonActivityMs = millis();
+
   for (;;) {
     if (stopRequested.load()) {
       xSemaphoreGive(stoppedSignal);
@@ -139,10 +143,18 @@ void captureButtons(void*) {
     const bool held = buttonBuffer.held();
     portEXIT_CRITICAL(&bufferMux);
     if (changed || pulses) xSemaphoreGive(wakeSignal);
+    if (changed || pulses || debouncing || held) {
+      lastButtonActivityMs = now;
+    }
     const bool analog = BoardConfig::ACTIVE.inputStyle == BoardConfig::InputStyle::XteinkAdcLadder;
+    const bool analogIdle = analog && !debouncing && !held && (now - lastButtonActivityMs >= ANALOG_IDLE_BACKOFF_AFTER_MS);
     const bool sharedHeld = BoardConfig::ACTIVE.inputStyle == BoardConfig::InputStyle::DigitalConfirmPowerHold &&
                             captureDecoder.isPowerButtonPhysicallyPressed();
-    const uint32_t waitMs = debouncing || (analog && held) ? 2 : analog || sharedHeld || wakePins == 0 ? 10 : 250;
+    const uint32_t waitMs = debouncing || (analog && held)
+                                ? 2
+                                : analogIdle
+                                      ? ANALOG_IDLE_POLL_MS
+                                      : analog || sharedHeld || wakePins == 0 ? 10 : 250;
     const TickType_t ticks = pdMS_TO_TICKS(waitMs);
     xSemaphoreTake(sampleSignal, ticks > 0 ? ticks : 1);
   }

@@ -1,5 +1,8 @@
 #include <HalDisplay.h>
 #include <HalGPIO.h>
+#ifndef SIMULATOR
+#include <HalPowerManager.h>
+#endif
 #include <Logging.h>
 #include <XteinkDetect.h>
 
@@ -66,6 +69,9 @@ void HalDisplay::beginHardware() {
   freeink::applyXteinkDisplayController();
 #endif
   if (gpio.deviceIsX3()) einkDisplay.setDisplayX3();
+#ifndef SIMULATOR
+  einkDisplay.setBusyWaitHooks([] { powerManager.enterBusyWaitIdle(); }, [] { powerManager.exitBusyWaitIdle(); });
+#endif
   einkDisplay.begin();
   hardwareReady = true;
 }

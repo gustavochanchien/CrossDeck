@@ -1947,10 +1947,11 @@ static bool handleSlideSwitch() {
 }
 #endif
 
-// Adapted from Justin Mitchell, CrossPoint #4494. The A4 driver keeps panel
-// power on for 500 ms after a completed refresh, regardless of input activity.
+// Adapted from Justin Mitchell, CrossPoint #4494, extended to X3 (UC8253/UC8279d)
+// per InkBoy PR #3/#5: park the panel's high-voltage booster after idle so static
+// pages draw ~0 mA without slowing rapid consecutive page turns.
 static void idleDisplayWhileAwake() {
-#if FREEINK_DEVICE_EEGO_A4
+#if !defined(SIMULATOR) && (FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_X3)
   RenderLock lock(RenderLock::Mode::Try);
   if (lock.ownsLock()) display.controllerIdle();
 #endif
