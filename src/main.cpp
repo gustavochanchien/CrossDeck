@@ -105,6 +105,12 @@ inline esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return ESP_SLEEP_
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
 #include "SilentRestart.h"
+#include "WifiCredentialStore.h"
+#if defined(__has_include)
+#if __has_include("DevWifiLocal.h")
+#include "DevWifiLocal.h"
+#endif
+#endif
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
 #include "activities/boot_sleep/ImageFolderIndex.h"
@@ -1622,6 +1628,14 @@ void setup() {
   pluginevents::refreshSubscriptions();
   Storage.installDateTimeCallback(&SETTINGS.clockUtcOffsetQ);
   APP_STATE.loadFromFile();
+#if defined(CROSSINK_DEV_WIFI_SSID) && defined(CROSSINK_DEV_WIFI_PASS)
+  if (!WIFI_STORE.hasSavedCredential(CROSSINK_DEV_WIFI_SSID)) {
+    if (WIFI_STORE.addCredential(CROSSINK_DEV_WIFI_SSID, CROSSINK_DEV_WIFI_PASS)) {
+      WIFI_STORE.setLastConnectedSsid(CROSSINK_DEV_WIFI_SSID);
+      LOG_INF("WIFI", "Seeded local dev WiFi credential: %s", CROSSINK_DEV_WIFI_SSID);
+    }
+  }
+#endif
 #ifdef SIMULATOR
   prepareSimulatorSmokeState();
 #endif

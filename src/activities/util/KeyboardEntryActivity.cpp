@@ -1179,23 +1179,7 @@ void KeyboardEntryActivity::render(RenderLock&&) {
 
   GUI.drawSideButtonHints(renderer, verticalFront ? "<" : ">", verticalFront ? ">" : "<");
 
-  const bool keyFocusOnly = hasRenderedKeyboardOnce && shifted == lastRenderedShift && text == lastRenderedText &&
-                            cursorPos == lastRenderedCursorPos && symbols == lastRenderedSymbols &&
-                            urlPanel == lastRenderedUrlPanel && cursorMode == lastRenderedCursorMode &&
-                            hintVisible == lastRenderedHintVisible;
-  if (keyFocusOnly && kbRect.width > 0 && kbRect.height > 0) {
-    renderer.displayRegion(kbRect.x, kbRect.y, kbRect.width, kbRect.height, HalDisplay::FAST_REFRESH);
-  } else {
-    renderer.displayBuffer();
-  }
-  hasRenderedKeyboardOnce = true;
-  lastRenderedText = text;
-  lastRenderedCursorPos = cursorPos;
-  lastRenderedShift = shifted;
-  lastRenderedSymbols = symbols;
-  lastRenderedUrlPanel = urlPanel;
-  lastRenderedCursorMode = cursorMode;
-  lastRenderedHintVisible = hintVisible;
+  renderer.displayBuffer();
 #if CROSSINK_APP_CAP_TOUCH
   // Only acknowledge the frame actually displayed. A newer press (including
   // the same key again) must survive an older refresh completing.

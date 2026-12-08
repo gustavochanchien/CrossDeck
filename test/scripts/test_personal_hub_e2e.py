@@ -202,7 +202,20 @@ def test_ui_anki_settings_and_sleep(tmp_sd: Path):
     assert res3.returncode == 0
     assert (shots / "sleep_expired.bmp").exists() and (shots / "sleep_expired.bmp").stat().st_size > 100000
 
-    print("    UI Anki Study, Fast UI Refresh setting, and Sleep Dashboard E2E checks PASSED.")
+    # 4) Keyboard Entry E2E: Settings -> System -> Device Name -> navigate rows/cols & type 'w1' -> OK
+    env["CROSSPOINT_SIM_INPUT_SCRIPT"] = (
+        "600:BACK:80;900:UP:80;1200:CONFIRM:80;"
+        "1700:DOWN:80;2000:DOWN:80;2300:DOWN:80;2600:BACK:80;2900:CONFIRM:80;"
+        "3900:CONFIRM:80;"
+        "4600:BACK:80;5000:DOWN:80;5400:CONFIRM:80;5800:UP:80;6200:RIGHT:80;6600:CONFIRM:80;"
+        "7300:QUIT"
+    )
+    env["CROSSPOINT_SIM_SCREENSHOTS"] = f"7000:{shots}/keyboard_typed.bmp"
+    res4 = subprocess.run([str(SIM_BIN)], env=env, capture_output=True, text=True, timeout=20)
+    assert res4.returncode == 0
+    assert (shots / "keyboard_typed.bmp").exists() and (shots / "keyboard_typed.bmp").stat().st_size > 100000
+
+    print("    UI Anki Study, Fast UI Refresh setting, Keyboard, and Sleep Dashboard E2E checks PASSED.")
 
 
 def main():

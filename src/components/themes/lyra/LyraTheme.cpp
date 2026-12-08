@@ -439,20 +439,31 @@ void LyraTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
   if (deviceHasEdgeSideButtons(gpio)) {
     // Edge-button layout (X3, X4 Pro): Up on left side, Down on right side, positioned higher
     constexpr int x3ButtonY = 155;
+    auto drawEdgeLabel = [&](const int boxX, const char* label) {
+      const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, label);
+      const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
+      if (label[1] == '\0' && textWidth <= buttonWidth - 2) {
+        // Draw single-character directional glyphs ("<", ">") upright so they
+        // point horizontally left/right instead of rotating into "v" / "^".
+        const int tx = boxX + (buttonWidth - textWidth) / 2;
+        const int ty = x3ButtonY + (buttonHeight - textHeight) / 2;
+        renderer.drawText(SMALL_FONT_ID, tx, ty, label);
+      } else {
+        renderer.drawTextRotated90CW(SMALL_FONT_ID, boxX, x3ButtonY + (buttonHeight + textWidth) / 2, label);
+      }
+    };
 
     if (topBtn != nullptr && topBtn[0] != '\0') {
       renderer.drawRoundedRect(buttonMargin, x3ButtonY, buttonWidth, buttonHeight, 1, cornerRadius, false, true, false,
                                true, true);
-      const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, topBtn);
-      renderer.drawTextRotated90CW(SMALL_FONT_ID, buttonMargin, x3ButtonY + (buttonHeight + textWidth) / 2, topBtn);
+      drawEdgeLabel(buttonMargin, topBtn);
     }
 
     if (bottomBtn != nullptr && bottomBtn[0] != '\0') {
       const int rightX = UITheme::getHintSafeX(renderer, screenWidth - buttonWidth, buttonWidth);
       renderer.drawRoundedRect(rightX, x3ButtonY, buttonWidth, buttonHeight, 1, cornerRadius, true, false, true, false,
                                true);
-      const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, bottomBtn);
-      renderer.drawTextRotated90CW(SMALL_FONT_ID, rightX, x3ButtonY + (buttonHeight + textWidth) / 2, bottomBtn);
+      drawEdgeLabel(rightX, bottomBtn);
     }
   } else {
     // X4 layout: Both buttons stacked on right side

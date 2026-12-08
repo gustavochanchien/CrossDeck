@@ -216,25 +216,30 @@ void BaseTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
   if (deviceHasEdgeSideButtons(gpio)) {
     // Edge-button layout (X3, X4 Pro): Up on left side, Down on right side, positioned higher
     constexpr int x3ButtonY = 155;
+    auto drawEdgeLabel = [&](const int boxX, const char* label) {
+      const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, label);
+      const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
+      if (label[1] == '\0' && textWidth <= buttonWidth - 2) {
+        const int tx = boxX + (buttonWidth - textWidth) / 2;
+        const int ty = x3ButtonY + (buttonHeight - textHeight) / 2;
+        renderer.drawText(SMALL_FONT_ID, tx, ty, label);
+      } else {
+        const int textX = boxX + (buttonWidth - textHeight) / 2;
+        const int textY = x3ButtonY + (buttonHeight + textWidth) / 2;
+        renderer.drawTextRotated90CW(SMALL_FONT_ID, textX, textY, label);
+      }
+    };
 
     if (topBtn != nullptr && topBtn[0] != '\0') {
       const int leftX = UITheme::getHintSafeX(renderer, buttonMargin, buttonWidth);
       renderer.drawRect(leftX, x3ButtonY, buttonWidth, buttonHeight);
-      const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, topBtn);
-      const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
-      const int textX = leftX + (buttonWidth - textHeight) / 2;
-      const int textY = x3ButtonY + (buttonHeight + textWidth) / 2;
-      renderer.drawTextRotated90CW(SMALL_FONT_ID, textX, textY, topBtn);
+      drawEdgeLabel(leftX, topBtn);
     }
 
     if (bottomBtn != nullptr && bottomBtn[0] != '\0') {
       const int rightX = UITheme::getHintSafeX(renderer, screenWidth - buttonMargin - buttonWidth, buttonWidth);
       renderer.drawRect(rightX, x3ButtonY, buttonWidth, buttonHeight);
-      const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, bottomBtn);
-      const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
-      const int textX = rightX + (buttonWidth - textHeight) / 2;
-      const int textY = x3ButtonY + (buttonHeight + textWidth) / 2;
-      renderer.drawTextRotated90CW(SMALL_FONT_ID, textX, textY, bottomBtn);
+      drawEdgeLabel(rightX, bottomBtn);
     }
   } else {
     // X4 layout: Both buttons stacked on right side

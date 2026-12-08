@@ -77,10 +77,32 @@ def check_sync_anki_script_parity() -> None:
     assert cleaned == "Capital:\n{{c1::Paris}} & Lyon", f"Unexpected clean_html output: {cleaned!r}"
 
 
+def check_uc8253_and_keyboard_guards() -> None:
+    uc_src = strip_cpp_comments(
+        (ROOT / "freeink-sdk/libs/display/FreeInkDisplay/src/driver/Uc8253X3Driver.cpp").read_text(encoding="utf-8")
+    )
+    m = re.search(r"bool Uc8253X3Driver::displayRegion\([^)]*\)\s*\{([^}]*)\}", uc_src)
+    assert m and "return false;" in m.group(1) and "CMD_PARTIAL_IN" not in m.group(1), (
+        "Uc8253X3Driver::displayRegion() must fall back to full-frame display() on UC8253 "
+        "to avoid PTL partial-window keyboard stalls."
+    )
+
+    kb_src = strip_cpp_comments((ROOT / "src/activities/util/KeyboardEntryActivity.cpp").read_text(encoding="utf-8"))
+    assert "displayRegion(" not in kb_src, (
+        "KeyboardEntryActivity.cpp should use renderer.displayBuffer() directly."
+    )
+
+    lyra_src = strip_cpp_comments((ROOT / "src/components/themes/lyra/LyraTheme.cpp").read_text(encoding="utf-8"))
+    assert "label[1] == '\\0'" in lyra_src, (
+        "LyraTheme::drawSideButtonHints must draw single-char X3 edge arrows (<, >) upright."
+    )
+
+
 def main() -> None:
     check_esp32c3_responsiveness_guards()
     check_fat32_home_stall_guards()
     check_settings_and_dashboard_defaults()
+    check_uc8253_and_keyboard_guards()
     check_sync_anki_script_parity()
     print("ALL Personal Hub & ESP32-C3 regression guards PASSED.")
 
