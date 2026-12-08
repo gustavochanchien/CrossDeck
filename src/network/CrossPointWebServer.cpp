@@ -2080,10 +2080,10 @@ void CrossPointWebServer::handlePostStatusBars() {
 }
 
 void CrossPointWebServer::handleGetSettings() const {
-  // Own one request-scoped catalog; release descriptors and nested options
-  // when the response completes instead of retaining them throughout reading.
+  // Stream one descriptor at a time without materializing std::vector<SettingInfo>:
+  // on ESP32-C3 with Wi-Fi + WebSockets active, holding ~120 SettingInfo descriptors
+  // (~25 KB + nested enum vectors) risks OOM/fragmentation under rapid navigation.
   sdFontSystem.refreshIfDirty();
-  const auto settings = getBaseSettingsList();
   const auto& fontFamilies = sdFontSystem.registry().getFamilies();
   const SdCardFontFamilyInfo* selectedSdFamily =
       SETTINGS.sdFontFamilyName[0] == '\0' ? nullptr : sdFontSystem.registry().findFamily(SETTINGS.sdFontFamilyName);
@@ -2094,10 +2094,15 @@ void CrossPointWebServer::handleGetSettings() const {
 
   WebJsonWriter output(*server);
   bool seenFirst = false;
+  bool aborted = !server->client().connected();
   JsonDocument doc;
 
-  for (const auto& s : settings) {
-    if (!s.key || !isWebSettingAvailable(s)) continue;  // Skip ACTION-only and unavailable entries.
+  forEachBaseSetting([&](SettingInfo&& s) {
+    if (aborted || !server->client().connected()) {
+      aborted = true;
+      return;
+    }
+    if (!s.key || !isWebSettingAvailable(s)) return;  // Skip ACTION-only and unavailable entries.
 
     doc.clear();
     doc["key"] = s.key;
@@ -2202,24 +2207,30 @@ void CrossPointWebServer::handleGetSettings() const {
         break;
       }
       default:
-        continue;
+        return;
     }
 
     if (doc.overflowed()) {
       LOG_ERR("WEB", "OOM: web settings entry");
       server->client().stop();
-      sdFontSystem.releaseRegistry();
+      aborted = true;
       return;
     }
     if (seenFirst) output.append(",");
     serializeJson(doc, output);
     output.flush();
+    if (!server->client().connected()) {
+      aborted = true;
+      return;
+    }
     seenFirst = true;
     yield();  // Allow WiFi and other tasks to run during a slow send.
-  }
+  });
 
-  server->sendContent("]");
-  server->sendContent("");
+  if (!aborted && server->client().connected()) {
+    server->sendContent("]");
+    server->sendContent("");
+  }
   sdFontSystem.releaseRegistry();
 }
 
@@ -2251,14 +2262,14 @@ void CrossPointWebServer::handlePostSettings() {
   const std::string previousFolder = SETTINGS.opdsDownloadFolder;
 
   sdFontSystem.refreshIfDirty();
-  const auto& settings = getSettingsList(&sdFontSystem.registry());
+  const SdCardFontRegistry& fontRegistry = sdFontSystem.registry();
   int applied = 0;
   uint8_t CrossPointSettings::* twoFingerSwipeEdited = nullptr;
 
   std::unique_lock<std::mutex> settingsLock(SETTINGS.getMutex());
-  for (const auto& s : settings) {
-    if (!s.key || !isWebSettingAvailable(s)) continue;
-    if (!doc[s.key].is<JsonVariant>()) continue;
+  forEachBaseSetting([&](SettingInfo&& s) {
+    if (!s.key || !doc[s.key].is<JsonVariant>()) return;
+    if (!filterSettingForDevice(s, &fontRegistry) || !isWebSettingAvailable(s)) return;
 
     switch (s.type) {
       case SettingType::TOGGLE: {
@@ -2321,7 +2332,7 @@ void CrossPointWebServer::handlePostSettings() {
       default:
         break;
     }
-  }
+  });
 
   if (twoFingerSwipeEdited != nullptr) {
     CrossPointSettings::normalizeTwoFingerSwipeActions(SETTINGS, twoFingerSwipeEdited);
@@ -3321,9 +3332,22 @@ void CrossPointWebServer::handleDeleteAnkiDeck() {
 }
 
 void CrossPointWebServer::handleGetAnkiReviews() const {
-  std::string raw;
-  Storage.readFileToString("ANKI", anki::REVIEWS_LOG_FILE, 65536, raw);
-  server->send(200, "application/x-ndjson", String(raw.c_str()));
+  if (!Storage.exists(anki::REVIEWS_LOG_FILE)) {
+    server->send(200, "application/x-ndjson", "");
+    return;
+  }
+  HalFile f = Storage.open(anki::REVIEWS_LOG_FILE, O_RDONLY);
+  if (!f || !f.isOpen() || f.isDirectory()) {
+    if (f) f.close();
+    server->send(200, "application/x-ndjson", "");
+    return;
+  }
+  server->setContentLength(f.size());
+  server->send(200, "application/x-ndjson", "");
+  if (server->method() != HTTP_HEAD && f.size() > 0) {
+    streamFileToClient(f);
+  }
+  f.close();
 }
 
 void CrossPointWebServer::handleDeleteAnkiReviews() {

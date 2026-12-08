@@ -20,6 +20,7 @@ import datetime
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -145,7 +146,52 @@ def test_live_http_api(tmp_sd: Path):
         code, _, raw = http_json(base, "/api/anki/deck?id=temp", "DELETE")
         assert code == 200 and json.loads(raw)["ok"] is True
 
-        print("    HTTP API & Companion App asset checks PASSED.")
+        # GET /api/settings + POST /api/settings (streamed without vector<SettingInfo>)
+        code, _, raw = http_json(base, "/api/settings")
+        settings_list = json.loads(raw.decode("utf-8"))
+        assert code == 200 and isinstance(settings_list, list) and len(settings_list) > 50
+        keys = {entry["key"]: entry for entry in settings_list}
+        assert "fastUiRefresh" in keys and "sideHoldSelectEnabled" in keys, (
+            f"Expected fastUiRefresh & sideHoldSelectEnabled in /api/settings: {sorted(keys.keys())[:20]}"
+        )
+        code, _, raw = http_json(base, "/api/settings", "POST", {"fastUiRefresh": 1})
+        assert code == 200 and b"Applied 1" in raw, f"Unexpected POST /api/settings response: {code} {raw!r}"
+        code, _, raw = http_json(base, "/api/settings")
+        keys2 = {entry["key"]: entry for entry in json.loads(raw.decode("utf-8"))}
+        assert keys2["fastUiRefresh"]["value"] == 1
+        # Restore fastUiRefresh=0 so the UI toggle test below verifies 0 -> 1 cleanly.
+        code, _, _ = http_json(base, "/api/settings", "POST", {"fastUiRefresh": 0})
+        assert code == 200
+
+        # Rapid website menu click stress test (including mid-stream client aborts!)
+        for _ in range(4):
+            sock = socket.create_connection(("127.0.0.1", 8080), timeout=3)
+            sock.sendall(b"GET /api/settings HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            sock.recv(256)
+            sock.close()  # abruptly abort mid-stream just like rapid tab clicks
+        rapid_routes = [
+            "/legacy",
+            "/files",
+            "/settings",
+            "/api/status",
+            "/api/settings",
+            "/api/status-bars",
+            "/api/files?path=/",
+            "/api/fonts",
+            "/api/opds",
+            "/api/wifi",
+            "/api/weather",
+            "/api/anki/decks",
+            "/api/anki/reviews",
+        ]
+        for _ in range(3):
+            for route in rapid_routes:
+                code, _, raw = http_json(base, route)
+                assert code == 200, f"Route {route} returned HTTP {code}"
+                if route.startswith("/api/") and route != "/api/anki/reviews":
+                    json.loads(raw.decode("utf-8"))
+
+        print("    HTTP API, streamed /api/settings, rapid-click stress, and Companion App checks PASSED.")
     finally:
         proc.terminate()
         try:

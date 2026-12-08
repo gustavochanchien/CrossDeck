@@ -110,11 +110,72 @@ def check_uc8253_and_keyboard_guards() -> None:
     )
 
 
+def check_webserver_heap_and_settings_capacity_guards() -> None:
+    ws_src = strip_cpp_comments((ROOT / "src/network/CrossPointWebServer.cpp").read_text(encoding="utf-8"))
+    assert "getBaseSettingsList(" not in ws_src, (
+        "CrossPointWebServer.cpp must stream settings via forEachBaseSetting() instead of allocating "
+        "std::vector<SettingInfo> via getBaseSettingsList() on the tight ESP32-C3 network heap."
+    )
+    assert "getSettingsList(" not in ws_src, (
+        "CrossPointWebServer.cpp must stream settings via forEachBaseSetting() + filterSettingForDevice() "
+        "instead of materializing getSettingsList()."
+    )
+    assert "readFileToString(\"ANKI\", anki::REVIEWS_LOG_FILE" not in ws_src, (
+        "CrossPointWebServer::handleGetAnkiReviews() should stream reviews.jsonl via streamFileToClient()."
+    )
+
+    # Verify BASE_SETTINGS_CAPACITY matches unconditional + conditional add() count in SettingsList.cpp
+    # so std::vector<SettingInfo>::push_back never doubles (33 KB contiguous alloc -> bad_alloc on C3).
+    sl_cpp = (ROOT / "src/SettingsList.cpp").read_text(encoding="utf-8")
+    sl_h = (ROOT / "src/SettingsList.h").read_text(encoding="utf-8")
+    total_adds = 0
+    scalable_adds = 0
+    touch_adds = 0
+    picco_adds = 0
+    eego_adds = 0
+    guard_stack: list[str] = []
+    for raw_line in sl_cpp.splitlines():
+        s = raw_line.strip()
+        if s.startswith("#if"):
+            guard_stack.append(s)
+        elif s.startswith("#else") or s.startswith("#elif"):
+            if guard_stack:
+                guard_stack[-1] = s
+        elif s.startswith("#endif"):
+            if guard_stack:
+                guard_stack.pop()
+        elif s.startswith("add("):
+            total_adds += 1
+            joined = " ".join(guard_stack)
+            if "CROSSINK_SCALABLE_FONTS" in joined:
+                scalable_adds += 1
+            elif "CROSSINK_APP_CAP_TOUCH" in joined:
+                touch_adds += 1
+            elif "FREEINK_DEVICE_PICCO" in joined:
+                picco_adds += 1
+            elif "FREEINK_DEVICE_EEGO_A4" in joined:
+                eego_adds += 1
+    x3_expected = total_adds - scalable_adds - touch_adds - picco_adds - eego_adds
+    m_non_scalable = re.search(r"#else\s+inline constexpr size_t BASE_SETTINGS_CAPACITY\s*=\s*(\d+)", sl_h)
+    m_scalable = re.search(r"#if CROSSINK_SCALABLE_FONTS\s+inline constexpr size_t BASE_SETTINGS_CAPACITY\s*=\s*(\d+)", sl_h)
+    assert m_non_scalable and m_scalable, "Could not parse BASE_SETTINGS_CAPACITY in src/SettingsList.h"
+    x3_cap = int(m_non_scalable.group(1)) + 4
+    scalable_cap = int(m_scalable.group(1)) + 4
+    assert x3_cap == x3_expected, (
+        f"X3 getBaseSettingsCapacity()={x3_cap} != actual SettingsList.cpp count {x3_expected} "
+        "(mismatch causes std::vector<SettingInfo> reallocation doubling and OOM crash on ESP32-C3)."
+    )
+    assert scalable_cap == x3_expected + scalable_adds, (
+        f"Scalable getBaseSettingsCapacity()={scalable_cap} != expected {x3_expected + scalable_adds}"
+    )
+
+
 def main() -> None:
     check_esp32c3_responsiveness_guards()
     check_fat32_home_stall_guards()
     check_settings_and_dashboard_defaults()
     check_uc8253_and_keyboard_guards()
+    check_webserver_heap_and_settings_capacity_guards()
     check_sync_anki_script_parity()
     print("ALL Personal Hub & ESP32-C3 regression guards PASSED.")
 
