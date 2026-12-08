@@ -44,6 +44,9 @@ function loadPhoneWeatherCache() {
 function savePhoneWeatherCache(obj) {
   try {
     localStorage.setItem(WEATHER_STORAGE_KEY, JSON.stringify(obj));
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event('crossink:weather-updated'));
+    }
   } catch (_) {}
 }
 

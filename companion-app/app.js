@@ -25,6 +25,16 @@ import {
   uploadToDevice,
 } from './uploader.js';
 import { initSyncHub } from './sync-hub.js';
+import {
+  DEFAULT_HOTSPOT_SSID,
+  DEFAULT_HOTSPOT_URL,
+  DEFAULT_LOCAL_URL,
+  DEFAULT_OFFLINE_MSG,
+  OFFLINE_STORAGE_KEY,
+  WEATHER_STORAGE_KEY,
+  buildHandoffUrl,
+  decodeHandoffHash,
+} from './pwa-handoff.js';
 
 // ---------------------------------------------------------------------------
 // Presets per file kind
@@ -291,8 +301,12 @@ const els = {
   viewAnki: $('viewAnki'),
   viewSync: $('viewSync'),
   viewDevice: $('viewDevice'),
+  portalLinkBtn: $('portalLinkBtn'),
   offlineBanner: $('offlineBanner'),
   offlineBannerMsg: $('offlineBannerMsg'),
+  offlineHotspotHint: $('offlineHotspotHint'),
+  openHotspotBtn: $('openHotspotBtn'),
+  openLocalBtn: $('openLocalBtn'),
   offlineRetryBtn: $('offlineRetryBtn'),
   bannerBox: $('bannerBox'),
 
@@ -446,10 +460,38 @@ function selectFolderChip(folder) {
 }
 
 // ---------------------------------------------------------------------------
-// Device Connection Status & LocalStorage Offline Notice
+// Device Connection Status, Offline PWA Service Worker & Hotspot Handoff
 // ---------------------------------------------------------------------------
-const OFFLINE_STORAGE_KEY = 'crossink.offlineNotice';
-const DEFAULT_OFFLINE_MSG = "Please turn on your device's Hotspot and connect.";
+const IS_HTTPS_PWA = typeof location !== 'undefined' && location.protocol === 'https:';
+
+function readCachedWeather() {
+  try {
+    const raw = localStorage.getItem(WEATHER_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function consumeHotspotHandoff() {
+  if (typeof location === 'undefined' || !location.hash) return false;
+  const payload = decodeHandoffHash(location.hash);
+  if (!payload || !payload.weather || !Array.isArray(payload.weather.days) || !payload.weather.days.length) {
+    return false;
+  }
+  try {
+    localStorage.setItem(WEATHER_STORAGE_KEY, JSON.stringify(payload.weather));
+  } catch (_) {}
+  try {
+    history.replaceState(null, '', location.pathname + location.search);
+  } catch (_) {}
+  return true;
+}
+
+function registerOfflineServiceWorker() {
+  if (typeof window === 'undefined' || !window.isSecureContext || !('serviceWorker' in navigator)) return;
+  navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+}
 
 function readOfflineNotice() {
   try {
@@ -469,6 +511,8 @@ function saveOfflineNotice(extra = {}) {
     const cur = readOfflineNotice();
     const next = {
       message: DEFAULT_OFFLINE_MSG,
+      ssid: DEFAULT_HOTSPOT_SSID,
+      hotspotUrl: DEFAULT_HOTSPOT_URL,
       origin: location.origin,
       ...cur,
       ...extra,
@@ -481,22 +525,59 @@ function saveOfflineNotice(extra = {}) {
   }
 }
 
+function updateHandoffLinks() {
+  const weather = readCachedWeather();
+  const hasWeather = !!(weather && Array.isArray(weather.days) && weather.days.length);
+  if (els.openHotspotBtn) {
+    els.openHotspotBtn.href = buildHandoffUrl(DEFAULT_HOTSPOT_URL, weather);
+    els.openHotspotBtn.textContent = hasWeather ? 'Open X3 Hotspot & Sync Weather' : 'Open X3 Hotspot';
+    els.openHotspotBtn.classList.toggle('hidden', !IS_HTTPS_PWA);
+  }
+  if (els.openLocalBtn) {
+    els.openLocalBtn.href = buildHandoffUrl(DEFAULT_LOCAL_URL, weather);
+    els.openLocalBtn.classList.toggle('hidden', !IS_HTTPS_PWA);
+  }
+  if (els.portalLinkBtn && IS_HTTPS_PWA) {
+    els.portalLinkBtn.href = buildHandoffUrl(DEFAULT_HOTSPOT_URL, weather);
+    els.portalLinkBtn.textContent = 'Open X3';
+  }
+}
+
 function setOfflineBannerVisible(offline) {
   if (!els.offlineBanner || !els.offlineBannerMsg) return;
   if (offline) {
     const notice = readOfflineNotice();
     els.offlineBannerMsg.textContent = notice.message || DEFAULT_OFFLINE_MSG;
+    updateHandoffLinks();
+    if (els.offlineRetryBtn) {
+      els.offlineRetryBtn.classList.toggle('hidden', IS_HTTPS_PWA);
+    }
     els.offlineBanner.classList.remove('hidden');
   } else {
     els.offlineBanner.classList.add('hidden');
   }
 }
 
+let hadWeatherHandoff = consumeHotspotHandoff();
 saveOfflineNotice();
+registerOfflineServiceWorker();
 
 let syncHub = null;
 
 async function refreshConnection() {
+  if (IS_HTTPS_PWA) {
+    // Browsers block Mixed Content (https:// -> http:// LAN). Stay instant in offline PWA mode
+    // and offer one-tap handoff to http://192.168.4.1/ once joined to the X3 Hotspot.
+    state.device = null;
+    els.statusPill.className = 'status-pill offline';
+    els.statusText.textContent = 'Offline PWA Ready';
+    setOfflineBannerVisible(true);
+    syncTargetScreenBadge();
+    updatePrimaryButtonLabel();
+    if (state.doc) schedulePreviewRender(false);
+    return;
+  }
+
   els.statusText.textContent = 'Connecting…';
   els.statusPill.className = 'status-pill';
   const status = await fetchDeviceStatus(2500);
@@ -508,6 +589,10 @@ async function refreshConnection() {
     saveOfflineNotice({ device: status.device || '', mode: status.mode || '', ip: status.ip || '' });
     setOfflineBannerVisible(false);
     if (syncHub) syncHub.onConnected();
+    if (hadWeatherHandoff) {
+      hadWeatherHandoff = false;
+      showBanner('Synced cached weather & clock from CrossInk PWA!', 'success');
+    }
   } else {
     els.statusPill.className = 'status-pill offline';
     els.statusText.textContent = 'Offline · Tap to Retry';
@@ -1418,6 +1503,16 @@ function initUI() {
   if (els.offlineRetryBtn) {
     els.offlineRetryBtn.addEventListener('click', () => refreshConnection());
   }
+  if (els.openHotspotBtn) {
+    els.openHotspotBtn.addEventListener('click', () => updateHandoffLinks());
+  }
+  if (els.openLocalBtn) {
+    els.openLocalBtn.addEventListener('click', () => updateHandoffLinks());
+  }
+  if (els.portalLinkBtn && IS_HTTPS_PWA) {
+    els.portalLinkBtn.addEventListener('click', () => updateHandoffLinks());
+  }
+  window.addEventListener('crossink:weather-updated', () => updateHandoffLinks());
   window.addEventListener('offline', () => setOfflineBannerVisible(true));
   window.addEventListener('online', () => refreshConnection());
   document.addEventListener('visibilitychange', () => {

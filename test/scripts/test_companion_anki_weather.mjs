@@ -137,7 +137,45 @@ async function runTests() {
   const zstdBuf = await zstdZip.generateAsync({ type: 'arraybuffer' });
   await assert.rejects(() => parseApkgBuffer(zstdBuf, 'Modern.apkg'), /older Anki versions/i);
 
-  console.log('ALL Companion App Anki/SQLite/CSV/APKG tests PASSED (5/5 suites).');
+  // 6. Offline PWA Hotspot handoff & Service Worker precache parity
+  const handoffMod = await import('../../companion-app/pwa-handoff.js');
+  const sampleWeather = {
+    location: 'São Paulo',
+    lat: -23.55,
+    lon: -46.63,
+    unit: 'C',
+    fetchedDay: '2026-12-08',
+    fetchedEpoch: 1796740000,
+    currentTemp: 24,
+    currentCode: 2,
+    days: Array.from({ length: 14 }, (_, i) => ({
+      d: `2026-12-${String(8 + i).padStart(2, '0')}`,
+      c: i % 3,
+      hi: 26,
+      lo: 18,
+      p: 20,
+    })),
+  };
+  assert.equal(handoffMod.buildHandoffUrl('http://192.168.4.1/', null), 'http://192.168.4.1/');
+  const handedUrl = handoffMod.buildHandoffUrl('http://192.168.4.1/', sampleWeather);
+  assert.ok(handedUrl.startsWith('http://192.168.4.1/#handoff='));
+  const decoded = handoffMod.decodeHandoffHash(handedUrl.slice(handedUrl.indexOf('#')));
+  assert.ok(decoded && decoded.weather);
+  assert.equal(decoded.weather.location, 'São Paulo');
+  assert.equal(decoded.weather.unit, 'C');
+  assert.equal(decoded.weather.days.length, 14);
+  assert.equal(handoffMod.decodeHandoffHash('#handoff=!!!invalid!!!'), null);
+  assert.equal(handoffMod.decodeHandoffHash(''), null);
+
+  const appDir = path.resolve(__dirname, '../../companion-app');
+  const indexHtml = fs.readFileSync(path.join(appDir, 'index.html'), 'utf8');
+  const swSrc = fs.readFileSync(path.join(appDir, 'sw.js'), 'utf8');
+  const cssRef = indexHtml.match(/\/app\/app\.css\?v=\d+/)?.[0];
+  const jsRef = indexHtml.match(/\/app\/app\.js\?v=\d+/)?.[0];
+  assert.ok(cssRef && swSrc.includes(`'${cssRef}'`), `sw.js must precache ${cssRef}`);
+  assert.ok(jsRef && swSrc.includes(`'${jsRef}'`), `sw.js must precache ${jsRef}`);
+
+  console.log('ALL Companion App Anki/SQLite/CSV/APKG/PWA tests PASSED (6/6 suites).');
 }
 
 runTests().catch((err) => {

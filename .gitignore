@@ -55,3 +55,8 @@ lib/ScalableFont/*.generated.h
 # Native simulator device identity (outside its SD root)
 .crossink-device-secret
 src/DevWifiLocal.h
+
+# Staged Firebase Hosting output
+firebase/public/
+firebase/.firebase/
+firebase/.firebaserc

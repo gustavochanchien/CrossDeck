@@ -747,6 +747,7 @@ input[type="range"] {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 12px;
 }
 
@@ -757,7 +758,27 @@ input[type="range"] {
 .offline-notice-copy {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
+  min-width: 200px;
+  flex: 1;
+}
+
+.offline-notice-sub {
+  font-size: 12px;
+  opacity: 0.85;
+}
+
+.offline-notice-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.offline-notice-actions a.btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
 }
 
 /* Device File Manager */

@@ -175,9 +175,17 @@ def check_web_offline_localstorage_notice() -> None:
     assert "crossink.offlineNotice" in base_html and "Please turn on your device's Hotspot and connect." in base_html, (
         "web/templates/base.html must persist and display the localStorage offline Hotspot message."
     )
+    handoff_js = (ROOT / "companion-app/pwa-handoff.js").read_text(encoding="utf-8")
+    assert "crossink.offlineNotice" in handoff_js and "Please turn on your device's Hotspot and connect." in handoff_js, (
+        "companion-app/pwa-handoff.js must define the localStorage offline Hotspot message."
+    )
     comp_js = (ROOT / "companion-app/app.js").read_text(encoding="utf-8")
-    assert "crossink.offlineNotice" in comp_js and "Please turn on your device's Hotspot and connect." in comp_js, (
-        "companion-app/app.js must persist and display the localStorage offline Hotspot message."
+    assert "registerOfflineServiceWorker" in comp_js and "consumeHotspotHandoff" in comp_js, (
+        "companion-app/app.js must register the offline PWA Service Worker and handle Hotspot handoff."
+    )
+    sw_js = (ROOT / "companion-app/sw.js").read_text(encoding="utf-8")
+    assert "PRECACHE_URLS" in sw_js and "/app/vendor/sql-wasm.wasm" in sw_js, (
+        "companion-app/sw.js must precache offline vendor assets including sql-wasm.wasm."
     )
 
 
