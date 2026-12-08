@@ -34,8 +34,10 @@
 
   <main class="container">
     <nav class="tabs" aria-label="Views">
-      <button id="tabSend" class="tab-btn active" type="button">Send &amp; Convert</button>
-      <button id="tabDevice" class="tab-btn" type="button">On Device</button>
+      <button id="tabSend" class="tab-btn active" type="button">Send</button>
+      <button id="tabAnki" class="tab-btn" type="button">Anki</button>
+      <button id="tabSync" class="tab-btn" type="button">Weather</button>
+      <button id="tabDevice" class="tab-btn" type="button">Files</button>
     </nav>
 
     <div id="bannerBox" class="banner hidden" role="status"></div>
@@ -351,6 +353,113 @@
       </div>
     </section>
 
+    <!-- ANKI FLASHCARDS VIEW -->
+    <section id="viewAnki" class="view-section hidden">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Import Anki Deck</h3>
+          <span id="ankiSummaryChip" class="stats-chip">0/20 today</span>
+        </div>
+        <label class="dropzone" for="ankiFileInput" style="padding: 20px 14px;">
+          <h2 style="font-size: 16px;">Drop .apkg, .colpkg, .csv, or .tsv</h2>
+          <p>Unpacks SQLite decks completely offline on your phone — zero server setup.</p>
+          <div class="format-tags">
+            <span class="format-tag">Anki .apkg</span>
+            <span class="format-tag">Cloze {{c1::...}}</span>
+            <span class="format-tag">CSV / TSV</span>
+          </div>
+        </label>
+        <input id="ankiFileInput" type="file" class="hidden" accept=".apkg,.colpkg,.csv,.tsv,.txt">
+        <div id="ankiImportStatus" class="field-sub" style="margin-top:8px;"></div>
+        <div class="action-stack" style="margin-top:10px;">
+          <button id="loadStarterDeckBtn" class="btn btn-sm" type="button">Load 6-Card Starter Deck</button>
+          <button id="exportAnkiReviewsBtn" class="btn btn-sm" type="button">Export Study Reviews Log</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Decks on Reader</h3>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <span class="field-sub">Goal:</span>
+            <input id="ankiDailyGoalInput" type="number" min="5" max="500" value="20" style="width:64px;padding:4px 8px;">
+            <button id="saveAnkiGoalBtn" class="btn btn-sm" type="button">Save</button>
+          </div>
+        </div>
+        <div id="ankiDeckList" class="file-list">
+          <div class="muted-center">Connect to your reader to view decks.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Quick Card Builder (Phone)</h3>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="quickDeckNameInput">Deck Name</label>
+          <input id="quickDeckNameInput" type="text" value="My Flashcards" placeholder="e.g. Spanish Basics">
+        </div>
+        <div class="field-group" style="margin-top:10px;">
+          <label class="field-label" for="quickFrontInput">Front / Question (supports {{c1::cloze}})</label>
+          <input id="quickFrontInput" type="text" placeholder="Question or {{c1::cloze}} sentence">
+        </div>
+        <div class="field-group" style="margin-top:10px;">
+          <label class="field-label" for="quickBackInput">Back / Answer</label>
+          <input id="quickBackInput" type="text" placeholder="Answer">
+        </div>
+        <div class="action-stack" style="margin-top:12px;">
+          <button id="addQuickCardBtn" class="btn" type="button">+ Add Card to Draft</button>
+          <button id="sendQuickDeckBtn" class="btn btn-primary" type="button">Send Deck to X3 (0 cards)</button>
+        </div>
+        <div id="quickCardDraftList" class="file-list" style="margin-top:10px;"></div>
+      </div>
+    </section>
+
+    <!-- WEATHER & CLOCK SYNC VIEW -->
+    <section id="viewSync" class="view-section hidden">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">14-Day Weather &amp; Clock Sync</h3>
+        </div>
+        <p class="field-sub" style="margin-bottom:12px;">
+          Fetch a 14-day Open-Meteo forecast while your phone is online, then connect to your X3 Hotspot to push it (plus exact clock time). Your X3 will also auto-refresh max once/day when home Wi-Fi is saved.
+        </p>
+        <div class="two-col">
+          <div class="field-group">
+            <label class="field-label" for="weatherCityInput">City</label>
+            <input id="weatherCityInput" type="text" placeholder="e.g. New York">
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="weatherUnitSelect">Units</label>
+            <select id="weatherUnitSelect">
+              <option value="F">Fahrenheit (°F)</option>
+              <option value="C">Celsius (°C)</option>
+            </select>
+          </div>
+        </div>
+        <div class="action-stack" style="margin-top:12px;">
+          <button id="fetchWeatherCityBtn" class="btn" type="button">Fetch 14-Day Forecast (Online)</button>
+          <button id="fetchWeatherGpsBtn" class="btn btn-sm" type="button">Use Phone GPS Location</button>
+          <button id="pushWeatherClockBtn" class="btn btn-primary" type="button">Push Cached Weather &amp; Clock to X3</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Cached on This Phone</h3>
+        </div>
+        <div id="phoneWeatherBox"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Currently on X3</h3>
+          <span id="syncStorageSummary" class="stats-chip"></span>
+        </div>
+        <div id="deviceWeatherBox"></div>
+      </div>
+    </section>
+
     <!-- ON DEVICE FILE MANAGER VIEW -->
     <section id="viewDevice" class="view-section hidden">
       <div class="card">
@@ -372,6 +481,6 @@
     </section>
   </main>
 
-  <script type="module" src="/app/app.js?v=1"></script>
+  <script type="module" src="/app/app.js?v=2"></script>
 </body>
 </html>

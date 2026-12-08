@@ -460,7 +460,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   static uint8_t defaultUiScale();
 
   // Sleep screen settings
-  uint8_t sleepScreen = DARK;
+  uint8_t sleepScreen = DASHBOARD_SLEEP;
   // Night mode: inverted output polarity, applied to every activity per render
   // by ActivityManager. Quick Resume preserves it; other sleep screens remain normal.
   uint8_t screenInverted = 0;

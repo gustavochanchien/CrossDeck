@@ -1,0 +1,428 @@
+#include "AnkiActivity.h"
+
+#include <GfxRenderer.h>
+#include <HalGPIO.h>
+#include <I18n.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <sstream>
+
+#include "components/UITheme.h"
+#include "fontIds.h"
+
+namespace {
+constexpr int OUTER_X = 18;
+constexpr int CARD_RADIUS = 12;
+
+std::vector<std::string> wrapLines(const GfxRenderer& renderer, const int fontId, const std::string& text,
+                                   const int maxWidth, const size_t maxLines) {
+  std::vector<std::string> lines;
+  if (text.empty() || maxWidth <= 20) return lines;
+
+  size_t pos = 0;
+  while (pos <= text.size() && lines.size() < maxLines) {
+    size_t nl = text.find('\n', pos);
+    const std::string para = (nl == std::string::npos) ? text.substr(pos) : text.substr(pos, nl - pos);
+
+    if (para.empty()) {
+      if (!lines.empty()) lines.emplace_back("");
+    } else {
+      std::string cur;
+      size_t p = 0;
+      while (p < para.size() && lines.size() < maxLines) {
+        while (p < para.size() && para[p] == ' ') p++;
+        if (p >= para.size()) break;
+        size_t end = p;
+        while (end < para.size() && para[end] != ' ') end++;
+        const std::string word = para.substr(p, end - p);
+        const std::string candidate = cur.empty() ? word : (cur + " " + word);
+
+        if (renderer.getTextWidth(fontId, candidate.c_str()) <= maxWidth) {
+          cur = candidate;
+        } else {
+          if (!cur.empty()) {
+            lines.push_back(cur);
+            cur.clear();
+            if (lines.size() >= maxLines) break;
+          }
+          if (renderer.getTextWidth(fontId, word.c_str()) <= maxWidth) {
+            cur = word;
+          } else {
+            lines.push_back(renderer.truncatedText(fontId, word.c_str(), maxWidth));
+          }
+        }
+        p = end;
+      }
+      if (!cur.empty() && lines.size() < maxLines) {
+        lines.push_back(cur);
+      }
+    }
+
+    if (nl == std::string::npos) break;
+    pos = nl + 1;
+  }
+  return lines;
+}
+}  // namespace
+
+void AnkiActivity::onEnter() {
+  Activity::onEnter();
+  mode = Mode::DeckList;
+  selectedDeck = 0;
+  partialFlipPending = false;
+  reloadDecks();
+  requestUpdate();
+}
+
+void AnkiActivity::reloadDecks() {
+  anki::loadDecks(decks);
+  anki::loadStats(stats);
+  if (selectedDeck >= static_cast<int>(decks.size())) {
+    selectedDeck = decks.empty() ? 0 : static_cast<int>(decks.size()) - 1;
+  }
+}
+
+void AnkiActivity::startDeck(const int index) {
+  if (index < 0 || index >= static_cast<int>(decks.size())) return;
+  activeDeck = decks[index];
+  queue.clear();
+  anki::loadSessionQueue(activeDeck.id, queue);
+  currentIndex = 0;
+  answerRevealed = false;
+  sessionReviewed = 0;
+  partialFlipPending = false;
+  mode = queue.empty() ? Mode::SessionDone : Mode::Study;
+  requestUpdate();
+}
+
+void AnkiActivity::applyRating(const anki::Rating rating) {
+  if (currentIndex >= queue.size()) return;
+  const int32_t today = anki::currentEpochDay();
+  const anki::Card updated = anki::computeNextSchedule(queue[currentIndex], rating, today);
+  anki::recordReview(activeDeck.id, activeDeck.name, updated, rating);
+  anki::loadStats(stats);
+  sessionReviewed++;
+
+  if (rating == anki::Rating::Again && queue.size() < anki::MAX_SESSION_CARDS + 10) {
+    // Re-queue lapsed card a couple slots later in this session (classic Anki learning step).
+    const size_t insertAt = std::min(queue.size(), currentIndex + 3);
+    queue.insert(queue.begin() + static_cast<std::ptrdiff_t>(insertAt), updated);
+  }
+
+  currentIndex++;
+  answerRevealed = false;
+  partialFlipPending = false;
+  if (currentIndex >= queue.size()) {
+    reloadDecks();
+    mode = Mode::SessionDone;
+  }
+  requestUpdate();
+}
+
+void AnkiActivity::loop() {
+  if (mode == Mode::DeckList) {
+    const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
+    const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
+
+    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+      finishAfterBackPress();
+      return;
+    }
+    if (!decks.empty()) {
+      if (mappedInput.wasPressed(navDown)) {
+        selectedDeck = (selectedDeck + 1) % static_cast<int>(decks.size());
+        requestUpdate();
+        return;
+      }
+      if (mappedInput.wasPressed(navUp)) {
+        selectedDeck = (selectedDeck + static_cast<int>(decks.size()) - 1) % static_cast<int>(decks.size());
+        requestUpdate();
+        return;
+      }
+      if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+        startDeck(selectedDeck);
+        return;
+      }
+    }
+    return;
+  }
+
+  if (mode == Mode::SessionDone) {
+    if (mappedInput.wasPressed(MappedInputManager::Button::Back) ||
+        mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      reloadDecks();
+      mode = Mode::DeckList;
+      requestUpdate();
+    }
+    return;
+  }
+
+  // Study mode
+  if (!answerRevealed) {
+    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+      reloadDecks();
+      mode = Mode::DeckList;
+      partialFlipPending = false;
+      requestUpdate();
+      return;
+    }
+    if (mappedInput.wasPressed(MappedInputManager::Button::Confirm) ||
+        mappedInput.wasPressed(MappedInputManager::Button::Right) ||
+        mappedInput.wasPressed(MappedInputManager::Button::Down)) {
+      answerRevealed = true;
+      partialFlipPending = true;
+      requestUpdate();
+      return;
+    }
+  } else {
+    // Side buttons exit cleanly back to Deck List while bottom 4 buttons map directly to Again / Hard / Good / Easy.
+    if (mappedInput.wasPressed(MappedInputManager::Button::Up) ||
+        mappedInput.wasPressed(MappedInputManager::Button::Down)) {
+      reloadDecks();
+      mode = Mode::DeckList;
+      partialFlipPending = false;
+      requestUpdate();
+      return;
+    }
+    const int hwBtn = mappedInput.getPressedFrontButton();
+    if (hwBtn == HalGPIO::BTN_BACK) {
+      applyRating(anki::Rating::Again);
+      return;
+    }
+    if (hwBtn == HalGPIO::BTN_CONFIRM) {
+      applyRating(anki::Rating::Hard);
+      return;
+    }
+    if (hwBtn == HalGPIO::BTN_LEFT) {
+      applyRating(anki::Rating::Good);
+      return;
+    }
+    if (hwBtn == HalGPIO::BTN_RIGHT) {
+      applyRating(anki::Rating::Easy);
+      return;
+    }
+  }
+}
+
+void AnkiActivity::drawWrappedCenteredText(const std::string& text, const int fontId, const int x, const int y,
+                                           const int w, const int maxH, const bool bold) {
+  const int lineH = renderer.getLineHeight(fontId) + 6;
+  const size_t maxLines = static_cast<size_t>(std::max(1, maxH / std::max(12, lineH)));
+  const auto lines = wrapLines(renderer, fontId, text, w, maxLines);
+  if (lines.empty()) return;
+
+  const int totalH = static_cast<int>(lines.size()) * lineH;
+  int curY = y + std::max(0, (maxH - totalH) / 2);
+  const int fontToUse = bold ? UI_12_FONT_ID : fontId;
+  const EpdFontFamily::Style style = bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+  for (const auto& line : lines) {
+    const int tw = renderer.getTextWidth(fontToUse, line.c_str(), style);
+    const int drawX = x + std::max(0, (w - tw) / 2);
+    renderer.drawText(fontToUse, drawX, curY, line.c_str(), true, style);
+    curY += lineH;
+  }
+}
+
+void AnkiActivity::renderDeckList() {
+  renderer.clearScreen();
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int headerY = safe.y + 8;
+
+  // Header
+  renderer.drawText(UI_12_FONT_ID, safe.x + OUTER_X, headerY, "Anki Decks", true, EpdFontFamily::BOLD);
+  char goalBuf[40];
+  snprintf(goalBuf, sizeof(goalBuf), "%u/%u today  %ud streak", static_cast<unsigned>(stats.doneToday),
+           static_cast<unsigned>(stats.dailyGoal), static_cast<unsigned>(stats.streakDays));
+  const int gw = renderer.getTextWidth(SMALL_FONT_ID, goalBuf);
+  renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - OUTER_X - gw, headerY + 6, goalBuf, true);
+
+  const int dividerY = headerY + renderer.getLineHeight(UI_12_FONT_ID) + 10;
+  renderer.drawLine(safe.x + OUTER_X, dividerY, safe.x + safe.width - OUTER_X, dividerY, true);
+
+  const int listTop = dividerY + 14;
+  const int listBottom = safe.y + safe.height - metrics.buttonHintsHeight - 12;
+  const int contentW = safe.width - OUTER_X * 2;
+
+  if (decks.empty()) {
+    const int boxH = 190;
+    const int boxY = listTop + std::max(10, (listBottom - listTop - boxH) / 2);
+    renderer.drawRoundedRect(safe.x + OUTER_X, boxY, contentW, boxH, 2, CARD_RADIUS, true);
+    drawWrappedCenteredText(
+        "No Anki decks yet.\n\nTap Hotspot on Home, open the Companion App on your phone, and drop any .apkg or .csv deck (or create cards).",
+        UI_10_FONT_ID, safe.x + OUTER_X + 18, boxY + 14, contentW - 36, boxH - 28, false);
+  } else {
+    const int rowH = 66;
+    const int rowGap = 10;
+    const int maxVisible = std::max(1, (listBottom - listTop) / (rowH + rowGap));
+    const int startIdx = std::max(0, selectedDeck - maxVisible + 1);
+    int y = listTop;
+    for (int i = startIdx; i < static_cast<int>(decks.size()) && (i - startIdx) < maxVisible; ++i) {
+      const auto& d = decks[i];
+      const bool sel = (i == selectedDeck);
+      renderer.fillRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 10, sel ? Color::Black : Color::White);
+      if (!sel) {
+        renderer.drawRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 1, 10, true);
+      }
+
+      const bool textFg = !sel;
+      const std::string title = renderer.truncatedText(UI_12_FONT_ID, d.name.c_str(), contentW - 150, EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, safe.x + OUTER_X + 14, y + 10, title.c_str(), textFg, EpdFontFamily::BOLD);
+
+      char sub[48];
+      snprintf(sub, sizeof(sub), "%u cards total", static_cast<unsigned>(d.total));
+      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 40, sub, textFg);
+
+      char badge[40];
+      if (d.due == 0 && d.newCount == 0) {
+        snprintf(badge, sizeof(badge), "All caught up");
+      } else {
+        snprintf(badge, sizeof(badge), "%u due  %u new", static_cast<unsigned>(d.due),
+                 static_cast<unsigned>(d.newCount));
+      }
+      const int bw = renderer.getTextWidth(UI_10_FONT_ID, badge);
+      renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + contentW - 14 - bw, y + 22, badge, textFg);
+      y += rowH + rowGap;
+    }
+  }
+
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), decks.empty() ? "" : "Study", tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+}
+
+void AnkiActivity::renderStudyCard() {
+  renderer.clearScreen();
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int contentW = safe.width - OUTER_X * 2;
+  const int headerY = safe.y + 8;
+
+  // Header: deck name + remaining count
+  const std::string deckTitle =
+      renderer.truncatedText(UI_10_FONT_ID, activeDeck.name.c_str(), contentW - 140, EpdFontFamily::BOLD);
+  renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X, headerY, deckTitle.c_str(), true, EpdFontFamily::BOLD);
+
+  const size_t remaining = (currentIndex < queue.size()) ? (queue.size() - currentIndex) : 0;
+  char remBuf[36];
+  snprintf(remBuf, sizeof(remBuf), "%u left  %u/%u", static_cast<unsigned>(remaining),
+           static_cast<unsigned>(stats.doneToday), static_cast<unsigned>(stats.dailyGoal));
+  const int rw = renderer.getTextWidth(SMALL_FONT_ID, remBuf);
+  renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + contentW - rw, headerY + 3, remBuf, true);
+
+  // Progress bar
+  const int barY = headerY + renderer.getLineHeight(UI_10_FONT_ID) + 8;
+  renderer.drawRoundedRect(safe.x + OUTER_X, barY, contentW, 6, 1, 3, true);
+  if (!queue.empty()) {
+    const int fillW = static_cast<int>((static_cast<uint32_t>(currentIndex) * (contentW - 2)) / queue.size());
+    if (fillW > 2) renderer.fillRect(safe.x + OUTER_X + 1, barY + 1, fillW, 4, true);
+  }
+
+  // Main Card Box
+  const int cardTop = barY + 16;
+  const int cardBottom = safe.y + safe.height - metrics.buttonHintsHeight - 14;
+  const int cardH = std::max(160, cardBottom - cardTop);
+  const Rect cardRect{safe.x + OUTER_X, cardTop, contentW, cardH};
+
+  renderer.fillRoundedRect(cardRect.x, cardRect.y, cardRect.width, cardRect.height, CARD_RADIUS, Color::White);
+  renderer.drawRoundedRect(cardRect.x, cardRect.y, cardRect.width, cardRect.height, 2, CARD_RADIUS, true);
+
+  const anki::Card& card = queue[currentIndex];
+  const bool isCloze = (card.front.find("{{c") != std::string::npos);
+  const std::string frontDisplay = anki::formatClozeText(card.front, false);
+  const std::string backDisplay =
+      (card.back.empty() && isCloze) ? anki::formatClozeText(card.front, true) : anki::formatClozeText(card.back, true);
+
+  if (!answerRevealed) {
+    renderer.drawText(SMALL_FONT_ID, cardRect.x + 16, cardRect.y + 12, "QUESTION", true);
+    drawWrappedCenteredText(frontDisplay, UI_12_FONT_ID, cardRect.x + 18, cardRect.y + 38, cardRect.width - 36,
+                            cardRect.height - 84, true);
+    const char* prompt = "Press Select to show answer";
+    const int pw = renderer.getTextWidth(SMALL_FONT_ID, prompt);
+    renderer.drawText(SMALL_FONT_ID, cardRect.x + (cardRect.width - pw) / 2, cardRect.y + cardRect.height - 28, prompt,
+                      true);
+
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "Flip", "", "");
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  } else {
+    // Top third: compact question reminder
+    const int qH = (cardRect.height * 33) / 100;
+    renderer.drawText(SMALL_FONT_ID, cardRect.x + 16, cardRect.y + 10, "QUESTION", true);
+    drawWrappedCenteredText(frontDisplay, UI_10_FONT_ID, cardRect.x + 18, cardRect.y + 28, cardRect.width - 36,
+                            std::max(40, qH - 34), false);
+
+    const int midY = cardRect.y + qH;
+    renderer.drawLine(cardRect.x + 16, midY, cardRect.x + cardRect.width - 16, midY, true);
+
+    // Bottom two thirds: Answer
+    renderer.drawText(SMALL_FONT_ID, cardRect.x + 16, midY + 10, "ANSWER", true);
+    drawWrappedCenteredText(backDisplay, UI_12_FONT_ID, cardRect.x + 18, midY + 30, cardRect.width - 36,
+                            std::max(60, cardRect.y + cardRect.height - (midY + 68)), true);
+
+    // Compute exact SM-2 interval previews inside card footer (keeps bottom 4 pills crisp)
+    const int32_t today = anki::currentEpochDay();
+    char ivl1[12], ivl2[12], ivl3[12], ivl4[12];
+    anki::formatInterval(anki::computeNextSchedule(card, anki::Rating::Again, today).interval, ivl1, sizeof(ivl1));
+    anki::formatInterval(anki::computeNextSchedule(card, anki::Rating::Hard, today).interval, ivl2, sizeof(ivl2));
+    anki::formatInterval(anki::computeNextSchedule(card, anki::Rating::Good, today).interval, ivl3, sizeof(ivl3));
+    anki::formatInterval(anki::computeNextSchedule(card, anki::Rating::Easy, today).interval, ivl4, sizeof(ivl4));
+
+    char ivlRow[72];
+    snprintf(ivlRow, sizeof(ivlRow), "Again %s  ·  Hard %s  ·  Good %s  ·  Easy %s", ivl1, ivl2, ivl3, ivl4);
+    const int ivlW = renderer.getTextWidth(SMALL_FONT_ID, ivlRow);
+    renderer.drawText(SMALL_FONT_ID, cardRect.x + std::max(12, (cardRect.width - ivlW) / 2),
+                      cardRect.y + cardRect.height - 26, ivlRow, true);
+    GUI.drawButtonHints(renderer, "Again", "Hard", "Good", "Easy");
+  }
+
+  lastCardAndHintsRect = Rect{0, cardRect.y, renderer.getScreenWidth(), renderer.getScreenHeight() - cardRect.y};
+  if (partialFlipPending) {
+    partialFlipPending = false;
+    renderer.displayRegion(lastCardAndHintsRect.x, lastCardAndHintsRect.y, lastCardAndHintsRect.width,
+                           lastCardAndHintsRect.height, HalDisplay::FAST_REFRESH);
+  } else {
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+  }
+}
+
+void AnkiActivity::renderSessionDone() {
+  renderer.clearScreen();
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int contentW = safe.width - OUTER_X * 2;
+  const int boxH = 220;
+  const int boxY = safe.y + std::max(24, (safe.height - metrics.buttonHintsHeight - boxH) / 2);
+
+  renderer.drawRoundedRect(safe.x + OUTER_X, boxY, contentW, boxH, 2, CARD_RADIUS, true);
+
+  char msg[160];
+  if (sessionReviewed > 0) {
+    snprintf(msg, sizeof(msg), "%s\n\nSession complete!\n%u reviewed · %u/%u today · %ud streak",
+             activeDeck.name.c_str(), static_cast<unsigned>(sessionReviewed), static_cast<unsigned>(stats.doneToday),
+             static_cast<unsigned>(stats.dailyGoal), static_cast<unsigned>(stats.streakDays));
+  } else {
+    snprintf(msg, sizeof(msg), "%s\n\nNo cards due right now.\n%u/%u today · %ud streak", activeDeck.name.c_str(),
+             static_cast<unsigned>(stats.doneToday), static_cast<unsigned>(stats.dailyGoal),
+             static_cast<unsigned>(stats.streakDays));
+  }
+  drawWrappedCenteredText(msg, UI_12_FONT_ID, safe.x + OUTER_X + 18, boxY + 18, contentW - 36, boxH - 36, false);
+
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), "Decks", "", "");
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+}
+
+void AnkiActivity::render(RenderLock&&) {
+  switch (mode) {
+    case Mode::DeckList:
+      renderDeckList();
+      break;
+    case Mode::Study:
+      renderStudyCard();
+      break;
+    case Mode::SessionDone:
+      renderSessionDone();
+      break;
+  }
+}

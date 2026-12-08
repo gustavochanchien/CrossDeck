@@ -1,0 +1,110 @@
+#pragma once
+
+#include <ArduinoJson.h>
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace anki {
+
+constexpr const char* ANKI_DIR = "/.crossink/anki";
+constexpr const char* DECKS_INDEX_FILE = "/.crossink/anki/decks.json";
+constexpr const char* STATS_FILE = "/.crossink/anki/stats.json";
+constexpr const char* REVIEWS_LOG_FILE = "/.crossink/anki/reviews.jsonl";
+constexpr uint16_t DEFAULT_DAILY_GOAL = 20;
+constexpr uint16_t DEFAULT_DAILY_NEW_LIMIT = 15;
+constexpr size_t MAX_SESSION_CARDS = 30;
+
+enum class Rating : uint8_t {
+  Again = 1,
+  Hard = 2,
+  Good = 3,
+  Easy = 4,
+};
+
+struct DeckInfo {
+  std::string id;
+  std::string name;
+  uint16_t total = 0;
+  uint16_t due = 0;
+  uint16_t newCount = 0;
+};
+
+struct Card {
+  uint32_t id = 0;
+  int64_t ankiCardId = 0;
+  std::string front;
+  std::string back;
+  int32_t dueDay = 0;      // 0 = new card, >0 = epoch day (days since 1970-01-01)
+  uint16_t interval = 0;   // days
+  uint16_t ease = 250;     // ease factor * 100 (250 = 2.50)
+  uint16_t reps = 0;
+  uint16_t lapses = 0;
+};
+
+struct Stats {
+  uint16_t doneToday = 0;
+  uint16_t dailyGoal = DEFAULT_DAILY_GOAL;
+  uint16_t streakDays = 0;
+  char lastStudyDay[11] = {0};  // "YYYY-MM-DD"
+  uint32_t totalReviews = 0;
+  std::string activeDeckId;
+  std::string activeDeckName;
+};
+
+struct Summary {
+  uint16_t deckCount = 0;
+  uint16_t totalCards = 0;
+  uint16_t totalDue = 0;
+  uint16_t totalNew = 0;
+  uint16_t doneToday = 0;
+  uint16_t dailyGoal = DEFAULT_DAILY_GOAL;
+  uint16_t streakDays = 0;
+  std::string activeDeckName;
+};
+
+// Sanitize a deck ID into safe filename chars [a-z0-9_-] (max 32 chars).
+std::string sanitizeDeckId(const std::string& raw);
+std::string deckFilePath(const std::string& deckId);
+
+// Current epoch day (days since 1970-01-01) in local timezone, or fallback day if clock unset.
+int32_t currentEpochDay();
+
+// Compute SM-2 next scheduling state for a card without mutating it.
+Card computeNextSchedule(const Card& card, Rating rating, int32_t todayEpochDay);
+
+// Format an interval in days ("10m" for 0, "1d", "6d", "2w", "3mo", "1.2y").
+void formatInterval(uint16_t days, char* buf, size_t bufSize);
+
+// Format Anki cloze deletions ({{c1::answer}} or {{c1::answer::hint}}) for front or back display.
+std::string formatClozeText(const std::string& text, bool reveal);
+
+// Deck & stats operations
+bool loadDecks(std::vector<DeckInfo>& out);
+bool saveDecks(const std::vector<DeckInfo>& decks);
+bool loadStats(Stats& out);
+bool saveStats(const Stats& stats);
+Summary loadSummary();
+
+// Scan a deck JSONL file to refresh its exact total / due / new counts in decks.json.
+bool recountDeck(const std::string& deckId, const std::string& deckNameHint, DeckInfo* outInfo = nullptr);
+
+// Save raw deck JSONL uploaded by Companion App / sync script, then update decks.json.
+bool saveUploadedDeck(const std::string& rawId, const std::string& name, const std::string& jsonlBody,
+                      DeckInfo* outInfo = nullptr);
+
+// Delete a deck and its JSONL file.
+bool deleteDeck(const std::string& rawId);
+
+// Stream due + capped new cards from a deck for a study session.
+bool loadSessionQueue(const std::string& deckId, std::vector<Card>& outQueue,
+                      size_t maxCards = MAX_SESSION_CARDS, uint16_t maxNew = DEFAULT_DAILY_NEW_LIMIT);
+
+// Persist a single reviewed card back to its deck JSONL, append reviews.jsonl, and update stats + decks.json.
+bool recordReview(const std::string& deckId, const std::string& deckName, const Card& updatedCard, Rating rating);
+
+// Clear reviews.jsonl after a successful 2-way AnkiConnect sync.
+bool clearReviewsLog();
+
+}  // namespace anki

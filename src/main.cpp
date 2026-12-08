@@ -123,6 +123,7 @@ inline esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return ESP_SLEEP_
 #include "components/icons/tablerFilledIcons.h"
 #include "fontIds.h"
 #include "network/UsbSerialFileTransfer.h"
+#include "network/WeatherSync.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "util/PluginBundle.h"
 #ifdef SIMULATOR
@@ -2281,6 +2282,20 @@ void loop() {
     RenderLock lock(RenderLock::Mode::Try);
     if (lock.ownsLock()) pluginevents::pollOnline();
   }
+#ifndef SIMULATOR
+  if (activityManager.isHomeActivity() && !buttonShortcutController.isQuickLocked() && millis() > 3500) {
+    static unsigned long lastWeatherPollCheckMs = 0;
+    if (lastWeatherPollCheckMs == 0 || millis() - lastWeatherPollCheckMs >= 60000UL) {
+      lastWeatherPollCheckMs = millis();
+      bool weatherUpdated = false;
+      {
+        RenderLock lock(RenderLock::Mode::Try);
+        if (lock.ownsLock()) weatherUpdated = weather::tryDailyHomeWifiSync(false);
+      }
+      if (weatherUpdated) activityManager.goHome();
+    }
+  }
+#endif
   const unsigned long activityStartTime = millis();
   activityManager.loop();
 #if CROSSINK_APP_CAP_TOUCH

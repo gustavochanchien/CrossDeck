@@ -78,6 +78,9 @@ class HalClock {
   // Sync the ESP32 system clock without requiring an external RTC.
   bool syncSystemTimeFromNTP();
 
+  // Set both the ESP32 system clock and external RTC (if present) from a UTC Unix epoch timestamp.
+  bool setEpochUtc(int64_t epochSec);
+
  private:
   bool getDate(uint16_t& year, uint8_t& month, uint8_t& day, uint8_t& hour, uint8_t& minute) const;
   bool writeDateTimeToRTC(uint16_t year, uint8_t month, uint8_t day, uint8_t weekday, uint8_t hour, uint8_t minute,

@@ -17,7 +17,8 @@
 
 namespace {
 constexpr int OUTER_MARGIN_X = 16;
-constexpr int SECTION_GAP = 14;
+constexpr int GLANCE_H = 34;
+constexpr int SECTION_GAP = 12;
 constexpr int TILE_GAP = 12;
 constexpr int HERO_RADIUS = 12;
 constexpr int TILE_RADIUS = 10;
@@ -26,21 +27,49 @@ bool containsPoint(const Rect& r, const int x, const int y) {
   return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
 }
 
-const freeink::Icon& iconForTileAction(const HubHomeUi::TileAction action) {
+void drawAnkiIcon(GfxRenderer& renderer, const int x, const int y, const bool fgBlack) {
+  const Color bg = fgBlack ? Color::White : Color::Black;
+  // Back stacked card
+  renderer.drawRoundedRect(x + 8, y + 2, 20, 22, 2, 3, fgBlack);
+  // Front card (filled with tile background so lines overlap cleanly)
+  renderer.fillRoundedRect(x + 3, y + 7, 20, 23, 3, bg);
+  renderer.drawRoundedRect(x + 3, y + 7, 20, 23, 2, 3, fgBlack);
+  // Crisp star/spark glyph on front card
+  const int cx = x + 13;
+  const int cy = y + 18;
+  renderer.drawLine(cx, cy - 5, cx, cy + 5, 2, fgBlack);
+  renderer.drawLine(cx - 5, cy, cx + 5, cy, 2, fgBlack);
+  renderer.drawLine(cx - 3, cy - 3, cx + 3, cy + 3, fgBlack);
+  renderer.drawLine(cx + 3, cy - 3, cx - 3, cy + 3, fgBlack);
+}
+
+const freeink::Icon* iconForTileAction(const HubHomeUi::TileAction action) {
   switch (action) {
     case HubHomeUi::TileAction::Library:
-      return icon_landmark_32;
+      return &icon_landmark_32;
     case HubHomeUi::TileAction::Files:
-      return icon_folder_32;
+      return &icon_folder_32;
     case HubHomeUi::TileAction::Hotspot:
-      return icon_radio_tower_32;
-    case HubHomeUi::TileAction::Saved:
-      return icon_book_marked_32;
+      return &icon_radio_tower_32;
     case HubHomeUi::TileAction::Stats:
-      return icon_reading_stats_32;
+      return &icon_reading_stats_32;
     case HubHomeUi::TileAction::Settings:
+      return &icon_lyra_settings_32;
+    case HubHomeUi::TileAction::Anki:
     default:
-      return icon_lyra_settings_32;
+      return nullptr;
+  }
+}
+
+void formatGb(const uint64_t bytes, char* buf, const size_t len) {
+  const double gb = static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0);
+  if (gb >= 10.0) {
+    std::snprintf(buf, len, "%.0f GB", gb);
+  } else if (gb >= 1.0) {
+    std::snprintf(buf, len, "%.1f GB", gb);
+  } else {
+    const double mb = static_cast<double>(bytes) / (1024.0 * 1024.0);
+    std::snprintf(buf, len, "%.0f MB", mb);
   }
 }
 }  // namespace
@@ -51,11 +80,11 @@ HubHomeUi::TileAction HubHomeUi::tileActionAt(const int tileIndex, const bool /*
     case 0:
       return TileAction::Library;
     case 1:
-      return TileAction::Files;
+      return TileAction::Anki;
     case 2:
       return TileAction::Hotspot;
     case 3:
-      return TileAction::Saved;
+      return TileAction::Files;
     case 4:
       return TileAction::Stats;
     case 5:
@@ -71,12 +100,15 @@ void HubHomeUi::computeLayout() {
 
   const int contentX = safe.x + OUTER_MARGIN_X;
   const int contentW = std::max(120, safe.width - OUTER_MARGIN_X * 2);
-  const int contentTop = std::max(safe.y, headerBottom + 8);
+  const int contentTop = std::max(safe.y, headerBottom + 4);
   const int contentBottom = safe.y + safe.height - 10;
-  const int contentH = std::max(160, contentBottom - contentTop);
 
-  const int heroH = std::clamp((contentH * 43) / 100, 150, 290);
-  heroRect = Rect{contentX, contentTop, contentW, heroH};
+  glanceRect = Rect{contentX, contentTop, contentW, GLANCE_H};
+
+  const int heroTop = glanceRect.y + glanceRect.height + 10;
+  const int remH = std::max(180, contentBottom - heroTop);
+  const int heroH = std::clamp((remH * 40) / 100, 150, 255);
+  heroRect = Rect{contentX, heroTop, contentW, heroH};
   lastHeroCoverHeight = std::max(80, heroH - 28);
 
   const int gridTop = heroRect.y + heroRect.height + SECTION_GAP;
@@ -96,6 +128,66 @@ void HubHomeUi::computeLayout() {
   }
 }
 
+void HubHomeUi::drawGlanceStrip(const State& state) {
+  renderer.fillRoundedRect(glanceRect.x, glanceRect.y, glanceRect.width, glanceRect.height, 8, Color::White);
+  renderer.drawRoundedRect(glanceRect.x, glanceRect.y, glanceRect.width, glanceRect.height, 1, 8, true);
+
+  const int textH = renderer.getLineHeight(SMALL_FONT_ID);
+  const int textY = glanceRect.y + (glanceRect.height - textH) / 2;
+
+  // Right side: compact global reading streak / today reading time
+  char rightBuf[48] = {0};
+  if (state.todayReadingSeconds >= 60 && state.readingStreakDays > 0) {
+    char dur[16];
+    formatCompactReadingDuration(state.todayReadingSeconds, dur, sizeof(dur));
+    std::snprintf(rightBuf, sizeof(rightBuf), "%s today  %ud streak", dur,
+                  static_cast<unsigned>(state.readingStreakDays));
+  } else if (state.todayReadingSeconds >= 60) {
+    char dur[16];
+    formatCompactReadingDuration(state.todayReadingSeconds, dur, sizeof(dur));
+    std::snprintf(rightBuf, sizeof(rightBuf), "%s read today", dur);
+  } else if (state.readingStreakDays > 0) {
+    std::snprintf(rightBuf, sizeof(rightBuf), "%ud reading streak", static_cast<unsigned>(state.readingStreakDays));
+  } else if (state.globalStats && state.globalStats->totalReadingSeconds >= 60) {
+    char dur[16];
+    formatCompactReadingDuration(state.globalStats->totalReadingSeconds, dur, sizeof(dur));
+    std::snprintf(rightBuf, sizeof(rightBuf), "%s total read", dur);
+  } else {
+    std::snprintf(rightBuf, sizeof(rightBuf), "Ready to read");
+  }
+
+  const int rightW = renderer.getTextWidth(SMALL_FONT_ID, rightBuf);
+  renderer.drawText(SMALL_FONT_ID, glanceRect.x + glanceRect.width - 12 - rightW, textY, rightBuf, true);
+
+  // Left side: weather icon + temp/condition (or connect prompt)
+  int leftX = glanceRect.x + 10;
+  const int maxLeftW = std::max(60, glanceRect.width - rightW - 34);
+  char weatherBuf[64] = {0};
+  const auto& w = state.weather;
+  if (w.freshness == weather::Freshness::LiveToday || w.freshness == weather::Freshness::CachedDay) {
+    const int iconS = 20;
+    weather::drawIcon(renderer, leftX, glanceRect.y + (glanceRect.height - iconS) / 2, iconS, w.code, false);
+    leftX += iconS + 6;
+    const char unitCh = w.useCelsius ? 'C' : 'F';
+    if (w.freshness == weather::Freshness::LiveToday) {
+      std::snprintf(weatherBuf, sizeof(weatherBuf), "%d°%c %s  H:%d L:%d", static_cast<int>(w.displayTemp), unitCh,
+                    weather::codeLabel(w.code), static_cast<int>(w.tempHi), static_cast<int>(w.tempLo));
+    } else {
+      std::snprintf(weatherBuf, sizeof(weatherBuf), "%d/%d°%c %s (%ud)", static_cast<int>(w.tempHi),
+                    static_cast<int>(w.tempLo), unitCh, weather::codeLabel(w.code),
+                    static_cast<unsigned>(w.cacheAgeDays));
+    }
+  } else if (w.freshness == weather::Freshness::Expired) {
+    std::snprintf(weatherBuf, sizeof(weatherBuf), "Weather expired - Sync App/Wi-Fi");
+  } else {
+    std::snprintf(weatherBuf, sizeof(weatherBuf), "Weather: Connect App or Wi-Fi");
+  }
+
+  const std::string clippedWeather =
+      renderer.truncatedText(SMALL_FONT_ID, weatherBuf, std::max(40, maxLeftW - (leftX - glanceRect.x - 10)));
+  renderer.drawText(SMALL_FONT_ID, leftX, textY, clippedWeather.c_str(), true);
+}
+
 void HubHomeUi::drawHeroCard(const State& state, const bool selected) {
   renderer.fillRoundedRect(heroRect.x, heroRect.y, heroRect.width, heroRect.height, HERO_RADIUS, Color::White);
   renderer.drawRoundedRect(heroRect.x, heroRect.y, heroRect.width, heroRect.height, selected ? 3 : 1, HERO_RADIUS,
@@ -113,7 +205,7 @@ void HubHomeUi::drawHeroCard(const State& state, const bool selected) {
 
   // Cover slot (2:3 aspect on the left of the hero card)
   const int coverH = std::max(80, innerH);
-  const int coverW = std::min((innerW * 36) / 100, (coverH * 2) / 3);
+  const int coverW = std::min((innerW * 34) / 100, (coverH * 2) / 3);
   const Rect coverRect{innerX, innerY + (innerH - coverH) / 2, coverW, coverH};
 
   bool coverDrawn = false;
@@ -152,7 +244,7 @@ void HubHomeUi::drawHeroCard(const State& state, const bool selected) {
                    coverRect.y + (coverRect.height - 32) / 2, true);
   }
 
-  // Metadata + progress on the right side of the hero card
+  // Metadata + live book stats + progress on the right side of the hero card
   const int textX = coverRect.x + coverRect.width + 16;
   const int textW = std::max(60, innerX + innerW - textX);
   int curY = innerY + 2;
@@ -163,7 +255,6 @@ void HubHomeUi::drawHeroCard(const State& state, const bool selected) {
   const int titleLineH = renderer.getLineHeight(titleFontId);
   const int authorLineH = renderer.getLineHeight(authorFontId);
 
-  // Top badge row ("CONTINUE READING" / selected "READ" pill / "< 1/3 >")
   const char* eyebrow = hasBooks ? tr(STR_CONTINUE_READING) : tr(STR_NO_OPEN_BOOK);
   std::string rightTag;
   if (hasBooks && bookCount > 1) {
@@ -189,26 +280,57 @@ void HubHomeUi::drawHeroCard(const State& state, const bool selected) {
   const int eyebrowMaxW = std::max(40, textW - rightTagW - 6);
   const std::string clippedEyebrow = renderer.truncatedText(SMALL_FONT_ID, eyebrow, eyebrowMaxW);
   renderer.drawText(SMALL_FONT_ID, textX, curY + 1, clippedEyebrow.c_str(), true);
-  curY += smallLineH + 10;
+  curY += smallLineH + 8;
 
   if (hasBooks) {
     const RecentBook& book = (*state.recentBooks)[bookIdx];
-    const auto lines = renderer.wrappedText(titleFontId, book.title.c_str(), textW, 3, EpdFontFamily::BOLD);
+    const int bottomReserve = smallLineH + 26;  // space for book stats line + progress bar
+    const auto lines = renderer.wrappedText(titleFontId, book.title.c_str(), textW, 2, EpdFontFamily::BOLD);
     for (const auto& line : lines) {
-      if (curY + titleLineH > innerY + innerH - 36) break;
+      if (curY + titleLineH > innerY + innerH - bottomReserve) break;
       renderer.drawText(titleFontId, textX, curY, line.c_str(), true, EpdFontFamily::BOLD);
       curY += titleLineH + 2;
     }
 
-    if (!book.author.empty() && curY + authorLineH <= innerY + innerH - 28) {
-      curY += 4;
+    if (!book.author.empty() && curY + authorLineH <= innerY + innerH - bottomReserve) {
+      curY += 2;
       const std::string author = renderer.truncatedText(authorFontId, book.author.c_str(), textW);
       renderer.drawText(authorFontId, textX, curY, author.c_str(), true);
     }
 
-    // Bottom progress bar inside hero card
+    // Live book stats line right above progress bar (time left, pages read, time spent)
     const int barH = 10;
     const int barY = innerY + innerH - barH - 2;
+    std::string bookStatLine;
+    if (state.bookStats) {
+      const auto& bs = *state.bookStats;
+      char part[32];
+      if (bs.estimatedTimeLeftSeconds >= 60) {
+        formatCompactReadingDuration(bs.estimatedTimeLeftSeconds, part, sizeof(part));
+        bookStatLine += part;
+        bookStatLine += " left";
+      }
+      if (bs.totalReadingSeconds >= 60) {
+        if (!bookStatLine.empty()) bookStatLine += "  ·  ";
+        formatCompactReadingDuration(bs.totalReadingSeconds, part, sizeof(part));
+        bookStatLine += part;
+        bookStatLine += " read";
+      }
+      if (bs.totalPagesTurned > 0) {
+        if (!bookStatLine.empty()) bookStatLine += "  ·  ";
+        std::snprintf(part, sizeof(part), "%up", static_cast<unsigned>(bs.totalPagesTurned));
+        bookStatLine += part;
+      }
+    }
+    if (bookStatLine.empty() && state.chapterTitle && state.chapterTitle[0] != '\0') {
+      bookStatLine = state.chapterTitle;
+    }
+    if (!bookStatLine.empty()) {
+      const std::string clippedStat = renderer.truncatedText(SMALL_FONT_ID, bookStatLine.c_str(), textW);
+      renderer.drawText(SMALL_FONT_ID, textX, barY - smallLineH - 6, clippedStat.c_str(), true);
+    }
+
+    // Bottom progress bar inside hero card
     const float pct = std::clamp(state.bookProgressPercent, 0.0f, 100.0f);
     if (state.bookProgressPercent >= 0.0f) {
       char pctBuf[16];
@@ -224,7 +346,7 @@ void HubHomeUi::drawHeroCard(const State& state, const bool selected) {
     }
   } else {
     const auto hintLines =
-        renderer.wrappedText(UI_10_FONT_ID, "Open Files or tap Hotspot to send books.", textW, 3);
+        renderer.wrappedText(UI_10_FONT_ID, "Open Files or tap Hotspot to send books, Anki decks & weather.", textW, 3);
     for (const auto& line : hintLines) {
       if (curY + authorLineH > innerY + innerH) break;
       renderer.drawText(UI_10_FONT_ID, textX, curY, line.c_str(), true);
@@ -243,15 +365,18 @@ void HubHomeUi::drawTile(const int tileIndex, const TileSpec& spec, const bool s
   const bool fgBlack = !selected;
   const int titleH = renderer.getLineHeight(UI_10_FONT_ID);
   const int subH = renderer.getLineHeight(SMALL_FONT_ID);
-  const bool showSub = spec.subtitle != nullptr && spec.subtitle[0] != '\0' && r.height >= 96;
+  const bool showSub = !spec.subtitle.empty() && r.height >= 92;
   const int iconSize = 32;
   const int gap1 = 10;
   const int gap2 = showSub ? 4 : 0;
   const int totalContentH = iconSize + gap1 + titleH + (showSub ? (gap2 + subH) : 0);
 
   int curY = r.y + std::max(8, (r.height - totalContentH) / 2);
-  const freeink::Icon& icon = iconForTileAction(spec.action);
-  drawLucideIcon(renderer, icon, r.x + (r.width - iconSize) / 2, curY, fgBlack);
+  if (spec.action == TileAction::Anki) {
+    drawAnkiIcon(renderer, r.x + (r.width - iconSize) / 2, curY, fgBlack);
+  } else if (const freeink::Icon* icon = iconForTileAction(spec.action)) {
+    drawLucideIcon(renderer, *icon, r.x + (r.width - iconSize) / 2, curY, fgBlack);
+  }
   curY += iconSize + gap1;
 
   const int maxTextW = std::max(24, r.width - 12);
@@ -261,7 +386,7 @@ void HubHomeUi::drawTile(const int tileIndex, const TileSpec& spec, const bool s
   curY += titleH + gap2;
 
   if (showSub) {
-    const std::string sub = renderer.truncatedText(SMALL_FONT_ID, spec.subtitle, maxTextW);
+    const std::string sub = renderer.truncatedText(SMALL_FONT_ID, spec.subtitle.c_str(), maxTextW);
     const int subW = renderer.getTextWidth(SMALL_FONT_ID, sub.c_str());
     renderer.drawText(SMALL_FONT_ID, r.x + (r.width - subW) / 2, curY, sub.c_str(), fgBlack);
   }
@@ -273,14 +398,55 @@ void HubHomeUi::render(const State& state) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   GUI.drawHeader(renderer, UITheme::getHeaderRect(renderer, metrics.homeTopPadding), nullptr);
 
+  drawGlanceStrip(state);
   drawHeroCard(state, state.selectorIndex == 0);
 
+  // Build dynamic subtitles for the 6 Hub tiles
+  char ankiSub[40];
+  if (state.ankiSummary.deckCount == 0) {
+    std::snprintf(ankiSub, sizeof(ankiSub), "Add via Hotspot");
+  } else if (state.ankiSummary.totalDue > 0 || state.ankiSummary.totalNew > 0) {
+    const unsigned ready = static_cast<unsigned>(state.ankiSummary.totalDue + state.ankiSummary.totalNew);
+    std::snprintf(ankiSub, sizeof(ankiSub), "%u due · %u done", ready, static_cast<unsigned>(state.ankiSummary.doneToday));
+  } else {
+    std::snprintf(ankiSub, sizeof(ankiSub), "%u/%u done", static_cast<unsigned>(state.ankiSummary.doneToday),
+                  static_cast<unsigned>(state.ankiSummary.dailyGoal));
+  }
+
+  char filesSub[32];
+  if (state.sdTotalBytes > 0 && state.sdTotalBytes >= state.sdUsedBytes) {
+    char freeBuf[16];
+    formatGb(state.sdTotalBytes - state.sdUsedBytes, freeBuf, sizeof(freeBuf));
+    std::snprintf(filesSub, sizeof(filesSub), "%s free", freeBuf);
+  } else {
+    std::snprintf(filesSub, sizeof(filesSub), "SD Card");
+  }
+
+  char statsSub[32];
+  if (state.todayReadingSeconds >= 60) {
+    char dur[16];
+    formatCompactReadingDuration(state.todayReadingSeconds, dur, sizeof(dur));
+    std::snprintf(statsSub, sizeof(statsSub), "%s · %ud", dur, static_cast<unsigned>(state.readingStreakDays));
+  } else if (state.globalStats && state.globalStats->totalPagesTurned > 0) {
+    std::snprintf(statsSub, sizeof(statsSub), "%up · %ud", static_cast<unsigned>(state.globalStats->totalPagesTurned),
+                  static_cast<unsigned>(state.readingStreakDays));
+  } else {
+    std::snprintf(statsSub, sizeof(statsSub), "Activity");
+  }
+
+  char libSub[24];
+  if (state.globalStats && state.globalStats->completedBooks > 0) {
+    std::snprintf(libSub, sizeof(libSub), "%u finished", static_cast<unsigned>(state.globalStats->completedBooks));
+  } else {
+    std::snprintf(libSub, sizeof(libSub), "Books");
+  }
+
   const std::array<TileSpec, TILE_COUNT> tiles = {{
-      {tr(STR_LIBRARY), "Books", TileAction::Library},
-      {tr(STR_BROWSE_FILES), "SD Card", TileAction::Files},
-      {tr(STR_HUB_HOTSPOT), "Wi-Fi AP", TileAction::Hotspot},
-      {tr(STR_BOOKMARKS), "Saved", TileAction::Saved},
-      {tr(STR_READING_STATS), "Activity", TileAction::Stats},
+      {tr(STR_LIBRARY), libSub, TileAction::Library},
+      {"Anki", ankiSub, TileAction::Anki},
+      {tr(STR_HUB_HOTSPOT), "Sync & Weather", TileAction::Hotspot},
+      {tr(STR_BROWSE_FILES), filesSub, TileAction::Files},
+      {tr(STR_READING_STATS), statsSub, TileAction::Stats},
       {tr(STR_SETTINGS_TITLE), "Device", TileAction::Settings},
   }};
 

@@ -24,6 +24,7 @@ import {
   triggerBrowserDownload,
   uploadToDevice,
 } from './uploader.js';
+import { initSyncHub } from './sync-hub.js';
 
 // ---------------------------------------------------------------------------
 // Presets per file kind
@@ -283,8 +284,12 @@ const els = {
   statusPill: $('statusPill'),
   statusText: $('statusText'),
   tabSend: $('tabSend'),
+  tabAnki: $('tabAnki'),
+  tabSync: $('tabSync'),
   tabDevice: $('tabDevice'),
   viewSend: $('viewSend'),
+  viewAnki: $('viewAnki'),
+  viewSync: $('viewSync'),
   viewDevice: $('viewDevice'),
   bannerBox: $('bannerBox'),
 
@@ -440,6 +445,8 @@ function selectFolderChip(folder) {
 // ---------------------------------------------------------------------------
 // Device Connection Status
 // ---------------------------------------------------------------------------
+let syncHub = null;
+
 async function refreshConnection() {
   els.statusText.textContent = 'Connecting…';
   els.statusPill.className = 'status-pill';
@@ -449,6 +456,7 @@ async function refreshConnection() {
   if (status && status.connected) {
     els.statusPill.className = 'status-pill online';
     els.statusText.textContent = `${status.device} · ${status.screenWidth}×${status.screenHeight}`;
+    if (syncHub) syncHub.onConnected();
   } else {
     els.statusPill.className = 'status-pill offline';
     els.statusText.textContent = 'Offline Preview · Tap to Retry';
@@ -1169,19 +1177,31 @@ function initUI() {
   }
 
   // Tabs
-  els.tabSend.addEventListener('click', () => {
-    els.tabSend.classList.add('active');
-    els.tabDevice.classList.remove('active');
-    els.viewSend.classList.remove('hidden');
-    els.viewDevice.classList.add('hidden');
+  syncHub = initSyncHub({
+    showBanner,
+    isConnected: () => Boolean(state.device && state.device.connected),
   });
-  els.tabDevice.addEventListener('click', () => {
-    els.tabDevice.classList.add('active');
-    els.tabSend.classList.remove('active');
-    els.viewDevice.classList.remove('hidden');
-    els.viewSend.classList.add('hidden');
-    loadDeviceFiles(state.devicePath);
-  });
+
+  const activateTab = (name) => {
+    const map = [
+      ['send', els.tabSend, els.viewSend],
+      ['anki', els.tabAnki, els.viewAnki],
+      ['sync', els.tabSync, els.viewSync],
+      ['device', els.tabDevice, els.viewDevice],
+    ];
+    for (const [key, btn, view] of map) {
+      if (btn) btn.classList.toggle('active', key === name);
+      if (view) view.classList.toggle('hidden', key !== name);
+    }
+    if (name === 'device') loadDeviceFiles(state.devicePath);
+    if (name === 'anki' && syncHub) syncHub.refreshAnkiView();
+    if (name === 'sync' && syncHub) syncHub.refreshSyncView();
+  };
+
+  els.tabSend.addEventListener('click', () => activateTab('send'));
+  if (els.tabAnki) els.tabAnki.addEventListener('click', () => activateTab('anki'));
+  if (els.tabSync) els.tabSync.addEventListener('click', () => activateTab('sync'));
+  els.tabDevice.addEventListener('click', () => activateTab('device'));
 
   els.statusPill.addEventListener('click', () => refreshConnection());
 

@@ -29,6 +29,7 @@
 #endif
 #include <Epub.h>
 #include <FsHelpers.h>
+#include <HalClock.h>
 #include <HalDisplay.h>
 #include <HalGPIO.h>
 #include <HalStorage.h>
@@ -53,6 +54,9 @@
 #include "SettingsList.h"
 #include "WebDAVHandler.h"
 #include "WifiCredentialStore.h"
+#include "network/WeatherSync.h"
+#include "util/AnkiStore.h"
+#include "util/WeatherStore.h"
 #include "activities/boot_sleep/ImageFolderIndex.h"
 #include "components/HeaderDate.h"
 #include "html/FilesPageHtml.generated.h"
@@ -609,6 +613,25 @@ void CrossPointWebServer::begin() {
         pluginFsUpload.error = "file transfer in progress";
       });
   server->on("/api/status", HTTP_GET, [this] { handleStatus(); });
+  server->on("/api/weather", HTTP_GET, [this] { handleGetWeather(); });
+  server->on("/api/weather", HTTP_POST, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handlePostWeather();
+  });
+  server->on("/api/time", HTTP_POST, [this] { handlePostTime(); });
+  server->on("/api/anki/decks", HTTP_GET, [this] { handleGetAnkiDecks(); });
+  server->on("/api/anki/deck", HTTP_POST, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handlePostAnkiDeck();
+  });
+  server->on("/api/anki/deck", HTTP_DELETE, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handleDeleteAnkiDeck();
+  });
+  server->on("/api/anki/reviews", HTTP_GET, [this] { handleGetAnkiReviews(); });
+  server->on("/api/anki/reviews", HTTP_DELETE, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handleDeleteAnkiReviews();
+  });
+  server->on("/api/anki/stats", HTTP_POST, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handlePostAnkiStats();
+  });
   server->on("/api/files", HTTP_GET, [this] { handleFileListData(); });
   server->on("/download", HTTP_GET, [this] { handleDownload(); });
 
@@ -1063,6 +1086,22 @@ void CrossPointWebServer::handleStatus() const {
   doc["screenWidth"] = std::min(panelW, panelH);
   doc["screenHeight"] = std::max(panelW, panelH);
   doc["companionApp"] = hasCompanionApp();
+  doc["sdTotalBytes"] = Storage.totalBytes();
+  doc["sdUsedBytes"] = Storage.usedBytes();
+  {
+    const anki::Summary as = anki::loadSummary();
+    doc["ankiDecks"] = as.deckCount;
+    doc["ankiDue"] = as.totalDue;
+    doc["ankiNew"] = as.totalNew;
+    doc["ankiDoneToday"] = as.doneToday;
+    doc["ankiDailyGoal"] = as.dailyGoal;
+    doc["ankiStreak"] = as.streakDays;
+  }
+  {
+    const weather::ResolvedWeather rw = weather::resolveNow();
+    doc["weatherLocation"] = rw.location;
+    doc["weatherFreshness"] = static_cast<uint8_t>(rw.freshness);
+  }
 #ifdef SIMULATOR
   doc["wsPort"] = crosspoint_simulator::mapFirmwarePort(wsPort);
 #else
@@ -3098,4 +3137,204 @@ void CrossPointWebServer::resumeTransferServices() {
 
 void CrossPointWebServer::releasePluginRequest() {
   static_cast<CrossPointHttpServer*>(server.get())->releaseRequestArguments();
+}
+
+void CrossPointWebServer::handleGetWeather() const {
+  weather::WeatherData data;
+  JsonDocument doc;
+  if (weather::load(data)) {
+    weather::toJson(data, doc);
+    const weather::ResolvedWeather rw = weather::resolveForData(data);
+    doc["freshness"] = static_cast<uint8_t>(rw.freshness);
+    doc["cacheAgeDays"] = rw.cacheAgeDays;
+  } else {
+    doc["freshness"] = 0;
+  }
+  String response;
+  serializeJson(doc, response);
+  server->send(200, "application/json", response);
+}
+
+void CrossPointWebServer::handlePostWeather() {
+  const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 16384) {
+    server->send(400, "application/json", "{\"error\":\"Invalid weather payload\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, body)) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+  weather::WeatherData data;
+  weather::load(data);  // preserve existing coords/location when partial update sent
+  if (!weather::parseCanonicalJson(doc.as<JsonVariantConst>(), data)) {
+    server->send(400, "application/json", "{\"error\":\"Missing weather fields\"}");
+    return;
+  }
+  if (!weather::save(data)) {
+    server->send(500, "application/json", "{\"error\":\"Failed to save weather\"}");
+    return;
+  }
+  if ((doc["refreshNow"] | false) && !apMode) {
+    weather::tryDailyHomeWifiSync(true);
+    weather::load(data);
+  }
+  JsonDocument resp;
+  resp["ok"] = true;
+  resp["days"] = data.dayCount;
+  resp["location"] = data.location;
+  String out;
+  serializeJson(resp, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handlePostTime() {
+  const String body = server->arg("plain");
+  JsonDocument doc;
+  if (body.isEmpty() || deserializeJson(doc, body)) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+  const int64_t epoch = doc["epoch"] | 0LL;
+  bool timeOk = false;
+#ifndef SIMULATOR
+  if (epoch >= 1704067200LL) {
+    timeOk = halClock.setEpochUtc(epoch);
+  }
+#else
+  timeOk = (epoch >= 1704067200LL);
+#endif
+  if (!doc["utcOffsetMin"].isNull()) {
+    const int offsetMin = doc["utcOffsetMin"].as<int>();
+    const int q = std::clamp(48 + offsetMin / 15, 0, 104);
+    SETTINGS.clockUtcOffsetQ = static_cast<uint8_t>(q);
+    SETTINGS.clockHasBeenSynced = 1;
+    SETTINGS.clockDateHasBeenSynced = 1;
+    SETTINGS.saveToFile();
+  }
+  JsonDocument resp;
+  resp["ok"] = timeOk;
+  String out;
+  serializeJson(resp, out);
+  server->send(timeOk ? 200 : 400, "application/json", out);
+}
+
+void CrossPointWebServer::handleGetAnkiDecks() const {
+  std::vector<anki::DeckInfo> decks;
+  anki::loadDecks(decks);
+  anki::Stats st;
+  anki::loadStats(st);
+
+  JsonDocument doc;
+  JsonObject s = doc["stats"].to<JsonObject>();
+  s["doneToday"] = st.doneToday;
+  s["dailyGoal"] = st.dailyGoal;
+  s["streakDays"] = st.streakDays;
+  s["lastStudyDay"] = st.lastStudyDay;
+  s["totalReviews"] = st.totalReviews;
+  s["activeDeckId"] = st.activeDeckId;
+  s["activeDeckName"] = st.activeDeckName;
+
+  JsonArray arr = doc["decks"].to<JsonArray>();
+  for (const auto& d : decks) {
+    JsonObject o = arr.add<JsonObject>();
+    o["id"] = d.id;
+    o["name"] = d.name;
+    o["total"] = d.total;
+    o["due"] = d.due;
+    o["newCount"] = d.newCount;
+  }
+  String out;
+  serializeJson(doc, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handlePostAnkiDeck() {
+  const String rawId = server->arg("id");
+  const String rawName = server->arg("name");
+  const bool append = server->arg("append") == "1";
+  const bool finalize = !append || server->arg("finalize") == "1";
+  const String body = server->arg("plain");
+  if (rawName.isEmpty() && rawId.isEmpty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing deck id or name\"}");
+    return;
+  }
+
+  const std::string deckId = anki::sanitizeDeckId(rawId.isEmpty() ? rawName.c_str() : rawId.c_str());
+  const std::string deckName = rawName.isEmpty() ? deckId : std::string(rawName.c_str());
+
+  anki::DeckInfo info;
+  bool ok = false;
+  if (!append) {
+    ok = anki::saveUploadedDeck(deckId, deckName, std::string(body.c_str(), body.length()), &info);
+  } else {
+    Storage.ensureDirectoryExists("/.crossink");
+    Storage.ensureDirectoryExists(anki::ANKI_DIR);
+    const std::string path = anki::deckFilePath(deckId);
+    HalFile f = Storage.open(path.c_str(), O_RDWR | O_CREAT | O_APPEND);
+    if (f) {
+      const size_t w = f.write(reinterpret_cast<const uint8_t*>(body.c_str()), body.length());
+      f.close();
+      ok = (w == body.length());
+    }
+    if (ok && finalize) {
+      ok = anki::recountDeck(deckId, deckName, &info);
+    }
+  }
+
+  if (!ok) {
+    server->send(500, "application/json", "{\"error\":\"Failed to save Anki deck\"}");
+    return;
+  }
+  JsonDocument resp;
+  resp["ok"] = true;
+  resp["id"] = deckId;
+  resp["name"] = deckName;
+  if (finalize) {
+    resp["total"] = info.total;
+    resp["due"] = info.due;
+    resp["newCount"] = info.newCount;
+  }
+  String out;
+  serializeJson(resp, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handleDeleteAnkiDeck() {
+  const String rawId = server->arg("id");
+  if (rawId.isEmpty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing id\"}");
+    return;
+  }
+  const bool ok = anki::deleteDeck(rawId.c_str());
+  server->send(ok ? 200 : 500, "application/json", ok ? "{\"ok\":true}" : "{\"error\":\"Delete failed\"}");
+}
+
+void CrossPointWebServer::handleGetAnkiReviews() const {
+  std::string raw;
+  Storage.readFileToString("ANKI", anki::REVIEWS_LOG_FILE, 65536, raw);
+  server->send(200, "application/x-ndjson", String(raw.c_str()));
+}
+
+void CrossPointWebServer::handleDeleteAnkiReviews() {
+  const bool ok = anki::clearReviewsLog();
+  server->send(ok ? 200 : 500, "application/json", ok ? "{\"ok\":true}" : "{\"error\":\"Clear failed\"}");
+}
+
+void CrossPointWebServer::handlePostAnkiStats() {
+  const String body = server->arg("plain");
+  JsonDocument doc;
+  if (body.isEmpty() || deserializeJson(doc, body)) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+  anki::Stats st;
+  anki::loadStats(st);
+  if (!doc["dailyGoal"].isNull()) {
+    const int goal = std::clamp(doc["dailyGoal"].as<int>(), 5, 500);
+    st.dailyGoal = static_cast<uint16_t>(goal);
+  }
+  const bool ok = anki::saveStats(st);
+  server->send(ok ? 200 : 500, "application/json", ok ? "{\"ok\":true}" : "{\"error\":\"Save failed\"}");
 }

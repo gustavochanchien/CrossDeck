@@ -1,11 +1,16 @@
 #pragma once
 
 #include <array>
+#include <cstdint>
 #include <string>
 #include <vector>
 
 #include "RecentBooksStore.h"
+#include "activities/reader/BookReadingStats.h"
+#include "activities/reader/GlobalReadingStats.h"
 #include "components/themes/BaseTheme.h"
+#include "util/AnkiStore.h"
+#include "util/WeatherStore.h"
 
 class GfxRenderer;
 
@@ -18,16 +23,16 @@ class HubHomeUi final {
 
   enum class TileAction : uint8_t {
     Library = 0,
-    Files = 1,
+    Anki = 1,
     Hotspot = 2,
-    Saved = 3,
+    Files = 3,
     Stats = 4,
     Settings = 5,
   };
 
   struct TileSpec {
     const char* title;
-    const char* subtitle;
+    std::string subtitle;
     TileAction action;
   };
 
@@ -36,6 +41,15 @@ class HubHomeUi final {
     int bookIndex = 0;
     int selectorIndex = 0;
     float bookProgressPercent = -1.0f;
+    const BookReadingStats* bookStats = nullptr;
+    const GlobalReadingStats* globalStats = nullptr;
+    const char* chapterTitle = nullptr;
+    uint32_t todayReadingSeconds = 0;
+    uint16_t readingStreakDays = 0;
+    anki::Summary ankiSummary;
+    weather::ResolvedWeather weather;
+    uint64_t sdTotalBytes = 0;
+    uint64_t sdUsedBytes = 0;
     bool hasPlugins = false;
     bool statsEnabled = true;
   };
@@ -54,11 +68,13 @@ class HubHomeUi final {
 
  private:
   GfxRenderer& renderer;
+  Rect glanceRect{0, 0, 0, 0};
   Rect heroRect{0, 0, 0, 0};
   std::array<Rect, TILE_COUNT> tileRects;
   int lastHeroCoverHeight = 180;
 
   void computeLayout();
+  void drawGlanceStrip(const State& state);
   void drawHeroCard(const State& state, bool selected);
   void drawTile(int tileIndex, const TileSpec& spec, bool selected);
 };

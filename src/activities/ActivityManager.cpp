@@ -34,6 +34,7 @@
 #include "RecentBooksStore.h"
 #include "ReleaseNotes.h"
 #include "SilentRestart.h"
+#include "anki/AnkiActivity.h"
 #include "boot_sleep/BootActivity.h"
 #include "boot_sleep/SleepActivity.h"
 #include "browser/OpdsBookBrowserActivity.h"
@@ -1089,6 +1090,15 @@ void ActivityManager::goToLibrary() {
     return;
   }
   replaceActivity(std::move(library));
+}
+
+void ActivityManager::goToAnki() {
+  auto anki = makeUniqueNoThrow<AnkiActivity>(renderer, mappedInput);
+  if (!anki) {
+    LOG_ERR("ACT", "Cannot allocate Anki activity");
+    return;
+  }
+  pushActivity(std::move(anki));
 }
 
 bool ActivityManager::goToPlugins(const bool networkBootReady) {

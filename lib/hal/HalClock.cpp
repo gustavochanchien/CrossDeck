@@ -247,6 +247,39 @@ bool HalClock::syncSystemTimeFromNTP() {
   return trustedtime::syncNow(5000);
 }
 
+bool HalClock::setEpochUtc(const int64_t epochSec) {
+  if (epochSec < 1704067200LL || epochSec > 4102444800LL) {
+    LOG_ERR("CLK", "Rejecting out-of-range epoch: %lld", static_cast<long long>(epochSec));
+    return false;
+  }
+
+  struct timeval tv;
+  tv.tv_sec = static_cast<time_t>(epochSec);
+  tv.tv_usec = 0;
+  settimeofday(&tv, nullptr);
+
+  if (!_available) {
+    LOG_INF("CLK", "System clock set from companion epoch=%lld (no external RTC)", static_cast<long long>(epochSec));
+    return true;
+  }
+
+  const time_t now = static_cast<time_t>(epochSec);
+  struct tm timeinfo;
+  if (!gmtime_r(&now, &timeinfo)) return false;
+
+  const uint16_t year = static_cast<uint16_t>(timeinfo.tm_year + 1900);
+  const uint8_t month = static_cast<uint8_t>(timeinfo.tm_mon + 1);
+  const uint8_t day = static_cast<uint8_t>(timeinfo.tm_mday);
+  const uint8_t weekday = static_cast<uint8_t>(timeinfo.tm_wday + 1);
+  if (!writeDateTimeToRTC(year, month, day, weekday, static_cast<uint8_t>(timeinfo.tm_hour),
+                          static_cast<uint8_t>(timeinfo.tm_min), static_cast<uint8_t>(timeinfo.tm_sec))) {
+    return false;
+  }
+  LOG_INF("CLK", "RTC set from companion to %04d-%02d-%02d %02d:%02d:%02d UTC", year, month, day, timeinfo.tm_hour,
+          timeinfo.tm_min, timeinfo.tm_sec);
+  return true;
+}
+
 bool HalClock::getReadingDateTime(uint16_t& year, uint8_t& month, uint8_t& day, uint8_t& hour, uint8_t& minute,
                                   uint8_t& second) const {
   if (_available) {

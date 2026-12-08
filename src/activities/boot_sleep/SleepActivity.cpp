@@ -8,6 +8,7 @@
 #include <HalClock.h>
 #include <HalDisplay.h>
 #include <HalGPIO.h>
+#include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <I18n.h>
 #include <Memory.h>
@@ -26,6 +27,7 @@
 #include "../home/RecentBookProgress.h"
 #include "../reader/BookStatsTracking.h"
 #include "../reader/BookStatsView.h"
+#include "../reader/DailyReadingStats.h"
 #include "../reader/EpubReaderActivity.h"
 #include "../reader/EpubReaderUtils.h"
 #include "../reader/TxtReaderActivity.h"
@@ -44,6 +46,8 @@
 #include "fontIds.h"
 #include "images/Logo120.h"
 #include "images/MoonIcon.h"
+#include "util/AnkiStore.h"
+#include "util/WeatherStore.h"
 
 namespace {
 
@@ -592,7 +596,8 @@ void SleepActivity::onEnter() {
                                           sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::MINIMAL_STATS_SLEEP ||
                                           sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP;
   const std::string& recentBookPath = currentBookPath.empty() ? APP_STATE.openEpubPath : currentBookPath;
-  if (sleepScreenUsesRecentBooks && !recentBookPath.empty()) {
+  if (sleepScreenUsesRecentBooks &&
+      (!recentBookPath.empty() || sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP)) {
     RECENT_BOOKS.ensureLoaded();
   }
 
@@ -1038,28 +1043,388 @@ void SleepActivity::renderMinimalStatsSleepScreen() const {
 }
 
 void SleepActivity::renderDashboardSleepScreen() const {
-  const std::string& path = currentBookPath.empty() ? APP_STATE.openEpubPath : currentBookPath;
-  if (path.empty()) {
-    return renderDefaultSleepScreen();
+  const bool invert = sleepCoverFilterInvertsGeneratedScreen();
+  const bool fg = !invert;
+  const Color bgCol = invert ? Color::Black : Color::White;
+  const Color fgCol = invert ? Color::White : Color::Black;
+
+  renderer.clearScreen(invert ? 0x00 : 0xFF);
+
+  const int screenW = renderer.getScreenWidth();
+  const int screenH = renderer.getScreenHeight();
+  const int mx = 20;
+  const int contentW = std::max(240, screenW - mx * 2);
+  const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
+  const int ui10H = renderer.getLineHeight(UI_10_FONT_ID);
+  const int ui12H = renderer.getLineHeight(UI_12_FONT_ID);
+
+  auto formatBytesGb = [](const uint64_t bytes, char* buf, const size_t len) {
+    const double gb = static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0);
+    if (gb >= 100.0) {
+      std::snprintf(buf, len, "%.0f GB", gb);
+    } else if (gb >= 1.0) {
+      std::snprintf(buf, len, "%.1f GB", gb);
+    } else {
+      const double mb = static_cast<double>(bytes) / (1024.0 * 1024.0);
+      std::snprintf(buf, len, "%.0f MB", mb);
+    }
+  };
+
+  // --- 1. Header Bar (Date, Time, Battery) ---
+  int curY = 18;
+  char dateBuf[48] = {0};
+  if (!halClock.isAvailable() ||
+      !halClock.formatDate(dateBuf, sizeof(dateBuf), SETTINGS.clockUtcOffsetQ, HalClock::MONTH_DAY_YEAR_LONG)) {
+    std::snprintf(dateBuf, sizeof(dateBuf), "Daily Dashboard");
+  }
+  renderer.drawText(UI_12_FONT_ID, mx, curY, dateBuf, fg, EpdFontFamily::BOLD);
+
+  const uint16_t battPct = powerManager.getBatteryPercentage();
+  char timeBuf[16] = {0};
+  char rightHdr[48] = {0};
+  if (halClock.isAvailable() &&
+      halClock.formatTime(timeBuf, sizeof(timeBuf), SETTINGS.clockUtcOffsetQ, SETTINGS.clockFormat == 1)) {
+    std::snprintf(rightHdr, sizeof(rightHdr), "%s  ·  %u%%", timeBuf, static_cast<unsigned>(battPct));
+  } else {
+    std::snprintf(rightHdr, sizeof(rightHdr), "Battery %u%%", static_cast<unsigned>(battPct));
+  }
+  const int hdrRightW = renderer.getTextWidth(UI_10_FONT_ID, rightHdr);
+  renderer.drawText(UI_10_FONT_ID, mx + contentW - hdrRightW, curY + 3, rightHdr, fg);
+
+  curY += ui12H + 10;
+  renderer.drawLine(mx, curY, mx + contentW, curY, fg);
+  curY += 12;
+
+  // --- 2. Weather Card (14-day cache aware) ---
+  const int weatherH = std::clamp((screenH * 21) / 100, 146, 174);
+  const Rect weatherRect{mx, curY, contentW, weatherH};
+  renderer.fillRoundedRect(weatherRect.x, weatherRect.y, weatherRect.width, weatherRect.height, 12, bgCol);
+  renderer.drawRoundedRect(weatherRect.x, weatherRect.y, weatherRect.width, weatherRect.height, 2, 12, fg);
+
+  const weather::ResolvedWeather w = weather::resolveNow();
+  const int wx = weatherRect.x + 14;
+  const int ww = weatherRect.width - 28;
+  int wy = weatherRect.y + 10;
+
+  if (w.freshness == weather::Freshness::LiveToday || w.freshness == weather::Freshness::CachedDay) {
+    char locHdr[48];
+    if (w.location[0] != '\0') {
+      std::snprintf(locHdr, sizeof(locHdr), "WEATHER  ·  %s", w.location);
+    } else {
+      std::snprintf(locHdr, sizeof(locHdr), "WEATHER");
+    }
+    const std::string clippedLoc = renderer.truncatedText(SMALL_FONT_ID, locHdr, ww - 110);
+    renderer.drawText(SMALL_FONT_ID, wx, wy, clippedLoc.c_str(), fg);
+
+    char freshTag[32];
+    if (w.freshness == weather::Freshness::LiveToday) {
+      std::snprintf(freshTag, sizeof(freshTag), "Today");
+    } else {
+      std::snprintf(freshTag, sizeof(freshTag), "%ud offline cache", static_cast<unsigned>(w.cacheAgeDays));
+    }
+    const int fw = renderer.getTextWidth(SMALL_FONT_ID, freshTag);
+    renderer.drawText(SMALL_FONT_ID, wx + ww - fw, wy, freshTag, fg);
+
+    const int midY = wy + smallH + 8;
+    const int iconS = 44;
+    weather::drawIcon(renderer, wx + 2, midY, iconS, w.code, invert);
+
+    const char unitCh = w.useCelsius ? 'C' : 'F';
+    char tempMain[48];
+    std::snprintf(tempMain, sizeof(tempMain), "%d°%c  %s", static_cast<int>(w.displayTemp), unitCh,
+                  weather::codeLabel(w.code));
+    renderer.drawText(UI_12_FONT_ID, wx + iconS + 16, midY + 2, tempMain, fg, EpdFontFamily::BOLD);
+
+    char hiLoBuf[56];
+    std::snprintf(hiLoBuf, sizeof(hiLoBuf), "High %d°%c  ·  Low %d°%c  ·  Rain %u%%", static_cast<int>(w.tempHi),
+                  unitCh, static_cast<int>(w.tempLo), unitCh, static_cast<unsigned>(w.precipPct));
+    renderer.drawText(UI_10_FONT_ID, wx + iconS + 16, midY + ui12H + 6, hiLoBuf, fg);
+
+    // 3-day outlook strip at bottom of weather card
+    if (w.outlookCount > 0) {
+      const int stripY = weatherRect.y + weatherRect.height - smallH - 18;
+      renderer.drawLine(wx, stripY - 6, wx + ww, stripY - 6, fg);
+      const int colW = ww / std::max<int>(1, w.outlookCount);
+      for (uint8_t i = 0; i < w.outlookCount; ++i) {
+        const auto& d = w.outlook[i];
+        const int colX = wx + i * colW;
+        if (i > 0) renderer.drawLine(colX - 4, stripY - 3, colX - 4, stripY + smallH + 3, fg);
+        char dayLine[40];
+        std::snprintf(dayLine, sizeof(dayLine), "%s %d/%d° %s", weather::shortWeekdayFromYmd(d.date),
+                      static_cast<int>(d.tempHi), static_cast<int>(d.tempLo), weather::shortCodeLabel(d.code));
+        const std::string clipped = renderer.truncatedText(SMALL_FONT_ID, dayLine, colW - 6);
+        renderer.drawText(SMALL_FONT_ID, colX + 2, stripY, clipped.c_str(), fg);
+      }
+    }
+  } else {
+    renderer.drawText(SMALL_FONT_ID, wx, wy, "WEATHER", fg);
+    const char* title =
+        (w.freshness == weather::Freshness::Expired) ? "14-day weather cache expired" : "Weather not synced yet";
+    const char* sub = "Connect to App or Wi-Fi to pull a 14-day forecast.";
+    const int tw = renderer.getTextWidth(UI_12_FONT_ID, title, EpdFontFamily::BOLD);
+    renderer.drawText(UI_12_FONT_ID, weatherRect.x + std::max(14, (weatherRect.width - tw) / 2),
+                      weatherRect.y + weatherRect.height / 2 - ui12H - 4, title, fg, EpdFontFamily::BOLD);
+    const auto subLines = renderer.wrappedText(UI_10_FONT_ID, sub, ww, 2);
+    int subY = weatherRect.y + weatherRect.height / 2 + 6;
+    for (const auto& ln : subLines) {
+      const int lw = renderer.getTextWidth(UI_10_FONT_ID, ln.c_str());
+      renderer.drawText(UI_10_FONT_ID, weatherRect.x + std::max(14, (weatherRect.width - lw) / 2), subY, ln.c_str(),
+                        fg);
+      subY += ui10H + 2;
+    }
   }
 
-  RecentBook book = recentBookForPath(path);
-  const std::string fallbackCoverPath = book.coverBmpPath;
-  book.coverBmpPath = SleepCoverAssets::cachedDashboardCoverPathFor(path, renderer);
-  if (book.coverBmpPath.empty() && SleepCoverAssets::prepareDashboardCoverForPath(path, renderer)) {
-    book.coverBmpPath = SleepCoverAssets::cachedDashboardCoverPathFor(path, renderer);
-  }
-  if (book.coverBmpPath.empty()) {
-    book.coverBmpPath = fallbackCoverPath;
+  curY = weatherRect.y + weatherRect.height + 12;
+
+  // --- 3. Book Progress & Reading Stats Card ---
+  const int bookH = std::clamp((screenH * 27) / 100, 184, 218);
+  const Rect bookRect{mx, curY, contentW, bookH};
+  renderer.fillRoundedRect(bookRect.x, bookRect.y, bookRect.width, bookRect.height, 12, bgCol);
+  renderer.drawRoundedRect(bookRect.x, bookRect.y, bookRect.width, bookRect.height, 1, 12, fg);
+
+  std::string path = currentBookPath.empty() ? APP_STATE.openEpubPath : currentBookPath;
+  if (path.empty() && !RECENT_BOOKS.getBooks().empty()) {
+    path = RECENT_BOOKS.getBooks().front().path;
   }
 
-  const BookReadingStats bookStats = loadBookStatsForPath(path);
   const GlobalReadingStats globalStats = GlobalReadingStats::load();
-  const float progressPercent = RecentBookProgress::loadPercent(book);
-  const std::string chapterTitle = loadChapterTitleForPath(path);
-  DashboardTheme theme;
-  theme.drawSleepScreen(renderer, book, &bookStats, &globalStats, progressPercent, chapterTitle.c_str(),
-                        sleepCoverFilterInvertsGeneratedScreen());
+  uint32_t todayReadSec = 0;
+  uint16_t readStreak = 0;
+  ReadingStatsDateTime localNow;
+  if (getCurrentLocalDailyReadingDateTime(localNow)) {
+    DailyReadingStats::secondsFor(readingStatsDayIndex(localNow.date), todayReadSec);
+    readStreak = globalStats.currentReadingStreak(&localNow.date);
+  } else {
+    readStreak = globalStats.displayLongestReadingStreak();
+  }
+
+  const int bx = bookRect.x + 14;
+  const int by = bookRect.y + 12;
+  const int bw = bookRect.width - 28;
+  const int bh = bookRect.height - 24;
+
+  if (!path.empty()) {
+    RecentBook book = recentBookForPath(path);
+    const std::string fallbackCoverPath = book.coverBmpPath;
+    book.coverBmpPath = SleepCoverAssets::cachedDashboardCoverPathFor(path, renderer);
+    if (book.coverBmpPath.empty() && SleepCoverAssets::prepareDashboardCoverForPath(path, renderer)) {
+      book.coverBmpPath = SleepCoverAssets::cachedDashboardCoverPathFor(path, renderer);
+    }
+    if (book.coverBmpPath.empty()) book.coverBmpPath = fallbackCoverPath;
+
+    const BookReadingStats bookStats = loadBookStatsForPath(path);
+    const float progressPercent = RecentBookProgress::loadPercent(book);
+    const std::string chapterTitle = loadChapterTitleForPath(path);
+
+    const int covH = bh;
+    const int covW = std::min((bw * 28) / 100, (covH * 2) / 3);
+    const Rect covRect{bx, by, covW, covH};
+    bool covDrawn = false;
+    if (!book.coverBmpPath.empty() && Storage.exists(book.coverBmpPath.c_str())) {
+      FsFile f;
+      if (Storage.openFileForRead("SLP", book.coverBmpPath.c_str(), f)) {
+        Bitmap bmp(f);
+        if (bmp.parseHeaders() == BmpReaderError::Ok && bmp.getWidth() > 0 && bmp.getHeight() > 0) {
+          const float scale = std::min(static_cast<float>(covRect.width) / bmp.getWidth(),
+                                       static_cast<float>(covRect.height) / bmp.getHeight());
+          const int dw = std::max(1, static_cast<int>(std::lround(bmp.getWidth() * scale)));
+          const int dh = std::max(1, static_cast<int>(std::lround(bmp.getHeight() * scale)));
+          const int dx = covRect.x + (covRect.width - dw) / 2;
+          const int dy = covRect.y + (covRect.height - dh) / 2;
+          renderer.drawBitmap(bmp, dx, dy, dw, dh);
+          renderer.drawRect(dx, dy, dw, dh, fg);
+          covDrawn = true;
+        }
+        f.close();
+      }
+    }
+    if (!covDrawn) {
+      renderer.fillRoundedRect(covRect.x, covRect.y, covRect.width, covRect.height, 6,
+                               invert ? Color::DarkGray : Color::LightGray);
+      renderer.drawRoundedRect(covRect.x, covRect.y, covRect.width, covRect.height, 1, 6, fg);
+    }
+
+    const int tx = covRect.x + covRect.width + 14;
+    const int tw = std::max(80, bx + bw - tx);
+    int ty = by;
+    renderer.drawText(SMALL_FONT_ID, tx, ty, "CURRENTLY READING", fg);
+    ty += smallH + 6;
+
+    const auto titleLines = renderer.wrappedText(UI_12_FONT_ID, book.title.c_str(), tw, 2, EpdFontFamily::BOLD);
+    for (const auto& line : titleLines) {
+      renderer.drawText(UI_12_FONT_ID, tx, ty, line.c_str(), fg, EpdFontFamily::BOLD);
+      ty += ui12H + 2;
+    }
+
+    const std::string subMeta = !chapterTitle.empty() ? chapterTitle : book.author;
+    if (!subMeta.empty() && ty + ui10H < by + bh - 54) {
+      const std::string clipped = renderer.truncatedText(UI_10_FONT_ID, subMeta.c_str(), tw);
+      renderer.drawText(UI_10_FONT_ID, tx, ty + 2, clipped.c_str(), fg);
+    }
+
+    // Book stats + Progress bar + Global reading footer
+    const int globalY = by + bh - smallH;
+    const int barH = 10;
+    const int barY = globalY - barH - 10;
+    const int statsY = barY - smallH - 6;
+
+    std::string bstat;
+    char part[32];
+    if (bookStats.estimatedTimeLeftSeconds >= 60) {
+      formatCompactReadingDuration(bookStats.estimatedTimeLeftSeconds, part, sizeof(part));
+      bstat += part;
+      bstat += " left";
+    }
+    if (bookStats.totalReadingSeconds >= 60) {
+      if (!bstat.empty()) bstat += "  ·  ";
+      formatCompactReadingDuration(bookStats.totalReadingSeconds, part, sizeof(part));
+      bstat += part;
+      bstat += " read";
+    }
+    if (bookStats.totalPagesTurned > 0) {
+      if (!bstat.empty()) bstat += "  ·  ";
+      std::snprintf(part, sizeof(part), "%up", static_cast<unsigned>(bookStats.totalPagesTurned));
+      bstat += part;
+    }
+    if (!bstat.empty()) {
+      const std::string clipped = renderer.truncatedText(SMALL_FONT_ID, bstat.c_str(), tw);
+      renderer.drawText(SMALL_FONT_ID, tx, statsY, clipped.c_str(), fg);
+    }
+
+    const float pct = std::clamp(progressPercent >= 0.0f ? progressPercent : 0.0f, 0.0f, 100.0f);
+    char pctBuf[16];
+    std::snprintf(pctBuf, sizeof(pctBuf), "%d%%", static_cast<int>(std::lround(pct)));
+    const int pctW = renderer.getTextWidth(SMALL_FONT_ID, pctBuf);
+    const int barW = std::max(40, tw - pctW - 10);
+    renderer.drawRoundedRect(tx, barY, barW, barH, 1, 4, fg);
+    const int fillW = static_cast<int>(std::lround((barW - 4) * (pct / 100.0f)));
+    if (fillW > 0) renderer.fillRoundedRect(tx + 2, barY + 2, fillW, barH - 4, 2, fgCol);
+    renderer.drawText(SMALL_FONT_ID, tx + barW + 8, barY - (smallH - barH) / 2, pctBuf, fg);
+
+    char gBuf[72];
+    char todayDur[16];
+    formatCompactReadingDuration(todayReadSec, todayDur, sizeof(todayDur));
+    std::snprintf(gBuf, sizeof(gBuf), "Today %s  ·  %ud streak  ·  %u finished",
+                  todayReadSec >= 60 ? todayDur : "0m", static_cast<unsigned>(readStreak),
+                  static_cast<unsigned>(globalStats.completedBooks));
+    const std::string clippedG = renderer.truncatedText(SMALL_FONT_ID, gBuf, tw);
+    renderer.drawText(SMALL_FONT_ID, tx, globalY, clippedG.c_str(), fg);
+  } else {
+    renderer.drawText(SMALL_FONT_ID, bx, by, "READING PROGRESS", fg);
+    renderer.drawText(UI_12_FONT_ID, bx, by + smallH + 14, "No book open yet", fg, EpdFontFamily::BOLD);
+    char gBuf[96];
+    char totDur[16];
+    formatCompactReadingDuration(globalStats.totalReadingSeconds, totDur, sizeof(totDur));
+    std::snprintf(gBuf, sizeof(gBuf), "Total read: %s  ·  %u pages  ·  %ud streak",
+                  globalStats.totalReadingSeconds >= 60 ? totDur : "0m",
+                  static_cast<unsigned>(globalStats.totalPagesTurned), static_cast<unsigned>(readStreak));
+    renderer.drawText(UI_10_FONT_ID, bx, by + smallH + ui12H + 26, gBuf, fg);
+  }
+
+  curY = bookRect.y + bookRect.height + 12;
+
+  // --- 4. Anki Progress Card ---
+  const int ankiH = std::clamp((screenH * 19) / 100, 128, 152);
+  const Rect ankiRect{mx, curY, contentW, ankiH};
+  renderer.fillRoundedRect(ankiRect.x, ankiRect.y, ankiRect.width, ankiRect.height, 12, bgCol);
+  renderer.drawRoundedRect(ankiRect.x, ankiRect.y, ankiRect.width, ankiRect.height, 1, 12, fg);
+
+  const anki::Summary as = anki::loadSummary();
+  const int ax = ankiRect.x + 14;
+  const int aw = ankiRect.width - 28;
+  const int ay = ankiRect.y + 10;
+
+  renderer.drawText(SMALL_FONT_ID, ax, ay, "ANKI PROGRESS", fg);
+  if (!as.activeDeckName.empty()) {
+    const std::string dname = renderer.truncatedText(SMALL_FONT_ID, as.activeDeckName.c_str(), aw - 120);
+    const int dw = renderer.getTextWidth(SMALL_FONT_ID, dname.c_str());
+    renderer.drawText(SMALL_FONT_ID, ax + aw - dw, ay, dname.c_str(), fg);
+  }
+
+  if (as.deckCount == 0) {
+    const char* emptyMsg = "No decks synced — open Hotspot to add .apkg or cards";
+    const std::string clipped = renderer.truncatedText(UI_10_FONT_ID, emptyMsg, aw);
+    renderer.drawText(UI_10_FONT_ID, ax, ay + smallH + 28, clipped.c_str(), fg);
+  } else {
+    const int statY = ay + smallH + 14;
+    const int colW = aw / 3;
+    char v1[24], v2[24], v3[24];
+    std::snprintf(v1, sizeof(v1), "%u", static_cast<unsigned>(as.totalDue + as.totalNew));
+    std::snprintf(v2, sizeof(v2), "%u / %u", static_cast<unsigned>(as.doneToday), static_cast<unsigned>(as.dailyGoal));
+    std::snprintf(v3, sizeof(v3), "%ud", static_cast<unsigned>(as.streakDays));
+
+    auto drawStatCol = [&](const int idx, const char* val, const char* lbl) {
+      const int cx = ax + idx * colW;
+      renderer.drawText(UI_12_FONT_ID, cx, statY, val, fg, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, cx, statY + ui12H + 4, lbl, fg);
+    };
+    drawStatCol(0, v1, "Due & New");
+    drawStatCol(1, v2, "Today's Goal");
+    drawStatCol(2, v3, "Study Streak");
+
+    // Daily goal bar
+    const int barH = 10;
+    const int barY = ankiRect.y + ankiRect.height - barH - 14;
+    const uint16_t goal = std::max<uint16_t>(1, as.dailyGoal);
+    const float goalPct = std::min(1.0f, static_cast<float>(as.doneToday) / static_cast<float>(goal));
+    char pctBuf[16];
+    std::snprintf(pctBuf, sizeof(pctBuf), "%d%%", static_cast<int>(std::lround(goalPct * 100.0f)));
+    const int pctW = renderer.getTextWidth(SMALL_FONT_ID, pctBuf);
+    const int barW = std::max(40, aw - pctW - 10);
+    renderer.drawRoundedRect(ax, barY, barW, barH, 1, 4, fg);
+    const int fillW = static_cast<int>(std::lround((barW - 4) * goalPct));
+    if (fillW > 0) renderer.fillRoundedRect(ax + 2, barY + 2, fillW, barH - 4, 2, fgCol);
+    renderer.drawText(SMALL_FONT_ID, ax + barW + 8, barY - (smallH - barH) / 2, pctBuf, fg);
+  }
+
+  curY = ankiRect.y + ankiRect.height + 12;
+
+  // --- 5. Storage & Device Info Card ---
+  const int footerH = std::max(84, screenH - curY - 18);
+  const Rect footRect{mx, curY, contentW, footerH};
+  renderer.fillRoundedRect(footRect.x, footRect.y, footRect.width, footRect.height, 12, bgCol);
+  renderer.drawRoundedRect(footRect.x, footRect.y, footRect.width, footRect.height, 1, 12, fg);
+
+  const int fx = footRect.x + 14;
+  const int fw = footRect.width - 28;
+  int fy = footRect.y + 10;
+
+  renderer.drawText(SMALL_FONT_ID, fx, fy, "STORAGE & DEVICE", fg);
+  const char* devTag = gpio.deviceIsX3() ? "Xteink X3" : "CrossInk";
+  const int dtw = renderer.getTextWidth(SMALL_FONT_ID, devTag);
+  renderer.drawText(SMALL_FONT_ID, fx + fw - dtw, fy, devTag, fg);
+  fy += smallH + 10;
+
+  const uint64_t sdTotal = Storage.totalBytes();
+  const uint64_t sdUsed = Storage.usedBytes();
+  const uint64_t sdFree = (sdTotal >= sdUsed) ? (sdTotal - sdUsed) : 0;
+  char usedBuf[16], totBuf[16], freeBuf[16];
+  formatBytesGb(sdUsed, usedBuf, sizeof(usedBuf));
+  formatBytesGb(sdTotal, totBuf, sizeof(totBuf));
+  formatBytesGb(sdFree, freeBuf, sizeof(freeBuf));
+
+  char sdLine[72];
+  if (sdTotal > 0) {
+    std::snprintf(sdLine, sizeof(sdLine), "SD Card: %s / %s used  ·  %s free", usedBuf, totBuf, freeBuf);
+  } else {
+    std::snprintf(sdLine, sizeof(sdLine), "SD Card: Ready");
+  }
+  renderer.drawText(UI_10_FONT_ID, fx, fy, sdLine, fg);
+  fy += ui10H + 8;
+
+  if (sdTotal > 0 && fy + 10 < footRect.y + footRect.height - smallH - 8) {
+    const int barH = 8;
+    const float usedRatio = std::clamp(static_cast<float>(sdUsed) / static_cast<float>(sdTotal), 0.0f, 1.0f);
+    renderer.drawRoundedRect(fx, fy, fw, barH, 1, 3, fg);
+    const int fillW = static_cast<int>(std::lround((fw - 4) * usedRatio));
+    if (fillW > 0) renderer.fillRoundedRect(fx + 2, fy + 2, fillW, barH - 4, 2, fgCol);
+  }
+
+  char metaFoot[80];
+  std::snprintf(metaFoot, sizeof(metaFoot), "Decks: %u (%u cards)  ·  Press Power to wake",
+                static_cast<unsigned>(as.deckCount), static_cast<unsigned>(as.totalCards));
+  renderer.drawText(SMALL_FONT_ID, fx, footRect.y + footRect.height - smallH - 10, metaFoot, fg);
+
   renderer.displayBuffer(HalDisplay::HALF_REFRESH, TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
   monochromeFrame = true;
 }

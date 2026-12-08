@@ -162,6 +162,17 @@ class CrossPointWebServer {
   void handlePostOpdsServer();
   void handleDeleteOpdsServer();
 
+  // Weather, clock, and Anki Companion API handlers
+  void handleGetWeather() const;
+  void handlePostWeather();
+  void handlePostTime();
+  void handleGetAnkiDecks() const;
+  void handlePostAnkiDeck();
+  void handleDeleteAnkiDeck();
+  void handleGetAnkiReviews() const;
+  void handleDeleteAnkiReviews();
+  void handlePostAnkiStats();
+
   // Wi-Fi credential handlers
   void handleGetWifiNetworks() const;
   void handlePostWifiNetwork();

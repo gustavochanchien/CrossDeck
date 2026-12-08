@@ -21,9 +21,11 @@
 #include <string>
 #include <vector>
 
+#include "../anki/AnkiActivity.h"
 #include "../reader/BookReadingStats.h"
 #include "../reader/BookStatsActivity.h"
 #include "../reader/BookStatsTracking.h"
+#include "../reader/DailyReadingStats.h"
 #include "../reader/EpubReaderUtils.h"
 #include "BookmarkStore.h"
 #include "ClippingStore.h"
@@ -892,6 +894,7 @@ void HomeActivity::onEnter() {
     coverGridUi->begin(recentBooks, hasPlugins, gridHasContinueReading,
                        gridHasContinueReading ? loadRecentBookProgress(recentBooks.front()) : -1.0f);
   } else if (hubHomeUi) {
+    refreshHubDashData();
     hubBookIndex = recentBooks.empty() ? 0 : std::clamp(selectorIndex, 0, static_cast<int>(recentBooks.size()) - 1);
     selectorIndex = recentBooks.empty() ? 1 : 0;
     switch (initialMenuItem) {
@@ -900,16 +903,16 @@ void HomeActivity::onEnter() {
         hubLastCol = 0;
         break;
       case HomeMenuItem::FILE_BROWSER:
-        selectorIndex = 2;
-        hubLastCol = 1;
+        selectorIndex = 4;
+        hubLastCol = 0;
         break;
       case HomeMenuItem::FILE_TRANSFER:
         selectorIndex = 3;
         hubLastCol = 2;
         break;
       case HomeMenuItem::PLUGINS:
-        selectorIndex = 4;
-        hubLastCol = 0;
+        selectorIndex = 2;
+        hubLastCol = 1;
         break;
       case HomeMenuItem::SETTINGS_MENU:
         selectorIndex = 6;
@@ -2160,14 +2163,14 @@ void HomeActivity::activateHubSelection() {
     case HubHomeUi::TileAction::Library:
       onLibraryOpen();
       break;
+    case HubHomeUi::TileAction::Anki:
+      onAnkiOpen();
+      break;
     case HubHomeUi::TileAction::Files:
       onFileBrowserOpen();
       break;
     case HubHomeUi::TileAction::Hotspot:
       onHotspotOpen();
-      break;
-    case HubHomeUi::TileAction::Saved:
-      onSavedItemsOpen();
       break;
     case HubHomeUi::TileAction::Stats:
       if (SETTINGS.shouldTrackReadingStats()) {
@@ -2259,6 +2262,15 @@ void HomeActivity::render(RenderLock&&) {
     state.bookIndex = hubBookIndex;
     state.selectorIndex = selectorIndex;
     state.bookProgressPercent = currentBookProgressPercent;
+    state.bookStats = hasAnyBookStats(currentBookStats) ? &currentBookStats : nullptr;
+    state.globalStats = &allDevicesGlobalStats;
+    state.chapterTitle = currentBookChapterTitle.empty() ? nullptr : currentBookChapterTitle.c_str();
+    state.todayReadingSeconds = hubTodayReadingSeconds;
+    state.readingStreakDays = hubReadingStreakDays;
+    state.ankiSummary = hubAnkiSummary;
+    state.weather = hubWeather;
+    state.sdTotalBytes = hubSdTotalBytes;
+    state.sdUsedBytes = hubSdUsedBytes;
     state.hasPlugins = hasPlugins;
     state.statsEnabled = SETTINGS.shouldTrackReadingStats();
     hubHomeUi->render(state);
@@ -2599,4 +2611,38 @@ void HomeActivity::onSavedItemsOpen() {
     return;
   }
   startActivityForResult(std::move(savedItems), [this](const ActivityResult&) { requestUpdate(); });
+}
+
+void HomeActivity::refreshHubDashData() {
+  hubAnkiSummary = anki::loadSummary();
+  hubWeather = weather::resolveNow();
+  hubSdTotalBytes = Storage.totalBytes();
+  hubSdUsedBytes = Storage.usedBytes();
+  hubTodayReadingSeconds = 0;
+  hubReadingStreakDays = 0;
+
+  ReadingStatsDateTime localNow;
+  if (getCurrentLocalDailyReadingDateTime(localNow)) {
+    uint32_t secs = 0;
+    if (DailyReadingStats::secondsFor(readingStatsDayIndex(localNow.date), secs)) {
+      hubTodayReadingSeconds = secs;
+    }
+    hubReadingStreakDays = allDevicesGlobalStats.currentReadingStreak(&localNow.date);
+  } else {
+    hubReadingStreakDays = allDevicesGlobalStats.displayLongestReadingStreak();
+  }
+}
+
+void HomeActivity::onAnkiOpen() {
+  auto ankiAct = makeUniqueNoThrow<AnkiActivity>(renderer, mappedInput);
+  if (!ankiAct) {
+    LOG_ERR("HOME", "OOM: Anki activity");
+    requestUpdate();
+    return;
+  }
+  startActivityForResult(std::move(ankiAct), [this](const ActivityResult&) {
+    refreshHubDashData();
+    lastHubRenderedSelector = -1;
+    requestUpdate();
+  });
 }

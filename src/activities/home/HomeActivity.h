@@ -44,6 +44,12 @@ class HomeActivity final : public Activity {
   int lastHubRenderedBook = -1;
   bool lastHubRecentsLoaded = false;
   int hubLastCol = 0;
+  anki::Summary hubAnkiSummary;
+  weather::ResolvedWeather hubWeather;
+  uint64_t hubSdTotalBytes = 0;
+  uint64_t hubSdUsedBytes = 0;
+  uint32_t hubTodayReadingSeconds = 0;
+  uint16_t hubReadingStreakDays = 0;
   bool gridHasContinueReading = false;
   int selectorIndex = 0;
   int lastCarouselBookIndex = 0;  // remembered position when leaving carousel row
@@ -122,6 +128,8 @@ class HomeActivity final : public Activity {
   void onPluginsOpen();
   void onReadingStatsOpen();
   void onSavedItemsOpen();
+  void onAnkiOpen();
+  void refreshHubDashData();
 
   int getMenuItemCount() const;
   bool storeCoverBuffer();    // Store frame buffer for cover image
