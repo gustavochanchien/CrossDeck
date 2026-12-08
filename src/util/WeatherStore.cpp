@@ -183,13 +183,20 @@ bool parseCanonicalJson(JsonVariantConst root, WeatherData& out) {
 }
 
 bool parseOpenMeteoJson(const char* json, const size_t len, const char* todayYmd, const int64_t nowEpoch,
-                        WeatherData& inOut) {
+                        WeatherData& inOut, int32_t* outUtcOffsetSec) {
   if (!json || len == 0) return false;
   JsonDocument doc;
   const DeserializationError err = deserializeJson(doc, json, len);
   if (err) {
     LOG_ERR("WTH", "Open-Meteo JSON parse failed: %s", err.c_str());
     return false;
+  }
+
+  if (outUtcOffsetSec && !doc["utc_offset_seconds"].isNull()) {
+    const int32_t off = doc["utc_offset_seconds"].as<int32_t>();
+    if (off >= -43200 && off <= 50400) {
+      *outUtcOffsetSec = off;
+    }
   }
 
   JsonObjectConst cur = doc["current"].as<JsonObjectConst>();
@@ -229,6 +236,66 @@ bool parseOpenMeteoJson(const char* json, const size_t len, const char* todayYmd
     copyStr(inOut.fetchedDay, sizeof(inOut.fetchedDay), inOut.days[0].date);
   }
   inOut.fetchedEpoch = nowEpoch;
+  return true;
+}
+
+bool parseIpGeoJson(const char* json, const size_t len, WeatherData& inOut, int32_t* outUtcOffsetSec) {
+  if (!json || len == 0) return false;
+  JsonDocument doc;
+  if (deserializeJson(doc, json, len)) return false;
+
+  // Reject explicit API errors (ip-api.com uses status="fail", ipwho.is uses success=false).
+  if (!doc["status"].isNull()) {
+    const char* status = doc["status"] | "";
+    if (strcmp(status, "success") != 0) return false;
+  }
+  if (!doc["success"].isNull() && !doc["success"].as<bool>()) {
+    return false;
+  }
+
+  auto parseCoord = [](JsonVariantConst v, double& out) -> bool {
+    if (v.isNull()) return false;
+    if (v.is<double>() || v.is<float>() || v.is<int>() || v.is<long>()) {
+      out = v.as<double>();
+      return true;
+    }
+    if (v.is<const char*>()) {
+      const char* s = v.as<const char*>();
+      if (!s || !*s) return false;
+      char* endPtr = nullptr;
+      out = strtod(s, &endPtr);
+      return endPtr != s;
+    }
+    return false;
+  };
+
+  double lat = 0.0;
+  double lon = 0.0;
+  const bool gotLat = parseCoord(doc["lat"], lat) || parseCoord(doc["latitude"], lat);
+  const bool gotLon = parseCoord(doc["lon"], lon) || parseCoord(doc["longitude"], lon);
+  if (!gotLat || !gotLon) return false;
+  if (lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0) return false;
+  if (lat == 0.0 && lon == 0.0) return false;
+
+  inOut.lat = lat;
+  inOut.lon = lon;
+  inOut.hasCoords = true;
+
+  const char* city = doc["city"] | "";
+  if (!city[0]) city = doc["regionName"] | "";
+  if (!city[0]) city = doc["region"] | "";
+  if (!city[0]) city = "Local";
+  copyStr(inOut.location, sizeof(inOut.location), city);
+
+  if (outUtcOffsetSec) {
+    if (!doc["offset"].isNull()) {
+      const int32_t off = doc["offset"].as<int32_t>();
+      if (off >= -43200 && off <= 50400) *outUtcOffsetSec = off;
+    } else if (doc["timezone"].is<JsonObjectConst>() && !doc["timezone"]["offset"].isNull()) {
+      const int32_t off = doc["timezone"]["offset"].as<int32_t>();
+      if (off >= -43200 && off <= 50400) *outUtcOffsetSec = off;
+    }
+  }
   return true;
 }
 
@@ -361,10 +428,9 @@ ResolvedWeather resolveNow() {
 }
 
 bool shouldAutoFetchToday(const WeatherData& data) {
-  if (!data.hasCoords) return false;
+  if (!data.hasCoords || data.dayCount == 0) return true;
   char today[11] = {0};
   if (!currentLocalDateYmd(today)) {
-    // Clock unset: only fetch if we have no cached days at all.
     return data.dayCount == 0;
   }
   return strcmp(today, data.fetchedDay) != 0;

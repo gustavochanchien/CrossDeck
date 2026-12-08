@@ -142,6 +142,50 @@ TEST_F(WeatherAnkiStoreTest, LocalTimezoneRolloverAndWeekdayAndIcons) {
   }
 }
 
+TEST_F(WeatherAnkiStoreTest, ParsesIpGeolocationAndBootstrapsMissingCoords) {
+  weather::WeatherData empty;
+  EXPECT_TRUE(weather::shouldAutoFetchToday(empty));
+
+  // Primary ip-api.com format (city + lat/lon + UTC offset seconds)
+  const char* ipApiJson =
+      "{\"status\":\"success\",\"regionName\":\"Virginia\",\"city\":\"Ashburn\",\"lat\":39.0438,\"lon\":-77.4874,"
+      "\"offset\":-18000}";
+  int32_t offsetSec = 0;
+  ASSERT_TRUE(weather::parseIpGeoJson(ipApiJson, std::strlen(ipApiJson), empty, &offsetSec));
+  EXPECT_TRUE(empty.hasCoords);
+  EXPECT_STREQ(empty.location, "Ashburn");
+  EXPECT_NEAR(empty.lat, 39.0438, 1e-4);
+  EXPECT_NEAR(empty.lon, -77.4874, 1e-4);
+  EXPECT_EQ(offsetSec, -18000);
+
+  // Secondary geojs.io format (string latitude/longitude + region fallback)
+  weather::WeatherData fallback;
+  const char* geoJsJson = "{\"region\":\"Maryland\",\"latitude\":\"39.0840\",\"longitude\":\"-77.1528\"}";
+  ASSERT_TRUE(weather::parseIpGeoJson(geoJsJson, std::strlen(geoJsJson), fallback));
+  EXPECT_TRUE(fallback.hasCoords);
+  EXPECT_STREQ(fallback.location, "Maryland");
+  EXPECT_NEAR(fallback.lat, 39.0840, 1e-4);
+  EXPECT_NEAR(fallback.lon, -77.1528, 1e-4);
+
+  // Explicit error & invalid coordinate rejection
+  weather::WeatherData bad;
+  const char* failJson = "{\"status\":\"fail\",\"message\":\"reserved range\"}";
+  EXPECT_FALSE(weather::parseIpGeoJson(failJson, std::strlen(failJson), bad));
+  EXPECT_FALSE(bad.hasCoords);
+
+  const char* zeroJson = "{\"status\":\"success\",\"city\":\"Null Island\",\"lat\":0,\"lon\":0}";
+  EXPECT_FALSE(weather::parseIpGeoJson(zeroJson, std::strlen(zeroJson), bad));
+
+  // Open-Meteo utc_offset_seconds extraction
+  const std::string omJson =
+      "{\"utc_offset_seconds\":-18000,\"current\":{\"temperature_2m\":52.4,\"weather_code\":1},"
+      "\"daily\":{\"time\":[\"2026-12-07\"],\"weather_code\":[1],\"temperature_2m_max\":[55],"
+      "\"temperature_2m_min\":[39],\"precipitation_probability_max\":[10]}}";
+  int32_t omOffset = 0;
+  ASSERT_TRUE(weather::parseOpenMeteoJson(omJson.c_str(), omJson.size(), "2026-12-07", 1796655600, fallback, &omOffset));
+  EXPECT_EQ(omOffset, -18000);
+}
+
 // ============================================================================
 // AnkiStore SM-2, Cloze & Disk Round-Trip Tests
 // ============================================================================

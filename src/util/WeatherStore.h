@@ -77,7 +77,13 @@ bool save(const WeatherData& data);
 bool parseCanonicalJson(JsonVariantConst root, WeatherData& out);
 
 // Parse Open-Meteo daily+current response into WeatherData (preserving location/lat/lon/unit).
-bool parseOpenMeteoJson(const char* json, size_t len, const char* todayYmd, int64_t nowEpoch, WeatherData& inOut);
+// Optionally captures Open-Meteo's `utc_offset_seconds` when outUtcOffsetSec is non-null.
+bool parseOpenMeteoJson(const char* json, size_t len, const char* todayYmd, int64_t nowEpoch, WeatherData& inOut,
+                        int32_t* outUtcOffsetSec = nullptr);
+
+// Parse an IP geolocation response (ip-api.com, geojs.io, or ipwho.is) into WeatherData's
+// location/lat/lon fields. Optionally captures UTC offset in seconds when available.
+bool parseIpGeoJson(const char* json, size_t len, WeatherData& inOut, int32_t* outUtcOffsetSec = nullptr);
 
 // Serialize canonical WeatherData to JSON document for GET /api/weather or disk persistence.
 void toJson(const WeatherData& data, JsonDocument& doc);
