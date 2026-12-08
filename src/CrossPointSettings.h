@@ -652,6 +652,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Sunlight fading compensation
   uint8_t fadingFix = 0;
   static bool fadingFixSupported();
+  // Opt-in ultra-fast single-phase UI refresh LUT with idle ghost-scrub (X3).
+  uint8_t fastUiRefresh = 0;
+  static bool fastUiRefreshSupported();
   // Quick-return from footnotes when a footnote shortcut is active.
   uint8_t pwrBtnFootnoteBack = 1;
   // Use book's embedded CSS styles for EPUB rendering (1 = enabled, 0 = disabled)

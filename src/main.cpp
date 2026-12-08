@@ -1947,6 +1947,14 @@ static bool handleSlideSwitch() {
 }
 #endif
 
+static void runDisplayMaintenanceWhileAwake() {
+#ifndef SIMULATOR
+  if (!display.hasPendingMaintenance()) return;
+  RenderLock lock(RenderLock::Mode::Try);
+  if (lock.ownsLock()) display.runMaintenance();
+#endif
+}
+
 // Adapted from Justin Mitchell, CrossPoint #4494. The A4 driver keeps panel
 // power on for 500 ms after a completed refresh, regardless of input activity.
 static void idleDisplayWhileAwake() {
@@ -2017,6 +2025,9 @@ void loop() {
   }
 
   renderer.setFadingFix(SETTINGS.fadingFix && CrossPointSettings::fadingFixSupported());
+#ifndef SIMULATOR
+  display.setFastUiMode(SETTINGS.fastUiRefresh != 0 && CrossPointSettings::fastUiRefreshSupported());
+#endif
 
   // ROM logging works even when Arduino Serial reports no connected listener.
   if ((Serial || FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF) && millis() - lastMemPrint >= 10000) {
@@ -2047,6 +2058,7 @@ void loop() {
 #endif
                                  || halTiltSensor.hadActivity();
   // Match upstream after all input sources have been sampled, before shortcut returns.
+  runDisplayMaintenanceWhileAwake();
   idleDisplayWhileAwake();
 
   // Check for any user activity (button press or release) or active background work

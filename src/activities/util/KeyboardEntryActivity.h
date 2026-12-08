@@ -113,6 +113,14 @@ class KeyboardEntryActivity : public Activity {
   int delPressCount = 0;
   bool hintVisible = false;
   unsigned long hintShowTime = 0;
+  bool hasRenderedKeyboardOnce = false;
+  std::string lastRenderedText;
+  size_t lastRenderedCursorPos = 0;
+  bool lastRenderedShift = false;
+  bool lastRenderedSymbols = false;
+  bool lastRenderedUrlPanel = false;
+  bool lastRenderedCursorMode = false;
+  bool lastRenderedHintVisible = false;
 
   enum class InputFieldTouchTarget { None, Cursor, PasswordToggle };
 

@@ -128,6 +128,43 @@ void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen)
   einkDisplay.displayBuffer(convertRefreshMode(mode), turnOffScreen);
 }
 
+void HalDisplay::displayRegion(uint16_t x, uint16_t y, uint16_t w, uint16_t h, HalDisplay::RefreshMode mode,
+                               bool turnOffScreen) {
+#ifdef SIMULATOR
+  (void)x;
+  (void)y;
+  (void)w;
+  (void)h;
+  displayBuffer(mode, turnOffScreen);
+#else
+  HalSpiBus::Lock spiLock;
+  einkDisplay.displayRegion(x, y, w, h, convertRefreshMode(mode), turnOffScreen);
+#endif
+}
+
+void HalDisplay::setFastUiMode(bool enabled) {
+#ifndef SIMULATOR
+  einkDisplay.setFastUiMode(enabled);
+#else
+  (void)enabled;
+#endif
+}
+
+bool HalDisplay::hasPendingMaintenance() const {
+#ifdef SIMULATOR
+  return false;
+#else
+  return einkDisplay.hasPendingMaintenance();
+#endif
+}
+
+void HalDisplay::runMaintenance() {
+#ifndef SIMULATOR
+  HalSpiBus::Lock spiLock;
+  einkDisplay.runMaintenance();
+#endif
+}
+
 void HalDisplay::setInverted(bool inverted) {
   HalSpiBus::Lock spiLock;
   einkDisplay.setInverted(inverted);

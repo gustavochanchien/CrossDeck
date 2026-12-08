@@ -358,6 +358,12 @@ void SettingsActivity::rebuildSettingsLists() {
                        [](const SettingInfo& setting) { return setting.valuePtr == &CrossPointSettings::fadingFix; }),
         displaySettings.end());
   }
+  if (!CrossPointSettings::fastUiRefreshSupported()) {
+    displaySettings.erase(
+        std::remove_if(displaySettings.begin(), displaySettings.end(),
+                       [](const SettingInfo& setting) { return setting.valuePtr == &CrossPointSettings::fastUiRefresh; }),
+        displaySettings.end());
+  }
 #endif
   displaySleepSettings = buildDisplaySleepSettingsList(allSettings);
   displayFrontlightSettings = buildDisplayFrontlightSettingsList(allSettings);

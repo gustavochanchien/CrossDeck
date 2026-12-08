@@ -46,6 +46,11 @@ class HubHomeUi final {
   int hitTest(int x, int y) const;
   TileAction tileActionAt(int tileIndex, bool statsEnabled, bool hasPlugins) const;
   int heroCoverHeight() const { return lastHeroCoverHeight; }
+  Rect itemRect(int selectorIndex) const {
+    if (selectorIndex <= 0) return heroRect;
+    if (selectorIndex <= TILE_COUNT) return tileRects[selectorIndex - 1];
+    return Rect(0, 0, 0, 0);
+  }
 
  private:
   GfxRenderer& renderer;

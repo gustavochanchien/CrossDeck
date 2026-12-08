@@ -165,6 +165,9 @@ bool isWebSettingAvailable(const SettingInfo& setting) {
       !deviceHasFrontButtons()) {
     return false;
   }
+  if (setting.nameId == StrId::STR_FAST_UI_REFRESH && !CrossPointSettings::fastUiRefreshSupported()) {
+    return false;
+  }
 
   const bool isTouchSetting =
       setting.nameId == StrId::STR_WORD_HOLD_ACTION || setting.nameId == StrId::STR_DISABLE_TOUCHSCREEN ||
