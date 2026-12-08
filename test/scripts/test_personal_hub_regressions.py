@@ -170,12 +170,24 @@ def check_webserver_heap_and_settings_capacity_guards() -> None:
     )
 
 
+def check_web_offline_localstorage_notice() -> None:
+    base_html = (ROOT / "web/templates/base.html").read_text(encoding="utf-8")
+    assert "crossink.offlineNotice" in base_html and "Please turn on your device's Hotspot and connect." in base_html, (
+        "web/templates/base.html must persist and display the localStorage offline Hotspot message."
+    )
+    comp_js = (ROOT / "companion-app/app.js").read_text(encoding="utf-8")
+    assert "crossink.offlineNotice" in comp_js and "Please turn on your device's Hotspot and connect." in comp_js, (
+        "companion-app/app.js must persist and display the localStorage offline Hotspot message."
+    )
+
+
 def main() -> None:
     check_esp32c3_responsiveness_guards()
     check_fat32_home_stall_guards()
     check_settings_and_dashboard_defaults()
     check_uc8253_and_keyboard_guards()
     check_webserver_heap_and_settings_capacity_guards()
+    check_web_offline_localstorage_notice()
     check_sync_anki_script_parity()
     print("ALL Personal Hub & ESP32-C3 regression guards PASSED.")
 

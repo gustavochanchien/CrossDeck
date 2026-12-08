@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/app/icon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <link rel="stylesheet" href="/app/app.css?v=1">
+  <link rel="stylesheet" href="/app/app.css?v=2">
 </head>
 <body>
   <header class="topbar">
@@ -39,6 +39,14 @@
       <button id="tabSync" class="tab-btn" type="button">Weather</button>
       <button id="tabDevice" class="tab-btn" type="button">Files</button>
     </nav>
+
+    <div id="offlineBanner" class="banner error offline-notice hidden" role="alert">
+      <div class="offline-notice-copy">
+        <strong>Device Offline</strong>
+        <span id="offlineBannerMsg"></span>
+      </div>
+      <button id="offlineRetryBtn" class="btn btn-sm" type="button">Retry</button>
+    </div>
 
     <div id="bannerBox" class="banner hidden" role="status"></div>
 
@@ -481,6 +489,6 @@
     </section>
   </main>
 
-  <script type="module" src="/app/app.js?v=2"></script>
+  <script type="module" src="/app/app.js?v=3"></script>
 </body>
 </html>

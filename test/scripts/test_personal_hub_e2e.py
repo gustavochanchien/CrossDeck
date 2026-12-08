@@ -17,6 +17,7 @@ End-to-end integration test against the compiled `simulator-X3` binary:
 """
 
 import datetime
+import gzip
 import json
 import os
 import shutil
@@ -83,9 +84,16 @@ def test_live_http_api(tmp_sd: Path):
         assert st["companionApp"] is True, f"Companion app not detected: {st}"
         assert st["sdTotalBytes"] > 0, f"Expected sdTotalBytes > 0: {st}"
 
-        # Companion assets & WASM MIME type
+        # Companion assets & WASM MIME type + offline localStorage banner
         code, ctype, raw = http_json(base, "/")
-        assert code == 200 and b"tabAnki" in raw and b"tabSync" in raw, "Companion index missing Anki/Weather tabs"
+        assert code == 200 and b"tabAnki" in raw and b"tabSync" in raw and b"offlineBanner" in raw, (
+            "Companion index missing Anki/Weather tabs or offlineBanner"
+        )
+        code, _, legacy_raw = http_json(base, "/legacy")
+        legacy_html = gzip.decompress(legacy_raw) if legacy_raw[:2] == b"\x1f\x8b" else legacy_raw
+        assert code == 200 and b"crossink.offlineNotice" in legacy_html and b"offlineBanner" in legacy_html, (
+            "Built-in portal missing localStorage offline hotspot notice"
+        )
         code, ctype, raw = http_json(base, "/app/vendor/sql-wasm.wasm")
         assert code == 200 and "wasm" in ctype and raw[:4] == b"\x00asm", f"Bad WASM response: {code} {ctype}"
 

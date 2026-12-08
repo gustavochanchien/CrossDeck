@@ -743,6 +743,23 @@ input[type="range"] {
   color: #bfdbfe;
 }
 
+.offline-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.offline-notice.hidden {
+  display: none;
+}
+
+.offline-notice-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 /* Device File Manager */
 .path-bar {
   display: flex;

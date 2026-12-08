@@ -19,6 +19,13 @@
     <a href="/settings"{{ cls_settings }}>Settings</a>
     <a href="/fonts"{{ cls_fonts }}>Fonts</a>
   </div>
+  <div id="offlineBanner" class="offline-banner" role="alert" hidden>
+    <div class="offline-banner-copy">
+      <strong>Device Offline</strong>
+      <span id="offlineBannerMsg"></span>
+    </div>
+    <button id="offlineRetryBtn" type="button">Retry</button>
+  </div>
 
 {{ body }}
 
@@ -78,6 +85,111 @@ function showWebToast(message, isError) {
   webToast.style.display = 'block';
   webToastTimeout = setTimeout(() => { webToast.style.display = 'none'; }, 4000);
 }
+
+const OFFLINE_STORAGE_KEY = 'crossink.offlineNotice';
+const DEFAULT_OFFLINE_MSG = "Please turn on your device's Hotspot and connect.";
+const offlineBanner = document.getElementById('offlineBanner');
+const offlineBannerMsg = document.getElementById('offlineBannerMsg');
+const offlineRetryBtn = document.getElementById('offlineRetryBtn');
+
+function readOfflineNotice() {
+  try {
+    const raw = localStorage.getItem(OFFLINE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) return parsed;
+    }
+  } catch (_) {}
+  return { message: DEFAULT_OFFLINE_MSG };
+}
+
+function saveOfflineNotice(extra) {
+  try {
+    const cur = readOfflineNotice();
+    const next = Object.assign({ message: DEFAULT_OFFLINE_MSG, origin: location.origin }, cur, extra || {}, { updatedAt: Date.now() });
+    localStorage.setItem(OFFLINE_STORAGE_KEY, JSON.stringify(next));
+    return next;
+  } catch (_) {
+    return { message: DEFAULT_OFFLINE_MSG };
+  }
+}
+
+function showOfflineBanner() {
+  const notice = readOfflineNotice();
+  offlineBannerMsg.textContent = notice.message || DEFAULT_OFFLINE_MSG;
+  offlineBanner.hidden = false;
+}
+
+function hideOfflineBanner() {
+  offlineBanner.hidden = true;
+}
+
+saveOfflineNotice();
+
+const _origFetch = window.fetch.bind(window);
+window.fetch = function(input, init) {
+  const url = typeof input === 'string' ? input : (input && input.url) || '';
+  const sameOrigin = !url || url.startsWith('/') || url.startsWith(location.origin);
+  return _origFetch(input, init).then(res => {
+    if (sameOrigin) {
+      hideOfflineBanner();
+      if (res.ok && url.includes('/api/status')) {
+        res.clone().json().then(d => {
+          if (d && typeof d === 'object') saveOfflineNotice({ device: d.device || '', mode: d.mode || '', ip: d.ip || '' });
+        }).catch(() => {});
+      }
+    }
+    return res;
+  }, err => {
+    if (sameOrigin && !(err && err.name === 'AbortError')) showOfflineBanner();
+    throw err;
+  });
+};
+
+async function checkDeviceConnection() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    showOfflineBanner();
+    return false;
+  }
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 3000) : null;
+  try {
+    const res = await _origFetch('/api/status', { cache: 'no-store', signal: ctrl ? ctrl.signal : undefined });
+    if (timer) clearTimeout(timer);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    res.json().then(d => {
+      if (d && typeof d === 'object') saveOfflineNotice({ device: d.device || '', mode: d.mode || '', ip: d.ip || '' });
+    }).catch(() => {});
+    hideOfflineBanner();
+    return true;
+  } catch (_) {
+    if (timer) clearTimeout(timer);
+    showOfflineBanner();
+    return false;
+  }
+}
+
+window.addEventListener('offline', showOfflineBanner);
+window.addEventListener('online', () => { checkDeviceConnection(); });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') checkDeviceConnection();
+});
+offlineRetryBtn.addEventListener('click', async () => {
+  offlineRetryBtn.disabled = true;
+  offlineRetryBtn.textContent = 'Checking…';
+  const ok = await checkDeviceConnection();
+  offlineRetryBtn.disabled = false;
+  offlineRetryBtn.textContent = 'Retry';
+  if (ok) location.reload();
+});
+document.querySelectorAll('.nav-links a').forEach(link => {
+  link.addEventListener('click', async e => {
+    if (offlineBanner.hidden) return;
+    e.preventDefault();
+    const ok = await checkDeviceConnection();
+    if (ok) location.href = link.href;
+  });
+});
 </script>
 
 {{ script }}

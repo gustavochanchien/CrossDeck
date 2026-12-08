@@ -291,6 +291,9 @@ const els = {
   viewAnki: $('viewAnki'),
   viewSync: $('viewSync'),
   viewDevice: $('viewDevice'),
+  offlineBanner: $('offlineBanner'),
+  offlineBannerMsg: $('offlineBannerMsg'),
+  offlineRetryBtn: $('offlineRetryBtn'),
   bannerBox: $('bannerBox'),
 
   pickerWrap: $('pickerWrap'),
@@ -443,8 +446,54 @@ function selectFolderChip(folder) {
 }
 
 // ---------------------------------------------------------------------------
-// Device Connection Status
+// Device Connection Status & LocalStorage Offline Notice
 // ---------------------------------------------------------------------------
+const OFFLINE_STORAGE_KEY = 'crossink.offlineNotice';
+const DEFAULT_OFFLINE_MSG = "Please turn on your device's Hotspot and connect.";
+
+function readOfflineNotice() {
+  try {
+    const raw = localStorage.getItem(OFFLINE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.message === 'string' && parsed.message.trim()) {
+        return parsed;
+      }
+    }
+  } catch (_) {}
+  return { message: DEFAULT_OFFLINE_MSG };
+}
+
+function saveOfflineNotice(extra = {}) {
+  try {
+    const cur = readOfflineNotice();
+    const next = {
+      message: DEFAULT_OFFLINE_MSG,
+      origin: location.origin,
+      ...cur,
+      ...extra,
+      updatedAt: Date.now(),
+    };
+    localStorage.setItem(OFFLINE_STORAGE_KEY, JSON.stringify(next));
+    return next;
+  } catch (_) {
+    return { message: DEFAULT_OFFLINE_MSG };
+  }
+}
+
+function setOfflineBannerVisible(offline) {
+  if (!els.offlineBanner || !els.offlineBannerMsg) return;
+  if (offline) {
+    const notice = readOfflineNotice();
+    els.offlineBannerMsg.textContent = notice.message || DEFAULT_OFFLINE_MSG;
+    els.offlineBanner.classList.remove('hidden');
+  } else {
+    els.offlineBanner.classList.add('hidden');
+  }
+}
+
+saveOfflineNotice();
+
 let syncHub = null;
 
 async function refreshConnection() {
@@ -456,10 +505,13 @@ async function refreshConnection() {
   if (status && status.connected) {
     els.statusPill.className = 'status-pill online';
     els.statusText.textContent = `${status.device} · ${status.screenWidth}×${status.screenHeight}`;
+    saveOfflineNotice({ device: status.device || '', mode: status.mode || '', ip: status.ip || '' });
+    setOfflineBannerVisible(false);
     if (syncHub) syncHub.onConnected();
   } else {
     els.statusPill.className = 'status-pill offline';
-    els.statusText.textContent = 'Offline Preview · Tap to Retry';
+    els.statusText.textContent = 'Offline · Tap to Retry';
+    setOfflineBannerVisible(true);
   }
   syncTargetScreenBadge();
   updatePrimaryButtonLabel();
@@ -1361,6 +1413,15 @@ function initUI() {
     } catch (err) {
       showBanner(err.message || 'Could not create folder', 'error');
     }
+  });
+
+  if (els.offlineRetryBtn) {
+    els.offlineRetryBtn.addEventListener('click', () => refreshConnection());
+  }
+  window.addEventListener('offline', () => setOfflineBannerVisible(true));
+  window.addEventListener('online', () => refreshConnection());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshConnection();
   });
 
   refreshConnection();
