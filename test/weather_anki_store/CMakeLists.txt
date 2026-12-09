@@ -2,6 +2,9 @@ add_executable(WeatherAnkiStoreTest
   WeatherAnkiStoreTest.cpp
   ${REPO_ROOT}/src/util/WeatherStore.cpp
   ${REPO_ROOT}/src/util/AnkiStore.cpp
+  ${REPO_ROOT}/src/util/DailySnippetStore.cpp
+  ${REPO_ROOT}/src/util/QrWalletStore.cpp
+  ${REPO_ROOT}/src/util/TodoStore.cpp
 )
 target_include_directories(WeatherAnkiStoreTest PRIVATE
   stubs

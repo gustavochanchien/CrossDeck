@@ -179,6 +179,17 @@ class CrossPointWebServer {
   void handleDeleteWasmApp();
   void handlePostAppConfig();
 
+  // Phase 2 Personal Hub App APIs: Daily Quotes (/quotes), QR Wallet, and To-Do List
+  void handleGetQuotes() const;
+  void handlePostQuotesConfig();
+  void handlePostQuotesNext();
+  void handleGetQrWallet() const;
+  void handlePostQrWallet();
+  void handleDeleteQrWallet();
+  void handleGetTodos() const;
+  void handlePostTodos();
+  void handleDeleteTodo();
+
   // Wi-Fi credential handlers
   void handleGetWifiNetworks() const;
   void handlePostWifiNetwork();

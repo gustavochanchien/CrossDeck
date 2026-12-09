@@ -5,9 +5,14 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "DailyQuotesActivity.h"
+#include "QrWalletActivity.h"
+#include "TodoActivity.h"
 #include "WasmAppActivity.h"
 #include "activities/anki/AnkiActivity.h"
 #include "util/AnkiStore.h"
+#include "util/DailySnippetStore.h"
+#include "util/TodoStore.h"
 
 namespace apps {
 
@@ -71,6 +76,86 @@ void AppRegistry::registerNativeApps() {
     return ws;
   };
   nativeApps.push_back(std::move(ankiApp));
+
+  // App #2: To-Do List (Wi-Fi / PWA sync on update + Zero-Wi-Fi QR export)
+  AppDescriptor todoApp;
+  todoApp.id = "todo";
+  todoApp.name = "To-Do List";
+  todoApp.subtitle = "Tasks synced with your phone";
+  todoApp.author = "CrossInk";
+  todoApp.version = "1.0";
+  todoApp.category = AppCategory::Tools;
+  todoApp.source = AppSource::Native;
+  todoApp.icon = AppIconId::Todo;
+  todoApp.supportsWidget = true;
+  todoApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
+    return makeUniqueNoThrow<TodoActivity>(r, in);
+  };
+  todoApp.getWidgetSummary = []() -> AppWidgetSummary {
+    AppWidgetSummary ws;
+    const todo::TodoSummary s = todo::loadSummary();
+    ws.valid = true;
+    ws.title = "To-Do";
+    char buf[48];
+    if (s.openCount == 0 && s.doneCount == 0) {
+      ws.line1 = "No tasks yet";
+      ws.line2 = "Add in Companion App";
+    } else if (s.openCount == 0) {
+      std::snprintf(buf, sizeof(buf), "All %u tasks done!", static_cast<unsigned>(s.doneCount));
+      ws.line1 = buf;
+      ws.line2 = "Nice work";
+    } else {
+      std::snprintf(buf, sizeof(buf), "%u open · %u done", static_cast<unsigned>(s.openCount),
+                    static_cast<unsigned>(s.doneCount));
+      ws.line1 = buf;
+      ws.line2 = s.topOpenText;
+    }
+    return ws;
+  };
+  nativeApps.push_back(std::move(todoApp));
+
+  // App #3: QR Wallet (Links, Wi-Fi codes, cleaned photo QR codes)
+  AppDescriptor qrApp;
+  qrApp.id = "qr_wallet";
+  qrApp.name = "QR Wallet";
+  qrApp.subtitle = "Saved links, Wi-Fi & passes";
+  qrApp.author = "CrossInk";
+  qrApp.version = "1.0";
+  qrApp.category = AppCategory::Tools;
+  qrApp.source = AppSource::Native;
+  qrApp.icon = AppIconId::Qr;
+  qrApp.supportsWidget = false;
+  qrApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
+    return makeUniqueNoThrow<QrWalletActivity>(r, in);
+  };
+  nativeApps.push_back(std::move(qrApp));
+
+  // App #4: Daily Quotes & Dictionary (/quotes SD folder, multi-file & cadence picker)
+  AppDescriptor quotesApp;
+  quotesApp.id = "daily_quotes";
+  quotesApp.name = "Daily Quotes";
+  quotesApp.subtitle = "Quotes, words & med terms";
+  quotesApp.author = "CrossInk";
+  quotesApp.version = "1.0";
+  quotesApp.category = AppCategory::Study;
+  quotesApp.source = AppSource::Native;
+  quotesApp.icon = AppIconId::Book;
+  quotesApp.supportsWidget = true;
+  quotesApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
+    return makeUniqueNoThrow<DailyQuotesActivity>(r, in);
+  };
+  quotesApp.getWidgetSummary = []() -> AppWidgetSummary {
+    AppWidgetSummary ws;
+    daily::DailySnippet sn;
+    if (daily::resolveCurrentSnippet(false, sn)) {
+      ws.valid = true;
+      ws.title = sn.sourceLabel;
+      ws.line1 = sn.title.empty() ? sn.body : sn.title;
+      ws.line2 = sn.title.empty() ? sn.attribution : sn.body;
+    }
+    return ws;
+  };
+  nativeApps.push_back(std::move(quotesApp));
 }
 
 void AppRegistry::loadWasmApps() {

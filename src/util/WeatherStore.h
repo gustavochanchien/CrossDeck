@@ -20,6 +20,7 @@ struct WeatherDay {
   int16_t tempLo = 0;
   uint8_t code = 0;       // WMO weather interpretation code
   uint8_t precipPct = 0;  // 0..100
+  int8_t uvMax = -1;      // Daily UV index max (-1 = unavailable)
 };
 
 struct WeatherData {
@@ -33,6 +34,9 @@ struct WeatherData {
   bool hasCurrent = false;
   int16_t currentTemp = 0;
   uint8_t currentCode = 0;
+  int16_t aqi = -1;          // US AQI (0..500, -1 = unavailable)
+  int8_t uvMax = -1;         // Today's UV max (-1 = unavailable)
+  uint8_t pollenLevel = 0;   // 0=none/unknown, 1=Low, 2=Mod, 3=High, 4=V.High
   uint8_t dayCount = 0;
   WeatherDay days[MAX_FORECAST_DAYS];
 };
@@ -54,6 +58,9 @@ struct ResolvedWeather {
   int16_t tempLo = 0;
   uint8_t code = 0;
   uint8_t precipPct = 0;
+  int16_t aqi = -1;
+  int8_t uvMax = -1;
+  uint8_t pollenLevel = 0;
   uint8_t cacheAgeDays = 0;
   uint8_t outlookCount = 0;
   WeatherDay outlook[3];
@@ -81,6 +88,9 @@ bool parseCanonicalJson(JsonVariantConst root, WeatherData& out);
 bool parseOpenMeteoJson(const char* json, size_t len, const char* todayYmd, int64_t nowEpoch, WeatherData& inOut,
                         int32_t* outUtcOffsetSec = nullptr);
 
+// Parse Open-Meteo Air Quality JSON (us_aqi, uv_index, pollen grains/m^3) into WeatherData.
+bool parseOpenMeteoAirQualityJson(const char* json, size_t len, WeatherData& inOut);
+
 // Parse an IP geolocation response (ip-api.com, geojs.io, or ipwho.is) into WeatherData's
 // location/lat/lon fields. Optionally captures UTC offset in seconds when available.
 bool parseIpGeoJson(const char* json, size_t len, WeatherData& inOut, int32_t* outUtcOffsetSec = nullptr);
@@ -99,6 +109,11 @@ bool shouldAutoFetchToday(const WeatherData& data);
 const char* codeLabel(uint8_t wmoCode);
 // Compact 1-word label for narrow 3-day outlook cells.
 const char* shortCodeLabel(uint8_t wmoCode);
+// Compact environmental labels for AQI, UV, and Pollen badges.
+const char* aqiCategoryLabel(int16_t usAqi);
+const char* uvCategoryLabel(int8_t uvIndex);
+const char* pollenLevelLabel(uint8_t pollenLevel);
+uint8_t classifyPollenGrains(double maxGrainsPerM3);
 
 // Draw a crisp scalable 1-bit weather icon centered in [x, y, size, size].
 void drawIcon(GfxRenderer& renderer, int x, int y, int size, uint8_t wmoCode, bool inverted = false);

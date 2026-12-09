@@ -26,6 +26,7 @@ import {
 } from './uploader.js';
 import { initSyncHub } from './sync-hub.js';
 import { initAppsTab } from './apps-tab.js';
+import { initHubTools } from './hub-tools.js';
 import {
   DEFAULT_HOTSPOT_SSID,
   DEFAULT_HOTSPOT_URL,
@@ -296,11 +297,13 @@ const els = {
   statusText: $('statusText'),
   tabSend: $('tabSend'),
   tabApps: $('tabApps'),
+  tabTools: $('tabTools'),
   tabAnki: $('tabAnki'),
   tabSync: $('tabSync'),
   tabDevice: $('tabDevice'),
   viewSend: $('viewSend'),
   viewApps: $('viewApps'),
+  viewTools: $('viewTools'),
   viewAnki: $('viewAnki'),
   viewSync: $('viewSync'),
   viewDevice: $('viewDevice'),
@@ -566,6 +569,7 @@ saveOfflineNotice();
 registerOfflineServiceWorker();
 
 let syncHub = null;
+let hubTools = null;
 
 async function refreshConnection() {
   if (IS_HTTPS_PWA) {
@@ -592,6 +596,7 @@ async function refreshConnection() {
     saveOfflineNotice({ device: status.device || '', mode: status.mode || '', ip: status.ip || '' });
     setOfflineBannerVisible(false);
     if (syncHub) syncHub.onConnected();
+  if (hubTools) hubTools.onConnected();
     if (hadWeatherHandoff) {
       hadWeatherHandoff = false;
       showBanner('Synced cached weather & clock from CrossInk PWA!', 'success');
@@ -1325,11 +1330,23 @@ function initUI() {
     showBanner,
     isConnected: () => Boolean(state.device && state.device.connected),
   });
+  hubTools = initHubTools({
+    showBanner,
+    isConnected: () => Boolean(state.device && state.device.connected),
+    uploadFile: (bytes, name, folder) =>
+      uploadToDevice({
+        data: bytes,
+        filename: sanitizeFilename(name),
+        folder,
+        device: state.device,
+      }),
+  });
 
   const activateTab = (name) => {
     const map = [
       ['send', els.tabSend, els.viewSend],
       ['apps', els.tabApps, els.viewApps],
+      ['tools', els.tabTools, els.viewTools],
       ['anki', els.tabAnki, els.viewAnki],
       ['sync', els.tabSync, els.viewSync],
       ['device', els.tabDevice, els.viewDevice],
@@ -1340,12 +1357,14 @@ function initUI() {
     }
     if (name === 'device') loadDeviceFiles(state.devicePath);
     if (name === 'apps' && appsTab) appsTab.refreshAppsView();
+    if (name === 'tools' && hubTools) hubTools.refreshToolsView();
     if (name === 'anki' && syncHub) syncHub.refreshAnkiView();
     if (name === 'sync' && syncHub) syncHub.refreshSyncView();
   };
 
   els.tabSend.addEventListener('click', () => activateTab('send'));
   if (els.tabApps) els.tabApps.addEventListener('click', () => activateTab('apps'));
+  if (els.tabTools) els.tabTools.addEventListener('click', () => activateTab('tools'));
   if (els.tabAnki) els.tabAnki.addEventListener('click', () => activateTab('anki'));
   if (els.tabSync) els.tabSync.addEventListener('click', () => activateTab('sync'));
   els.tabDevice.addEventListener('click', () => activateTab('device'));

@@ -47,6 +47,7 @@
 #include "images/Logo120.h"
 #include "images/MoonIcon.h"
 #include "util/AnkiStore.h"
+#include "util/DailySnippetStore.h"
 #include "util/WeatherStore.h"
 
 namespace {
@@ -1095,8 +1096,8 @@ void SleepActivity::renderDashboardSleepScreen() const {
   renderer.drawLine(mx, curY, mx + contentW, curY, fg);
   curY += 12;
 
-  // --- 2. Weather Card (14-day cache aware) ---
-  const int weatherH = std::clamp((screenH * 21) / 100, 146, 174);
+  // --- 2. Weather Card (14-day cache + AQI / UV / Pollen) ---
+  const int weatherH = std::clamp((screenH * 22) / 100, 158, 184);
   const Rect weatherRect{mx, curY, contentW, weatherH};
   renderer.fillRoundedRect(weatherRect.x, weatherRect.y, weatherRect.width, weatherRect.height, 12, bgCol);
   renderer.drawRoundedRect(weatherRect.x, weatherRect.y, weatherRect.width, weatherRect.height, 2, 12, fg);
@@ -1138,7 +1139,31 @@ void SleepActivity::renderDashboardSleepScreen() const {
     char hiLoBuf[56];
     std::snprintf(hiLoBuf, sizeof(hiLoBuf), "High %d°%c  ·  Low %d°%c  ·  Rain %u%%", static_cast<int>(w.tempHi),
                   unitCh, static_cast<int>(w.tempLo), unitCh, static_cast<unsigned>(w.precipPct));
-    renderer.drawText(UI_10_FONT_ID, wx + iconS + 16, midY + ui12H + 6, hiLoBuf, fg);
+    renderer.drawText(UI_10_FONT_ID, wx + iconS + 16, midY + ui12H + 4, hiLoBuf, fg);
+
+    // Optional environmental row: US AQI · UV Max · Pollen
+    std::string envLine;
+    char envPart[32];
+    if (w.aqi >= 0) {
+      std::snprintf(envPart, sizeof(envPart), "AQI %d %s", static_cast<int>(w.aqi), weather::aqiCategoryLabel(w.aqi));
+      envLine += envPart;
+    }
+    if (w.uvMax >= 0) {
+      if (!envLine.empty()) envLine += "  ·  ";
+      std::snprintf(envPart, sizeof(envPart), "UV %d %s", static_cast<int>(w.uvMax),
+                    weather::uvCategoryLabel(w.uvMax));
+      envLine += envPart;
+    }
+    if (w.pollenLevel > 0) {
+      if (!envLine.empty()) envLine += "  ·  ";
+      std::snprintf(envPart, sizeof(envPart), "Pollen %s", weather::pollenLevelLabel(w.pollenLevel));
+      envLine += envPart;
+    }
+    if (!envLine.empty()) {
+      const int envY = midY + ui12H + ui10H + 8;
+      const std::string clippedEnv = renderer.truncatedText(SMALL_FONT_ID, envLine.c_str(), ww - iconS - 16);
+      renderer.drawText(SMALL_FONT_ID, wx + iconS + 16, envY, clippedEnv.c_str(), fg);
+    }
 
     // 3-day outlook strip at bottom of weather card
     if (w.outlookCount > 0) {
@@ -1177,7 +1202,7 @@ void SleepActivity::renderDashboardSleepScreen() const {
   curY = weatherRect.y + weatherRect.height + 12;
 
   // --- 3. Book Progress & Reading Stats Card ---
-  const int bookH = std::clamp((screenH * 27) / 100, 184, 218);
+  const int bookH = std::clamp((screenH * 24) / 100, 168, 192);
   const Rect bookRect{mx, curY, contentW, bookH};
   renderer.fillRoundedRect(bookRect.x, bookRect.y, bookRect.width, bookRect.height, 12, bgCol);
   renderer.drawRoundedRect(bookRect.x, bookRect.y, bookRect.width, bookRect.height, 1, 12, fg);
@@ -1324,7 +1349,7 @@ void SleepActivity::renderDashboardSleepScreen() const {
   curY = bookRect.y + bookRect.height + 12;
 
   // --- 4. Anki Progress Card ---
-  const int ankiH = std::clamp((screenH * 19) / 100, 128, 152);
+  const int ankiH = std::clamp((screenH * 17) / 100, 118, 138);
   const Rect ankiRect{mx, curY, contentW, ankiH};
   renderer.fillRoundedRect(ankiRect.x, ankiRect.y, ankiRect.width, ankiRect.height, 12, bgCol);
   renderer.drawRoundedRect(ankiRect.x, ankiRect.y, ankiRect.width, ankiRect.height, 1, 12, fg);
@@ -1379,8 +1404,8 @@ void SleepActivity::renderDashboardSleepScreen() const {
 
   curY = ankiRect.y + ankiRect.height + 12;
 
-  // --- 5. Storage & Device Info Card ---
-  const int footerH = std::max(84, screenH - curY - 18);
+  // --- 5. Daily Quotes / Word / Medical Term Card (or Storage fallback if disabled) ---
+  const int footerH = std::max(110, screenH - curY - 18);
   const Rect footRect{mx, curY, contentW, footerH};
   renderer.fillRoundedRect(footRect.x, footRect.y, footRect.width, footRect.height, 12, bgCol);
   renderer.drawRoundedRect(footRect.x, footRect.y, footRect.width, footRect.height, 1, 12, fg);
@@ -1389,41 +1414,88 @@ void SleepActivity::renderDashboardSleepScreen() const {
   const int fw = footRect.width - 28;
   int fy = footRect.y + 10;
 
-  renderer.drawText(SMALL_FONT_ID, fx, fy, "STORAGE & DEVICE", fg);
-  const char* devTag = gpio.deviceIsX3() ? "Xteink X3" : "CrossInk";
-  const int dtw = renderer.getTextWidth(SMALL_FONT_ID, devTag);
-  renderer.drawText(SMALL_FONT_ID, fx + fw - dtw, fy, devTag, fg);
-  fy += smallH + 10;
+  daily::DailyConfig dailyCfg;
+  daily::loadConfig(dailyCfg);
+  daily::DailySnippet snippet;
+  const bool showDailyQuote = dailyCfg.showOnSleepDashboard && daily::resolveCurrentSnippet(true, snippet);
 
-  const uint64_t sdTotal = Storage.totalBytes();
-  const uint64_t sdUsed = Storage.usedBytes();
-  const uint64_t sdFree = (sdTotal >= sdUsed) ? (sdTotal - sdUsed) : 0;
-  char usedBuf[16], totBuf[16], freeBuf[16];
-  formatBytesGb(sdUsed, usedBuf, sizeof(usedBuf));
-  formatBytesGb(sdTotal, totBuf, sizeof(totBuf));
-  formatBytesGb(sdFree, freeBuf, sizeof(freeBuf));
+  if (showDailyQuote) {
+    std::string hdr = snippet.sourceLabel;
+    for (char& c : hdr) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    const std::string clippedHdr = renderer.truncatedText(SMALL_FONT_ID, hdr.c_str(), fw - 100);
+    renderer.drawText(SMALL_FONT_ID, fx, fy, clippedHdr.c_str(), fg);
 
-  char sdLine[72];
-  if (sdTotal > 0) {
-    std::snprintf(sdLine, sizeof(sdLine), "SD Card: %s / %s used  ·  %s free", usedBuf, totBuf, freeBuf);
+    const char* cadLbl = daily::cadenceLabel(dailyCfg.cadence);
+    const int cw = renderer.getTextWidth(SMALL_FONT_ID, cadLbl);
+    renderer.drawText(SMALL_FONT_ID, fx + fw - cw, fy, cadLbl, fg);
+    fy += smallH + 6;
+
+    const int bodyBottom = footRect.y + footRect.height - smallH - 10;
+    if (!snippet.title.empty()) {
+      const std::string t = renderer.truncatedText(UI_12_FONT_ID, snippet.title.c_str(), fw, EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, fx, fy, t.c_str(), fg, EpdFontFamily::BOLD);
+      fy += ui12H + 2;
+    }
+
+    const int availH = std::max(smallH, bodyBottom - fy);
+    const auto qLines10 = renderer.wrappedText(UI_10_FONT_ID, snippet.body.c_str(), fw, 4);
+    const bool fitsUi10 = (static_cast<int>(qLines10.size()) * (ui10H + 1) <= availH);
+    const int bodyFont = fitsUi10 ? UI_10_FONT_ID : SMALL_FONT_ID;
+    const int bodyLineH = fitsUi10 ? (ui10H + 1) : (smallH + 2);
+    const size_t maxLines = static_cast<size_t>(std::clamp(availH / std::max(12, bodyLineH), 1, 5));
+    const auto qLines = fitsUi10 ? qLines10 : renderer.wrappedText(SMALL_FONT_ID, snippet.body.c_str(), fw, maxLines);
+    for (size_t i = 0; i < qLines.size() && i < maxLines; ++i) {
+      if (fy + (fitsUi10 ? ui10H : smallH) > bodyBottom) break;
+      renderer.drawText(bodyFont, fx, fy, qLines[i].c_str(), fg);
+      fy += bodyLineH;
+    }
+
+    char footLine[96];
+    if (!snippet.attribution.empty()) {
+      std::snprintf(footLine, sizeof(footLine), "— %s  ·  Hold Power to wake", snippet.attribution.c_str());
+    } else {
+      std::snprintf(footLine, sizeof(footLine), "%s  ·  Hold Power to wake",
+                    gpio.deviceIsX3() ? "Xteink X3" : "CrossInk");
+    }
+    const std::string clippedFoot = renderer.truncatedText(SMALL_FONT_ID, footLine, fw);
+    renderer.drawText(SMALL_FONT_ID, fx, footRect.y + footRect.height - smallH - 8, clippedFoot.c_str(), fg);
   } else {
-    std::snprintf(sdLine, sizeof(sdLine), "SD Card: Ready");
-  }
-  renderer.drawText(UI_10_FONT_ID, fx, fy, sdLine, fg);
-  fy += ui10H + 8;
+    renderer.drawText(SMALL_FONT_ID, fx, fy, "STORAGE & DEVICE", fg);
+    const char* devTag = gpio.deviceIsX3() ? "Xteink X3" : "CrossInk";
+    const int dtw = renderer.getTextWidth(SMALL_FONT_ID, devTag);
+    renderer.drawText(SMALL_FONT_ID, fx + fw - dtw, fy, devTag, fg);
+    fy += smallH + 10;
 
-  if (sdTotal > 0 && fy + 10 < footRect.y + footRect.height - smallH - 8) {
-    const int barH = 8;
-    const float usedRatio = std::clamp(static_cast<float>(sdUsed) / static_cast<float>(sdTotal), 0.0f, 1.0f);
-    renderer.drawRoundedRect(fx, fy, fw, barH, 1, 3, fg);
-    const int fillW = static_cast<int>(std::lround((fw - 4) * usedRatio));
-    if (fillW > 0) renderer.fillRoundedRect(fx + 2, fy + 2, fillW, barH - 4, 2, fgCol);
-  }
+    const uint64_t sdTotal = Storage.totalBytes();
+    const uint64_t sdUsed = Storage.usedBytes();
+    const uint64_t sdFree = (sdTotal >= sdUsed) ? (sdTotal - sdUsed) : 0;
+    char usedBuf[16], totBuf[16], freeBuf[16];
+    formatBytesGb(sdUsed, usedBuf, sizeof(usedBuf));
+    formatBytesGb(sdTotal, totBuf, sizeof(totBuf));
+    formatBytesGb(sdFree, freeBuf, sizeof(freeBuf));
 
-  char metaFoot[80];
-  std::snprintf(metaFoot, sizeof(metaFoot), "Decks: %u (%u cards)  ·  Press Power to wake",
-                static_cast<unsigned>(as.deckCount), static_cast<unsigned>(as.totalCards));
-  renderer.drawText(SMALL_FONT_ID, fx, footRect.y + footRect.height - smallH - 10, metaFoot, fg);
+    char sdLine[72];
+    if (sdTotal > 0) {
+      std::snprintf(sdLine, sizeof(sdLine), "SD Card: %s / %s used  ·  %s free", usedBuf, totBuf, freeBuf);
+    } else {
+      std::snprintf(sdLine, sizeof(sdLine), "SD Card: Ready");
+    }
+    renderer.drawText(UI_10_FONT_ID, fx, fy, sdLine, fg);
+    fy += ui10H + 8;
+
+    if (sdTotal > 0 && fy + 10 < footRect.y + footRect.height - smallH - 8) {
+      const int barH = 8;
+      const float usedRatio = std::clamp(static_cast<float>(sdUsed) / static_cast<float>(sdTotal), 0.0f, 1.0f);
+      renderer.drawRoundedRect(fx, fy, fw, barH, 1, 3, fg);
+      const int fillW = static_cast<int>(std::lround((fw - 4) * usedRatio));
+      if (fillW > 0) renderer.fillRoundedRect(fx + 2, fy + 2, fillW, barH - 4, 2, fgCol);
+    }
+
+    char metaFoot[80];
+    std::snprintf(metaFoot, sizeof(metaFoot), "Decks: %u (%u cards)  ·  Press Power to wake",
+                  static_cast<unsigned>(as.deckCount), static_cast<unsigned>(as.totalCards));
+    renderer.drawText(SMALL_FONT_ID, fx, footRect.y + footRect.height - smallH - 10, metaFoot, fg);
+  }
 
   renderer.displayBuffer(HalDisplay::HALF_REFRESH, TURN_OFF_SCREEN_AFTER_SLEEP_REFRESH);
   monochromeFrame = true;

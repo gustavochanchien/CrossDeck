@@ -36,6 +36,7 @@
     <nav class="tabs" aria-label="Views">
       <button id="tabSend" class="tab-btn active" type="button">Send</button>
       <button id="tabApps" class="tab-btn" type="button">Apps</button>
+      <button id="tabTools" class="tab-btn" type="button">Tools</button>
       <button id="tabAnki" class="tab-btn" type="button">Anki</button>
       <button id="tabSync" class="tab-btn" type="button">Weather</button>
       <button id="tabDevice" class="tab-btn" type="button">Files</button>
@@ -539,6 +540,117 @@
       </div>
     </section>
 
+    <!-- PERSONAL HUB TOOLS VIEW (To-Do, QR Wallet & Photo Cleaner, Daily Quotes) -->
+    <section id="viewTools" class="view-section hidden">
+      <!-- To-Do List (Offline + Auto-Sync on Update) -->
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">To-Do List</h3>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span id="todoSummaryChip" class="stats-chip">0 open</span>
+            <button id="clearDoneTodosBtn" class="btn btn-sm" type="button">Clear Done</button>
+          </div>
+        </div>
+        <p class="field-sub" style="margin-bottom:10px;">
+          Saves offline on your phone and syncs to your X3 automatically on every update when connected.
+        </p>
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
+          <input id="todoTextInput" type="text" placeholder="Add a task…" style="flex:1;">
+          <label class="field-sub" style="display:flex;align-items:center;gap:4px;white-space:nowrap;">
+            <input id="todoPriorityInput" type="checkbox"> ★
+          </label>
+          <button id="addTodoBtn" class="btn btn-primary btn-sm" type="button">Add</button>
+        </div>
+        <div id="todoListBox" class="file-list"></div>
+      </div>
+
+      <!-- QR Wallet + Offline Photo QR Cleaner -->
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">QR Wallet &amp; Photo Cleaner</h3>
+          <span class="stats-chip">Offline</span>
+        </div>
+        <p class="field-sub" style="margin-bottom:10px;">
+          Create a crisp QR code for any link/Wi-Fi, or pick a photo/screenshot of a messy QR code to clean it up and store on your X3.
+        </p>
+        <div class="two-col">
+          <div class="field-group">
+            <label class="field-label" for="qrModeSelect">Type</label>
+            <select id="qrModeSelect">
+              <option value="link">Link / Text</option>
+              <option value="wifi">Wi-Fi Network</option>
+              <option value="pass">Pass / Ticket</option>
+              <option value="contact">Contact / Card</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="qrLabelInput">Label on X3</label>
+            <input id="qrLabelInput" type="text" placeholder="e.g. Guest Wi-Fi or Portfolio">
+          </div>
+        </div>
+        <div id="qrTextFields" class="field-group" style="margin-top:10px;">
+          <label class="field-label" for="qrPayloadInput">URL or Text</label>
+          <input id="qrPayloadInput" type="text" placeholder="https://example.com or any text">
+        </div>
+        <div id="qrWifiFields" class="two-col hidden" style="margin-top:10px;">
+          <div class="field-group">
+            <label class="field-label" for="qrWifiSsidInput">Wi-Fi SSID</label>
+            <input id="qrWifiSsidInput" type="text" placeholder="Network name">
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="qrWifiPassInput">Password</label>
+            <input id="qrWifiPassInput" type="text" placeholder="Wi-Fi password">
+          </div>
+        </div>
+        <div class="action-stack" style="margin-top:10px;">
+          <label class="btn btn-sm" for="qrPhotoInput" style="text-align:center;">Clean QR from Photo / Screenshot</label>
+          <input id="qrPhotoInput" type="file" class="hidden" accept="image/*">
+          <button id="saveQrBtn" class="btn btn-primary" type="button">Save to X3 QR Wallet</button>
+        </div>
+        <div id="qrPhotoStatus" class="field-sub" style="margin-top:8px;"></div>
+        <div id="qrPreviewWrap" class="hidden" style="text-align:center;margin-top:12px;">
+          <canvas id="qrPreviewCanvas" style="border-radius:8px;background:#fff;padding:6px;max-width:220px;"></canvas>
+        </div>
+        <div id="qrWalletList" class="file-list" style="margin-top:12px;">
+          <div class="muted-center">Connect to your X3 to view saved QR codes.</div>
+        </div>
+      </div>
+
+      <!-- Daily Quotes & Dictionary (/quotes SD Folder) -->
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Daily Quotes &amp; Dictionary</h3>
+          <button id="quotesNextBtn" class="btn btn-sm" type="button">Next ›</button>
+        </div>
+        <div id="quotesCurrentBox" style="padding:10px 12px;border-radius:10px;background:var(--surface-2);margin-bottom:12px;">
+          <div class="muted-center">Connect to your X3 to preview active quote.</div>
+        </div>
+        <div class="two-col">
+          <div class="field-group">
+            <label class="field-label" for="quotesCadenceSelect">Rotate Frequency</label>
+            <select id="quotesCadenceSelect">
+              <option value="Every Sleep">Every Sleep</option>
+              <option value="Hourly">Hourly</option>
+              <option value="Every 6 Hours">Every 6 Hours</option>
+              <option value="Daily">Daily</option>
+              <option value="Weekly">Weekly</option>
+            </select>
+          </div>
+          <div class="field-group" style="justify-content:flex-end;">
+            <label class="field-sub" style="display:flex;align-items:center;gap:8px;padding-top:20px;">
+              <input id="quotesShowOnSleepInput" type="checkbox" checked> Show on Sleep Dashboard
+            </label>
+          </div>
+        </div>
+        <div class="field-label" style="margin-top:12px;margin-bottom:6px;">Active Files in <code>/quotes/</code></div>
+        <div id="quotesFilesList" class="file-list"></div>
+        <div class="action-stack" style="margin-top:10px;">
+          <label class="btn btn-sm" for="quotesUploadInput" style="text-align:center;">+ Upload .txt / .tsv / .csv to /quotes</label>
+          <input id="quotesUploadInput" type="file" class="hidden" accept=".txt,.tsv,.csv,.jsonl">
+        </div>
+      </div>
+    </section>
+
     <!-- ON DEVICE FILE MANAGER VIEW -->
     <section id="viewDevice" class="view-section hidden">
       <div class="card">
@@ -560,6 +672,6 @@
     </section>
   </main>
 
-  <script type="module" src="/app/app.js?v=5"></script>
+  <script type="module" src="/app/app.js?v=6"></script>
 </body>
 </html>

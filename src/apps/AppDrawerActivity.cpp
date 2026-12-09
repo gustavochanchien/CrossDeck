@@ -14,7 +14,7 @@
 namespace apps {
 namespace {
 
-constexpr int OUTER_X = 20;
+constexpr int OUTER_X = 32;
 constexpr int CARD_RADIUS = 10;
 
 void drawAppBadgeIcon(GfxRenderer& renderer, const AppIconId icon, const int x, const int y, const bool inverted) {
@@ -50,6 +50,24 @@ void drawAppBadgeIcon(GfxRenderer& renderer, const AppIconId icon, const int x, 
       renderer.fillRect(x + 9, y + 22, 5, 5, bg);
       renderer.fillRect(x + 20, y + 20, 4, 4, fg);
       renderer.fillRect(x + 25, y + 25, 4, 4, fg);
+      break;
+    }
+    case AppIconId::Todo: {
+      // Crisp 3-row checklist glyph
+      for (int row = 0; row < 3; ++row) {
+        const int ry = y + 8 + row * 9;
+        renderer.drawRect(x + 7, ry, 6, 6, fg);
+        if (row == 0) renderer.fillRect(x + 9, ry + 2, 2, 2, fg);
+        renderer.drawLine(x + 16, ry + 3, x + 29, ry + 3, 2, fg);
+      }
+      break;
+    }
+    case AppIconId::Book: {
+      // Quote / Dictionary card glyph
+      renderer.drawRoundedRect(x + 7, y + 7, 22, 22, 2, 3, fg);
+      renderer.drawLine(x + 12, y + 13, x + 24, y + 13, 2, fg);
+      renderer.drawLine(x + 12, y + 19, x + 24, y + 19, 1, fg);
+      renderer.drawLine(x + 12, y + 24, x + 20, y + 24, 1, fg);
       break;
     }
     default: {

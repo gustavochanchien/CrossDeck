@@ -59,6 +59,9 @@
 #include "apps/AppRegistry.h"
 #include "apps/AppStore.h"
 #include "util/AnkiStore.h"
+#include "util/DailySnippetStore.h"
+#include "util/QrWalletStore.h"
+#include "util/TodoStore.h"
 #include "util/WeatherStore.h"
 #include "activities/boot_sleep/ImageFolderIndex.h"
 #include "components/HeaderDate.h"
@@ -644,6 +647,27 @@ void CrossPointWebServer::begin() {
   });
   server->on("/api/apps/config", HTTP_POST, [this] {
     if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handlePostAppConfig();
+  });
+  server->on("/api/quotes", HTTP_GET, [this] { handleGetQuotes(); });
+  server->on("/api/quotes/config", HTTP_POST, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handlePostQuotesConfig();
+  });
+  server->on("/api/quotes/next", HTTP_POST, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handlePostQuotesNext();
+  });
+  server->on("/api/qr", HTTP_GET, [this] { handleGetQrWallet(); });
+  server->on("/api/qr", HTTP_POST, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handlePostQrWallet();
+  });
+  server->on("/api/qr", HTTP_DELETE, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handleDeleteQrWallet();
+  });
+  server->on("/api/todos", HTTP_GET, [this] { handleGetTodos(); });
+  server->on("/api/todos", HTTP_POST, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handlePostTodos();
+  });
+  server->on("/api/todos", HTTP_DELETE, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handleDeleteTodo();
   });
   server->on("/api/files", HTTP_GET, [this] { handleFileListData(); });
   server->on("/download", HTTP_GET, [this] { handleDownload(); });
@@ -3586,4 +3610,238 @@ void CrossPointWebServer::handlePostAppConfig() {
   }
 
   server->send(200, "application/json", "{\"ok\":true}");
+}
+
+void CrossPointWebServer::handleGetQuotes() const {
+  daily::ensureSeeded();
+  daily::DailyConfig cfg;
+  daily::loadConfig(cfg);
+  std::vector<daily::QuoteSourceFile> files;
+  daily::listSourceFiles(files, &cfg);
+  daily::DailySnippet sn;
+  daily::resolveCurrentSnippet(false, sn);
+
+  JsonDocument doc;
+  doc["cadence"] = daily::cadenceLabel(cfg.cadence);
+  doc["showOnSleep"] = cfg.showOnSleepDashboard;
+  JsonObject cur = doc["current"].to<JsonObject>();
+  cur["valid"] = sn.valid;
+  cur["sourceLabel"] = sn.sourceLabel;
+  cur["sourceFile"] = sn.sourceFile;
+  cur["title"] = sn.title;
+  cur["body"] = sn.body;
+  cur["attribution"] = sn.attribution;
+  cur["index"] = sn.index;
+  cur["totalEntries"] = sn.totalEntries;
+
+  JsonArray arr = doc["files"].to<JsonArray>();
+  for (const auto& f : files) {
+    JsonObject o = arr.add<JsonObject>();
+    o["fileName"] = f.fileName;
+    o["label"] = f.label;
+    o["entryCount"] = f.entryCount;
+    o["enabled"] = f.enabled;
+  }
+  String out;
+  serializeJson(doc, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handlePostQuotesConfig() {
+  const String body = server->arg("plain");
+  JsonDocument doc;
+  if (body.isEmpty() || deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+
+  daily::ensureSeeded();
+  daily::DailyConfig cfg;
+  daily::loadConfig(cfg);
+
+  if (doc["cadence"].is<const char*>()) {
+    cfg.cadence = daily::parseCadence(doc["cadence"].as<const char*>());
+  }
+  if (!doc["showOnSleep"].isNull()) {
+    cfg.showOnSleepDashboard = doc["showOnSleep"].as<bool>();
+  }
+  if (doc["enabledFiles"].is<JsonArrayConst>()) {
+    cfg.hasExplicitFileSelection = true;
+    cfg.enabledFiles.clear();
+    for (JsonVariantConst v : doc["enabledFiles"].as<JsonArrayConst>()) {
+      const char* s = v.as<const char*>();
+      if (s && s[0]) cfg.enabledFiles.emplace_back(s);
+    }
+  }
+  daily::saveConfig(cfg);
+  handleGetQuotes();
+}
+
+void CrossPointWebServer::handlePostQuotesNext() {
+  daily::DailySnippet sn;
+  daily::stepSnippet(1, sn);
+  handleGetQuotes();
+}
+
+void CrossPointWebServer::handleGetQrWallet() const {
+  std::vector<qrwallet::QrItem> items;
+  qrwallet::loadItems(items);
+  JsonDocument doc;
+  JsonArray arr = doc["items"].to<JsonArray>();
+  for (const auto& item : items) {
+    JsonObject o = arr.add<JsonObject>();
+    o["id"] = item.id;
+    o["label"] = item.label;
+    o["category"] = item.category;
+    o["payload"] = item.payload;
+    o["pinned"] = item.pinned;
+  }
+  String out;
+  serializeJson(doc, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handlePostQrWallet() {
+  const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 4096) {
+    server->send(400, "application/json", "{\"error\":\"Invalid payload\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+
+  qrwallet::QrItem item;
+  item.id = doc["id"] | std::string("");
+  item.label = doc["label"] | std::string("");
+  item.category = doc["category"] | std::string("link");
+  item.payload = doc["payload"] | std::string("");
+  item.pinned = doc["pinned"] | false;
+
+  if (item.payload.empty() && doc["ssid"].is<const char*>()) {
+    const std::string ssid = doc["ssid"].as<const char*>();
+    const std::string pass = doc["password"] | std::string("");
+    const std::string auth = doc["auth"] | std::string("WPA");
+    if (!ssid.empty()) {
+      item.payload = qrwallet::formatWifiQrPayload(ssid, pass, auth);
+      item.category = "wifi";
+      if (item.label.empty()) item.label = "Wi-Fi: " + ssid;
+    }
+  }
+
+  qrwallet::QrItem saved;
+  if (!qrwallet::upsertItem(item, &saved)) {
+    server->send(400, "application/json", "{\"error\":\"Missing QR payload or wallet full\"}");
+    return;
+  }
+
+  JsonDocument resp;
+  resp["ok"] = true;
+  resp["id"] = saved.id;
+  resp["label"] = saved.label;
+  resp["category"] = saved.category;
+  resp["payload"] = saved.payload;
+  String out;
+  serializeJson(resp, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handleDeleteQrWallet() {
+  const String rawId = server->arg("id");
+  if (rawId.isEmpty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing id\"}");
+    return;
+  }
+  const bool ok = qrwallet::deleteItem(rawId.c_str());
+  server->send(ok ? 200 : 404, "application/json", ok ? "{\"ok\":true}" : "{\"error\":\"QR item not found\"}");
+}
+
+void CrossPointWebServer::handleGetTodos() const {
+  todo::TodoList list;
+  todo::loadList(list);
+  JsonDocument doc;
+  doc["updatedAt"] = list.updatedAt;
+  JsonArray arr = doc["items"].to<JsonArray>();
+  for (const auto& item : list.items) {
+    JsonObject o = arr.add<JsonObject>();
+    o["id"] = item.id;
+    o["text"] = item.text;
+    o["done"] = item.done;
+    o["priority"] = item.priority;
+    o["updatedAt"] = item.updatedAt;
+  }
+  String out;
+  serializeJson(doc, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handlePostTodos() {
+  const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 16384) {
+    server->send(400, "application/json", "{\"error\":\"Invalid payload\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+
+  if (doc["items"].is<JsonArrayConst>()) {
+    todo::TodoList incoming;
+    incoming.updatedAt = doc["updatedAt"] | 0LL;
+    for (JsonObjectConst o : doc["items"].as<JsonArrayConst>()) {
+      todo::TodoItem item;
+      item.id = o["id"] | std::string("");
+      item.text = o["text"] | std::string("");
+      item.done = o["done"] | false;
+      item.priority = static_cast<uint8_t>(std::clamp(o["priority"] | 0, 0, 1));
+      item.updatedAt = o["updatedAt"] | incoming.updatedAt;
+      if (!item.text.empty()) incoming.items.push_back(std::move(item));
+    }
+    const bool replaceAll = doc["replace"] | false;
+    todo::syncList(incoming, replaceAll);
+    handleGetTodos();
+    return;
+  }
+
+  if (doc["add"].is<const char*>()) {
+    const uint8_t prio = static_cast<uint8_t>(std::clamp(doc["priority"] | 0, 0, 1));
+    if (!todo::addItem(doc["add"].as<const char*>(), prio)) {
+      server->send(400, "application/json", "{\"error\":\"Empty task or list full\"}");
+      return;
+    }
+    handleGetTodos();
+    return;
+  }
+
+  if (doc["toggleDone"].is<const char*>()) {
+    todo::toggleDone(doc["toggleDone"].as<const char*>());
+    handleGetTodos();
+    return;
+  }
+  if (doc["togglePriority"].is<const char*>()) {
+    todo::togglePriority(doc["togglePriority"].as<const char*>());
+    handleGetTodos();
+    return;
+  }
+  if (doc["clearCompleted"] | false) {
+    todo::clearCompleted();
+    handleGetTodos();
+    return;
+  }
+
+  server->send(400, "application/json", "{\"error\":\"Unrecognized todo operation\"}");
+}
+
+void CrossPointWebServer::handleDeleteTodo() {
+  const String rawId = server->arg("id");
+  if (rawId.isEmpty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing id\"}");
+    return;
+  }
+  const bool ok = todo::deleteItem(rawId.c_str());
+  server->send(ok ? 200 : 404, "application/json", ok ? "{\"ok\":true}" : "{\"error\":\"Todo item not found\"}");
 }

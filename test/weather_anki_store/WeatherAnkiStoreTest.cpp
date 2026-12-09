@@ -11,6 +11,9 @@
 
 #include "util/AnkiStore.h"
 #include "util/BeginnerHanziBitmaps.h"
+#include "util/DailySnippetStore.h"
+#include "util/QrWalletStore.h"
+#include "util/TodoStore.h"
 #include "util/WeatherStore.h"
 
 namespace {
@@ -398,6 +401,119 @@ TEST_F(WeatherAnkiStoreTest, SeedsDefaultBeginnerChineseAndSyncsSdFlashcardsFold
   EXPECT_FALSE(anki::syncFlashcardsFolder());
   ASSERT_TRUE(anki::loadDecks(decks));
   EXPECT_EQ(decks.size(), 1u);
+}
+
+TEST_F(WeatherAnkiStoreTest, ParsesWeatherAqiUvAndPollen) {
+  weather::WeatherData data;
+  data.hasCoords = true;
+  const std::string forecastJson =
+      "{\"current\":{\"temperature_2m\":68.0,\"weather_code\":1},"
+      "\"daily\":{\"time\":[\"2026-12-07\",\"2026-12-08\"],\"weather_code\":[1,2],"
+      "\"temperature_2m_max\":[72,69],\"temperature_2m_min\":[52,50],"
+      "\"precipitation_probability_max\":[10,20],\"uv_index_max\":[6.4,4.2]}}";
+  ASSERT_TRUE(weather::parseOpenMeteoJson(forecastJson.c_str(), forecastJson.size(), "2026-12-07", 1796655600, data));
+  EXPECT_EQ(data.uvMax, 6);
+  EXPECT_EQ(data.days[0].uvMax, 6);
+  EXPECT_EQ(data.days[1].uvMax, 4);
+
+  const std::string aqJson =
+      "{\"current\":{\"us_aqi\":42,\"uv_index\":5.8,\"grass_pollen\":38.5,\"birch_pollen\":null,\"ragweed_pollen\":4.0}}";
+  ASSERT_TRUE(weather::parseOpenMeteoAirQualityJson(aqJson.c_str(), aqJson.size(), data));
+  EXPECT_EQ(data.aqi, 42);
+  EXPECT_STREQ(weather::aqiCategoryLabel(data.aqi), "Good");
+  EXPECT_EQ(data.pollenLevel, 2);  // 38.5 grains/m^3 -> Moderate
+  EXPECT_STREQ(weather::pollenLevelLabel(data.pollenLevel), "Mod");
+
+  // Save/load round-trip preserves AQI, UV, Pollen
+  ASSERT_TRUE(weather::save(data));
+  weather::WeatherData loaded;
+  ASSERT_TRUE(weather::load(loaded));
+  EXPECT_EQ(loaded.aqi, 42);
+  EXPECT_EQ(loaded.uvMax, 6);
+  EXPECT_EQ(loaded.pollenLevel, 2);
+  const auto r = weather::resolveForData(loaded);
+  EXPECT_EQ(r.freshness, weather::Freshness::LiveToday);
+  EXPECT_EQ(r.aqi, 42);
+  EXPECT_EQ(r.uvMax, 6);
+  EXPECT_EQ(r.pollenLevel, 2);
+}
+
+TEST_F(WeatherAnkiStoreTest, DailyQuotesMultiFileSelectionAndCadence) {
+  std::vector<daily::QuoteSourceFile> files;
+  ASSERT_TRUE(daily::listSourceFiles(files));
+  ASSERT_EQ(files.size(), 3u);  // English Words.tsv, Medical Terms.tsv, Quotes.txt
+  EXPECT_TRUE(Storage.exists("/quotes/Quotes.txt"));
+  EXPECT_TRUE(Storage.exists("/quotes/English Words.tsv"));
+  EXPECT_TRUE(Storage.exists("/quotes/Medical Terms.tsv"));
+
+  // Restrict to ONLY Medical Terms.tsv and set EverySleep cadence
+  daily::DailyConfig cfg;
+  cfg.cadence = daily::RotationCadence::EverySleep;
+  cfg.hasExplicitFileSelection = true;
+  cfg.enabledFiles = {"Medical Terms.tsv"};
+  ASSERT_TRUE(daily::saveConfig(cfg));
+
+  daily::DailySnippet s1, s2;
+  ASSERT_TRUE(daily::resolveCurrentSnippet(true, s1));
+  ASSERT_TRUE(daily::resolveCurrentSnippet(true, s2));
+  EXPECT_EQ(s1.sourceFile, "Medical Terms.tsv");
+  EXPECT_EQ(s2.sourceFile, "Medical Terms.tsv");
+  EXPECT_FALSE(s1.title.empty());
+  EXPECT_NE(s1.title, s2.title);  // EverySleep rotates on every sleep trigger!
+
+  // Custom user CSV dropped into /quotes/ is discovered automatically
+  ASSERT_TRUE(Storage.writeFile("/quotes/Custom Sayings.csv",
+                                String("Title,Body\n\"Focus\",\"Ship small, iterate fast.\"\n")));
+  ASSERT_TRUE(daily::listSourceFiles(files));
+  EXPECT_EQ(files.size(), 4u);
+}
+
+TEST_F(WeatherAnkiStoreTest, QrWalletAndTodoSyncMerge) {
+  // QR Wallet Wi-Fi formatting & pin ordering
+  EXPECT_EQ(qrwallet::formatWifiQrPayload("My;Net", "p:ss\\1", "WPA"), "WIFI:T:WPA;S:My\\;Net;P:p\\:ss\\\\1;;");
+  qrwallet::QrItem q1{"", "Docs", "link", "https://example.com", false};
+  qrwallet::QrItem q2{"", "Guest Wi-Fi", "wifi", qrwallet::formatWifiQrPayload("Guest", "12345678"), false};
+  ASSERT_TRUE(qrwallet::upsertItem(q1));
+  ASSERT_TRUE(qrwallet::upsertItem(q2));
+  ASSERT_TRUE(qrwallet::togglePin("guest_wi-fi"));
+
+  std::vector<qrwallet::QrItem> qlist;
+  ASSERT_TRUE(qrwallet::loadItems(qlist));
+  ASSERT_EQ(qlist.size(), 2u);
+  EXPECT_EQ(qlist[0].id, "guest_wi-fi");
+  EXPECT_TRUE(qlist[0].pinned);
+  ASSERT_TRUE(qrwallet::deleteItem("docs"));
+
+  // To-Do List priority sorting + conflict merge by updatedAt + QR export
+  todo::TodoList local;
+  local.updatedAt = 100;
+  local.items = {
+      {"t1", "Buy milk", false, 0, 100},
+      {"t2", "Ship Phase 2", false, 1, 100},
+  };
+  ASSERT_TRUE(todo::syncList(local, true));
+
+  // Incoming remote marks t1 done at newer ts=200 and adds t3, while sending stale t2 at ts=50
+  todo::TodoList remote;
+  remote.updatedAt = 200;
+  remote.items = {
+      {"t1", "Buy milk", true, 0, 200},
+      {"t2", "Stale overwrite", false, 0, 50},
+      {"t3", "Pack charger", false, 0, 200},
+  };
+  todo::TodoList merged;
+  ASSERT_TRUE(todo::syncList(remote, false, &merged));
+  ASSERT_EQ(merged.items.size(), 3u);
+  EXPECT_EQ(merged.items[0].id, "t2");  // Starred open sorts first and kept newer local text!
+  EXPECT_EQ(merged.items[0].text, "Ship Phase 2");
+  EXPECT_EQ(merged.items[1].id, "t3");  // Normal open second
+  EXPECT_EQ(merged.items[2].id, "t1");  // Done sinks last
+  EXPECT_TRUE(merged.items[2].done);
+
+  const std::string qrText = todo::formatOpenTasksForQr(merged);
+  EXPECT_NE(qrText.find("[!] Ship Phase 2"), std::string::npos);
+  EXPECT_EQ(qrText.find("Buy milk"), std::string::npos);
+  EXPECT_EQ(todo::clearCompleted(), 1u);
 }
 
 }  // namespace

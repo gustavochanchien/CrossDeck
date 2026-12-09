@@ -148,12 +148,16 @@ async function runTests() {
     fetchedEpoch: 1796740000,
     currentTemp: 24,
     currentCode: 2,
+    aqi: 38,
+    uvMax: 7,
+    pollenLevel: 2,
     days: Array.from({ length: 14 }, (_, i) => ({
       d: `2026-12-${String(8 + i).padStart(2, '0')}`,
       c: i % 3,
       hi: 26,
       lo: 18,
       p: 20,
+      uv: 6,
     })),
   };
   assert.equal(handoffMod.buildHandoffUrl('http://192.168.4.1/', null), 'http://192.168.4.1/');
@@ -163,6 +167,9 @@ async function runTests() {
   assert.ok(decoded && decoded.weather);
   assert.equal(decoded.weather.location, 'São Paulo');
   assert.equal(decoded.weather.unit, 'C');
+  assert.equal(decoded.weather.aqi, 38);
+  assert.equal(decoded.weather.uvMax, 7);
+  assert.equal(decoded.weather.pollenLevel, 2);
   assert.equal(decoded.weather.days.length, 14);
   assert.equal(handoffMod.decodeHandoffHash('#handoff=!!!invalid!!!'), null);
   assert.equal(handoffMod.decodeHandoffHash(''), null);
@@ -175,7 +182,10 @@ async function runTests() {
   assert.ok(cssRef && swSrc.includes(`'${cssRef}'`), `sw.js must precache ${cssRef}`);
   assert.ok(jsRef && swSrc.includes(`'${jsRef}'`), `sw.js must precache ${jsRef}`);
   assert.ok(swSrc.includes("'/app/apps-tab.js'"), 'sw.js must precache /app/apps-tab.js');
-  assert.ok(indexHtml.includes('id="tabApps"') && indexHtml.includes('id="viewApps"'), 'index.html must include Apps tab');
+  assert.ok(swSrc.includes("'/app/hub-tools.js'"), 'sw.js must precache /app/hub-tools.js');
+  assert.ok(swSrc.includes("'/app/vendor/jsQR.js'"), 'sw.js must precache /app/vendor/jsQR.js');
+  assert.ok(swSrc.includes("'/app/vendor/qrcode.min.js'"), 'sw.js must precache /app/vendor/qrcode.min.js');
+  assert.ok(indexHtml.includes('id="tabApps"') && indexHtml.includes('id="tabTools"'), 'index.html must include Apps & Tools tabs');
 
   // 7. WASM App Installer helpers (companion-app/apps-tab.js)
   const appsTab = await import('../../companion-app/apps-tab.js');
@@ -196,7 +206,50 @@ async function runTests() {
   assert.equal(installPayload.category, 'tools');
   assert.deepEqual(new Uint8Array(Buffer.from(installPayload.wasmBase64, 'base64')), sampleWasm);
 
-  console.log('ALL Companion App Anki/SQLite/CSV/APKG/PWA/Apps tests PASSED (7/7 suites).');
+  // 8. Phase 2 Hub Tools: To-Do merge, Wi-Fi QR formatting, and REAL offline Photo QR Cleaner (qrcode + jsQR)
+  const hubTools = await import('../../companion-app/hub-tools.js');
+  assert.equal(hubTools.formatWifiQrPayload('Cafe;Guest', 'a:b\\c', 'WPA'), 'WIFI:T:WPA;S:Cafe\\;Guest;P:a\\:b\\\\c;;');
+  const mergedTodos = hubTools.mergeTodoItems(
+    [
+      { id: 't1', text: 'Local old', done: false, priority: 0, updatedAt: 10 },
+      { id: 't2', text: 'Local urgent', done: false, priority: 1, updatedAt: 50 },
+    ],
+    [{ id: 't1', text: 'Remote done', done: true, priority: 0, updatedAt: 40 }]
+  );
+  assert.equal(mergedTodos[0].id, 't2');
+  assert.equal(mergedTodos[1].id, 't1');
+  assert.equal(mergedTodos[1].done, true);
+
+  // Load real bundled qrcode.min.js + jsQR.js offline and test low-contrast QR photo cleaning!
+  vm.runInThisContext(fs.readFileSync(path.join(vendorDir, 'qrcode.min.js'), 'utf8'), { filename: 'qrcode.min.js' });
+  vm.runInThisContext(fs.readFileSync(path.join(vendorDir, 'jsQR.js'), 'utf8'), { filename: 'jsQR.js' });
+  const qrGen = globalThis.qrcode(0, 'M');
+  const targetQrText = 'https://crossink.dev/hello?v=2';
+  qrGen.addData(targetQrText);
+  qrGen.make();
+  const nMod = qrGen.getModuleCount();
+  const scale = 6;
+  const pad = 4;
+  const dim = (nMod + pad * 2) * scale;
+  const messyRgba = new Uint8ClampedArray(dim * dim * 4);
+  for (let y = 0; y < dim; y++) {
+    for (let x = 0; x < dim; x++) {
+      const mr = Math.floor(y / scale) - pad;
+      const mc = Math.floor(x / scale) - pad;
+      const isDark = mr >= 0 && mc >= 0 && mr < nMod && mc < nMod && qrGen.isDark(mr, mc);
+      // Simulate a dim, low-contrast photo (dark gray 72 on hazy gray 138)
+      const lum = isDark ? 72 : 138;
+      const o = (y * dim + x) * 4;
+      messyRgba[o] = lum;
+      messyRgba[o + 1] = lum;
+      messyRgba[o + 2] = lum;
+      messyRgba[o + 3] = 255;
+    }
+  }
+  const cleanedQr = hubTools.decodeQrFromImageData(messyRgba, dim, dim, globalThis.jsQR);
+  assert.ok(cleanedQr && cleanedQr.text === targetQrText, `Expected decoded QR ${targetQrText}, got ${JSON.stringify(cleanedQr)}`);
+
+  console.log('ALL Companion App Anki/SQLite/CSV/APKG/PWA/Apps/Phase2-Tools tests PASSED (8/8 suites).');
 }
 
 runTests().catch((err) => {

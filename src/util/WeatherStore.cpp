@@ -160,6 +160,15 @@ bool parseCanonicalJson(JsonVariantConst root, WeatherData& out) {
   } else {
     out.hasCurrent = false;
   }
+  if (!root["aqi"].isNull()) {
+    out.aqi = static_cast<int16_t>(std::clamp(static_cast<int>(std::lround(root["aqi"].as<double>())), 0, 500));
+  }
+  if (!root["uvMax"].isNull()) {
+    out.uvMax = static_cast<int8_t>(std::clamp(static_cast<int>(std::lround(root["uvMax"].as<double>())), 0, 20));
+  }
+  if (!root["pollenLevel"].isNull()) {
+    out.pollenLevel = static_cast<uint8_t>(std::clamp(root["pollenLevel"].as<int>(), 0, 4));
+  }
 
   if (root["days"].is<JsonArrayConst>()) {
     out.dayCount = 0;
@@ -174,6 +183,14 @@ bool parseCanonicalJson(JsonVariantConst root, WeatherData& out) {
       day.code = static_cast<uint8_t>(item["c"] | item["code"] | 0);
       const int p = item["p"] | item["precip"] | 0;
       day.precipPct = static_cast<uint8_t>(std::clamp(p, 0, 100));
+      if (!item["uv"].isNull()) {
+        day.uvMax = static_cast<int8_t>(std::clamp(static_cast<int>(std::lround(item["uv"].as<double>())), 0, 20));
+      } else {
+        day.uvMax = -1;
+      }
+    }
+    if (out.uvMax < 0 && out.dayCount > 0 && out.days[0].uvMax >= 0) {
+      out.uvMax = out.days[0].uvMax;
     }
     if (!validYmd(out.fetchedDay) && out.dayCount > 0) {
       copyStr(out.fetchedDay, sizeof(out.fetchedDay), out.days[0].date);
@@ -213,6 +230,7 @@ bool parseOpenMeteoJson(const char* json, const size_t len, const char* todayYmd
   JsonArrayConst highs = daily["temperature_2m_max"].as<JsonArrayConst>();
   JsonArrayConst lows = daily["temperature_2m_min"].as<JsonArrayConst>();
   JsonArrayConst precips = daily["precipitation_probability_max"].as<JsonArrayConst>();
+  JsonArrayConst uvs = daily["uv_index_max"].as<JsonArrayConst>();
   if (times.isNull() || highs.isNull() || lows.isNull()) return false;
 
   inOut.dayCount = 0;
@@ -227,8 +245,16 @@ bool parseOpenMeteoJson(const char* json, const size_t len, const char* todayYmd
     day.tempLo = static_cast<int16_t>(std::lround(lows[i].as<double>()));
     const int p = precips.isNull() ? 0 : (precips[i] | 0);
     day.precipPct = static_cast<uint8_t>(std::clamp(p, 0, 100));
+    if (!uvs.isNull() && !uvs[i].isNull()) {
+      day.uvMax = static_cast<int8_t>(std::clamp(static_cast<int>(std::lround(uvs[i].as<double>())), 0, 20));
+    } else {
+      day.uvMax = -1;
+    }
   }
   if (inOut.dayCount == 0) return false;
+  if (inOut.days[0].uvMax >= 0) {
+    inOut.uvMax = inOut.days[0].uvMax;
+  }
 
   if (todayYmd && validYmd(todayYmd)) {
     copyStr(inOut.fetchedDay, sizeof(inOut.fetchedDay), todayYmd);
@@ -237,6 +263,53 @@ bool parseOpenMeteoJson(const char* json, const size_t len, const char* todayYmd
   }
   inOut.fetchedEpoch = nowEpoch;
   return true;
+}
+
+uint8_t classifyPollenGrains(const double maxGrainsPerM3) {
+  if (!std::isfinite(maxGrainsPerM3) || maxGrainsPerM3 < 0.0) return 0;
+  if (maxGrainsPerM3 < 10.0) return 1;   // Low
+  if (maxGrainsPerM3 < 50.0) return 2;   // Moderate
+  if (maxGrainsPerM3 < 200.0) return 3;  // High
+  return 4;                              // Very High
+}
+
+bool parseOpenMeteoAirQualityJson(const char* json, const size_t len, WeatherData& inOut) {
+  if (!json || len == 0) return false;
+  JsonDocument doc;
+  if (deserializeJson(doc, json, len)) return false;
+
+  JsonObjectConst cur = doc["current"].as<JsonObjectConst>();
+  if (cur.isNull()) return false;
+
+  bool gotAny = false;
+  if (!cur["us_aqi"].isNull()) {
+    inOut.aqi = static_cast<int16_t>(std::clamp(static_cast<int>(std::lround(cur["us_aqi"].as<double>())), 0, 500));
+    gotAny = true;
+  }
+  if (inOut.uvMax < 0 && !cur["uv_index"].isNull()) {
+    inOut.uvMax = static_cast<int8_t>(std::clamp(static_cast<int>(std::lround(cur["uv_index"].as<double>())), 0, 20));
+    gotAny = true;
+  }
+
+  static constexpr const char* kPollenKeys[] = {
+      "alder_pollen", "birch_pollen", "grass_pollen", "mugwort_pollen", "olive_pollen", "ragweed_pollen",
+  };
+  bool sawPollen = false;
+  double maxPollen = 0.0;
+  for (const char* key : kPollenKeys) {
+    if (!cur[key].isNull()) {
+      const double val = cur[key].as<double>();
+      if (std::isfinite(val) && val >= 0.0) {
+        if (!sawPollen || val > maxPollen) maxPollen = val;
+        sawPollen = true;
+      }
+    }
+  }
+  if (sawPollen) {
+    inOut.pollenLevel = classifyPollenGrains(maxPollen);
+    gotAny = true;
+  }
+  return gotAny;
 }
 
 bool parseIpGeoJson(const char* json, const size_t len, WeatherData& inOut, int32_t* outUtcOffsetSec) {
@@ -312,6 +385,9 @@ void toJson(const WeatherData& data, JsonDocument& doc) {
     doc["currentTemp"] = data.currentTemp;
     doc["currentCode"] = data.currentCode;
   }
+  if (data.aqi >= 0) doc["aqi"] = data.aqi;
+  if (data.uvMax >= 0) doc["uvMax"] = data.uvMax;
+  if (data.pollenLevel > 0) doc["pollenLevel"] = data.pollenLevel;
   JsonArray arr = doc["days"].to<JsonArray>();
   for (uint8_t i = 0; i < data.dayCount && i < MAX_FORECAST_DAYS; ++i) {
     JsonObject o = arr.add<JsonObject>();
@@ -320,6 +396,7 @@ void toJson(const WeatherData& data, JsonDocument& doc) {
     o["hi"] = data.days[i].tempHi;
     o["lo"] = data.days[i].tempLo;
     o["p"] = data.days[i].precipPct;
+    if (data.days[i].uvMax >= 0) o["uv"] = data.days[i].uvMax;
   }
 }
 
@@ -403,6 +480,9 @@ ResolvedWeather resolveForData(const WeatherData& data) {
   r.tempHi = d0.tempHi;
   r.tempLo = d0.tempLo;
   r.precipPct = d0.precipPct;
+  r.uvMax = (d0.uvMax >= 0) ? d0.uvMax : (r.freshness == Freshness::LiveToday ? data.uvMax : -1);
+  r.aqi = (r.freshness == Freshness::LiveToday) ? data.aqi : -1;
+  r.pollenLevel = (r.freshness == Freshness::LiveToday) ? data.pollenLevel : 0;
 
   const int32_t fetchedEd = parseYmdToEpochDay(data.fetchedDay);
   const int32_t matchEd = parseYmdToEpochDay(d0.date);
@@ -459,6 +539,40 @@ const char* shortCodeLabel(const uint8_t code) {
   if ((code >= 71 && code <= 77) || code == 85 || code == 86) return "Snow";
   if (code >= 95) return "Storm";
   return "";
+}
+
+const char* aqiCategoryLabel(const int16_t usAqi) {
+  if (usAqi < 0) return "";
+  if (usAqi <= 50) return "Good";
+  if (usAqi <= 100) return "Mod";
+  if (usAqi <= 150) return "Sens";
+  if (usAqi <= 200) return "Unhealthy";
+  if (usAqi <= 300) return "V.Bad";
+  return "Hazard";
+}
+
+const char* uvCategoryLabel(const int8_t uvIndex) {
+  if (uvIndex < 0) return "";
+  if (uvIndex <= 2) return "Low";
+  if (uvIndex <= 5) return "Mod";
+  if (uvIndex <= 7) return "High";
+  if (uvIndex <= 10) return "V.High";
+  return "Ext";
+}
+
+const char* pollenLevelLabel(const uint8_t pollenLevel) {
+  switch (pollenLevel) {
+    case 1:
+      return "Low";
+    case 2:
+      return "Mod";
+    case 3:
+      return "High";
+    case 4:
+      return "V.High";
+    default:
+      return "";
+  }
 }
 
 void drawIcon(GfxRenderer& renderer, const int x, const int y, const int size, const uint8_t code,

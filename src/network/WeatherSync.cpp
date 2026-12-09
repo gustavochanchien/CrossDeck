@@ -111,11 +111,11 @@ bool fetchOpenMeteo(WeatherData& data, int32_t& utcOffsetSec) {
 
   bool fetched = false;
   for (const char* scheme : kSchemes) {
-    char url[320];
+    char url[360];
     snprintf(url, sizeof(url),
              "%s://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
              "&current=temperature_2m,weather_code"
-             "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+             "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max"
              "&forecast_days=14&timezone=auto&temperature_unit=%s",
              scheme, data.lat, data.lon, data.useCelsius ? "celsius" : "fahrenheit");
     if (httpGetBody(url, MAX_OPEN_METEO_BYTES, body)) {
@@ -145,6 +145,25 @@ bool fetchOpenMeteo(WeatherData& data, int32_t& utcOffsetSec) {
   if (currentLocalDateYmd(today)) {
     strncpy(data.fetchedDay, today, sizeof(data.fetchedDay) - 1);
     data.fetchedDay[sizeof(data.fetchedDay) - 1] = '\0';
+  }
+
+  // Best-effort secondary call for US AQI & Pollen grains/m^3 (non-fatal if unavailable).
+  std::string aqBody;
+  aqBody.reserve(768);
+  for (const char* scheme : kSchemes) {
+    char aqUrl[340];
+    snprintf(aqUrl, sizeof(aqUrl),
+             "%s://air-quality-api.open-meteo.com/v1/air-quality?latitude=%.4f&longitude=%.4f"
+             "&current=us_aqi,uv_index,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen"
+             "&timezone=auto",
+             scheme, data.lat, data.lon);
+    if (httpGetBody(aqUrl, 2048, aqBody)) {
+      if (parseOpenMeteoAirQualityJson(aqBody.c_str(), aqBody.size(), data)) {
+        LOG_INF("WTH", "Air quality synced: AQI=%d UV=%d pollen=%u", static_cast<int>(data.aqi),
+                static_cast<int>(data.uvMax), static_cast<unsigned>(data.pollenLevel));
+      }
+      break;
+    }
   }
   return save(data);
 }

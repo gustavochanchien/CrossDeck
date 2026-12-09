@@ -163,8 +163,20 @@ void HubHomeUi::drawGlanceStrip(const State& state) {
     leftX += iconS + 6;
     const char unitCh = w.useCelsius ? 'C' : 'F';
     if (w.freshness == weather::Freshness::LiveToday) {
-      std::snprintf(weatherBuf, sizeof(weatherBuf), "%d°%c %s  H:%d L:%d", static_cast<int>(w.displayTemp), unitCh,
-                    weather::codeLabel(w.code), static_cast<int>(w.tempHi), static_cast<int>(w.tempLo));
+      if (w.aqi >= 0 && w.uvMax >= 0) {
+        std::snprintf(weatherBuf, sizeof(weatherBuf), "%d°%c %s  AQI:%d UV:%d", static_cast<int>(w.displayTemp), unitCh,
+                      weather::shortCodeLabel(w.code), static_cast<int>(w.aqi), static_cast<int>(w.uvMax));
+      } else if (w.aqi >= 0) {
+        std::snprintf(weatherBuf, sizeof(weatherBuf), "%d°%c %s  AQI:%d", static_cast<int>(w.displayTemp), unitCh,
+                      weather::shortCodeLabel(w.code), static_cast<int>(w.aqi));
+      } else if (w.uvMax >= 0) {
+        std::snprintf(weatherBuf, sizeof(weatherBuf), "%d°%c %s  H:%d L:%d UV:%d", static_cast<int>(w.displayTemp),
+                      unitCh, weather::shortCodeLabel(w.code), static_cast<int>(w.tempHi), static_cast<int>(w.tempLo),
+                      static_cast<int>(w.uvMax));
+      } else {
+        std::snprintf(weatherBuf, sizeof(weatherBuf), "%d°%c %s  H:%d L:%d", static_cast<int>(w.displayTemp), unitCh,
+                      weather::codeLabel(w.code), static_cast<int>(w.tempHi), static_cast<int>(w.tempLo));
+      }
     } else {
       std::snprintf(weatherBuf, sizeof(weatherBuf), "%d/%d°%c %s (%ud)", static_cast<int>(w.tempHi),
                     static_cast<int>(w.tempLo), unitCh, weather::codeLabel(w.code),

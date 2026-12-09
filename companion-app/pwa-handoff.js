@@ -60,12 +60,16 @@ export function buildHandoffUrl(baseUrl, weatherObj) {
       fetchedEpoch: Number(weatherObj.fetchedEpoch || 0),
       currentTemp: Math.round(Number(weatherObj.currentTemp || 0)),
       currentCode: Number(weatherObj.currentCode || 0),
+      ...(weatherObj.aqi != null && Number.isFinite(Number(weatherObj.aqi)) ? { aqi: Math.round(Number(weatherObj.aqi)) } : {}),
+      ...(weatherObj.uvMax != null && Number.isFinite(Number(weatherObj.uvMax)) ? { uvMax: Math.round(Number(weatherObj.uvMax)) } : {}),
+      ...(weatherObj.pollenLevel ? { pollenLevel: Number(weatherObj.pollenLevel) } : {}),
       days: weatherObj.days.slice(0, 14).map((d) => ({
         d: String(d.d || ''),
         c: Number(d.c || 0),
         hi: Math.round(Number(d.hi || 0)),
         lo: Math.round(Number(d.lo || 0)),
         p: Math.round(Number(d.p || 0)),
+        ...(d.uv != null && Number.isFinite(Number(d.uv)) ? { uv: Math.round(Number(d.uv)) } : {}),
       })),
     };
     return `${cleanBase}#handoff=${encodeHandoffPayload({ v: 1, weather: slimWeather })}`;

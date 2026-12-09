@@ -72,13 +72,23 @@ function formatBytesGb(bytes) {
   return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(n / (1024 * 1024))} MB`;
 }
 
+function classifyPollenLevel(maxGrains) {
+  if (!Number.isFinite(maxGrains) || maxGrains < 0) return 0;
+  if (maxGrains < 10) return 1;
+  if (maxGrains < 50) return 2;
+  if (maxGrains < 200) return 3;
+  return 4;
+}
+
+const POLLEN_LABELS = ['', 'Low', 'Mod', 'High', 'V.High'];
+
 async function fetchOpenMeteo14Day(lat, lon, location, unit = 'F') {
   const tempUnit = unit === 'C' ? 'celsius' : 'fahrenheit';
   const url =
     `https://api.open-meteo.com/v1/forecast?latitude=${encodeURIComponent(lat)}` +
     `&longitude=${encodeURIComponent(lon)}` +
     `&current=temperature_2m,weather_code` +
-    `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max` +
+    `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max` +
     `&forecast_days=14&timezone=auto&temperature_unit=${tempUnit}`;
 
   const res = await fetch(url);
@@ -89,17 +99,60 @@ async function fetchOpenMeteo14Day(lat, lon, location, unit = 'F') {
   const highs = (data.daily && data.daily.temperature_2m_max) || [];
   const lows = (data.daily && data.daily.temperature_2m_min) || [];
   const precips = (data.daily && data.daily.precipitation_probability_max) || [];
+  const uvs = (data.daily && data.daily.uv_index_max) || [];
 
   const days = [];
   for (let i = 0; i < Math.min(14, times.length); i++) {
-    days.push({
+    const entry = {
       d: times[i],
       c: Number(codes[i] || 0),
       hi: Math.round(Number(highs[i] || 0)),
       lo: Math.round(Number(lows[i] || 0)),
       p: Math.round(Number(precips[i] || 0)),
-    });
+    };
+    if (uvs[i] != null && Number.isFinite(Number(uvs[i]))) {
+      entry.uv = Math.round(Number(uvs[i]));
+    }
+    days.push(entry);
   }
+
+  let aqi = null;
+  let uvMax = days[0] && days[0].uv != null ? days[0].uv : null;
+  let pollenLevel = 0;
+  try {
+    const aqUrl =
+      `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${encodeURIComponent(lat)}` +
+      `&longitude=${encodeURIComponent(lon)}` +
+      `&current=us_aqi,uv_index,alder_pollen,birch_pollen,grass_pollen,mugwort_pollen,olive_pollen,ragweed_pollen` +
+      `&timezone=auto`;
+    const aqRes = await fetch(aqUrl);
+    if (aqRes.ok) {
+      const aq = await aqRes.json();
+      const cur = aq && aq.current;
+      if (cur) {
+        if (cur.us_aqi != null && Number.isFinite(Number(cur.us_aqi))) aqi = Math.round(Number(cur.us_aqi));
+        if (uvMax == null && cur.uv_index != null && Number.isFinite(Number(cur.uv_index))) {
+          uvMax = Math.round(Number(cur.uv_index));
+        }
+        const pollenVals = [
+          cur.alder_pollen,
+          cur.birch_pollen,
+          cur.grass_pollen,
+          cur.mugwort_pollen,
+          cur.olive_pollen,
+          cur.ragweed_pollen,
+        ]
+          .map((v) => (v == null ? NaN : Number(v)))
+          .filter((v) => Number.isFinite(v) && v >= 0);
+        if (pollenVals.length > 0) {
+          pollenLevel = classifyPollenLevel(Math.max(...pollenVals));
+        }
+      }
+    }
+  } catch (_) {
+    // Non-fatal: forecast still works without air quality data
+  }
+
   const now = new Date();
   const localYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   return {
@@ -111,6 +164,9 @@ async function fetchOpenMeteo14Day(lat, lon, location, unit = 'F') {
     fetchedEpoch: Math.floor(Date.now() / 1000),
     currentTemp: data.current ? Math.round(Number(data.current.temperature_2m)) : days[0] ? days[0].hi : 0,
     currentCode: data.current ? Number(data.current.weather_code || 0) : days[0] ? days[0].c : 0,
+    ...(aqi != null ? { aqi } : {}),
+    ...(uvMax != null ? { uvMax } : {}),
+    ...(pollenLevel > 0 ? { pollenLevel } : {}),
     days,
   };
 }
@@ -387,9 +443,14 @@ export function initSyncHub({ showBanner, isConnected }) {
       .slice(0, 5)
       .map((d) => `<span class="format-tag">${d.d.slice(5)}: ${d.hi}/${d.lo}${unit} ${wmoLabel(d.c)}</span>`)
       .join(' ');
+    const envBits = [];
+    if (w.aqi != null && Number.isFinite(Number(w.aqi))) envBits.push(`AQI ${w.aqi}`);
+    if (w.uvMax != null && Number.isFinite(Number(w.uvMax))) envBits.push(`UV ${w.uvMax}`);
+    if (w.pollenLevel && POLLEN_LABELS[w.pollenLevel]) envBits.push(`Pollen ${POLLEN_LABELS[w.pollenLevel]}`);
+    const envMeta = envBits.length ? ` · ${envBits.join(' · ')}` : '';
     box.innerHTML = `
       <div style="font-weight:600;margin-bottom:4px;">${w.location || 'Saved Location'} · ${w.currentTemp ?? w.days[0].hi}${unit} ${wmoLabel(w.currentCode ?? w.days[0].c)}</div>
-      <div class="field-sub" style="margin-bottom:8px;">${w.days.length}-day cache (fetched ${w.fetchedDay || 'today'})</div>
+      <div class="field-sub" style="margin-bottom:8px;">${w.days.length}-day cache (fetched ${w.fetchedDay || 'today'})${envMeta}</div>
       <div class="format-tags">${previewDays}</div>
     `;
   }

@@ -2,15 +2,16 @@
 // Caches the entire Companion App (including pdf.js, JSZip, and sql.js WASM)
 // so opening the app from your phone/laptop Home Screen always works offline.
 
-const CACHE_NAME = 'crossink-pwa-v2';
+const CACHE_NAME = 'crossink-pwa-v3';
 
 const PRECACHE_URLS = [
   '/',
   '/manifest.json',
   '/apple-touch-icon.png',
   '/app/app.css?v=4',
-  '/app/app.js?v=5',
+  '/app/app.js?v=6',
   '/app/apps-tab.js',
+  '/app/hub-tools.js',
   '/app/pwa-handoff.js',
   '/app/anki-tools.js',
   '/app/bmp-encoder.js',
@@ -21,9 +22,11 @@ const PRECACHE_URLS = [
   '/app/sync-hub.js',
   '/app/uploader.js',
   '/app/xtc-encoder.js',
+  '/app/vendor/jsQR.js',
   '/app/vendor/jszip.min.js',
   '/app/vendor/pdf.min.mjs',
   '/app/vendor/pdf.worker.min.mjs',
+  '/app/vendor/qrcode.min.js',
   '/app/vendor/sql-wasm.js',
   '/app/vendor/sql-wasm.wasm',
 ];
