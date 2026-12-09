@@ -8,6 +8,7 @@
   <br /><br />
 
   <p>
+    <a href="https://gustavochanchien.github.io/CrossDeck/"><img src="https://img.shields.io/badge/Web%20Flasher-Install%20via%20USB-4E7A64.svg?style=flat-square" alt="CrossDeck Web Flasher" /></a>
     <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-4E7A64.svg?style=flat-square" alt="License: MIT" /></a>
     <a href="https://github.com/gustavochanchien/CrossDeck/actions/workflows/ci.yml"><img src="https://github.com/gustavochanchien/CrossDeck/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
     <img src="https://img.shields.io/badge/Hardware-ESP32--C3%20%7C%20ESP32--S3-111317.svg?style=flat-square" alt="Hardware: ESP32-C3 & ESP32-S3" />
@@ -22,6 +23,7 @@
   </p>
 
   <p>
+    <a href="https://gustavochanchien.github.io/CrossDeck/"><strong>⚡ Web Flasher</strong></a> &bull;
     <a href="#features">Features</a> &bull;
     <a href="#supported-devices">Devices</a> &bull;
     <a href="#quick-start">Quick Start</a> &bull;
@@ -92,7 +94,17 @@
 
 ## Quick Start
 
-### 1. Clone with Submodules
+### Option A — 1-Click Browser Web Flasher *(Recommended)*
+
+Flash CrossDeck directly over USB-C in **Google Chrome** or **Microsoft Edge** (supports safe dual-slot OTA flashing, chip/board-tag verification, 1-click slot switching back to stock, and full flash backup):
+
+👉 **[Open the CrossDeck Web Flasher](https://gustavochanchien.github.io/CrossDeck/)**
+
+*(The flasher source lives in [`flasher/`](./flasher) and automatically mirrors published GitHub Release binaries via GitHub Pages.)*
+
+### Option B — Build & Flash from Source (PlatformIO)
+
+#### 1. Clone with Submodules
 
 ```bash
 git clone --recursive https://github.com/gustavochanchien/CrossDeck.git
@@ -105,7 +117,7 @@ If you already cloned without `--recursive`:
 git submodule update --init --recursive
 ```
 
-### 2. Build & Flash Firmware
+#### 2. Build & Flash Firmware
 
 CrossDeck uses [PlatformIO](https://platformio.org/). Connect your reader via USB and flash the matching environment:
 
@@ -121,7 +133,7 @@ pio run -e x4-pro --target upload
 pio run -e x4-classic --target upload
 ```
 
-### 3. Run the Desktop Simulator (SDL2)
+#### 3. Run the Desktop Simulator (SDL2)
 
 Develop and test UI, Hub apps, and WASM modules without hardware:
 
@@ -178,6 +190,7 @@ Write apps in **C, Rust, Zig, TinyGo, or AssemblyScript** targeting `wasm32-unkn
 | [`src/`](./src) | Firmware entry point, Activities, Hub, Anki, Weather, Games, P2P, and `wasm3` App Platform |
 | [`lib/`](./lib) | Core libraries (`Epub`, `GfxRenderer`, `EpdFont`, `I18n`, `Xtc`, `Txt`, `Serialization`) |
 | [`freeink-sdk/`](./freeink-sdk) | Hardware abstraction & e-ink panel driver submodule (includes X3 Speed & Efficiency patches) |
+| [`flasher/`](./flasher) | Browser WebSerial Flasher webpage (deployed to GitHub Pages with safe dual-slot OTA & full flash backup) |
 | [`companion-app/`](./companion-app) | Offline-first Companion PWA (PDF/CBZ/EPUB/Anki/Weather/Apps/QR) |
 | [`firebase/`](./firebase) | Firebase Hosting staging & deploy scripts for HTTPS PWA distribution |
 | [`web/`](./web) | Built-in flash-served fallback web portal sources (`scripts/build_web.py`) |

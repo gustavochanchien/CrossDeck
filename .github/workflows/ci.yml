@@ -38,6 +38,12 @@ jobs:
       - name: Run Companion App Anki & Weather tests
         run: node test/scripts/test_companion_anki_weather.mjs
 
+      - name: Run Web Flasher partition & safety tests
+        run: node test/scripts/test_web_flasher.mjs
+
+      - name: Verify Web Flasher GitHub Pages staging
+        run: python3 scripts/build_flasher_pages.py --out /tmp/crossdeck-flasher-site --offline
+
   build:
     name: Build Firmware (${{ matrix.environment }})
     runs-on: ubuntu-latest

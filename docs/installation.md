@@ -3,64 +3,62 @@ title: Installation
 nav_order: 2
 ---
 
-# Installation
+# Installing CrossDeck
 
 ## Supported Devices
 
-- Xteink X3 and X4
-- Xteink X4 Classic and X4 Pro
-- Seeed Studio Sticky
+- **Xteink X3** *(flagship — ESP32-C3, 528×792, IMU, WASM App Runtime)*
+- **Xteink X4** *(ESP32-C3, 480×800)*
+- **Xteink X4 Classic & X4 Pro** *(ESP32-S3R8, 8 MB PSRAM)*
+- **Seeed Studio Sticky** *(ESP32-S3R8, touch)*
+- **EEGO Reader A4 & BOOX Picco**
 
-Don't have a device yet? Get one directly from [Xteink](https://go.sjv.io/X4RGBb) or [Seeed Studio](https://www.seeedstudio.com/reTerminal-Sticky-p-6861.html?sensecap_affiliate=1Nxo3Gw&referring_service=link).
+---
 
-Note: Your purchases using the above affiliate links help support ongoing development of Crossink.
+## Method 1: CrossDeck Web Flasher (Recommended)
 
-## Languages and hyphenation
+Flash CrossDeck straight from a Chromium desktop browser (**Google Chrome**, **Microsoft Edge**, or **Brave**) using the Web Serial API — no command-line tools required:
 
-You can add menu languages and hyphenation packs without erasing your reader.
-Some devices keep installed packs on the SD card, so keep that card in the
-reader. See [Languages](./languages.md) for setup and recovery.
+1. Connect your reader to your computer with a **data-capable USB-C cable**.
+2. Open **[https://gustavochanchien.github.io/CrossDeck/](https://gustavochanchien.github.io/CrossDeck/)**.
+3. Pick your device model (e.g., **Xteink X3**).
+4. Choose an **Official Release** or drop a local `.bin` compiled with PlatformIO (e.g., `.pio/build/x3/firmware-x3.bin`).
+5. Click **Connect Reader** and pick `USB JTAG/serial debug unit`.
+6. *(Recommended)* Click **Save Full Flash Backup First** to store a recovery image.
+7. Keep **Safe Dual-Slot Flash** selected (writes CrossDeck to the inactive OTA slot so your previous firmware stays intact in the other slot) and click **Flash CrossDeck**.
 
-## Web Installation via USB
+You can switch back and forth between CrossDeck and your previous slot anytime with **Switch Active Boot Slot** on the same page.
 
-#### For new installs and updates.
+---
 
-Flashing means writing the CrossInk firmware (the reader's software) onto the device. Inky does this from your browser over a USB cable. Use a browser that supports it, such as Chrome or Edge.
+## Method 2: SD Card Firmware Update
 
-1. Connect your reader to your computer with a USB-C cable.
-2. Open [https://inky.crossink.dev/#flash-tools](https://inky.crossink.dev/#flash-tools) and select your device model.
-3. The latest version is selected for you. To go back to an earlier build, pick it from the dropdown.
-4. Choose the firmware option you want to install.
-5. Click **Flash Firmware** and follow the prompts.
+If your reader already runs CrossInk, CrossPoint, or CrossDeck (or has USB locked):
 
-Keep the reader connected until Inky says it is finished. Some devices need to be put into download mode first. If Inky asks, follow the steps it shows. Always select your exact device model.
+1. Download the matching `firmware-*.bin` from the [Web Flasher](https://gustavochanchien.github.io/CrossDeck/) or [GitHub Releases](https://github.com/gustavochanchien/CrossDeck/releases).
+2. Copy the `.bin` file to your microSD card.
+3. On the device, open **Settings → System → SD Card Firmware Update**, select the `.bin`, and confirm.
+4. Keep the device powered until it reboots.
 
-## USB Drive
+Already running CrossDeck? You can also update over Wi-Fi via **Settings → System → Check for Updates**.
 
-On the X4 Classic and X4 Pro, you can plug the reader into your computer and use its SD card like a USB stick. This is handy for copying books and fonts.
+---
 
-1. On the reader, go to **Home > File Transfer > USB Drive**.
-2. Connect the reader to your computer with a USB-C cable.
-3. When you are done, eject the drive on your computer first, then unplug the cable.
+## Method 3: Command Line (`esptool` or PlatformIO)
 
-The reader returns to the Home screen once the drive is ejected or the cable is removed.
+```bash
+# ESP32-C3 (Xteink X3 / X4)
+esptool.py --chip esp32c3 --baud 921600 write_flash 0x10000 firmware-x3.bin
 
-## SD Card Firmware Update
+# Or build & flash from source with PlatformIO
+pio run -e x3 --target upload
+```
 
-#### For installing newer versions of CrossInk. Can be used by USB locked devices.
+---
 
-1. Follow the steps from the Web Installation method above. Inky has an option to download the firmware instead of flashing over USB.
-2. Copy the downloaded `firmware-*.bin` file to your SD card. It can go in any folder.
-3. On the reader, go to **Settings > System > SD Card Firmware Update**, choose the `.bin` file, and confirm the update.
-4. Do not turn the reader off until the update finishes.
+## Optional: Installing the Companion PWA onto Your SD Card
 
-If your reader already runs CrossInk, **Settings > System > Check for Updates** can also check for the latest version and install it over Wi-Fi.
+To enable the rich offline Companion App directly from your device's 1-tap Wi-Fi Hotspot (`http://192.168.4.1/`):
 
-## USB Locked Devices
-
-Some devices ship with USB data transfer turned off, so a computer cannot flash them. If that is yours:
-
-1. Open [https://inky.crossink.dev/#flash-tools](https://inky.crossink.dev/#flash-tools) and tick **I have a locked device** at the top.
-2. The latest version is selected for you. To go back to an earlier build, pick it from the dropdown.
-3. Choose the firmware option you want to download.
-4. Click **Download update.bin** and follow the instructions on the page.
+1. Copy the contents of [`companion-app/`](../companion-app) into `/.crossink/app/` on your SD card.
+2. Turn on **Hotspot** from the CrossDeck Hub, connect your phone/laptop Wi-Fi to `CrossPoint-Reader`, and open `http://192.168.4.1/`.

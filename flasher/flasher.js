@@ -1,0 +1,943 @@
+// CrossDeck Web Flasher — Web Serial + esptool-js controller
+// Supports dual-slot OTA flashing, chip/board-tag safety checks, 1-click slot
+// switching, full flash backup/restore, official GitHub release builds, and
+// local PlatformIO .bin uploads.
+
+import {
+  DEFAULT_APP0_OFFSET,
+  DEFAULT_APP1_OFFSET,
+  DEFAULT_OTADATA_OFFSET,
+  PARTITION_TABLE_OFFSET,
+  PARTITION_TABLE_SIZE,
+  SPI_FLASH_SEC_SIZE,
+  buildNextOtaDataSector,
+  formatBytes,
+  formatHexOffset,
+  inspectFirmwareImage,
+  parseOtaData,
+  parsePartitionTable,
+  validateFirmwareForTarget,
+} from "./esp-partition.js";
+
+const REPO = "gustavochanchien/CrossDeck";
+
+const DEVICES = [
+  {
+    id: "x3",
+    name: "Xteink X3",
+    badge: "Flagship",
+    chip: "ESP32-C3",
+    screen: "528×792 · IMU · WASM",
+    assetPrefix: "firmware-x3",
+    acceptedBoardTags: ["x3", "x3-x4"],
+    baudrate: 921600,
+  },
+  {
+    id: "x4",
+    name: "Xteink X4",
+    badge: null,
+    chip: "ESP32-C3",
+    screen: "480×800 · Buttons",
+    assetPrefix: "firmware-x3-x4",
+    acceptedBoardTags: ["x3-x4", "x4"],
+    baudrate: 921600,
+  },
+  {
+    id: "x4-classic",
+    name: "Xteink X4 Classic",
+    badge: null,
+    chip: "ESP32-S3",
+    screen: "800×480 · 8 MB PSRAM",
+    assetPrefix: "firmware-x4-classic",
+    acceptedBoardTags: ["x4-classic"],
+    baudrate: 921600,
+  },
+  {
+    id: "x4-pro",
+    name: "Xteink X4 Pro",
+    badge: null,
+    chip: "ESP32-S3",
+    screen: "800×480 · Touch + Light",
+    assetPrefix: "firmware-x4-pro",
+    acceptedBoardTags: ["x4-pro"],
+    baudrate: 921600,
+  },
+  {
+    id: "sticky",
+    name: "Seeed Sticky",
+    badge: null,
+    chip: "ESP32-S3",
+    screen: "800×480 · Touch",
+    assetPrefix: "firmware-sticky",
+    acceptedBoardTags: ["sticky"],
+    baudrate: 921600,
+  },
+];
+
+// --- State ---
+const state = {
+  selectedDevice: DEVICES[0],
+  sourceTab: "official", // "official" | "local"
+  releases: [],
+  selectedReleaseTag: null,
+  firmwareBytes: null,
+  firmwareName: null,
+  firmwareInfo: null,
+
+  // WebSerial / esptool-js live connection
+  esptoolModule: null,
+  port: null,
+  transport: null,
+  loader: null,
+  connectedChip: null,
+  flashSizeMb: 16,
+  macAddr: null,
+  partitions: null,
+  otaData: null,
+  busy: false,
+};
+
+// --- DOM refs ---
+const el = {
+  serialSupportPill: document.getElementById("serialSupportPill"),
+  browserWarning: document.getElementById("browserWarning"),
+  statusBanner: document.getElementById("statusBanner"),
+  deviceGrid: document.getElementById("deviceGrid"),
+  tabOfficial: document.getElementById("tabOfficial"),
+  tabLocal: document.getElementById("tabLocal"),
+  panelOfficial: document.getElementById("panelOfficial"),
+  panelLocal: document.getElementById("panelLocal"),
+  releaseSelect: document.getElementById("releaseSelect"),
+  downloadBinBtn: document.getElementById("downloadBinBtn"),
+  releaseEmptyNotice: document.getElementById("releaseEmptyNotice"),
+  releaseNotesBox: document.getElementById("releaseNotesBox"),
+  binDropzone: document.getElementById("binDropzone"),
+  binFileInput: document.getElementById("binFileInput"),
+  inspectBox: document.getElementById("inspectBox"),
+  inspName: document.getElementById("inspName"),
+  inspSize: document.getElementById("inspSize"),
+  inspChip: document.getElementById("inspChip"),
+  inspBoard: document.getElementById("inspBoard"),
+  validationAlert: document.getElementById("validationAlert"),
+  connDot: document.getElementById("connDot"),
+  connHeadline: document.getElementById("connHeadline"),
+  connDetail: document.getElementById("connDetail"),
+  connectBtn: document.getElementById("connectBtn"),
+  disconnectBtn: document.getElementById("disconnectBtn"),
+  dualSlotHint: document.getElementById("dualSlotHint"),
+  flashBtn: document.getElementById("flashBtn"),
+  backupQuickBtn: document.getElementById("backupQuickBtn"),
+  progressWrap: document.getElementById("progressWrap"),
+  progressLabel: document.getElementById("progressLabel"),
+  progressPct: document.getElementById("progressPct"),
+  progressFill: document.getElementById("progressFill"),
+  consoleDetails: document.getElementById("consoleDetails"),
+  consoleLog: document.getElementById("consoleLog"),
+  partitionSummary: document.getElementById("partitionSummary"),
+  switchSlotBtn: document.getElementById("switchSlotBtn"),
+  backupBtn: document.getElementById("backupBtn"),
+  restoreBackupInput: document.getElementById("restoreBackupInput"),
+};
+
+// --- Logging & UI helpers ---
+function logLine(text) {
+  const ts = new Date().toLocaleTimeString([], { hour12: false });
+  el.consoleLog.textContent += `\n[${ts}] ${text}`;
+  el.consoleLog.scrollTop = el.consoleLog.scrollHeight;
+}
+
+const espTerminal = {
+  clean() {
+    el.consoleLog.textContent = "";
+  },
+  writeLine(data) {
+    el.consoleLog.textContent += `\n${data}`;
+    el.consoleLog.scrollTop = el.consoleLog.scrollHeight;
+  },
+  write(data) {
+    el.consoleLog.textContent += data;
+    el.consoleLog.scrollTop = el.consoleLog.scrollHeight;
+  },
+};
+
+function showStatus(kind, htmlMessage) {
+  if (!htmlMessage) {
+    el.statusBanner.className = "callout hidden";
+    el.statusBanner.innerHTML = "";
+    return;
+  }
+  el.statusBanner.className = `callout ${kind}`;
+  el.statusBanner.innerHTML = `<div>${htmlMessage}</div>`;
+}
+
+function setProgress(label, pct) {
+  if (label === null) {
+    el.progressWrap.classList.add("hidden");
+    return;
+  }
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  el.progressWrap.classList.remove("hidden");
+  el.progressLabel.textContent = label;
+  el.progressPct.textContent = `${clamped}%`;
+  el.progressFill.style.width = `${clamped}%`;
+}
+
+function getSelectedFlashMode() {
+  const checked = document.querySelector('input[name="flashMode"]:checked');
+  return checked ? checked.value : "dual_inactive";
+}
+
+function hasWebSerial() {
+  return typeof navigator !== "undefined" && "serial" in navigator;
+}
+
+async function loadEspToolJs() {
+  if (state.esptoolModule) return state.esptoolModule;
+  const cdns = [
+    "https://esm.sh/esptool-js@0.7.1",
+    "https://cdn.jsdelivr.net/npm/esptool-js@0.7.1/+esm",
+  ];
+  let lastErr = null;
+  for (const url of cdns) {
+    try {
+      logLine(`Loading esptool-js from ${url}…`);
+      state.esptoolModule = await import(url);
+      return state.esptoolModule;
+    } catch (err) {
+      lastErr = err;
+      logLine(`CDN fallback (${url}): ${err.message}`);
+    }
+  }
+  throw new Error(`Could not load esptool-js from CDN: ${lastErr?.message || "unknown error"}`);
+}
+
+// --- Device Picker ---
+function renderDevices() {
+  el.deviceGrid.innerHTML = "";
+  for (const dev of DEVICES) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `device-card${state.selectedDevice.id === dev.id ? " selected" : ""}`;
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", String(state.selectedDevice.id === dev.id));
+    btn.innerHTML = `
+      <div class="device-name">
+        <span>${dev.name}</span>
+        ${dev.badge ? `<span class="device-badge">${dev.badge}</span>` : ""}
+      </div>
+      <div class="device-meta">${dev.chip} &bull; ${dev.screen}</div>
+    `;
+    btn.addEventListener("click", () => {
+      state.selectedDevice = dev;
+      renderDevices();
+      if (state.sourceTab === "official") {
+        syncSelectedReleaseAsset();
+      }
+      refreshValidationAndControls();
+    });
+    el.deviceGrid.appendChild(btn);
+  }
+}
+
+// --- Release Discovery (same-origin mirrored releases.json + GitHub API fallback) ---
+async function loadReleases() {
+  let releases = [];
+
+  // 1. Primary: same-origin manifest populated by .github/workflows/pages.yml
+  //    so browser fetch() has zero CORS issues when downloading .bin files.
+  try {
+    const res = await fetch("./releases.json", { cache: "no-store" });
+    if (res.ok) {
+      const manifest = await res.json();
+      if (Array.isArray(manifest.releases) && manifest.releases.length > 0) {
+        releases = manifest.releases;
+      }
+    }
+  } catch (_) {}
+
+  // 2. Fallback: live GitHub Releases API (great for metadata & direct SD downloads)
+  if (releases.length === 0) {
+    try {
+      const res = await fetch(`https://api.github.com/repos/${REPO}/releases?per_page=10`);
+      if (res.ok) {
+        const ghReleases = await res.json();
+        if (Array.isArray(ghReleases) && ghReleases.length > 0) {
+          releases = ghReleases
+            .filter((r) => !r.draft)
+            .map((r) => ({
+              tag: r.tag_name,
+              name: r.name || r.tag_name,
+              published_at: r.published_at,
+              notes: r.body || "",
+              assets: (r.assets || [])
+                .filter((a) => a.name.endsWith(".bin"))
+                .map((a) => ({
+                  name: a.name,
+                  size: a.size,
+                  url: null, // GitHub download URLs block browser CORS fetch
+                  download_url: a.browser_download_url,
+                })),
+            }));
+        }
+      }
+    } catch (_) {}
+  }
+
+  state.releases = releases;
+  renderReleaseDropdown();
+}
+
+function findMatchingAsset(release, device) {
+  if (!release || !Array.isArray(release.assets)) return null;
+  // Prefer exact prefix match like firmware-x3-v0.1.0.bin or firmware-x3.bin
+  // without confusing firmware-x3 with firmware-x3-x4.
+  const exact = release.assets.find(
+    (a) =>
+      a.name === `${device.assetPrefix}.bin` ||
+      a.name.startsWith(`${device.assetPrefix}-v`)
+  );
+  if (exact) return exact;
+  return release.assets.find((a) => a.name.startsWith(device.assetPrefix)) || null;
+}
+
+function renderReleaseDropdown() {
+  el.releaseSelect.innerHTML = "";
+
+  if (state.releases.length === 0) {
+    const opt = document.createElement("option");
+    opt.value = "";
+    opt.textContent = "No published releases yet — use Custom / Local .bin";
+    el.releaseSelect.appendChild(opt);
+    el.releaseSelect.disabled = true;
+    el.releaseEmptyNotice.classList.remove("hidden");
+    el.downloadBinBtn.classList.add("hidden");
+    el.releaseNotesBox.classList.add("hidden");
+    refreshValidationAndControls();
+    return;
+  }
+
+  el.releaseSelect.disabled = false;
+  el.releaseEmptyNotice.classList.add("hidden");
+  for (const rel of state.releases) {
+    const opt = document.createElement("option");
+    opt.value = rel.tag;
+    const dateStr = rel.published_at ? ` (${rel.published_at.slice(0, 10)})` : "";
+    opt.textContent = `${rel.name || rel.tag}${dateStr}`;
+    el.releaseSelect.appendChild(opt);
+  }
+  state.selectedReleaseTag = state.releases[0].tag;
+  el.releaseSelect.value = state.selectedReleaseTag;
+  syncSelectedReleaseAsset();
+}
+
+async function syncSelectedReleaseAsset() {
+  if (state.sourceTab !== "official") return;
+  const rel = state.releases.find((r) => r.tag === state.selectedReleaseTag);
+  const asset = findMatchingAsset(rel, state.selectedDevice);
+
+  if (rel && rel.notes) {
+    el.releaseNotesBox.textContent = rel.notes.trim();
+    el.releaseNotesBox.classList.remove("hidden");
+  } else {
+    el.releaseNotesBox.classList.add("hidden");
+  }
+
+  if (!asset) {
+    state.firmwareBytes = null;
+    state.firmwareName = null;
+    state.firmwareInfo = null;
+    el.downloadBinBtn.classList.add("hidden");
+    renderInspection();
+    refreshValidationAndControls();
+    return;
+  }
+
+  const dlHref = asset.url || asset.download_url;
+  if (dlHref) {
+    el.downloadBinBtn.href = dlHref;
+    el.downloadBinBtn.download = asset.name;
+    el.downloadBinBtn.classList.remove("hidden");
+  } else {
+    el.downloadBinBtn.classList.add("hidden");
+  }
+
+  if (asset.url) {
+    // Fetch same-origin mirrored binary so we can inspect chip/board-tag immediately.
+    try {
+      logLine(`Fetching ${asset.name}…`);
+      const res = await fetch(asset.url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const buf = new Uint8Array(await res.arrayBuffer());
+      setLoadedBinary(asset.name, buf);
+    } catch (err) {
+      logLine(`Failed to fetch mirrored firmware ${asset.name}: ${err.message}`);
+      state.firmwareBytes = null;
+      state.firmwareName = asset.name;
+      state.firmwareInfo = null;
+      renderInspection();
+      refreshValidationAndControls();
+    }
+  } else {
+    // Only cross-origin GitHub download URL available (not yet mirrored to Pages)
+    state.firmwareBytes = null;
+    state.firmwareName = asset.name;
+    state.firmwareInfo = null;
+    renderInspection();
+    showStatus(
+      "warn",
+      `<strong>${asset.name}</strong> is on GitHub Releases but not mirrored to Pages yet. Click <strong>Download .bin</strong> above and drop it into <strong>Custom / Local .bin</strong> to flash over USB.`
+    );
+    refreshValidationAndControls();
+  }
+}
+
+function setLoadedBinary(name, bytes) {
+  state.firmwareName = name;
+  state.firmwareBytes = bytes;
+  state.firmwareInfo = inspectFirmwareImage(bytes);
+  logLine(
+    `Loaded ${name} (${formatBytes(bytes.length)}, chip=${state.firmwareInfo.chipName || "unknown"}, board=${state.firmwareInfo.boardTag || "untagged"})`
+  );
+  renderInspection();
+  refreshValidationAndControls();
+}
+
+function renderInspection() {
+  if (!state.firmwareInfo) {
+    el.inspectBox.classList.add("hidden");
+    return;
+  }
+  el.inspectBox.classList.remove("hidden");
+  el.inspName.textContent = state.firmwareName || "—";
+  el.inspSize.textContent = formatBytes(state.firmwareInfo.sizeBytes);
+  el.inspChip.textContent = state.firmwareInfo.chipName || "Not an ESP app image";
+  el.inspBoard.textContent = state.firmwareInfo.boardTag || "(none — generic)";
+}
+
+function refreshValidationAndControls() {
+  const isConnected = Boolean(state.loader);
+  const canOperate = isConnected && !state.busy;
+
+  el.connectBtn.disabled = !hasWebSerial() || state.busy || isConnected;
+  el.disconnectBtn.classList.toggle("hidden", !isConnected);
+  el.disconnectBtn.disabled = state.busy;
+  el.backupQuickBtn.disabled = !canOperate;
+  el.backupBtn.disabled = !canOperate;
+  el.switchSlotBtn.disabled = !(canOperate && state.partitions?.app0 && state.partitions?.app1 && state.otaData);
+
+  if (state.firmwareInfo) {
+    const check = validateFirmwareForTarget(
+      state.firmwareInfo,
+      state.connectedChip,
+      state.selectedDevice
+    );
+    if (!check.ok) {
+      el.validationAlert.className = "callout error";
+      el.validationAlert.innerHTML = `<div><strong>Cannot flash this binary:</strong><br/>${check.errors.join("<br/>")}</div>`;
+      el.flashBtn.disabled = true;
+      return;
+    }
+    if (check.warnings.length > 0) {
+      el.validationAlert.className = "callout warn";
+      el.validationAlert.innerHTML = `<div><strong>Heads up:</strong> ${check.warnings.join(" ")}</div>`;
+    } else {
+      el.validationAlert.className = "callout hidden";
+      el.validationAlert.innerHTML = "";
+    }
+    el.flashBtn.disabled = !canOperate || !state.firmwareBytes;
+  } else {
+    el.validationAlert.className = "callout hidden";
+    el.validationAlert.innerHTML = "";
+    el.flashBtn.disabled = true;
+  }
+}
+
+// --- Connection & Partition Inspection ---
+function renderPartitionSummary() {
+  if (!state.loader) {
+    el.partitionSummary.innerHTML =
+      "Connect a device to inspect its live partition table (<code>app0</code>, <code>app1</code>, and active <code>otadata</code> slot).";
+    el.dualSlotHint.innerHTML =
+      "Writes to the inactive OTA slot and updates <code>otadata</code>, preserving your existing firmware in the other slot.";
+    return;
+  }
+
+  const p = state.partitions;
+  const ota = state.otaData;
+  if (!p || !p.app0) {
+    el.partitionSummary.innerHTML =
+      `Connected to <strong>${state.connectedChip}</strong> (${state.flashSizeMb} MB flash). Standard OTA partition table was not found at <code>0x8000</code>; use Direct <code>app0</code> (<code>0x10000</code>) mode.`;
+    return;
+  }
+
+  const activeIdx = ota ? ota.activeOtaPartitionIndex : 0;
+  const activeName = activeIdx === 0 ? p.app0.label || "app0" : p.app1?.label || "app1";
+  const inactiveIdx = activeIdx === 0 ? 1 : 0;
+  const inactivePart = inactiveIdx === 0 ? p.app0 : p.app1;
+
+  el.partitionSummary.innerHTML = `
+    <div class="inspect-grid">
+      <div class="inspect-item">
+        <label>Active Boot Slot</label>
+        <div class="val mono">${activeName} (seq ${ota ? ota.activeSeq : 0})</div>
+      </div>
+      <div class="inspect-item">
+        <label>app0 (ota_0)</label>
+        <div class="val mono">${formatHexOffset(p.app0.offset)} · ${formatBytes(p.app0.size)}</div>
+      </div>
+      <div class="inspect-item">
+        <label>app1 (ota_1)</label>
+        <div class="val mono">${p.app1 ? `${formatHexOffset(p.app1.offset)} · ${formatBytes(p.app1.size)}` : "—"}</div>
+      </div>
+      <div class="inspect-item">
+        <label>otadata</label>
+        <div class="val mono">${p.otadata ? formatHexOffset(p.otadata.offset) : formatHexOffset(DEFAULT_OTADATA_OFFSET)}</div>
+      </div>
+    </div>
+  `;
+
+  if (inactivePart) {
+    el.dualSlotHint.innerHTML = `Will flash inactive slot <code>${inactivePart.label || `app${inactiveIdx}`}</code> (${formatHexOffset(inactivePart.offset)}) and keep your current <code>${activeName}</code> slot untouched.`;
+  }
+}
+
+async function readDevicePartitionsAndOta() {
+  try {
+    logLine(`Reading partition table at ${formatHexOffset(PARTITION_TABLE_OFFSET)}…`);
+    const ptBytes = await state.loader.readFlash(PARTITION_TABLE_OFFSET, PARTITION_TABLE_SIZE);
+    state.partitions = parsePartitionTable(ptBytes);
+    logLine(
+      `Found ${state.partitions.partitions.length} partitions (app0=${state.partitions.app0 ? formatHexOffset(state.partitions.app0.offset) : "none"}, app1=${state.partitions.app1 ? formatHexOffset(state.partitions.app1.offset) : "none"}).`
+    );
+
+    const otaOffset = state.partitions.otadata?.offset ?? DEFAULT_OTADATA_OFFSET;
+    const otaSize = Math.max(2 * SPI_FLASH_SEC_SIZE, state.partitions.otadata?.size ?? 2 * SPI_FLASH_SEC_SIZE);
+    logLine(`Reading otadata at ${formatHexOffset(otaOffset)}…`);
+    const otaBytes = await state.loader.readFlash(otaOffset, otaSize);
+    const otaCount = Math.max(1, state.partitions.otaApps.length || 2);
+    state.otaData = parseOtaData(otaBytes, otaCount);
+    logLine(
+      `Active OTA partition: ota_${state.otaData.activeOtaPartitionIndex} (slot=${state.otaData.activeSlotIdx}, seq=${state.otaData.activeSeq}).`
+    );
+  } catch (err) {
+    logLine(`Warning: could not parse partition/otadata (${err.message}). Falling back to default Xteink layout.`);
+    state.partitions = null;
+    state.otaData = null;
+  }
+  renderPartitionSummary();
+}
+
+async function connectDevice() {
+  if (!hasWebSerial()) return;
+  showStatus(null, "");
+  state.busy = true;
+  el.connDot.className = "dot busy";
+  el.connHeadline.textContent = "Connecting…";
+  el.connDetail.textContent = "Select your Xteink reader in the browser serial prompt.";
+  refreshValidationAndControls();
+
+  try {
+    const { ESPLoader, Transport } = await loadEspToolJs();
+    const port = await navigator.serial.requestPort();
+    const transport = new Transport(port, true);
+    const loader = new ESPLoader({
+      transport,
+      baudrate: state.selectedDevice.baudrate || 921600,
+      romBaudrate: 115200,
+      terminal: espTerminal,
+    });
+
+    const chip = await loader.main();
+    const mac = await loader.chip.readMac(loader).catch(() => null);
+    let flashMb = 16;
+    try {
+      const flashId = await loader.flashId();
+      const sizeId = (flashId >> 16) & 0xff;
+      const sizeMap = { 0x15: 2, 0x16: 4, 0x17: 8, 0x18: 16, 0x19: 32 };
+      if (sizeMap[sizeId]) flashMb = sizeMap[sizeId];
+    } catch (_) {}
+
+    state.port = port;
+    state.transport = transport;
+    state.loader = loader;
+    state.connectedChip = chip;
+    state.macAddr = mac;
+    state.flashSizeMb = flashMb;
+
+    el.connDot.className = "dot connected";
+    el.connHeadline.textContent = `Connected: ${chip}`;
+    el.connDetail.textContent = `${flashMb} MB Flash${mac ? ` · MAC ${mac}` : ""}`;
+    logLine(`Connected to ${chip} (${flashMb} MB flash${mac ? `, MAC ${mac}` : ""}).`);
+
+    await readDevicePartitionsAndOta();
+    showStatus("ok", `Connected to <strong>${chip}</strong> (${flashMb} MB flash). Ready to back up or flash CrossDeck.`);
+  } catch (err) {
+    logLine(`Connection failed: ${err.message}`);
+    await disconnectDevice(true);
+    if (err.name !== "NotFoundError") {
+      showStatus(
+        "error",
+        `<strong>Connection failed:</strong> ${err.message}. Try a data-capable USB-C cable or enter Download Mode (hold Boot + tap Reset).`
+      );
+    }
+  } finally {
+    state.busy = false;
+    refreshValidationAndControls();
+  }
+}
+
+async function disconnectDevice(silent = false) {
+  try {
+    if (state.transport) {
+      await state.transport.disconnect();
+    }
+  } catch (_) {}
+  state.port = null;
+  state.transport = null;
+  state.loader = null;
+  state.connectedChip = null;
+  state.macAddr = null;
+  state.partitions = null;
+  state.otaData = null;
+
+  el.connDot.className = "dot";
+  el.connHeadline.textContent = "No device connected";
+  el.connDetail.innerHTML = "Click Connect Reader and pick <code>USB JTAG/serial debug unit</code>.";
+  renderPartitionSummary();
+  if (!silent) {
+    logLine("Disconnected serial port.");
+    showStatus(null, "");
+  }
+  refreshValidationAndControls();
+}
+
+// --- Flashing ---
+async function flashFirmware() {
+  if (!state.loader || !state.firmwareBytes || !state.firmwareInfo) return;
+
+  const check = validateFirmwareForTarget(
+    state.firmwareInfo,
+    state.connectedChip,
+    state.selectedDevice
+  );
+  if (!check.ok) {
+    showStatus("error", check.errors.join(" "));
+    return;
+  }
+
+  state.busy = true;
+  el.consoleDetails.open = true;
+  showStatus(null, "");
+  refreshValidationAndControls();
+
+  try {
+    const mode = getSelectedFlashMode();
+    const otaCount = Math.max(1, state.partitions?.otaApps?.length || 2);
+    const otaDataOffset = state.partitions?.otadata?.offset ?? DEFAULT_OTADATA_OFFSET;
+
+    let targetOtaIdx = 0;
+    let targetOffset = state.partitions?.app0?.offset ?? DEFAULT_APP0_OFFSET;
+    let targetMaxSize = state.partitions?.app0?.size ?? 0x640000;
+    let targetLabel = state.partitions?.app0?.label || "app0";
+
+    if (mode === "dual_inactive" && state.partitions?.app0 && state.partitions?.app1 && state.otaData) {
+      targetOtaIdx = state.otaData.activeOtaPartitionIndex === 0 ? 1 : 0;
+      const part = targetOtaIdx === 0 ? state.partitions.app0 : state.partitions.app1;
+      targetOffset = part.offset;
+      targetMaxSize = part.size;
+      targetLabel = part.label || `app${targetOtaIdx}`;
+    }
+
+    if (state.firmwareBytes.byteLength > targetMaxSize) {
+      throw new Error(
+        `Firmware (${formatBytes(state.firmwareBytes.byteLength)}) exceeds ${targetLabel} partition size (${formatBytes(targetMaxSize)}).`
+      );
+    }
+
+    const fileArray = [
+      {
+        data: state.firmwareBytes,
+        address: targetOffset,
+      },
+    ];
+
+    let otaPlan = null;
+    if (state.otaData) {
+      otaPlan = buildNextOtaDataSector(state.otaData, targetOtaIdx, otaCount);
+      fileArray.push({
+        data: otaPlan.sectorBytes,
+        address: otaDataOffset + otaPlan.writeOffsetInOtaData,
+      });
+    }
+
+    logLine(
+      `Flashing ${state.firmwareName} (${formatBytes(state.firmwareBytes.byteLength)}) to ${targetLabel} @ ${formatHexOffset(targetOffset)}…`
+    );
+    if (otaPlan) {
+      logLine(
+        `Updating otadata slot ${otaPlan.targetSlot} @ ${formatHexOffset(otaDataOffset + otaPlan.writeOffsetInOtaData)} -> seq=${otaPlan.newSeq} (crc=${formatHexOffset(otaPlan.crc)})`
+      );
+    }
+
+    const totalBytes = fileArray.reduce((sum, f) => sum + f.data.byteLength, 0);
+    let completedPrior = 0;
+    let lastFileIdx = 0;
+
+    setProgress(`Flashing ${targetLabel}…`, 1);
+    await state.loader.writeFlash({
+      fileArray,
+      flashSize: "keep",
+      flashMode: "keep",
+      flashFreq: "keep",
+      eraseAll: false,
+      compress: true,
+      reportProgress: (fileIndex, written, total) => {
+        if (fileIndex !== lastFileIdx) {
+          completedPrior += fileArray[lastFileIdx].data.byteLength;
+          lastFileIdx = fileIndex;
+        }
+        const pct = ((completedPrior + written) / Math.max(1, totalBytes)) * 100;
+        const stepName = fileIndex === 0 ? `Flashing ${targetLabel}…` : "Updating boot slot (otadata)…";
+        setProgress(stepName, pct);
+      },
+    });
+
+    setProgress("Rebooting device…", 100);
+    logLine("Flash complete! Issuing hard reset…");
+    await state.loader.after("hard_reset");
+
+    showStatus(
+      "ok",
+      `<strong>CrossDeck flashed successfully!</strong> Your ${state.selectedDevice.name} is rebooting into <code>${targetLabel}</code>.`
+    );
+    await disconnectDevice(true);
+  } catch (err) {
+    logLine(`Flash error: ${err.message}`);
+    showStatus("error", `<strong>Flash failed:</strong> ${err.message}`);
+  } finally {
+    state.busy = false;
+    setTimeout(() => setProgress(null, 0), 2500);
+    refreshValidationAndControls();
+  }
+}
+
+// --- 1-Click Dual-Boot Slot Switch ---
+async function switchBootSlot() {
+  if (!state.loader || !state.partitions?.app0 || !state.partitions?.app1 || !state.otaData) return;
+
+  const currentIdx = state.otaData.activeOtaPartitionIndex;
+  const nextIdx = currentIdx === 0 ? 1 : 0;
+  const nextPart = nextIdx === 0 ? state.partitions.app0 : state.partitions.app1;
+  const otaDataOffset = state.partitions.otadata?.offset ?? DEFAULT_OTADATA_OFFSET;
+
+  if (!confirm(`Switch active boot slot to ${nextPart.label || `app${nextIdx}`} (${formatHexOffset(nextPart.offset)}) and reboot?`)) {
+    return;
+  }
+
+  state.busy = true;
+  el.consoleDetails.open = true;
+  refreshValidationAndControls();
+
+  try {
+    const otaPlan = buildNextOtaDataSector(state.otaData, nextIdx, state.partitions.otaApps.length || 2);
+    setProgress(`Switching boot slot to ${nextPart.label || `app${nextIdx}`}…`, 40);
+    await state.loader.writeFlash({
+      fileArray: [
+        {
+          data: otaPlan.sectorBytes,
+          address: otaDataOffset + otaPlan.writeOffsetInOtaData,
+        },
+      ],
+      flashSize: "keep",
+      flashMode: "keep",
+      flashFreq: "keep",
+      eraseAll: false,
+      compress: true,
+    });
+    setProgress("Rebooting…", 100);
+    await state.loader.after("hard_reset");
+    showStatus("ok", `Switched boot slot to <strong>${nextPart.label || `app${nextIdx}`}</strong> (seq ${otaPlan.newSeq}). Device is rebooting.`);
+    await disconnectDevice(true);
+  } catch (err) {
+    logLine(`Slot switch failed: ${err.message}`);
+    showStatus("error", `<strong>Slot switch failed:</strong> ${err.message}`);
+  } finally {
+    state.busy = false;
+    setTimeout(() => setProgress(null, 0), 2000);
+    refreshValidationAndControls();
+  }
+}
+
+// --- Full Flash Backup & Restore ---
+async function backupFullFlash() {
+  if (!state.loader) return;
+  const totalBytes = state.flashSizeMb * 1024 * 1024;
+  if (!confirm(`Read full ${state.flashSizeMb} MB flash backup from ${state.connectedChip}? This takes ~2–3 minutes over USB.`)) {
+    return;
+  }
+
+  state.busy = true;
+  el.consoleDetails.open = true;
+  showStatus(null, "");
+  refreshValidationAndControls();
+
+  try {
+    logLine(`Reading full ${state.flashSizeMb} MB flash backup (0x0 .. ${formatHexOffset(totalBytes)})…`);
+    setProgress(`Backing up ${state.flashSizeMb} MB flash…`, 1);
+    let received = 0;
+    const dump = await state.loader.readFlash(0x0, totalBytes, (packet) => {
+      received += packet.length;
+      setProgress(
+        `Backing up flash (${formatBytes(received)} / ${formatBytes(totalBytes)})…`,
+        (received / totalBytes) * 100
+      );
+    });
+
+    const dateTag = new Date().toISOString().slice(0, 10);
+    const chipSlug = (state.connectedChip || "esp32").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const filename = `crossdeck-backup-${chipSlug}-${state.flashSizeMb}mb-${dateTag}.bin`;
+    const blob = new Blob([dump], { type: "application/octet-stream" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+
+    logLine(`Saved backup: ${filename}`);
+    showStatus("ok", `Saved full flash backup as <code>${filename}</code>. Keep this file safe for instant recovery.`);
+  } catch (err) {
+    logLine(`Backup failed: ${err.message}`);
+    showStatus("error", `<strong>Backup failed:</strong> ${err.message}`);
+  } finally {
+    state.busy = false;
+    setTimeout(() => setProgress(null, 0), 2000);
+    refreshValidationAndControls();
+  }
+}
+
+async function restoreFullBackup(file) {
+  if (!state.loader) {
+    showStatus("warn", "Connect your reader first before restoring a full flash backup.");
+    return;
+  }
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const info = inspectFirmwareImage(bytes);
+  if (!info.isFullFlashBackup) {
+    showStatus(
+      "error",
+      "This file does not look like a full flash backup (expected >= 4 MB with a valid partition table at 0x8000)."
+    );
+    return;
+  }
+  if (!confirm(`Overwrite ENTIRE flash starting at 0x0 with ${file.name} (${formatBytes(bytes.byteLength)})?`)) {
+    return;
+  }
+
+  state.busy = true;
+  el.consoleDetails.open = true;
+  refreshValidationAndControls();
+
+  try {
+    setProgress("Restoring full flash backup…", 1);
+    await state.loader.writeFlash({
+      fileArray: [{ data: bytes, address: 0x0 }],
+      flashSize: "keep",
+      flashMode: "keep",
+      flashFreq: "keep",
+      eraseAll: false,
+      compress: true,
+      reportProgress: (_, written, total) => {
+        setProgress(`Restoring backup (${formatBytes(written)} / ${formatBytes(total)})…`, (written / total) * 100);
+      },
+    });
+    setProgress("Rebooting…", 100);
+    await state.loader.after("hard_reset");
+    showStatus("ok", `Restored full backup <code>${file.name}</code> successfully. Device is rebooting.`);
+    await disconnectDevice(true);
+  } catch (err) {
+    logLine(`Restore failed: ${err.message}`);
+    showStatus("error", `<strong>Restore failed:</strong> ${err.message}`);
+  } finally {
+    state.busy = false;
+    setTimeout(() => setProgress(null, 0), 2000);
+    refreshValidationAndControls();
+  }
+}
+
+// --- Event Wiring ---
+function switchSourceTab(tab) {
+  state.sourceTab = tab;
+  const isOfficial = tab === "official";
+  el.tabOfficial.classList.toggle("active", isOfficial);
+  el.tabOfficial.setAttribute("aria-selected", String(isOfficial));
+  el.tabLocal.classList.toggle("active", !isOfficial);
+  el.tabLocal.setAttribute("aria-selected", String(!isOfficial));
+  el.panelOfficial.classList.toggle("hidden", !isOfficial);
+  el.panelLocal.classList.toggle("hidden", isOfficial);
+  showStatus(null, "");
+  if (isOfficial) {
+    syncSelectedReleaseAsset();
+  } else {
+    state.firmwareBytes = null;
+    state.firmwareName = null;
+    state.firmwareInfo = null;
+    renderInspection();
+    refreshValidationAndControls();
+  }
+}
+
+async function handleLocalFile(file) {
+  if (!file) return;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  setLoadedBinary(file.name, bytes);
+}
+
+el.tabOfficial.addEventListener("click", () => switchSourceTab("official"));
+el.tabLocal.addEventListener("click", () => switchSourceTab("local"));
+el.releaseSelect.addEventListener("change", () => {
+  state.selectedReleaseTag = el.releaseSelect.value;
+  syncSelectedReleaseAsset();
+});
+
+el.binFileInput.addEventListener("change", (e) => handleLocalFile(e.target.files?.[0]));
+el.binDropzone.addEventListener("dragover", (e) => {
+  e.preventDefault();
+  el.binDropzone.classList.add("dragover");
+});
+el.binDropzone.addEventListener("dragleave", () => el.binDropzone.classList.remove("dragover"));
+el.binDropzone.addEventListener("drop", (e) => {
+  e.preventDefault();
+  el.binDropzone.classList.remove("dragover");
+  handleLocalFile(e.dataTransfer?.files?.[0]);
+});
+
+el.connectBtn.addEventListener("click", connectDevice);
+el.disconnectBtn.addEventListener("click", () => disconnectDevice(false));
+el.flashBtn.addEventListener("click", flashFirmware);
+el.backupQuickBtn.addEventListener("click", backupFullFlash);
+el.backupBtn.addEventListener("click", backupFullFlash);
+el.switchSlotBtn.addEventListener("click", switchBootSlot);
+el.restoreBackupInput.addEventListener("change", (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = "";
+  if (file) restoreFullBackup(file);
+});
+
+// --- Init ---
+function init() {
+  if (hasWebSerial()) {
+    el.serialSupportPill.textContent = "Web Serial Ready";
+    el.serialSupportPill.classList.add("ok");
+  } else {
+    el.serialSupportPill.textContent = "Use Chrome / Edge for USB";
+    el.serialSupportPill.classList.add("warn");
+    el.browserWarning.classList.remove("hidden");
+  }
+
+  renderDevices();
+  renderPartitionSummary();
+  loadReleases();
+  refreshValidationAndControls();
+}
+
+init();
