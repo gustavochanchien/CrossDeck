@@ -421,7 +421,7 @@ export function initSyncHub({ showBanner, isConnected }) {
         const blob = new Blob([text], { type: 'application/x-ndjson' });
         const a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = 'crossink-anki-reviews.jsonl';
+        a.download = 'crossdeck-anki-reviews.jsonl';
         a.click();
         URL.revokeObjectURL(a.href);
       } catch (err) {

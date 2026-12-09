@@ -1,1 +1,8 @@
 blank_issues_enabled: false
+contact_links:
+  - name: WASM App SDK Documentation
+    url: https://github.com/gustavochanchien/CrossDeck/blob/main/docs/WASM_APP_SDK.md
+    about: Build sandboxed WebAssembly apps for CrossDeck without reflashing firmware.
+  - name: Upstream CrossInk & CrossPoint
+    url: https://github.com/uxjulia/CrossInk
+    about: Core reading engine upstream lineage.

@@ -1,180 +1,203 @@
-> **This is a personal fork of [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader)** with a focus on improved fonts and minimal reading stats.
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/branding/crossdeck-banner-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./assets/branding/crossdeck-banner-light.svg" />
+    <img alt="CrossDeck — Open-Source Pocket E-Ink OS" src="./assets/branding/crossdeck-banner-light.svg" width="680" />
+  </picture>
 
-### Supported Devices
+  <br /><br />
 
-- Xteink X3
-- Xteink X4
-- Xteink X4 Pro
-- Xteink X4 Classic
-- Seeed Studio Sticky
-- EEGO Reader A4
-- BOOX Picco
+  <p>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-4E7A64.svg?style=flat-square" alt="License: MIT" /></a>
+    <a href="https://github.com/gustavochanchien/CrossDeck/actions/workflows/ci.yml"><img src="https://github.com/gustavochanchien/CrossDeck/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <img src="https://img.shields.io/badge/Hardware-ESP32--C3%20%7C%20ESP32--S3-111317.svg?style=flat-square" alt="Hardware: ESP32-C3 & ESP32-S3" />
+    <a href="./docs/WASM_APP_SDK.md"><img src="https://img.shields.io/badge/App%20Runtime-WebAssembly%20(wasm3)-4E7A64.svg?style=flat-square" alt="WebAssembly App Runtime" /></a>
+    <img src="https://img.shields.io/badge/Lineage-CrossInk%20%E2%86%92%20CrossPoint-525866.svg?style=flat-square" alt="Built on CrossInk & CrossPoint" />
+  </p>
 
-## What's different in this fork
+  <p>
+    <strong>An open-source pocket E-Ink OS for Xteink &amp; ESP32 e-readers.</strong><br />
+    Flagship EPUB reading, native Anki flashcards, a 14-day daily weather dashboard, sandboxed WebAssembly apps,<br />
+    zero-router ESP-NOW multiplayer, and an offline-first Companion PWA — engineered to run inside <strong>400 KB SRAM</strong>.
+  </p>
 
-My goal with this fork was to maintain the core Crosspoint firmware while integrating my preferred typography and some lightweight reading statistics. I’ve focused on keeping the underlying system stable while layering in a few "nice-to-have" features and UI refinements along the way.
-
-<table>
-  <tr>
-    <td align="center">
-      <img src="./docs/images/bitter-small-15-margin.jpg" alt="Font: Bitter, Size: 12 pt, Margin: 15" /><br/>
-      <em>Font: Bitter, Size: 12 pt, Margin: 15</em>
-    </td>
-    <td align="center">
-      <img src="./docs/images/reading-stats.jpg" alt="Reading Stats with custom front button mapping shown" /><br/>
-      <em>Reading Stats with custom front button mapping shown</em>
-    </td>
-  </tr>
-</table>
-
-### Highlights
-
-- Editable SD language files with persistent caching. See [language setup and translation instructions](docs/languages.md).
-- New reader fonts: Lexend Deca and Bitter.
-- Music notation and selected supplemental Unicode glyph support to be able to render Project Hail Mary accurately.
-- Added a custom `Minimal` theme and sleep screen option for the minimalists out there.
-- Added a custom `Dashboard` theme and sleep screen option for reading stats enthusiasts.
-- Reader font sizes: 10 to 16 pt built in on Xteink X3/X4. X4 Classic, X4 Pro, Sticky, and EEGO A4 use scalable fonts with 1 pt steps from 8 to 22 pt.
-- Added ~~strikethrough~~ support.
-- Made <u>underlines</u> thicker for better visibility.
-- Added support for `<hr>` section breaks.
-- Added support for "redaction" style rendering.
-- Added improved support for tables with simple markup.
-- Added ability to add bookmarks.
-- Added ability to remap front buttons that only applies in the reader.
-- Added Focus Reading and Guide Dots as optional reader modes.
-- Added Force Paragraph Indents for books that render as one giant wall of text.
-- Added ability to pin a sleep image as a favorite. The favorited image will always be displayed when your sleep settings are set to `Custom` or `Cover + Custom` (when no cover is available).
-- Added more in-reader control remapping options for side buttons, short power button clicks, and long-press menu actions, and more.
-- Added ability to mark a book as finished from the in-book menu. A pop-up will also display once 99% of the book is reached. This status allows tracking of total books read.
-- Added ability to move finished books to "Read" folder.
-- In-book menu to quickly adjust reader options without having to exit the book.
-- Reading stats: total books read, total reading time, number of sessions, pages turned, average session time, pages turned per minute. You can also set your reading stats as your sleep screen.
-- All-time reading stats [syncing](./docs/reading-stats-sync.md) between two CrossInk devices.
-- Reading [progress sync](./docs/nearby-position-sync.md) between two CrossInk devices.
-- Added customizable Auto Page Turn Interval (anything between 5-120 seconds).
-- A Library screen that lists every book on the SD card, with search, sorting, and a list or cover grid view for recently opened books.
-- To view a more detailed list for each version, visit the [releases](https://github.com/uxjulia/CrossInk/releases) page to read release notes.
+  <p>
+    <a href="#features">Features</a> &bull;
+    <a href="#supported-devices">Devices</a> &bull;
+    <a href="#quick-start">Quick Start</a> &bull;
+    <a href="#wasm-app-platform">WASM SDK</a> &bull;
+    <a href="#companion-pwa">Companion PWA</a> &bull;
+    <a href="#upstream-lineage--credits">Credits</a>
+  </p>
+</div>
 
 ---
 
-### Reader Fonts
+## Why CrossDeck?
 
-The default fonts have been replaced with Lexend Deca and Bitter. These fonts have been chosen specifically to improve reading fluency and e-ink performance. These 'sturdier' typefaces feature uniform stroke weights and open geometries, allowing the X4/X3 to render crisp, high-contrast text with font-aliasing on while significantly reducing ghosting and artifacts.
+[CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader) and [CrossInk](https://github.com/uxjulia/CrossInk) deliver best-in-class typography and reading ergonomics on pocket e-paper hardware, while intentionally staying strictly *reader-only*.
 
-- [Lexend Deca](https://fonts.google.com/specimen/Lexend+Deca) - A research-backed sans-serif typeface designed to improve reading fluency. Lexend was engineered based on the theory that reading issues are often a design problem (visual crowding) rather than a cognitive one.
-- [Bitter](https://fonts.google.com/specimen/Bitter) - A "contemporary" slab serif typeface for text, it is specially designed for comfortably reading on digital screens. The consistent stroke weight of Bitter helps it render particularly well on e-ink devices. The medium weight has been chosen specifically for improved rendering on the X4/X3.
-
-The UI now uses [Inter](https://fonts.google.com/specimen/Inter) as the display font which has improved readability at smaller sizes.
-
-### Music and Supplemental Glyphs
-
-- Built-in reader fonts include music notation, selected Cyrillic glyphs, and the Project Hail Mary CJK fallback ranges. Additional SD-card fonts retain emoji fallback support.
+**CrossDeck** is a downstream distribution of CrossInk that keeps the entire calm reading engine intact and turns the device into a **distraction-free pocket e-ink hub** — with a sandboxed WebAssembly app runtime, native spaced-repetition flashcards, an offline daily dashboard, peer-to-peer multiplayer games, and deep ESP32-C3 power & refresh optimizations.
 
 ---
 
-### Font Sizes
+## Features
 
-- Xteink X3 and X4: built-in reader font sizes are 10 pt, 12 pt, 14 pt, and 16 pt.
-- X4 Classic, X4 Pro, Sticky, and EEGO A4: Lexend Deca and Bitter are scalable, so you can pick any size from 8 pt to 22 pt in 1 pt steps.
+### 📖 Core Reading Engine *(CrossInk & CrossPoint Heritage)*
+- **Crisp E-Ink Typography:** Built-in **Lexend Deca**, **Bitter**, and **Inter** UI fonts, plus SD-card font packs (and scalable 8–22 pt fonts on ESP32-S3 devices).
+- **Formats & Layout:** EPUB 2/3, XTC/XTCH, TXT, BMP, bookmarks, footnotes, tables, `<hr>` breaks, Focus Reading, Guide Dots, StarDict offline dictionaries, and Force Paragraph Indents.
+- **Reading Stats & Sync:** Session tracking, reading streaks, finished-book tracking, OPDS catalogs, and device-to-device progress/stats sync.
 
-See [SD Card Fonts](./docs/sd-card-fonts.md) for installing additional font families and size ranges.
+### 🧭 Personal Hub & Daily Dashboard
+- **Hub Home Screen:** Clean 6-button navigation, compact app launcher, and **1-tap Hotspot** for instant wireless companion pairing.
+- **14-Day Offline Weather:** Cached Open-Meteo forecasts including **AQI, UV Index, and Pollen**, with automatic IP geolocation + timezone fallback on home Wi-Fi or instant handoff from the Companion PWA.
+- **Daily Dashboard Sleep Screen:** Wake-ready standby screen combining weather, reading stats, and daily quotes/vocabulary pulled from `/quotes` on your SD card (includes starter quotes, English vocabulary, and medical terms).
 
----
+### 🧠 Native Anki Flashcards
+- **Zero-Toolchain Study:** Drop `.apkg` SQLite decks (via Companion App) or plain `.tsv` / `.csv` / `.txt` / `.jsonl` files into `/flashcards` on your SD card — auto-synced on device.
+- **Built-In Starter Deck:** Ships with a **Beginner Chinese** deck featuring large, legible Hanzi bitmap rendering.
+- **SM-2 Spaced Repetition:** Full offline review scheduling with JSONL review export.
 
-### Reader features
+### 🧩 Sandboxed WebAssembly (`wasm3`) App Platform
+- **No Reflashing Required:** Drop compiled `.wasm` apps + `app.json` into `/.crossink/apps/<id>/` on your SD card and launch them from the **App Drawer** or manage them in the **App Manager**.
+- **Hardened for 400 KB SRAM:** 64 KB binary limit, 64 KB linear memory sandbox, 4 KB stack, per-app KV storage, hardware RNG, lazy IMU accelerometer access, and an un-overrideable **hold `Back` for 1.2 s** emergency exit.
+- **Zero-Wi-Fi QR Export:** Any native or WASM app can export payloads to your phone by auto-chunking data into scannable `CIQR:1/N` QR pages.
+- See the full **[WASM App SDK Reference](./docs/WASM_APP_SDK.md)** and starter project in **[examples/wasm-hello-counter](./examples/wasm-hello-counter)**.
 
-Reader Options, Focus Reading, Guide Dots, Force Paragraph Indents, reading stats, and finished-book behavior are documented in [Reader Features](./docs/reader-features.md).
+### 🛠️ Built-In Utilities & Offline Games
+- **Daily Tools:** Scientific **Calculator**, **To-Do List**, **QR Wallet** (with Companion `jsQR` cleaner for crisp scannable tickets/passes), and `/quotes` daily reader.
+- **Solo Games & Toys:** **Minesweeper**, **Z-Machine Interactive Fiction** (`.z3`/`.z5` text adventures), **400p Fixed-Point IMU Fluid Lab** (tilt-driven particle physics on e-ink!), and **Magic 8-Ball**.
+- **ESP-NOW P2P Multiplayer *(Zero Router / Zero Internet)*:** Direct device-to-device wireless play between two CrossDeck handhelds for **Chess**, **Battleship**, **Mastermind**, and **Tic-Tac-Toe**.
 
-### Custom button actions
-
-CrossInk adds configurable button shortcuts.
-
-See [Controls](./docs/controls.md) for the full action list and defaults.
-
----
-
-## Tips for the best reading experience
-
-CrossInk runs on a small, low-power chip with limited memory (especially on the Xteink X3 and X4), so very large folders or complex EPUBs can be slower than they would be on a phone, tablet, or computer.
-
-- Keep folders under about 200 files. For the smoothest browsing, aim for 50-100 files per folder.
-- Having 1000+ books on the SD card is fine if they are split into smaller folders, such as by author, series, genre, or read/unread status.
-- Avoid putting every book in the SD card root. The file browser has to scan and sort the current folder before it can show it.
-- Text-first EPUBs are the best fit. Large image-heavy EPUBs, scanned books, comics, and omnibus files with thousands of sections may load slowly or fail under memory pressure.
-- As a rough target, EPUBs under 20 MB tend to work the best. Files over 50 MB may still work, but they are more likely to be slow or memory-sensitive, especially if they contain many large images.
-- If an EPUB is unusually slow, try [optimizing](./docs/webserver.md#epub-optimization) it with the built-in web optimizer (via File Transfer) before copying it to the SD card: remove unused high-resolution images, split very large omnibus files, and avoid embedding multiple full font families when possible.
-- Use a reliable SD card and leave some free space. CrossInk stores settings, reading progress, cache files, stats, and generated book data on the card.
-
----
-
-## Installation
-
-The fastest way to install CrossInk is with Inky, CrossInk's web companion app: https://inky.crossink.dev/#flash-tools. Connect your reader to your computer with a USB cable and follow the steps on the page.
-
-You can also download a `firmware-*.bin` file from the [releases page](https://github.com/uxjulia/CrossInk/releases) and flash it with the web installer or the command line.
-
-See [Installation](./docs/installation.md) for step-by-step flashing and revert instructions.
+### ⚡ Hardware Efficiency & Speed Packs
+- **Efficiency Pack (ESP32-C3 / X3):** Idle e-ink panel power-off (`POF`), adaptive ADC button-poll backoff, ESP-IDF tickless auto light sleep (`CONFIG_PM_ENABLE`), busy-wait CPU frequency scaling, and streaming `/api/settings` to eliminate C3 OOM crashes.
+- **Speed Pack:** Opt-in **Fast UI Refresh** in Display settings, 16 MHz display SPI, partial-window UI updates, and automatic idle settle to clear ghosting without constant full-screen flashes.
+- *(Note: Standalone low-level efficiency, speed, and OOM fixes are also maintained on separate clean PR branches so they can be shared upstream with CrossInk/CrossPoint.)*
 
 ---
 
-## Guides & Documentation
+## Supported Devices
 
-Visit [https://www.crossink.dev](https://www.crossink.dev) for user guides.
-Start with the [User Guide](./docs/user-guide.md), or see [Plugins](./docs/sd-plugins.md)
-for installing and using extensions. Plugin authors can use the separate
-[Plugin Development Guide](./docs/development/plugin-development.md).
+| Device | MCU & RAM | PlatformIO Env | Status |
+| :--- | :--- | :--- | :--- |
+| **Xteink X3** | ESP32-C3 · 400 KB SRAM · 528×792 + IMU | `x3` *(recommended)* / `default` | Primary Flagship (WASM + Hub + P2P) |
+| **Xteink X4** | ESP32-C3 · 400 KB SRAM · 480×800 | `default` | Supported |
+| **Xteink X4 Classic** | ESP32-S3R8 · 8 MB PSRAM · 800×480 | `x4-classic` | Supported (inherited from CrossInk) |
+| **Xteink X4 Pro** | ESP32-S3R8 · 8 MB PSRAM · Touch + Frontlight | `x4-pro` | Supported (inherited from CrossInk) |
+| **Seeed Studio Sticky** | ESP32-S3R8 · 8 MB PSRAM · Touch | `sticky` | Supported (inherited from CrossInk) |
+| **EEGO Reader A4** | ESP32-S3 · Touch + Frontlight | `eego_a4` | Supported (inherited from CrossInk) |
+| **BOOX Picco** | ESP32-S3 · Touch + Slide Switch | `picco` | Supported (inherited from CrossInk) |
 
 ---
 
-## Development quick start
+## Quick Start
 
-CrossInk uses PlatformIO for building and flashing firmware. See [Getting Started](./docs/development/getting-started.md) for prerequisites, clone setup, and validation commands.
-
-### Nix/NixOS
-
-Nix/NixOS users can enter the development shell with either `nix develop` (flakes) or `nix-shell`:
+### 1. Clone with Submodules
 
 ```bash
-nix develop -f nix
-# or
-nix-shell nix
+git clone --recursive https://github.com/gustavochanchien/CrossDeck.git
+cd CrossDeck
 ```
 
-To flash a connected device, enable PlatformIO's udev rules in your NixOS configuration:
+If you already cloned without `--recursive`:
 
-```nix
-services.udev.packages = with pkgs; [ platformio-core.udev ];
-```
-
-After rebuilding the system configuration, reconnect the device or reload udev rules.
-
-### Build / flash / monitor
-
-Connect your device to your computer via a USB cable. Before the first build, initialize the repository's submodules (including `freeink-sdk`):
-
-```sh
+```bash
 git submodule update --init --recursive
 ```
 
-Then flash the firmware using the correct environment for the device. The `default` environment is for the X3/X4 devices. The ESP32-S3 readers have their own named environments. EEGO A4 uses `eego_a4` (production) and `eego_a4-debug` (debug); see the [EEGO A4 build and hardware guide](docs/development/eego-a4-hardware.md).
+### 2. Build & Flash Firmware
 
-```sh
+CrossDeck uses [PlatformIO](https://platformio.org/). Connect your reader via USB and flash the matching environment:
+
+```bash
+# Xteink X3 (flagship CrossDeck build with WASM App Runtime)
+pio run -e x3 --target upload
+
+# Unified Xteink X3 / X4 build
 pio run -e default --target upload
+
+# ESP32-S3 targets
+pio run -e x4-pro --target upload
+pio run -e x4-classic --target upload
 ```
 
-If PlatformIO reports `PackageException: Can not create a symbolic link for freeink-sdk/libs/hardware/BatteryMonitor, not a directory`, the `freeink-sdk` submodule is not initialized. Run the submodule command above and retry.
+### 3. Run the Desktop Simulator (SDL2)
 
-See [Testing and Debugging](./docs/development/testing-debugging.md) for serial logging, simulator checks, static analysis, and bug-report guidance.
+Develop and test UI, Hub apps, and WASM modules without hardware:
+
+```bash
+pio run -e simulator-X3 -t run_simulator
+```
+
+See [docs/simulator.md](./docs/simulator.md) and [docs/development/getting-started.md](./docs/development/getting-started.md) for prerequisites and debugging tools.
 
 ---
 
-## Notice on Contributions
+## Companion PWA
 
-This repository does not accept pull requests. Feature requests may be opened in [discussions](https://github.com/uxjulia/CrossInk/discussions), but major features requiring ongoing support should be directed upstream to [CrossPoint](https://github.com/crosspoint-reader/crosspoint-reader).
+The **[companion-app/](./companion-app)** directory ships an **offline-first Progressive Web App** (with Service Worker precaching) that works both directly from your device's local Hotspot (`http://192.168.4.1/`) and hosted over HTTPS via **[firebase/](./firebase)**:
+
+- **Convert & Send:** Convert PDFs, CBZ/ZIP manga, and photos to crisp dithered XTCH / BMP / optimized EPUB right on your phone before fast WebSocket upload.
+- **Anki & Weather Sync:** Parse `.apkg` SQLite decks in-browser (`sql.js`), push flashcards, and hand off cached 14-day weather + local clock to your X3 over Hotspot.
+- **WASM App Installer & Hub Tools:** Install `.wasm` apps, clean QR codes into the QR Wallet (`jsQR`), and manage To-Do items.
+
+To stage or deploy the standalone HTTPS PWA on Firebase Hosting, see [firebase/README.md](./firebase/README.md).
 
 ---
 
-If you'd like to show some love and support ongoing development, please consider supporting me on Ko-fi.
+## SD Card Directory Layout
 
-[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/Q5Q01M6S7)
+```text
+/
+├── Books/                   # EPUB, XTC/XTCH, TXT books
+├── flashcards/              # Auto-synced Anki decks (.tsv, .csv, .txt, .jsonl)
+├── quotes/                  # Daily Dashboard quotes & vocab lists
+├── sleep/                   # Custom sleep screen BMPs
+├── .crosspoint/             # Shared reading caches & settings (CrossPoint compatible)
+└── .crossink/
+    ├── app/                 # On-device Companion PWA assets
+    └── apps/<app-id>/       # Installed WASM apps (app.json + app.wasm + data/)
+```
+
+---
+
+## WASM App Platform
+
+Write apps in **C, Rust, Zig, TinyGo, or AssemblyScript** targeting `wasm32-unknown-unknown` and run them directly off the SD card:
+
+1. Read the complete Host ABI specification in **[docs/WASM_APP_SDK.md](./docs/WASM_APP_SDK.md)**.
+2. Explore the starter app in **[examples/wasm-hello-counter/](./examples/wasm-hello-counter)**.
+3. Upload the folder via the Companion App's **Apps** tab or copy it to `/.crossink/apps/<your-app>/`.
+
+---
+
+## Repository Structure
+
+| Path | Description |
+| :--- | :--- |
+| [`src/`](./src) | Firmware entry point, Activities, Hub, Anki, Weather, Games, P2P, and `wasm3` App Platform |
+| [`lib/`](./lib) | Core libraries (`Epub`, `GfxRenderer`, `EpdFont`, `I18n`, `Xtc`, `Txt`, `Serialization`) |
+| [`freeink-sdk/`](./freeink-sdk) | Hardware abstraction & e-ink panel driver submodule (includes X3 Speed & Efficiency patches) |
+| [`companion-app/`](./companion-app) | Offline-first Companion PWA (PDF/CBZ/EPUB/Anki/Weather/Apps/QR) |
+| [`firebase/`](./firebase) | Firebase Hosting staging & deploy scripts for HTTPS PWA distribution |
+| [`web/`](./web) | Built-in flash-served fallback web portal sources (`scripts/build_web.py`) |
+| [`docs/`](./docs) | User guides, hardware references, and the [WASM App SDK](./docs/WASM_APP_SDK.md) |
+| [`examples/`](./examples) | Starter WebAssembly app examples |
+| [`test/`](./test) | Native CMake/CTest suites, Companion Node tests, and Simulator E2E tests |
+
+---
+
+## Upstream Lineage & Credits
+
+CrossDeck stands on the shoulders of an extraordinary open-source e-ink community:
+
+- **[CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader)** by Dave Allie and the CrossPoint Reader organization — the foundational ESP32 e-reader firmware.
+- **[CrossInk](https://github.com/uxjulia/CrossInk)** by uxjulia — the typography, reading stats, and UX-refined fork that CrossDeck builds directly on top of.
+- **[FreeInk SDK](https://github.com/Free-Ink/freeink-sdk)** — shared hardware, display, and UI abstractions.
+- **[wasm3](https://github.com/wasm3/wasm3)** — the ultra-compact WebAssembly interpreter powering CrossDeck's sandboxed SD-card apps on ESP32-C3.
+
+See [SCOPE.md](./SCOPE.md) for CrossDeck's mission and [CONTRIBUTING.md](./CONTRIBUTING.md) if you'd like to contribute apps, fixes, or hardware support.
+
+## License
+
+Released under the **[MIT License](./LICENSE)**.

@@ -157,7 +157,7 @@ void AppRegistry::registerNativeApps() {
     d.id = s.id;
     d.name = s.name;
     d.subtitle = s.subtitle;
-    d.author = "CrossInk";
+    d.author = "CrossDeck";
     d.version = "1.0";
     d.category = s.category;
     d.source = AppSource::Native;

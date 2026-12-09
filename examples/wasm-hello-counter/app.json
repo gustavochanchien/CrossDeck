@@ -2,7 +2,7 @@
   "id": "hello_counter",
   "name": "Hello Counter",
   "subtitle": "Starter WASM counter with KV & QR export",
-  "author": "CrossInk",
+  "author": "CrossDeck",
   "version": "1.0",
   "category": "tools",
   "entry": "app.wasm"

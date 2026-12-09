@@ -1,4 +1,4 @@
-/* Shared chrome for all CrossInk web portal pages.
+/* Shared chrome for all CrossDeck web portal pages.
    Page-specific rules live in each page's own inline <style>. */
 :root {
   --font-color: #1f2933;
@@ -53,6 +53,9 @@ body {
 .crossink-header {
   font-family: serif;
 }
+.crossdeck-accent {
+  color: var(--accent-color);
+}
 h1 {
   display: flex;
   align-items: center;
@@ -64,7 +67,7 @@ h1 {
   margin: 0 0 18px;
 }
 .logo-mark {
-  height: 1em;
+  height: 1.15em;
   width: auto;
   flex-shrink: 0;
   filter: var(--logo-filter);

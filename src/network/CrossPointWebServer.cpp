@@ -983,7 +983,7 @@ void CrossPointWebServer::handleCompanionIndex() const {
                "<h2>Companion App Not Installed</h2>"
                "<p>Copy the <code>companion-app/</code> files to <code>/.crossink/app/</code> on your SD card, "
                "then reload this page.</p>"
-               "<p><a href='/legacy'>Open built-in CrossInk portal</a></p></body>");
+               "<p><a href='/legacy'>Open built-in CrossDeck portal</a></p></body>");
 }
 
 bool CrossPointWebServer::hasCompanionApp() const {

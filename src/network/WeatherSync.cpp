@@ -35,7 +35,7 @@ bool httpGetBody(const char* url, const size_t maxBytes, std::string& body) {
   body.clear();
   WifiPowerSaveGuard psGuard;
   freeink::SecureHttpClient http;
-  http.setUserAgent("CrossInk");
+  http.setUserAgent("CrossDeck");
   http.setInsecure();
   http.setTimeout(HTTP_TIMEOUT_MS);
 

@@ -150,7 +150,7 @@ std::string prettifyDeckNameFromFilename(const std::string& fileName) {
 constexpr const char* DEFAULT_BEGINNER_CHINESE_FILENAME = "Beginner Chinese.tsv";
 
 constexpr const char* DEFAULT_BEGINNER_CHINESE_TSV =
-    "# CrossInk Flashcards (/flashcards) — Edit or add your own .tsv, .csv, .txt, or .jsonl files!\n"
+    "# CrossDeck Flashcards (/flashcards) — Edit or add your own .tsv, .csv, .txt, or .jsonl files!\n"
     "# Format: Front<TAB>Pinyin<TAB>Meaning (extra columns join onto the card back)\n"
     "Front\tPinyin\tMeaning\n"
     "一\tyī\tOne\\nA single horizontal stroke\n"

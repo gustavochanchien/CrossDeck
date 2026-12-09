@@ -1,8 +1,8 @@
-// Offline-first Service Worker for the CrossInk HTTPS PWA (Firebase Hosting).
+// Offline-first Service Worker for the CrossDeck HTTPS PWA (Firebase Hosting).
 // Caches the entire Companion App (including pdf.js, JSZip, and sql.js WASM)
 // so opening the app from your phone/laptop Home Screen always works offline.
 
-const CACHE_NAME = 'crossink-pwa-v3';
+const CACHE_NAME = 'crossdeck-pwa-v1';
 
 const PRECACHE_URLS = [
   '/',

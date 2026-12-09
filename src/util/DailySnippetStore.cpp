@@ -103,7 +103,7 @@ int64_t currentTimeBucket(const RotationCadence cadence) {
 }
 
 constexpr const char* DEFAULT_QUOTES_TXT =
-    "# CrossInk Quotes (/quotes/Quotes.txt) — Add one quote per line (Quote -- Author)\n"
+    "# CrossDeck Quotes (/quotes/Quotes.txt) — Add one quote per line (Quote -- Author)\n"
     "We suffer more often in imagination than in reality. -- Seneca\n"
     "The impediment to action advances action. What stands in the way becomes the way. -- Marcus Aurelius\n"
     "Simplicity is prerequisite for reliability. -- Edsger W. Dijkstra\n"
@@ -124,7 +124,7 @@ constexpr const char* DEFAULT_QUOTES_TXT =
     "The best time to plant a tree was 20 years ago. The second best time is now. -- Proverb\n";
 
 constexpr const char* DEFAULT_WORDS_TSV =
-    "# CrossInk English Vocabulary (/quotes/English Words.tsv)\n"
+    "# CrossDeck English Vocabulary (/quotes/English Words.tsv)\n"
     "Word\tDefinition\n"
     "Sonder\tnoun — The realization that each random passerby is living a life as vivid and complex as your own.\n"
     "Petrichor\tnoun — The pleasant, earthy scent produced when rain falls on dry soil.\n"
@@ -144,7 +144,7 @@ constexpr const char* DEFAULT_WORDS_TSV =
     "Resilient\tadj. — Able to withstand or recover quickly from difficult conditions.\n";
 
 constexpr const char* DEFAULT_MEDICAL_TSV =
-    "# CrossInk Medical Dictionary (/quotes/Medical Terms.tsv)\n"
+    "# CrossDeck Medical Dictionary (/quotes/Medical Terms.tsv)\n"
     "Term\tDefinition\n"
     "Tachycardia\tAn abnormally rapid resting heart rate, typically above 100 beats per minute in adults.\n"
     "Bradycardia\tA slower than normal resting heart rate, usually below 60 beats per minute in adults.\n"

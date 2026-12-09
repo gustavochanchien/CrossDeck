@@ -262,7 +262,7 @@ export function buildStarterDeck() {
     ['The capital of Japan is {{c1::Tokyo}}.', 'Tokyo — cloze cards hide {{c1::...}} automatically on the front!'],
     ['What does the 1.2s settle pass in Fast UI Refresh do?', 'Runs a subtle non-flashing waveform pass to clear menu ghosting automatically.'],
     ['Why does your X3 park the e-ink charge pump after 1.5s?', 'E-ink holds text at 0 mA — turning off the high-voltage rails saves battery while reading.'],
-    ['How many days of weather does CrossInk cache?', '14 days ahead from Open-Meteo (max 1 home Wi-Fi fetch per day, or pushed from this app).'],
+    ['How many days of weather does CrossDeck cache?', '14 days ahead from Open-Meteo (max 1 home Wi-Fi fetch per day, or pushed from this app).'],
   ];
   return {
     id: 'quickstart',

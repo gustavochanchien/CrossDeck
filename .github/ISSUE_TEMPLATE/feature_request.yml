@@ -1,0 +1,39 @@
+name: Feature or App Idea
+description: Suggest an improvement to CrossDeck or a new WASM / Hub app
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea for **CrossDeck**? Tell us what you'd love to see!
+        Note: For standalone utilities or mini-games, consider whether it could live as a sandboxed `.wasm` app using the [WASM App SDK](https://github.com/gustavochanchien/CrossDeck/blob/main/docs/WASM_APP_SDK.md).
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem or use case does this solve?
+      placeholder: Describe how you'd use this on your pocket e-ink device.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      placeholder: Describe the UX, button controls, or Host ABI additions you envision.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: fit
+    attributes:
+      label: Best Fit
+      options:
+        - Sandboxed WASM App (SD card)
+        - Built-in Hub / Firmware Feature
+        - Companion PWA Feature
+        - Core Reading / Performance Improvement
+        - Not sure yet
+    validations:
+      required: false

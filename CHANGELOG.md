@@ -1,3 +1,30 @@
+# Changelog
+
+All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](https://github.com/uxjulia/CrossInk) history is preserved beneath the initial distro launch for lineage clarity.
+
+---
+
+## [CrossDeck v0.1.0] — Initial Distro Release (based on CrossInk v2.0.0)
+
+### Added — Personal Hub, App Platform & Companion PWA
+- **CrossDeck Identity & Flat Chinese Junk Boat Icon:** New vector brand kit (`assets/branding/`), 120×120 1-bit monochrome boot/sleep splash (`Logo120.h`), light/dark web portal mark, and rounded PWA home screen icon.
+- **Hub Home Screen & Controls:** 1-tap Hotspot, custom 6-button navigation, compact App List default, 2D grid wrap, and bottom-4 key order (`Up`, `Select`, `Back`, `Down`).
+- **Native Anki Flashcards:** SQLite `.apkg` import via Companion App, auto-sync `/flashcards` SD folder (`.tsv`/`.csv`/`.txt`/`.jsonl`), SM-2 spaced repetition, large Hanzi bitmap rendering, and a built-in **Beginner Chinese** starter deck.
+- **14-Day Offline Weather & Daily Dashboard:** Cached Open-Meteo forecasts with **AQI, UV, and Pollen**, IP geolocation + timezone fallback on home Wi-Fi, Daily Dashboard default sleep screen, and `/quotes` SD quotes & vocabulary/medical dictionaries.
+- **Sandboxed WebAssembly (`wasm3`) App Platform:** Run SD-card `.wasm` apps (64 KB binary / 64 KB linear memory sandbox) from the **App Drawer** & **App Manager** without reflashing, complete with Host ABI v1 (`docs/WASM_APP_SDK.md`), lazy IMU access, KV storage, Zero-Wi-Fi chunked `CIQR:1/N` QR export, and a starter app in `examples/wasm-hello-counter/`.
+- **Utilities & Offline Games:** Calculator, To-Do List, QR Wallet (with Companion `jsQR` cleaner), Minesweeper, Z-Machine Interactive Fiction, 400p fixed-point IMU Fluid Lab, and Magic 8-Ball.
+- **ESP-NOW P2P Multiplayer:** Zero-router, zero-internet device-to-device wireless play for **Chess**, **Battleship**, **Mastermind**, and **Tic-Tac-Toe**.
+- **Offline-First Companion PWA:** Service-Worker precached web app (`companion-app/`) with Firebase Hosting deploy script (`firebase/`), PDF/CBZ/EPUB/photo conversion, `.apkg` parser, Hotspot weather + clock handoff, and WASM app installer.
+
+### Performance & Hardware Fixes (ESP32-C3 / Xteink X3)
+- **Efficiency Pack:** Idle e-ink panel power-off (`POF`), adaptive ADC poll backoff, ESP-IDF tickless auto light sleep (`CONFIG_PM_ENABLE`), and busy-wait CPU scaling.
+- **Speed Pack:** Opt-in **Fast UI Refresh** in Display settings, 16 MHz display SPI, partial-window UI updates, and automatic idle settle.
+- **C3 Stability:** Streaming `/api/settings` to prevent ESP32-C3 OOM crashes, light-sleep ADC stall fix, UC8253 keyboard refresh stall fix, X3 528 px XTCH thumbnail fix, and automated unit + `.apkg` + simulator-X3 E2E suites.
+
+---
+
+## Upstream CrossInk History
+
 ## [v2.0.0] - 2026-11-24
 
 ### Added

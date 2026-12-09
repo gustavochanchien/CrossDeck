@@ -1,73 +1,63 @@
 name: Bug Report
-description: Report an issue or unexpected behavior
-title: "Short, descriptive title of the issue"
+description: Report a bug, crash, or unexpected behavior in CrossDeck
+title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to report this bug! Please fill out the details below. If you have a feature request, please use the [Discussions](https://github.com/uxjulia/CrossInk/discussions/categories/ideas) feature so that issues focuses only on immediate bugs.
+        Thanks for reporting a bug in **CrossDeck**! Please share as much detail below as you can so we can reproduce and fix it quickly.
 
   - type: dropdown
     id: device-type
     attributes:
       label: Device
-      description: Which device is this affecting?
+      description: Which hardware are you running CrossDeck on?
       options:
-        - "--- Select ---"
-        - X4
-        - X3
-        - X4 Pro
-        - X4 Classic
-        - Seeed Sticky
-        - Eego A4/A4 Lite
+        - Xteink X3
+        - Xteink X4 (ESP32-C3)
+        - Xteink X4 Classic (ESP32-S3)
+        - Xteink X4 Pro (ESP32-S3)
+        - Seeed Studio Sticky
+        - EEGO Reader A4
         - BOOX Picco
+        - Desktop Simulator (SDL2)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which part of CrossDeck is affected?
+      options:
+        - Core Reader (EPUB / XTC / TXT)
+        - Personal Hub / Home Screen / Daily Dashboard
+        - Anki Flashcards
+        - Weather Sync
+        - WASM App Runtime / App Drawer
+        - Built-in Tools & Solo Games (Calculator, To-Do, QR Wallet, Fluid Lab, etc.)
+        - ESP-NOW P2P Multiplayer
+        - Companion PWA / Wi-Fi Hotspot / Web Portal
+        - Power / Sleep / E-Ink Refresh
+        - Build / Flashing / OTA
     validations:
       required: true
 
   - type: input
     id: version
     attributes:
-      label: Affected Version
-      description: What version of the project/library are you using? (e.g., v1.2.3, master branch commit SHA)
-      placeholder: Ex. v1.2.3
-    validations:
-      required: true
-
-  - type: dropdown
-    id: epub-state
-    attributes:
-      label: EPUB Optimization
-      description: Is your EPUB optimized?
-      options:
-        - "--- Select ---"
-        - No / Not Applicable
-        - Yes, using the built-in web transfer EPUB optimizer
-        - Yes, using a different EPUB optimizer
-        - What is an EPUB optimizer?
-    validations:
-      required: true
-
-  - type: dropdown
-    id: cache-state
-    attributes:
-      label: Cache State
-      description: Have you attempted to clear any cached data?
-      options:
-        - "--- Select ---"
-        - No / Not Applicable
-        - Yes, book cache (Reader menu > Delete Book Cache)
-        - Yes, reading cache (Settings > System > Clear Reading Cache)
-        - Yes, device cache (SD Card > ./crosspoint folder)
-        - All of the above
+      label: Firmware Version / Commit SHA
+      description: Shown on the boot screen or under Settings → System → About.
+      placeholder: e.g., v0.1.0 or commit abc1234
     validations:
       required: true
 
   - type: textarea
     id: bug-description
     attributes:
-      label: Describe the Bug
-      description: A clear and concise description of what the bug is.
+      label: What happened?
+      description: A clear, concise description of the issue.
     validations:
       required: true
 
@@ -75,11 +65,10 @@ body:
     id: steps-to-reproduce
     attributes:
       label: Steps to Reproduce
-      description: Clearly list the steps necessary to reproduce the unexpected behavior.
       placeholder: |
-        1. Go to '...'
-        2. Select '...'
-        3. Crash
+        1. Open '...'
+        2. Press '...'
+        3. Observe crash / glitch
     validations:
       required: true
 
@@ -87,26 +76,12 @@ body:
     id: expected-behavior
     attributes:
       label: Expected Behavior
-      description: A clear and concise description of what you expected to happen.
-    validations:
-      required: true
-
-  - type: dropdown
-    id: epub-attachment
-    attributes:
-      label: File Provided
-      description: If your issue is related to a specific file (EPUB, XTC, etc.), please make sure to attach the exact file in this ticket or email it to julia@uxj.io and reference your issue number. **_EPUBs and XTC files need to be zipped to be attached._**
-      options:
-        - "--- Select ---"
-        - Not Applicable
-        - I've attached it
-        - I've emailed it
     validations:
       required: true
 
   - type: textarea
     id: logs
     attributes:
-      label: Relevant Log Output/Screenshots
-      description: If applicable, error messages, or log output to help explain your problem. If a crash_report.txt file was generated include it here or your issue may not be addressed in a timely manner. You can drag and drop images here.
+      label: Logs, Crash Report, or Photos
+      description: Paste serial output, `crash_report.txt`, or drag-and-drop screenshots/photos here.
       render: shell

@@ -1,9 +1,9 @@
-# CrossInk — Shared Agent Guide
+# CrossDeck — Shared Agent Guide
 
 This is the canonical repo instruction file.
 `CLAUDE.md` should point here so Codex and Claude read the same guidance.
 
-Project: Open-source e-reader firmware for ESP32-C3 and ESP32-S3 devices.
+Project: Open-source Pocket E-Ink OS (downstream distribution of CrossInk / CrossPoint Reader) for ESP32-C3 and ESP32-S3 devices — combining EPUB reading with a Personal Hub, native Anki flashcards, 14-day Weather, sandboxed `wasm3` apps, ESP-NOW P2P games, and an offline Companion PWA.
 
 ## Architecture And Fast Navigation
 

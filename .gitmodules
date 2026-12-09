@@ -1,7 +1,7 @@
 [submodule "freeink-sdk"]
 	path = freeink-sdk
 	url = https://github.com/gustavochanchien/freeink-sdk.git
-	branch = main
+	branch = crossdeck
 [submodule "assets/tabler-icons"]
 	path = assets/tabler-icons
 	url = https://github.com/tabler/tabler-icons.git

@@ -278,15 +278,15 @@ uint8_t migrateTiltDirectionValue(const uint8_t direction) {
 
 const char* CrossPointSettings::getDefaultDeviceName() {
 #if (defined(FREEINK_DEVICE_X4CLASSIC) && FREEINK_DEVICE_X4CLASSIC) || defined(SIMULATOR_DEVICE_X4_CLASSIC)
-  return "X4 Classic";
+  return "CrossDeck X4 Classic";
 #elif defined(FREEINK_DEVICE_EEGO_A4) && FREEINK_DEVICE_EEGO_A4
-  return "Crossink EEGO A4";
+  return "CrossDeck EEGO A4";
 #endif
-  if (BoardConfig::isSticky()) return "Sticky";
-  if (BoardConfig::isX4Pro()) return "CrossInk X4 Pro";
-  if (gpio.deviceIsX3()) return "CrossInk X3";
-  if (gpio.deviceIsX4()) return "CrossInk X4";
-  return "CrossInk";
+  if (BoardConfig::isSticky()) return "CrossDeck Sticky";
+  if (BoardConfig::isX4Pro()) return "CrossDeck X4 Pro";
+  if (gpio.deviceIsX3()) return "CrossDeck X3";
+  if (gpio.deviceIsX4()) return "CrossDeck X4";
+  return "CrossDeck";
 }
 
 const char* CrossPointSettings::getEffectiveDeviceName() const {

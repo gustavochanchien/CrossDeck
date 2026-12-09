@@ -163,7 +163,7 @@ const PRESETS = {
     {
       id: 'img-sleep-smooth',
       label: 'Sleep Screen · Smooth',
-      hint: 'Full 8-bit grayscale BMP cropped to your screen so CrossInk handles hardware shading.',
+      hint: 'Full 8-bit grayscale BMP cropped to your screen so CrossDeck handles hardware shading.',
       folder: '/sleep',
       ext: '.bmp',
       visual: true,
@@ -240,7 +240,7 @@ const PRESETS = {
     {
       id: 'file-direct',
       label: 'Direct Fast Upload',
-      hint: 'File is already ready for CrossInk — streams directly over WebSocket.',
+      hint: 'File is already ready for CrossDeck — streams directly over WebSocket.',
       folder: '/Books',
       ext: '',
       visual: false,
@@ -599,7 +599,7 @@ async function refreshConnection() {
   if (hubTools) hubTools.onConnected();
     if (hadWeatherHandoff) {
       hadWeatherHandoff = false;
-      showBanner('Synced cached weather & clock from CrossInk PWA!', 'success');
+      showBanner('Synced cached weather & clock from CrossDeck PWA!', 'success');
     }
   } else {
     els.statusPill.className = 'status-pill offline';
@@ -1239,7 +1239,7 @@ async function loadDeviceFiles(path = state.devicePath) {
   els.upDirBtn.disabled = state.devicePath === '/';
 
   if (!state.device || !state.device.connected) {
-    els.deviceFileList.innerHTML = `<div class="muted-center">Connect to your CrossInk Hotspot to browse SD card files.</div>`;
+    els.deviceFileList.innerHTML = `<div class="muted-center">Connect to your CrossDeck Hotspot to browse SD card files.</div>`;
     return;
   }
 

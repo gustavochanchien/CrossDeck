@@ -1,55 +1,47 @@
-# Project Vision & Scope: CrossInk
+# Project Vision & Scope: CrossDeck
 
-The goal of this CrossPoint fork is to provide useful enhancements while still adhering to the core principles of Crosspoint. If you have a major feature request, it should first be directed at the main project since this is a downstream project that consumes their updates.
+CrossDeck is an open-source **Pocket E-Ink OS** distributed downstream of [CrossInk](https://github.com/uxjulia/CrossInk) and [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader).
 
-The content below is taken directly from Crosspoint and aligns with CrossInk's vision as well.
+Where CrossPoint and CrossInk focus strictly on being pure, minimalist e-readers, **CrossDeck** intentionally embraces the **"calm pocket computer / everyday-carry e-ink hub"** mission — without sacrificing reading quality or battery life on constrained ESP32-C3 hardware.
+
+---
 
 ## 1. Core Mission
 
-To provide a lightweight, high-performance firmware that maximizes the potential of the X4, prioritizing legibility and usability over "swiss-army-knife" functionality.
+Turn affordable, pocket-sized e-paper hardware (starting with the ESP32-C3 Xteink X3/X4) into a **fast, distraction-free, offline-first personal deck**:
+
+1. **Reading stays first-class:** Never degrade typography, book loading reliability, or reading comfort.
+2. **Respect 400 KB SRAM:** Every built-in feature and app runtime must coexist safely on PSRAM-less ESP32-C3 devices without heap instability.
+3. **Zero-cloud & offline-first:** Books, Anki decks, 14-day weather caches, daily tools, WASM apps, and P2P multiplayer must work cleanly with Wi-Fi off — using quick on-demand sync or zero-Wi-Fi QR handoff only when needed.
+4. **Stay good upstream citizens:** Keep low-level display, power, memory, and core reader fixes modular so they can be shared upstream with CrossInk, CrossPoint, and FreeInk SDK.
+
+---
 
 ## 2. Scope
 
 ### In-Scope
 
-*These are features that directly improve the primary purpose of the device.*
-
-* **User Experience:** E.g. User-friendly interfaces, and interactions, both inside the reader and navigating the
-  firmware. This includes things like button mapping, book loading, and book navigation like bookmarks.
-* **Document Rendering:** E.g. Support for rendering documents (primarily EPUB) and improvements to the rendering
-  engine.
-* **Format Optimization:** E.g. Efficiently parsing EPUB (CSS/Images) and other documents within the device's
-  capabilities.
-* **Typography & Legibility:** E.g. Custom font support, hyphenation engines, and adjustable line spacing.
-* **E-Ink Driver Refinement:** E.g. Reducing full-screen flashes (ghosting management) and improving general rendering.
-* **Library Management:** E.g. Simple, intuitive ways to organize and navigate a collection of books.
-* **Local Transfer:** E.g. Simple, "pull" based book loading via a basic web-server or public and widely-used standards.
-* **Language Support:** E.g. Support for multiple languages both in the reader and in the interfaces.
-* **Reference Tools:** E.g. Local dictionary lookup. Providing quick, offline definitions to enhance comprehension
-  without breaking focus.
-* **Clock Display (device dependent):**
-
-| Device | Scope |
-| -- | -- |
-| X3 | The X3 uses a dedicated DS3231 RTC, which maintains accurate time across sleep cycles and can be treated as a reliable wall clock. |
-| X4 | The X4 relies on the ESP32-C3's internal RTC, which drifts significantly during deep sleep. NTP sync could correct this, with an appropriate user experience around connecting to the internet on wake or on demand. This causes some tension with the **Active Connectivity** section below, so please open a discussion about this UX if it's a feature you would find useful. |
+- **Flagship E-Ink Reading:** Full CrossInk/CrossPoint EPUB, XTC/XTCH, TXT, custom font, dictionary, and reading stats support.
+- **Personal Hub & Daily Dashboard:** Quick-glance weather (with AQI/UV/Pollen), quotes/vocabulary snippets, reading stats, and standby sleep dashboards.
+- **Spaced-Repetition Study:** Native offline Anki flashcard review (`.apkg` via Companion, `/flashcards` auto-sync, CJK/Hanzi legibility).
+- **Sandboxed WebAssembly App Platform:** Extensible SD-card `.wasm` apps via `wasm3` with strict memory/stack isolation and a stable Host ABI.
+- **Calm Utilities & Turn-Based Games:** E-ink-friendly everyday tools (Calculator, To-Do, QR Wallet) and contemplative or local P2P games (Interactive Fiction, Minesweeper, Chess, Battleship, Mastermind, Tic-Tac-Toe, IMU toys).
+- **Offline-First Companion PWA:** Browser-based phone/desktop companion for heavy lifting (PDF/CBZ/EPUB conversion, SQLite `.apkg` extraction, weather caching, app installation) so the microcontroller stays lean.
+- **Deep Power & Refresh Engineering:** Tickless light sleep, idle panel POF, partial-window Fast UI Refresh, and aggressive DRAM discipline.
 
 ### Out-of-Scope
 
-*These items are rejected because they compromise the device's stability or mission.*
+- **Always-On Background Networking:** No persistent background Wi-Fi daemons, push notifications, or social media feeds that drain battery and break the calm-tech ethos.
+- **Full Web Browsers or Video Playback:** Unsuitable for monochrome e-ink panels and microcontroller RAM budgets.
+- **Cloud Accounts / Telemetry / Lock-In:** CrossDeck must never require an account, subscription, or proprietary cloud service.
+- **Unsandboxed Native SD Binaries:** Third-party SD-card apps belong in the sandboxed WASM runtime so a buggy app cannot crash or corrupt the OS.
 
-* **Interactive Apps:** No Notepads, Calculators, or Games. This is a reader, not a PDA.
-* **Active Connectivity:** No RSS readers, News aggregators, or Web browsers. Background Wi-Fi tasks drain the battery and complicate the single-core CPU's execution.
-* **Media Playback:** No Audio players or Audiobooks.
-* **Complex Annotation:** No typed out notes. These features are better suited for devices with better input capabilities and more powerful chips.
+---
 
-### In-scope — Technically Unsupported
+## 3. Evaluating New Ideas
 
-*These features align with Crosspoint's goals but are impractical on the current hardware or produce poor UX.*
+When proposing a new feature or built-in app, ask:
 
-* **PDF Rendering:** PDFs are fixed-layout documents, so rendering them requires displaying pages as images rather than reflowable text — resulting in constant panning and zooming that makes for a poor reading experience on e-ink.
-
-## 3. Idea Evaluation
-
-While I appreciate the desire to add new and exciting features to Crosspoint Reader, Crosspoint Reader is designed to be a lightweight, reliable, and performant e-reader. Things which distract or compromise the device's core mission will not be accepted. As a guiding question, consider if your idea improve the "core reading experience" for the average user,
-and, critically, not distract from that reading experience.
+1. **Does it feel natural on monochrome e-ink with physical buttons?**
+2. **Can it live cleanly as a sandboxed `.wasm` app instead of bloating core flash?** *(When in doubt, prefer a WASM app!)*
+3. **Does it keep ESP32-C3 memory headroom and idle battery life intact?**

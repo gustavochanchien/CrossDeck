@@ -26,7 +26,7 @@ freeink::SecureHttpClient* openClient(freeink::SecureHttpClient* session, freein
                                       const std::function<bool()>& shouldAbort) {
   freeink::SecureHttpClient& http = session ? *session : tmp;
   if (!pluginhttp::validHeaders(headers)) return nullptr;
-  http.setUserAgent("CrossInk");
+  http.setUserAgent("CrossDeck");
   // Same trust posture as every other SecureNet consumer: no CA bundle ships
   // with the transport, so verification is skipped; traffic stays encrypted.
   http.setInsecure();

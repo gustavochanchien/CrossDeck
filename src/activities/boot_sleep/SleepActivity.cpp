@@ -1455,13 +1455,13 @@ void SleepActivity::renderDashboardSleepScreen() const {
       std::snprintf(footLine, sizeof(footLine), "— %s  ·  Hold Power to wake", snippet.attribution.c_str());
     } else {
       std::snprintf(footLine, sizeof(footLine), "%s  ·  Hold Power to wake",
-                    gpio.deviceIsX3() ? "Xteink X3" : "CrossInk");
+                    gpio.deviceIsX3() ? "Xteink X3" : "CrossDeck");
     }
     const std::string clippedFoot = renderer.truncatedText(SMALL_FONT_ID, footLine, fw);
     renderer.drawText(SMALL_FONT_ID, fx, footRect.y + footRect.height - smallH - 8, clippedFoot.c_str(), fg);
   } else {
     renderer.drawText(SMALL_FONT_ID, fx, fy, "STORAGE & DEVICE", fg);
-    const char* devTag = gpio.deviceIsX3() ? "Xteink X3" : "CrossInk";
+    const char* devTag = gpio.deviceIsX3() ? "Xteink X3" : "CrossDeck";
     const int dtw = renderer.getTextWidth(SMALL_FONT_ID, devTag);
     renderer.drawText(SMALL_FONT_ID, fx + fw - dtw, fy, devTag, fg);
     fy += smallH + 10;

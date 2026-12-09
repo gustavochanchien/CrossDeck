@@ -1,6 +1,8 @@
-# CrossInk WASM App SDK (Host ABI v1)
+# CrossDeck WASM App SDK (Host ABI v1)
 
-CrossInk X3 (`[env:x3]` firmware) includes a sandboxed **WebAssembly (`wasm3`)** runtime so developers can build lightweight e-ink tools, utilities, and mini-games and install them directly onto the SD card **without recompiling or reflashing firmware**.
+CrossDeck (`[env:x3]` firmware) includes a sandboxed **WebAssembly (`wasm3`)** runtime so developers can build lightweight e-ink tools, utilities, and mini-games and install them directly onto the SD card **without recompiling or reflashing firmware**.
+
+> **ABI Compatibility:** Host ABI v1 keeps the SD card path `/.crossink/apps/<id>/` and import module name `"crossink"` so existing apps remain 100% compatible across updates.
 
 ---
 
@@ -22,7 +24,7 @@ Every WASM app lives in its own folder under `/.crossink/apps/<id>/` on the SD c
   "id": "hello_counter",
   "name": "Hello Counter",
   "subtitle": "Starter WASM counter with KV & QR export",
-  "author": "CrossInk",
+  "author": "CrossDeck",
   "version": "1.0",
   "category": "tools",
   "entry": "app.wasm"
