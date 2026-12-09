@@ -492,7 +492,7 @@ void AnkiActivity::renderStudyCard() {
     renderer.drawText(SMALL_FONT_ID, cardRect.x + (cardRect.width - pw) / 2, cardRect.y + cardRect.height - 28, prompt,
                       true);
 
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "Flip", "", "");
+    const auto labels = mappedInput.mapLabels("Menu", "Flip", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   } else {
     // Top third: compact question reminder
@@ -557,7 +557,7 @@ void AnkiActivity::renderSessionDone() {
   }
   drawWrappedCenteredText(msg, UI_12_FONT_ID, safe.x + OUTER_X + 18, boxY + 18, contentW - 36, boxH - 36, false);
 
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), "Decks", "", "");
+  const auto labels = mappedInput.mapLabels("Menu", "Decks", "", "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }

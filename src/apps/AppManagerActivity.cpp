@@ -12,7 +12,7 @@
 
 namespace apps {
 namespace {
-constexpr int OUTER_X = 20;
+constexpr int OUTER_X = 32;
 constexpr int CARD_RADIUS = 10;
 }  // namespace
 
@@ -20,8 +20,9 @@ void AppManagerActivity::reload() {
   auto& reg = AppRegistry::instance();
   reg.reloadAll();
   allItems = reg.allApps();
-  if (selectedIdx >= static_cast<int>(allItems.size())) {
-    selectedIdx = std::max(0, static_cast<int>(allItems.size()) - 1);
+  const int totalRows = static_cast<int>(allItems.size()) + 1;  // row 0 = Drawer Layout toggle
+  if (selectedIdx >= totalRows) {
+    selectedIdx = std::max(0, totalRows - 1);
   }
 }
 
@@ -52,22 +53,34 @@ void AppManagerActivity::loop() {
   const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
+  const int totalRows = static_cast<int>(allItems.size()) + 1;
   if (mappedInput.wasPressed(navDown)) {
     pendingDeleteId.clear();
-    selectedIdx = (selectedIdx + 1) % static_cast<int>(allItems.size());
+    selectedIdx = (selectedIdx + 1) % totalRows;
     requestUpdate();
     return;
   }
   if (mappedInput.wasPressed(navUp)) {
     pendingDeleteId.clear();
-    selectedIdx = (selectedIdx + static_cast<int>(allItems.size()) - 1) % static_cast<int>(allItems.size());
+    selectedIdx = (selectedIdx + totalRows - 1) % totalRows;
     requestUpdate();
     return;
   }
 
-  const AppDescriptor* app = allItems[static_cast<size_t>(selectedIdx)];
-  if (!app) return;
   auto& reg = AppRegistry::instance();
+  if (selectedIdx == 0) {
+    if (mappedInput.wasPressed(MappedInputManager::Button::Confirm) || mappedInput.wasPressed(navLeft) ||
+        mappedInput.wasPressed(navRight)) {
+      const bool nextCompact = !reg.isCompactDrawer();
+      reg.setCompactDrawer(nextCompact);
+      statusBanner = nextCompact ? "Drawer set to Compact List" : "Drawer set to Card Grid";
+      requestUpdate();
+    }
+    return;
+  }
+
+  const AppDescriptor* app = allItems[static_cast<size_t>(selectedIdx - 1)];
+  if (!app) return;
 
   // Confirm: toggle enabled/disabled in App Drawer (or confirm pending WASM delete)
   if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
@@ -145,26 +158,39 @@ void AppManagerActivity::render(RenderLock&&) {
     listTop += bh + 10;
   }
 
+  const int totalRows = static_cast<int>(allItems.size()) + 1;
   const int listBottom = safe.y + safe.height - metrics.buttonHintsHeight - 36;
-  const int rowH = 68;
-  const int rowGap = 10;
+  const int rowH = 62;
+  const int rowGap = 8;
   const int maxVisible = std::max(1, (listBottom - listTop) / (rowH + rowGap));
   const int startIdx = std::max(0, selectedIdx - maxVisible + 1);
   const auto& reg = AppRegistry::instance();
 
   int y = listTop;
-  for (int i = startIdx; i < static_cast<int>(allItems.size()) && i < startIdx + maxVisible; ++i) {
-    const AppDescriptor* app = allItems[static_cast<size_t>(i)];
-    const bool selected = (i == selectedIdx);
-    const bool enabled = reg.isEnabled(app->id);
-    const bool pinned = reg.isPinned(app->id);
-    const bool isWidget = (reg.userConfig().activeWidgetId == app->id);
-
+  for (int row = startIdx; row < totalRows && row < startIdx + maxVisible; ++row) {
+    const bool selected = (row == selectedIdx);
     if (selected) {
       renderer.fillRoundedRect(safe.x + OUTER_X, y, contentW, rowH, CARD_RADIUS, Color::Black);
     } else {
       renderer.drawRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 2, CARD_RADIUS, true);
     }
+
+    if (row == 0) {
+      renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, "Apps Drawer Layout", !selected,
+                        EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 36, "Switch between compact list & cards", !selected);
+      const char* modeLbl = reg.isCompactDrawer() ? "LIST" : "GRID";
+      const int mw = renderer.getTextWidth(SMALL_FONT_ID, modeLbl, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + contentW - 14 - mw, y + 12, modeLbl, !selected,
+                        EpdFontFamily::BOLD);
+      y += rowH + rowGap;
+      continue;
+    }
+
+    const AppDescriptor* app = allItems[static_cast<size_t>(row - 1)];
+    const bool enabled = reg.isEnabled(app->id);
+    const bool pinned = reg.isPinned(app->id);
+    const bool isWidget = (reg.userConfig().activeWidgetId == app->id);
 
     std::string title = app->name;
     if (pinned) title = "* " + title;
@@ -186,7 +212,7 @@ void AppManagerActivity::render(RenderLock&&) {
     }
     if (isWidget) meta += " · Widget";
     const std::string truncMeta = renderer.truncatedText(SMALL_FONT_ID, meta.c_str(), contentW - 28);
-    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 38, truncMeta.c_str(), !selected);
+    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 36, truncMeta.c_str(), !selected);
 
     y += rowH + rowGap;
   }

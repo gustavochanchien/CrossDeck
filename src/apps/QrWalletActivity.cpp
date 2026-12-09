@@ -224,7 +224,7 @@ void QrWalletActivity::renderFullQr() {
   const int pw = renderer.getTextWidth(SMALL_FONT_ID, preview.c_str());
   renderer.drawText(SMALL_FONT_ID, safe.x + (safe.width - pw) / 2, qrY + qrSize + 20, preview.c_str(), true);
 
-  const auto labels = mappedInput.mapLabels("Back", "", items.size() > 1 ? "Prev" : "", items.size() > 1 ? "Next" : "");
+  const auto labels = mappedInput.mapLabels("Menu", "", items.size() > 1 ? "Prev" : "", items.size() > 1 ? "Next" : "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   if (items.size() > 1) GUI.drawSideButtonHints(renderer, "<", ">");
   // Crisp HALF_REFRESH so phone camera scans the QR immediately with zero ghosting!

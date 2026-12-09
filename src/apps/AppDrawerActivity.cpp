@@ -300,65 +300,132 @@ void AppDrawerActivity::render(RenderLock&&) {
                       active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
   }
 
-  const int gridTop = tabY + tabH + 14;
-  const int gridBottom = safe.y + safe.height - metrics.buttonHintsHeight - 14;
-  constexpr int COLS = 2;
-  constexpr int GAP_X = 12;
-  constexpr int GAP_Y = 12;
-  const int cardW = (contentW - GAP_X) / COLS;
-  const int cardH = 104;
-  const int visibleRows = std::max(1, (gridBottom - gridTop + GAP_Y) / (cardH + GAP_Y));
-  const int perPage = visibleRows * COLS;
+  const int gridTop = tabY + tabH + 10;
+  const int gridBottom = safe.y + safe.height - metrics.buttonHintsHeight - 10;
   const int totalSlots = static_cast<int>(items.size()) + 1;
-  const int pageStart = (selectedIdx / perPage) * perPage;
+  const bool compact = reg.isCompactDrawer();
 
-  if (items.empty() && activeTab == 4) {
-    // Helpful empty state in WASM tab while keeping App Manager selectable below
-    const int hintY = gridTop + cardH + 28;
-    renderer.drawCenteredText(UI_10_FONT_ID, hintY, "No WASM apps installed yet.", true, EpdFontFamily::BOLD);
-    renderer.drawCenteredText(SMALL_FONT_ID, hintY + 30, "Drop .wasm + app.json into /.crossink/apps/", true);
-    renderer.drawCenteredText(SMALL_FONT_ID, hintY + 52, "or install via Hotspot Companion App.", true);
-  }
+  if (compact) {
+    // Compact single-column App List (default): fits ~12 apps cleanly on one screen!
+    constexpr int ROW_H = 44;
+    constexpr int ROW_GAP = 5;
+    const int perPage = std::max(1, (gridBottom - gridTop + ROW_GAP) / (ROW_H + ROW_GAP));
+    const int pageStart = (selectedIdx / perPage) * perPage;
 
-  for (int slot = pageStart; slot < std::min(totalSlots, pageStart + perPage); ++slot) {
-    const int rel = slot - pageStart;
-    const int row = rel / COLS;
-    const int col = rel % COLS;
-    const int cx = safe.x + OUTER_X + col * (cardW + GAP_X);
-    const int cy = gridTop + row * (cardH + GAP_Y);
-    const bool selected = (slot == selectedIdx);
-    const bool isManagerCard = (slot == static_cast<int>(items.size()));
-
-    if (selected) {
-      renderer.fillRoundedRect(cx, cy, cardW, cardH, CARD_RADIUS, Color::Black);
-    } else {
-      renderer.fillRoundedRect(cx, cy, cardW, cardH, CARD_RADIUS, Color::White);
-      renderer.drawRoundedRect(cx, cy, cardW, cardH, 2, CARD_RADIUS, true);
+    if (items.empty() && activeTab == 4) {
+      const int hintY = gridTop + ROW_H + 30;
+      renderer.drawCenteredText(UI_10_FONT_ID, hintY, "No WASM apps installed yet.", true, EpdFontFamily::BOLD);
+      renderer.drawCenteredText(SMALL_FONT_ID, hintY + 30, "Drop .wasm + app.json into /.crossink/apps/", true);
+      renderer.drawCenteredText(SMALL_FONT_ID, hintY + 52, "or install via Hotspot Companion App.", true);
     }
 
-    const int iconX = cx + 12;
-    const int iconY = cy + 12;
-    const int textX = iconX + 46;
-    const int textW = cardW - (textX - cx) - 10;
+    for (int slot = pageStart; slot < std::min(totalSlots, pageStart + perPage); ++slot) {
+      const int rel = slot - pageStart;
+      const int cx = safe.x + OUTER_X;
+      const int cy = gridTop + rel * (ROW_H + ROW_GAP);
+      const bool selected = (slot == selectedIdx);
+      const bool isManagerRow = (slot == static_cast<int>(items.size()));
 
-    if (isManagerCard) {
-      drawManagerGlyph(renderer, iconX, iconY, selected);
-      renderer.drawText(UI_10_FONT_ID, textX, cy + 14, "App Manager", !selected, EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, textX, cy + 40, "Show, pin & uninstall", !selected);
-      renderer.drawText(SMALL_FONT_ID, cx + 12, cy + cardH - 24, "Manage installed apps", !selected);
-    } else {
-      const AppDescriptor* app = items[static_cast<size_t>(slot)];
-      drawAppBadgeIcon(renderer, app->icon, iconX, iconY, selected);
-      const std::string titleStr = renderer.truncatedText(UI_10_FONT_ID, app->name.c_str(), textW, EpdFontFamily::BOLD);
-      renderer.drawText(UI_10_FONT_ID, textX, cy + 14, titleStr.c_str(), !selected, EpdFontFamily::BOLD);
+      if (selected) {
+        renderer.fillRoundedRect(cx, cy, contentW, ROW_H, 8, Color::Black);
+      } else {
+        renderer.fillRoundedRect(cx, cy, contentW, ROW_H, 8, Color::White);
+        renderer.drawRoundedRect(cx, cy, contentW, ROW_H, 1, 8, true);
+      }
 
-      // Badge line: PIN / WASM / category
-      std::string badge = (app->source == AppSource::Wasm) ? "WASM" : categoryLabel(app->category);
-      if (reg.isPinned(app->id)) badge = "* " + badge;
-      renderer.drawText(SMALL_FONT_ID, textX, cy + 40, badge.c_str(), !selected);
+      const int iconX = cx + 6;
+      const int iconY = cy + 4;
+      const int textX = iconX + 44;
 
-      const std::string sub = renderer.truncatedText(SMALL_FONT_ID, app->subtitle.c_str(), cardW - 24);
-      renderer.drawText(SMALL_FONT_ID, cx + 12, cy + cardH - 24, sub.c_str(), !selected);
+      if (isManagerRow) {
+        drawManagerGlyph(renderer, iconX, iconY, selected);
+        renderer.drawText(UI_10_FONT_ID, textX, cy + 12, "App Manager", !selected, EpdFontFamily::BOLD);
+        const char* tag = "Layout & Manage";
+        const int tw = renderer.getTextWidth(SMALL_FONT_ID, tag);
+        renderer.drawText(SMALL_FONT_ID, cx + contentW - 12 - tw, cy + 14, tag, !selected);
+      } else {
+        const AppDescriptor* app = items[static_cast<size_t>(slot)];
+        drawAppBadgeIcon(renderer, app->icon, iconX, iconY, selected);
+
+        std::string tag = (app->source == AppSource::Wasm) ? "WASM" : categoryLabel(app->category);
+        if (reg.isPinned(app->id)) tag = "* " + tag;
+        const int tagW = renderer.getTextWidth(SMALL_FONT_ID, tag.c_str());
+        renderer.drawText(SMALL_FONT_ID, cx + contentW - 12 - tagW, cy + 14, tag.c_str(), !selected);
+
+        const int availW = contentW - (textX - cx) - tagW - 22;
+        const std::string titleStr =
+            renderer.truncatedText(UI_10_FONT_ID, app->name.c_str(), std::max(60, availW), EpdFontFamily::BOLD);
+        renderer.drawText(UI_10_FONT_ID, textX, cy + 5, titleStr.c_str(), !selected, EpdFontFamily::BOLD);
+        const std::string sub = renderer.truncatedText(SMALL_FONT_ID, app->subtitle.c_str(), std::max(60, availW));
+        renderer.drawText(SMALL_FONT_ID, textX, cy + 25, sub.c_str(), !selected);
+      }
+    }
+
+    if (totalSlots > perPage) {
+      const int curPage = selectedIdx / perPage + 1;
+      const int numPages = (totalSlots + perPage - 1) / perPage;
+      char pgBuf[16];
+      std::snprintf(pgBuf, sizeof(pgBuf), "%d/%d", curPage, numPages);
+      const int pw = renderer.getTextWidth(SMALL_FONT_ID, pgBuf, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 76, headerY + 6, pgBuf, true, EpdFontFamily::BOLD);
+      (void)pw;
+    }
+  } else {
+    constexpr int COLS = 2;
+    constexpr int GAP_X = 12;
+    constexpr int GAP_Y = 12;
+    const int cardW = (contentW - GAP_X) / COLS;
+    const int cardH = 104;
+    const int visibleRows = std::max(1, (gridBottom - gridTop + GAP_Y) / (cardH + GAP_Y));
+    const int perPage = visibleRows * COLS;
+    const int pageStart = (selectedIdx / perPage) * perPage;
+
+    if (items.empty() && activeTab == 4) {
+      const int hintY = gridTop + cardH + 28;
+      renderer.drawCenteredText(UI_10_FONT_ID, hintY, "No WASM apps installed yet.", true, EpdFontFamily::BOLD);
+      renderer.drawCenteredText(SMALL_FONT_ID, hintY + 30, "Drop .wasm + app.json into /.crossink/apps/", true);
+      renderer.drawCenteredText(SMALL_FONT_ID, hintY + 52, "or install via Hotspot Companion App.", true);
+    }
+
+    for (int slot = pageStart; slot < std::min(totalSlots, pageStart + perPage); ++slot) {
+      const int rel = slot - pageStart;
+      const int row = rel / COLS;
+      const int col = rel % COLS;
+      const int cx = safe.x + OUTER_X + col * (cardW + GAP_X);
+      const int cy = gridTop + row * (cardH + GAP_Y);
+      const bool selected = (slot == selectedIdx);
+      const bool isManagerCard = (slot == static_cast<int>(items.size()));
+
+      if (selected) {
+        renderer.fillRoundedRect(cx, cy, cardW, cardH, CARD_RADIUS, Color::Black);
+      } else {
+        renderer.fillRoundedRect(cx, cy, cardW, cardH, CARD_RADIUS, Color::White);
+        renderer.drawRoundedRect(cx, cy, cardW, cardH, 2, CARD_RADIUS, true);
+      }
+
+      const int iconX = cx + 12;
+      const int iconY = cy + 12;
+      const int textX = iconX + 46;
+      const int textW = cardW - (textX - cx) - 10;
+
+      if (isManagerCard) {
+        drawManagerGlyph(renderer, iconX, iconY, selected);
+        renderer.drawText(UI_10_FONT_ID, textX, cy + 14, "App Manager", !selected, EpdFontFamily::BOLD);
+        renderer.drawText(SMALL_FONT_ID, textX, cy + 40, "Show, pin & uninstall", !selected);
+        renderer.drawText(SMALL_FONT_ID, cx + 12, cy + cardH - 24, "Manage installed apps", !selected);
+      } else {
+        const AppDescriptor* app = items[static_cast<size_t>(slot)];
+        drawAppBadgeIcon(renderer, app->icon, iconX, iconY, selected);
+        const std::string titleStr = renderer.truncatedText(UI_10_FONT_ID, app->name.c_str(), textW, EpdFontFamily::BOLD);
+        renderer.drawText(UI_10_FONT_ID, textX, cy + 14, titleStr.c_str(), !selected, EpdFontFamily::BOLD);
+
+        std::string badge = (app->source == AppSource::Wasm) ? "WASM" : categoryLabel(app->category);
+        if (reg.isPinned(app->id)) badge = "* " + badge;
+        renderer.drawText(SMALL_FONT_ID, textX, cy + 40, badge.c_str(), !selected);
+
+        const std::string sub = renderer.truncatedText(SMALL_FONT_ID, app->subtitle.c_str(), cardW - 24);
+        renderer.drawText(SMALL_FONT_ID, cx + 12, cy + cardH - 24, sub.c_str(), !selected);
+      }
     }
   }
 

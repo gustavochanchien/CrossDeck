@@ -5,6 +5,8 @@
 #include <string>
 
 #include "apps/CalcEngine.h"
+#include "apps/FluidEngine.h"
+#include "apps/GridNav.h"
 #include "apps/MinesweeperGame.h"
 #include "util/StarterZ3Story.h"
 #include "util/ZMachine.h"
@@ -176,4 +178,69 @@ TEST(ZMachineTest, StarterDontPanicFullPlaythroughAndSaveRestore) {
   ASSERT_EQ(vm2.stepUntilInput(), zmachine::RunState::WaitingLine);
   EXPECT_EQ(vm2.readStatusBar().scoreOrHours, 30);
   EXPECT_EQ(vm2.readStatusBar().location, "Dark Bedroom");
+}
+
+TEST(GridNavTest, WrapsRowsOnLeftRightAndColumnsOnUpDown) {
+  int c = 3, r = 0;  // top-right of 4x3 grid
+  apps::GridNav::stepRight(c, r, 4, 3);
+  EXPECT_EQ(c, 0);
+  EXPECT_EQ(r, 1);
+
+  apps::GridNav::stepLeft(c, r, 4, 3);
+  EXPECT_EQ(c, 3);
+  EXPECT_EQ(r, 0);
+
+  // Left from (0,0) wraps to bottom-right (3,2)
+  c = 0;
+  r = 0;
+  apps::GridNav::stepLeft(c, r, 4, 3);
+  EXPECT_EQ(c, 3);
+  EXPECT_EQ(r, 2);
+
+  // Down from bottom of col 1 wraps to top of col 2!
+  c = 1;
+  r = 2;
+  apps::GridNav::stepDown(c, r, 4, 3);
+  EXPECT_EQ(c, 2);
+  EXPECT_EQ(r, 0);
+
+  // Up from top of col 2 wraps to bottom of col 1!
+  apps::GridNav::stepUp(c, r, 4, 3);
+  EXPECT_EQ(c, 1);
+  EXPECT_EQ(r, 2);
+
+  // Up from (0,0) wraps to bottom-right (3,2)
+  c = 0;
+  r = 0;
+  apps::GridNav::stepUp(c, r, 4, 3);
+  EXPECT_EQ(c, 3);
+  EXPECT_EQ(r, 2);
+}
+
+TEST(FluidEngineTest, FixedPoint400ParticlesSettleAndStayInBounds) {
+  fluid::FluidEngine eng;
+  eng.configure(440, 500, 400, 3);
+  eng.resetParticles();
+  ASSERT_EQ(eng.count(), 400);
+
+  long initialSumY = 0;
+  for (int i = 0; i < eng.count(); ++i) initialSumY += eng.particlePxY(i);
+
+  // Simulate 30 substeps under downward gravity with central baffle
+  for (int s = 0; s < 30; ++s) {
+    eng.step(0, 256, true);
+  }
+
+  long finalSumY = 0;
+  for (int i = 0; i < eng.count(); ++i) {
+    const int x = eng.particlePxX(i);
+    const int y = eng.particlePxY(i);
+    EXPECT_GE(x, 0);
+    EXPECT_LE(x, eng.width());
+    EXPECT_GE(y, 0);
+    EXPECT_LE(y, eng.height());
+    finalSumY += y;
+  }
+  // Particles must visibly fall downward under gravity
+  EXPECT_GT(finalSumY, initialSumY);
 }

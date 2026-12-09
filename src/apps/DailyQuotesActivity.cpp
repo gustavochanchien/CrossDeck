@@ -273,7 +273,7 @@ void DailyQuotesActivity::renderSettingsView() {
   renderer.drawText(SMALL_FONT_ID, safe.x + (safe.width - hw) / 2, safe.y + safe.height - metrics.buttonHintsHeight - 28,
                     help, true);
 
-  const auto labels = mappedInput.mapLabels("Done", "Toggle", "Up", "Down");
+  const auto labels = mappedInput.mapLabels("Back", "Toggle", "Up", "Down");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }

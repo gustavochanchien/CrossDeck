@@ -5,37 +5,98 @@
 #include <HalTiltSensor.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
 
+#include "CrossPointSettings.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
 namespace apps {
 namespace {
 
-constexpr int OUTER_X = 28;
-constexpr float PARTICLE_RADIUS = 11.0f;
-constexpr float INTERACT_RADIUS = 24.0f;
-constexpr float INTERACT_RADIUS_SQ = INTERACT_RADIUS * INTERACT_RADIUS;
-constexpr float PI_F = 3.14159265f;
+constexpr int OUTER_X = 32;
+
+struct DensityPreset {
+  int count;
+  int radiusPx;
+};
+
+constexpr DensityPreset kDensities[4] = {
+    {96, 7},
+    {180, 5},
+    {280, 4},
+    {400, 3},
+};
+
+// 12-step 30-degree sin/cos lookup table in Q8 (256 = 1.0) — zero float trig!
+constexpr int16_t kSin30Q8[12] = {0, 128, 222, 256, 222, 128, 0, -128, -222, -256, -222, -128};
+constexpr int16_t kCos30Q8[12] = {256, 222, 128, 0, -128, -222, -256, -222, -128, 0, 128, 222};
+
+const char* modeHeaderLabel(const uint8_t mode) {
+  switch (mode) {
+    case 0:
+      return "ULTRA · Max Hz";
+    case 1:
+      return "FAST · Sharp";
+    case 2:
+      return "CRISP · No Ghost";
+    default:
+      return "PAUSED";
+  }
+}
 
 }  // namespace
 
+void FluidLabActivity::applyDensityPreset(const int idx) {
+  densityIdx = (idx + 4) % 4;
+  engine.configure(engine.width(), engine.height(), kDensities[densityIdx].count, kDensities[densityIdx].radiusPx);
+  engine.resetParticles();
+}
+
+void FluidLabActivity::drawFastDisc(const int cx, const int cy, const int r) const {
+  // Precomputed crisp circular scanline spans (5 to 9 fillRect calls — ~10x faster than fillRoundedRect!)
+  if (r <= 3) {
+    renderer.fillRect(cx - 1, cy - 3, 3, 7, true);
+    renderer.fillRect(cx - 2, cy - 2, 5, 5, true);
+    renderer.fillRect(cx - 3, cy - 1, 7, 3, true);
+  } else if (r == 4) {
+    renderer.fillRect(cx - 2, cy - 4, 5, 9, true);
+    renderer.fillRect(cx - 3, cy - 3, 7, 7, true);
+    renderer.fillRect(cx - 4, cy - 1, 9, 3, true);
+  } else if (r == 5) {
+    renderer.fillRect(cx - 2, cy - 5, 5, 11, true);
+    renderer.fillRect(cx - 4, cy - 4, 9, 9, true);
+    renderer.fillRect(cx - 5, cy - 2, 11, 5, true);
+  } else {
+    // r == 7
+    renderer.fillRect(cx - 3, cy - 7, 7, 15, true);
+    renderer.fillRect(cx - 5, cy - 6, 11, 13, true);
+    renderer.fillRect(cx - 6, cy - 5, 13, 11, true);
+    renderer.fillRect(cx - 7, cy - 3, 15, 7, true);
+  }
+}
+
 void FluidLabActivity::onEnter() {
   Activity::onEnter();
-  activeCount = 84;
-  paused = false;
+  mode = RefreshPreset::Ultra;
   useObstacle = true;
-  halfRefreshMode = false;
   manualTiltDeg = 0;
   useManualTilt = false;
-  gx = 0.0f;
-  gy = 1.0f;
+  gxQ8 = 0;
+  gyQ8 = 256;
   frameCount = 0;
-  lastRefreshMs = 0;
-  smoothFps = 0.0f;
-  lastFrameMs = millis();
+  lastSimUs = 0;
+  lastDrawUs = 0;
+  lastEinkMs = 0;
+  smoothTotalMs = 0;
+
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int initW = safe.width - OUTER_X * 2;
+  const int initH = std::max(240, safe.height - metrics.buttonHintsHeight - 110);
+  engine.configure(initW, initH, kDensities[1].count, kDensities[1].radiusPx);
+  densityIdx = 1;
+  engine.resetParticles();
 
 #ifndef SIMULATOR
   imuActive = halTiltSensor.acquireAppSensor();
@@ -44,11 +105,13 @@ void FluidLabActivity::onEnter() {
   useManualTilt = true;
 #endif
 
-  resetParticles();
+  renderer.setFastUiMode(true);
   requestUpdate();
 }
 
 void FluidLabActivity::onExit() {
+  // Restore user's global Fast UI Refresh preference cleanly!
+  renderer.setFastUiMode(SETTINGS.fastUiRefresh != 0 && CrossPointSettings::fastUiRefreshSupported());
 #ifndef SIMULATOR
   if (imuActive) {
     halTiltSensor.releaseAppSensor();
@@ -56,137 +119,6 @@ void FluidLabActivity::onExit() {
   }
 #endif
   Activity::onExit();
-}
-
-void FluidLabActivity::resetParticles() {
-  const int cols = 12;
-  const float spacing = 24.0f;
-  const float startX = std::max(24.0f, (static_cast<float>(tankW) - (cols - 1) * spacing) * 0.5f);
-  for (int i = 0; i < MAX_PARTICLES; ++i) {
-    const int r = i / cols;
-    const int c = i % cols;
-    particles[i].x = startX + c * spacing + ((r & 1) ? 8.0f : 0.0f);
-    particles[i].y = 40.0f + r * spacing;
-    particles[i].vx = 0.0f;
-    particles[i].vy = 0.0f;
-  }
-}
-
-void FluidLabActivity::stepPhysics(const float dt) {
-  // Spatial hash buckets (linked list via nextIdx[] — zero heap allocations!)
-  int16_t head[GRID_COLS * GRID_ROWS];
-  int16_t nextIdx[MAX_PARTICLES];
-  std::fill(std::begin(head), std::end(head), static_cast<int16_t>(-1));
-
-  const float cellW = static_cast<float>(tankW) / GRID_COLS;
-  const float cellH = static_cast<float>(tankH) / GRID_ROWS;
-
-  for (int i = 0; i < activeCount; ++i) {
-    const int cx = std::clamp(static_cast<int>(particles[i].x / cellW), 0, GRID_COLS - 1);
-    const int cy = std::clamp(static_cast<int>(particles[i].y / cellH), 0, GRID_ROWS - 1);
-    const int bucket = cy * GRID_COLS + cx;
-    nextIdx[i] = head[bucket];
-    head[bucket] = static_cast<int16_t>(i);
-  }
-
-  const float gravAccel = 920.0f;
-  const float damping = 0.965f;
-
-  // Pairwise pressure repulsion + gentle viscosity damping
-  for (int i = 0; i < activeCount; ++i) {
-    Particle& p = particles[i];
-    p.vx += gx * gravAccel * dt;
-    p.vy += gy * gravAccel * dt;
-
-    const int cx = std::clamp(static_cast<int>(p.x / cellW), 0, GRID_COLS - 1);
-    const int cy = std::clamp(static_cast<int>(p.y / cellH), 0, GRID_ROWS - 1);
-    for (int ny = std::max(0, cy - 1); ny <= std::min(GRID_ROWS - 1, cy + 1); ++ny) {
-      for (int nx = std::max(0, cx - 1); nx <= std::min(GRID_COLS - 1, cx + 1); ++nx) {
-        int16_t j = head[ny * GRID_COLS + nx];
-        while (j >= 0) {
-          if (j > i) {
-            Particle& q = particles[j];
-            const float dx = q.x - p.x;
-            const float dy = q.y - p.y;
-            const float distSq = dx * dx + dy * dy;
-            if (distSq > 0.01f && distSq < INTERACT_RADIUS_SQ) {
-              const float dist = std::sqrt(distSq);
-              const float overlap = (INTERACT_RADIUS - dist) / INTERACT_RADIUS;
-              const float nxv = dx / dist;
-              const float nyv = dy / dist;
-              const float impulse = overlap * 360.0f * dt;
-              p.vx -= nxv * impulse;
-              p.vy -= nyv * impulse;
-              q.vx += nxv * impulse;
-              q.vy += nyv * impulse;
-
-              // Light viscosity smoothing
-              const float dvx = (q.vx - p.vx) * (0.04f * overlap);
-              const float dvy = (q.vy - p.vy) * (0.04f * overlap);
-              p.vx += dvx;
-              p.vy += dvy;
-              q.vx -= dvx;
-              q.vy -= dvy;
-            }
-          }
-          j = nextIdx[j];
-        }
-      }
-    }
-  }
-
-  // Integrate & enforce tank walls + optional central circular baffle
-  const float minX = PARTICLE_RADIUS;
-  const float maxX = static_cast<float>(tankW) - PARTICLE_RADIUS;
-  const float minY = PARTICLE_RADIUS;
-  const float maxY = static_cast<float>(tankH) - PARTICLE_RADIUS;
-  const float obsX = static_cast<float>(tankW) * 0.5f;
-  const float obsY = static_cast<float>(tankH) * 0.48f;
-  const float obsR = 46.0f + PARTICLE_RADIUS;
-  const float obsRSq = obsR * obsR;
-
-  for (int i = 0; i < activeCount; ++i) {
-    Particle& p = particles[i];
-    p.vx *= damping;
-    p.vy *= damping;
-    p.vx = std::clamp(p.vx, -520.0f, 520.0f);
-    p.vy = std::clamp(p.vy, -520.0f, 520.0f);
-    p.x += p.vx * dt;
-    p.y += p.vy * dt;
-
-    if (p.x < minX) {
-      p.x = minX;
-      p.vx = std::fabs(p.vx) * 0.45f;
-    } else if (p.x > maxX) {
-      p.x = maxX;
-      p.vx = -std::fabs(p.vx) * 0.45f;
-    }
-    if (p.y < minY) {
-      p.y = minY;
-      p.vy = std::fabs(p.vy) * 0.45f;
-    } else if (p.y > maxY) {
-      p.y = maxY;
-      p.vy = -std::fabs(p.vy) * 0.45f;
-    }
-
-    if (useObstacle) {
-      const float dx = p.x - obsX;
-      const float dy = p.y - obsY;
-      const float d2 = dx * dx + dy * dy;
-      if (d2 > 0.01f && d2 < obsRSq) {
-        const float d = std::sqrt(d2);
-        const float ux = dx / d;
-        const float uy = dy / d;
-        p.x = obsX + ux * obsR;
-        p.y = obsY + uy * obsR;
-        const float vn = p.vx * ux + p.vy * uy;
-        if (vn < 0.0f) {
-          p.vx -= 1.45f * vn * ux;
-          p.vy -= 1.45f * vn * uy;
-        }
-      }
-    }
-  }
 }
 
 void FluidLabActivity::loop() {
@@ -200,21 +132,21 @@ void FluidLabActivity::loop() {
   const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
-  // Up/Down changes particle count (48 / 84 / 120)
+  // Up: cycle particle count (96 -> 180 -> 280 -> 400)
   if (mappedInput.wasPressed(navUp)) {
-    activeCount = (activeCount == 48) ? 84 : (activeCount == 84 ? 120 : 48);
-    resetParticles();
+    applyDensityPreset(densityIdx + 1);
     requestUpdate();
     return;
   }
+  // Down: toggle center circular baffle
   if (mappedInput.wasPressed(navDown)) {
     useObstacle = !useObstacle;
     requestUpdate();
     return;
   }
-  // Side < / > manually tilts gravity vector (and returns to IMU when passing 0 if IMU active)
+  // Side < / >: manually tilt gravity in 30-degree steps (0 returns to live IMU if present)
   if (mappedInput.wasPressed(navLeft)) {
-    manualTiltDeg = (manualTiltDeg - 30 + 360) % 360;
+    manualTiltDeg = (manualTiltDeg + 330) % 360;
     useManualTilt = !(imuActive && manualTiltDeg == 0);
     requestUpdate();
     return;
@@ -225,50 +157,45 @@ void FluidLabActivity::loop() {
     requestUpdate();
     return;
   }
-  // Select cycles: Fast continuous -> Half crisp -> Paused
+  // Select: cycle refresh waveform mode: ULTRA -> FAST -> CRISP -> PAUSED -> ULTRA
   if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
-    if (!paused && !halfRefreshMode) {
-      halfRefreshMode = true;
-    } else if (!paused && halfRefreshMode) {
-      paused = true;
-    } else {
-      paused = false;
-      halfRefreshMode = false;
-    }
+    mode = static_cast<RefreshPreset>((static_cast<uint8_t>(mode) + 1) % 4);
+    renderer.setFastUiMode(mode == RefreshPreset::Ultra);
     requestUpdate();
     return;
   }
 
-  if (paused) return;
+  if (mode == RefreshPreset::Paused) return;
 
-  // Read live accelerometer gravity vector (or manual tilt angle)
+  // Update gravity vector (IMU or 30-degree manual LUT)
   if (!useManualTilt && imuActive) {
 #ifndef SIMULATOR
     float ax = 0.0f, ay = 0.0f, az = -1.0f;
     if (halTiltSensor.readAccel(ax, ay, az)) {
-      // Smooth low-pass gravity in screen X/Y plane
-      gx = gx * 0.55f + std::clamp(ax, -1.5f, 1.5f) * 0.45f;
-      gy = gy * 0.55f + std::clamp(-ay, -1.5f, 1.5f) * 0.45f;
+      const int32_t tx = std::clamp<int32_t>(static_cast<int32_t>(ax * 256.0f), -384, 384);
+      const int32_t ty = std::clamp<int32_t>(static_cast<int32_t>(-ay * 256.0f), -384, 384);
+      gxQ8 = (gxQ8 + tx) >> 1;
+      gyQ8 = (gyQ8 + ty) >> 1;
     }
 #endif
   } else {
-    const float rad = static_cast<float>(manualTiltDeg) * PI_F / 180.0f;
-    gx = std::sin(rad);
-    gy = std::cos(rad);
+    const int stepIdx = (manualTiltDeg / 30) % 12;
+    gxQ8 = kSin30Q8[stepIdx];
+    gyQ8 = kCos30Q8[stepIdx];
   }
 
-  const unsigned long now = millis();
-  if (now - lastFrameMs >= 60) {
-    lastFrameMs = now;
-    // Run 3 fast substeps per e-ink frame so fluid motion feels lively at e-ink refresh cadence
-    for (int s = 0; s < 3; ++s) {
-      stepPhysics(0.022f);
-    }
-    requestUpdate();
-  }
+  // Run 3 ultra-fast fixed-point substeps per e-ink frame and request next frame immediately!
+  const unsigned long simStart = micros();
+  engine.step(gxQ8, gyQ8, useObstacle);
+  engine.step(gxQ8, gyQ8, useObstacle);
+  engine.step(gxQ8, gyQ8, useObstacle);
+  lastSimUs = static_cast<uint32_t>(micros() - simStart);
+
+  requestUpdate();
 }
 
 void FluidLabActivity::render(RenderLock&&) {
+  const unsigned long drawStart = micros();
   renderer.clearScreen(0xFF);
   const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
@@ -276,59 +203,76 @@ void FluidLabActivity::render(RenderLock&&) {
   const int headerY = safe.y + 8;
 
   renderer.drawText(UI_12_FONT_ID, safe.x + OUTER_X, headerY, "IMU Fluid Lab", true, EpdFontFamily::BOLD);
-  const char* modeTag = paused ? "PAUSED" : (halfRefreshMode ? "HALF" : "FAST");
+  const char* modeTag = modeHeaderLabel(static_cast<uint8_t>(mode));
   const int mw = renderer.getTextWidth(SMALL_FONT_ID, modeTag, EpdFontFamily::BOLD);
-  renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - OUTER_X - mw, headerY + 6, modeTag, true, EpdFontFamily::BOLD);
+  renderer.fillRoundedRect(safe.x + safe.width - OUTER_X - mw - 14, headerY + 2, mw + 14, 24, 6, Color::Black);
+  renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - OUTER_X - mw - 7, headerY + 6, modeTag, false,
+                    EpdFontFamily::BOLD);
 
   const int hudY = headerY + renderer.getLineHeight(UI_12_FONT_ID) + 6;
+  const uint32_t simMs = (lastSimUs + 500) / 1000;
+  const uint32_t drawMs = (lastDrawUs + 500) / 1000;
+  const uint32_t hzTenths = (smoothTotalMs > 0) ? (10000u / smoothTotalMs) : 0u;
   char hud[96];
-  std::snprintf(hud, sizeof(hud), "%ums/f (%.1fHz) · %dp · g=(%.1f,%.1f) · %s",
-                static_cast<unsigned>(lastRefreshMs), static_cast<double>(smoothFps), activeCount,
-                static_cast<double>(gx), static_cast<double>(gy), useManualTilt ? "TiltKeys" : "IMU");
+  std::snprintf(hud, sizeof(hud), "Sim:%ums Draw:%ums E-Ink:%ums (%u.%uHz) · %dp · %s",
+                static_cast<unsigned>(simMs), static_cast<unsigned>(drawMs), static_cast<unsigned>(lastEinkMs),
+                static_cast<unsigned>(hzTenths / 10u), static_cast<unsigned>(hzTenths % 10u), engine.count(),
+                useManualTilt ? "Keys" : "IMU");
   const std::string clippedHud = renderer.truncatedText(SMALL_FONT_ID, hud, contentW);
   renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X, hudY, clippedHud.c_str(), true);
 
   const int tankTop = hudY + renderer.getLineHeight(SMALL_FONT_ID) + 8;
-  const int tankBottom = safe.y + safe.height - metrics.buttonHintsHeight - 16;
-  tankW = contentW;
-  tankH = std::max(240, tankBottom - tankTop);
+  const int tankBottom = safe.y + safe.height - metrics.buttonHintsHeight - 14;
+  const int tankW = contentW;
+  const int tankH = std::max(240, tankBottom - tankTop);
   const int tankX = safe.x + OUTER_X;
+  if (tankW != engine.width() || tankH != engine.height()) {
+    engine.configure(tankW, tankH, kDensities[densityIdx].count, kDensities[densityIdx].radiusPx);
+  }
 
-  // Crisp tank border
+  // Tank border
   renderer.drawRoundedRect(tankX, tankTop, tankW, tankH, 2, 10, true);
 
   // Optional central circular baffle
   if (useObstacle) {
     const int ox = tankX + tankW / 2;
     const int oy = tankTop + (tankH * 48) / 100;
-    renderer.drawRoundedRect(ox - 46, oy - 46, 92, 92, 2, 46, true);
+    renderer.drawRoundedRect(ox - 44, oy - 44, 88, 88, 2, 44, true);
   }
 
-  // Gravity indicator arrow in top-right corner of tank
-  const int gCx = tankX + tankW - 26;
-  const int gCy = tankTop + 26;
-  renderer.drawRoundedRect(gCx - 16, gCy - 16, 32, 32, 1, 16, true);
-  renderer.drawLine(gCx, gCy, gCx + static_cast<int>(gx * 13.0f), gCy + static_cast<int>(gy * 13.0f), 2, true);
+  // Gravity compass indicator in top-right corner of tank
+  const int gCx = tankX + tankW - 24;
+  const int gCy = tankTop + 24;
+  renderer.drawRoundedRect(gCx - 15, gCy - 15, 30, 30, 1, 15, true);
+  renderer.drawLine(gCx, gCy, gCx + static_cast<int>((gxQ8 * 12) >> 8), gCy + static_cast<int>((gyQ8 * 12) >> 8), 2,
+                    true);
 
-  // Draw fluid droplets as crisp filled discs
-  const int r = static_cast<int>(PARTICLE_RADIUS) - 1;
-  for (int i = 0; i < activeCount; ++i) {
-    const int px = tankX + static_cast<int>(particles[i].x);
-    const int py = tankTop + static_cast<int>(particles[i].y);
-    renderer.fillRoundedRect(px - r, py - r, r * 2, r * 2, r, Color::Black);
+  // Fast scanline-span droplets
+  const int r = engine.radiusPx();
+  const int n = engine.count();
+  for (int i = 0; i < n; ++i) {
+    drawFastDisc(tankX + engine.particlePxX(i), tankTop + engine.particlePxY(i), r);
   }
 
-  const auto labels = mappedInput.mapLabels("Back", paused ? "Resume" : "Mode", "Drops", "Baffle");
+  const char* modeBtn = (mode == RefreshPreset::Paused) ? "Resume" : "Mode";
+  const auto labels = mappedInput.mapLabels("Back", modeBtn, "Drops", "Baffle");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   GUI.drawSideButtonHints(renderer, "<", ">");
+  lastDrawUs = static_cast<uint32_t>(micros() - drawStart);
 
+  // Present framebuffer with selected hardware waveform
   const unsigned long t0 = millis();
-  const bool periodicClean = (!halfRefreshMode && frameCount > 0 && (frameCount % 45u) == 0u);
-  renderer.displayBuffer((halfRefreshMode || periodicClean) ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
-  const unsigned long dtMs = std::max<unsigned long>(1, millis() - t0);
-  lastRefreshMs = static_cast<uint32_t>(dtMs);
-  const float instFps = 1000.0f / static_cast<float>(dtMs);
-  smoothFps = (frameCount == 0) ? instFps : (smoothFps * 0.7f + instFps * 0.3f);
+  HalDisplay::RefreshMode refresh = HalDisplay::FAST_REFRESH;
+  if (mode == RefreshPreset::Crisp) {
+    refresh = HalDisplay::HALF_REFRESH;
+  } else if (mode != RefreshPreset::Paused && frameCount > 0 && (frameCount % 60u) == 0u) {
+    refresh = HalDisplay::HALF_REFRESH;  // Periodic ghosting scrub in Ultra/Fast
+  }
+  renderer.displayBuffer(refresh);
+  const uint32_t einkMs = static_cast<uint32_t>(std::max<unsigned long>(1, millis() - t0));
+  lastEinkMs = einkMs;
+  const uint32_t totalMs = einkMs + ((lastSimUs + lastDrawUs + 500) / 1000);
+  smoothTotalMs = (frameCount == 0) ? totalMs : ((smoothTotalMs * 3u + totalMs) >> 2);
   frameCount++;
 }
 

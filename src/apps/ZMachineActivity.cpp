@@ -446,7 +446,7 @@ void ZMachineActivity::renderPlaying() const {
     renderer.drawText(UI_10_FONT_ID, ax + 11, cmdBarY + 11, activeLabel, false, EpdFontFamily::BOLD);
   }
 
-  const auto labels = mappedInput.mapLabels("Stories", (cmdIdx == 0) ? "Type" : "Run", "Scroll-", "Scroll+");
+  const auto labels = mappedInput.mapLabels("Menu", (cmdIdx == 0) ? "Type" : "Run", "Scroll-", "Scroll+");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   GUI.drawSideButtonHints(renderer, "<", ">");
 }

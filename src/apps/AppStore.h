@@ -28,6 +28,7 @@ struct AppUserConfig {
   std::vector<std::string> disabledIds;
   std::vector<std::string> pinnedOrder;
   std::string activeWidgetId;
+  bool compactDrawer = true;
 
   bool isDisabled(const std::string& id) const;
   bool isPinned(const std::string& id) const;

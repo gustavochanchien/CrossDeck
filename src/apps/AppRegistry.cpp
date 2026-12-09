@@ -267,6 +267,11 @@ void AppRegistry::setActiveWidget(const std::string& id) {
   saveAppConfig(config);
 }
 
+void AppRegistry::setCompactDrawer(const bool compact) {
+  config.compactDrawer = compact;
+  saveAppConfig(config);
+}
+
 size_t AppRegistry::enabledCount() const {
   size_t c = 0;
   for (const auto& a : nativeApps) {

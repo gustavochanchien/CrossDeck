@@ -257,7 +257,7 @@ void MastermindActivity::render(RenderLock&&) {
       renderer.drawCenteredText(UI_12_FONT_ID, h / 2 - 42, "Secret Code Locked!", true, EpdFontFamily::BOLD);
       renderer.drawCenteredText(UI_10_FONT_ID, h / 2 + 4, "Hand your X3 to Player 2");
       renderer.drawCenteredText(SMALL_FONT_ID, h / 2 + 36, "Press Select when ready to guess");
-      const auto labels = mappedInput.mapLabels("Back", "Ready", "", "");
+      const auto labels = mappedInput.mapLabels("Menu", "Ready", "", "");
       GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
       renderer.displayBuffer();
       return;
@@ -290,7 +290,7 @@ void MastermindActivity::render(RenderLock&&) {
       renderer.drawText(SMALL_FONT_ID, bx + (boxW - tw) / 2, sy + 60, num, !sel, EpdFontFamily::BOLD);
     }
     renderer.drawCenteredText(SMALL_FONT_ID, sy + 108, "< / > choose slot  ·  Up / Down change symbol");
-    const auto labels = mappedInput.mapLabels("Back", "Lock Code", "Sym+", "Sym-");
+    const auto labels = mappedInput.mapLabels("Menu", "Lock Code", "Sym+", "Sym-");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     GUI.drawSideButtonHints(renderer, "<", ">");
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
@@ -392,7 +392,7 @@ void MastermindActivity::render(RenderLock&&) {
   }
 
   const auto labels = mappedInput.mapLabels(
-      "Modes", game.getStatus() == mastermind::Game::Status::Playing ? "Guess" : "Rematch", "Sym+", "Sym-");
+      "Menu", game.getStatus() == mastermind::Game::Status::Playing ? "Guess" : "Rematch", "Sym+", "Sym-");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   GUI.drawSideButtonHints(renderer, "<", ">");
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);

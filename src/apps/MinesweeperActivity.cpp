@@ -8,6 +8,8 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "GridNav.h"
+
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -83,14 +85,14 @@ void MinesweeperActivity::loop() {
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
   if (mappedInput.wasPressed(navUp)) {
-    if (curY == 0) {
-      curY = -1;
-      curX = (curX < game.width() / 2) ? 0 : 1;
-    } else if (curY == -1) {
+    if (curY == -1) {
       curY = game.height() - 1;
-      curX = std::clamp(curX == 0 ? 1 : game.width() - 2, 0, game.width() - 1);
+      curX = (curX == 0) ? 0 : (game.width() - 1);
+    } else if (curY == 0 && curX == 0) {
+      curY = -1;
+      curX = 1;
     } else {
-      curY--;
+      GridNav::stepUp(curX, curY, game.width(), game.height());
     }
     requestUpdate();
     return;
@@ -98,30 +100,46 @@ void MinesweeperActivity::loop() {
   if (mappedInput.wasPressed(navDown)) {
     if (curY == -1) {
       curY = 0;
-      curX = (curX == 0) ? 1 : (game.width() - 2);
-    } else if (curY == game.height() - 1) {
+      curX = (curX == 0) ? 0 : (game.width() / 2);
+    } else if (curY == game.height() - 1 && curX == game.width() - 1) {
       curY = -1;
-      curX = (curX < game.width() / 2) ? 0 : 1;
+      curX = 0;
     } else {
-      curY++;
+      GridNav::stepDown(curX, curY, game.width(), game.height());
     }
     requestUpdate();
     return;
   }
   if (mappedInput.wasPressed(navLeft)) {
     if (curY == -1) {
-      curX = (curX + 1) % 2;
+      if (curX == 1) {
+        curX = 0;
+      } else {
+        curY = game.height() - 1;
+        curX = game.width() - 1;
+      }
+    } else if (curX == 0 && curY == 0) {
+      curY = -1;
+      curX = 1;
     } else {
-      curX = (curX + game.width() - 1) % game.width();
+      GridNav::stepLeft(curX, curY, game.width(), game.height());
     }
     requestUpdate();
     return;
   }
   if (mappedInput.wasPressed(navRight)) {
     if (curY == -1) {
-      curX = (curX + 1) % 2;
+      if (curX == 0) {
+        curX = 1;
+      } else {
+        curY = 0;
+        curX = 0;
+      }
+    } else if (curX == game.width() - 1 && curY == game.height() - 1) {
+      curY = -1;
+      curX = 0;
     } else {
-      curX = (curX + 1) % game.width();
+      GridNav::stepRight(curX, curY, game.width(), game.height());
     }
     requestUpdate();
     return;

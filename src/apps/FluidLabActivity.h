@@ -2,6 +2,7 @@
 
 #include <cstdint>
 
+#include "FluidEngine.h"
 #include "activities/Activity.h"
 
 namespace apps {
@@ -17,38 +18,32 @@ class FluidLabActivity final : public Activity {
   void render(RenderLock&& lock) override;
 
  private:
-  struct Particle {
-    float x = 0.0f;
-    float y = 0.0f;
-    float vx = 0.0f;
-    float vy = 0.0f;
+  enum class RefreshPreset : uint8_t {
+    Ultra = 0,   // Hardware X3 turbo LUT (fastest Hz, tests panel limit)
+    Fast = 1,    // Standard FAST_REFRESH (sharper contrast, balanced Hz)
+    Crisp = 2,   // HALF_REFRESH every frame (zero ghosting, slow Hz)
+    Paused = 3,  // Frozen frame to inspect droplets & ghosting
   };
 
-  static constexpr int MAX_PARTICLES = 120;
-  static constexpr int GRID_COLS = 14;
-  static constexpr int GRID_ROWS = 16;
+  void applyDensityPreset(int idx);
+  void drawFastDisc(int cx, int cy, int r) const;
 
-  void resetParticles();
-  void stepPhysics(float dt);
-
-  Particle particles[MAX_PARTICLES];
-  int activeCount = 84;
+  fluid::FluidEngine engine;
+  int densityIdx = 1;  // 0=96, 1=180, 2=280, 3=400 particles
+  RefreshPreset mode = RefreshPreset::Ultra;
   bool imuActive = false;
-  bool paused = false;
   bool useObstacle = true;
-  bool halfRefreshMode = false;
-  int manualTiltDeg = 0;  // Fallback / override gravity tilt when no IMU or user presses < / >
+  int manualTiltDeg = 0;
   bool useManualTilt = false;
 
-  float gx = 0.0f;
-  float gy = 1.0f;
-  int tankW = 440;
-  int tankH = 500;
+  int32_t gxQ8 = 0;
+  int32_t gyQ8 = 256;
 
-  unsigned long lastFrameMs = 0;
   uint32_t frameCount = 0;
-  uint32_t lastRefreshMs = 0;
-  float smoothFps = 0.0f;
+  uint32_t lastSimUs = 0;
+  uint32_t lastDrawUs = 0;
+  uint32_t lastEinkMs = 0;
+  uint32_t smoothTotalMs = 0;
 };
 
 }  // namespace apps

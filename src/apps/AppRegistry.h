@@ -37,12 +37,14 @@ class AppRegistry final {
 
   bool isEnabled(const std::string& id) const { return !config.isDisabled(id); }
   bool isPinned(const std::string& id) const { return config.isPinned(id); }
+  bool isCompactDrawer() const { return config.compactDrawer; }
   const AppUserConfig& userConfig() const { return config; }
 
   void setEnabled(const std::string& id, bool enabled);
   void togglePinned(const std::string& id);
   bool movePinned(const std::string& id, int delta);
   void setActiveWidget(const std::string& id);
+  void setCompactDrawer(bool compact);
 
   size_t enabledCount() const;
   size_t wasmCount() const;

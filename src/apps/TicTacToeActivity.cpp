@@ -4,6 +4,8 @@
 
 #include <cstdio>
 
+#include "GridNav.h"
+
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -111,16 +113,16 @@ void TicTacToeActivity::loop() {
       screen = Screen::ModePicker;
       dirty = true;
     } else if (mappedInput.wasPressed(navUp)) {
-      curY = (curY + 2) % 3;
+      GridNav::stepUp(curX, curY, 3, 3);
       dirty = true;
     } else if (mappedInput.wasPressed(navDown)) {
-      curY = (curY + 1) % 3;
+      GridNav::stepDown(curX, curY, 3, 3);
       dirty = true;
     } else if (mappedInput.wasPressed(navLeft)) {
-      curX = (curX + 2) % 3;
+      GridNav::stepLeft(curX, curY, 3, 3);
       dirty = true;
     } else if (mappedInput.wasPressed(navRight)) {
-      curX = (curX + 1) % 3;
+      GridNav::stepRight(curX, curY, 3, 3);
       dirty = true;
     } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
       if (game.getStatus() != 0) {
@@ -246,7 +248,7 @@ void TicTacToeActivity::render(RenderLock&&) {
   else msg = (game.currentTurn() == 1) ? "X to move — Select to place" : "O to move — Select to place";
   renderer.drawCenteredText(UI_10_FONT_ID, bannerY, msg, true, EpdFontFamily::BOLD);
 
-  const auto labels = mappedInput.mapLabels("Modes", game.getStatus() ? "Rematch" : "Place", "Up", "Down");
+  const auto labels = mappedInput.mapLabels("Menu", game.getStatus() ? "Rematch" : "Place", "Up", "Down");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   GUI.drawSideButtonHints(renderer, "<", ">");
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);

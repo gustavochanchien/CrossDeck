@@ -240,6 +240,13 @@ class GfxRenderer {
 
   // Fading fix control
   void setFadingFix(const bool enabled) { fadingFix = enabled; }
+  void setFastUiMode(const bool enabled) const {
+#ifndef SIMULATOR
+    display.setFastUiMode(enabled);
+#else
+    (void)enabled;
+#endif
+  }
 
   // Screen ops
   int getScreenWidth() const;

@@ -4,6 +4,8 @@
 
 #include <cstdio>
 
+#include "GridNav.h"
+
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -305,16 +307,16 @@ void BattleshipActivity::loop() {
         startNewMatch();
       }
     } else if (mappedInput.wasPressed(navUp)) {
-      curY = (curY + battleship::SIZE - 1) % battleship::SIZE;
+      GridNav::stepUp(curX, curY, battleship::SIZE, battleship::SIZE);
       dirty = true;
     } else if (mappedInput.wasPressed(navDown)) {
-      curY = (curY + 1) % battleship::SIZE;
+      GridNav::stepDown(curX, curY, battleship::SIZE, battleship::SIZE);
       dirty = true;
     } else if (mappedInput.wasPressed(navLeft)) {
-      curX = (curX + battleship::SIZE - 1) % battleship::SIZE;
+      GridNav::stepLeft(curX, curY, battleship::SIZE, battleship::SIZE);
       dirty = true;
     } else if (mappedInput.wasPressed(navRight)) {
-      curX = (curX + 1) % battleship::SIZE;
+      GridNav::stepRight(curX, curY, battleship::SIZE, battleship::SIZE);
       dirty = true;
     } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
       fireAtCursor();
@@ -362,7 +364,7 @@ void BattleshipActivity::render(RenderLock&&) {
       }
       renderer.drawCenteredText(UI_12_FONT_ID, h / 2 - 34, msg, true, EpdFontFamily::BOLD);
       renderer.drawCenteredText(UI_10_FONT_ID, h / 2 + 14, "Press Select when ready");
-      const auto labels = mappedInput.mapLabels("Back", "Ready", "", "");
+      const auto labels = mappedInput.mapLabels("Menu", "Ready", "", "");
       GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     }
     renderer.displayBuffer();
@@ -397,7 +399,7 @@ void BattleshipActivity::render(RenderLock&&) {
                               EpdFontFamily::BOLD);
     renderer.drawCenteredText(SMALL_FONT_ID, gy + gsz + 50, "Fleet: 4, 3, 3, 2, 2 · Press Select to deploy!");
 
-    const auto labels = mappedInput.mapLabels("Back", "Deploy", "Shuffle", "Shuffle");
+    const auto labels = mappedInput.mapLabels("Menu", "Deploy", "Shuffle", "Shuffle");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     GUI.drawSideButtonHints(renderer, "<", ">");
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
@@ -514,7 +516,7 @@ void BattleshipActivity::render(RenderLock&&) {
     renderer.drawText(SMALL_FONT_ID, px + 10, my + 114, "■ Hit · × Miss", true);
   }
 
-  const auto labels = mappedInput.mapLabels("Modes", winner >= 0 ? "Rematch" : "Fire", "Up", "Down");
+  const auto labels = mappedInput.mapLabels("Menu", winner >= 0 ? "Rematch" : "Fire", "Up", "Down");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   GUI.drawSideButtonHints(renderer, "<", ">");
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);

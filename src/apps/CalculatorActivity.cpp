@@ -6,6 +6,7 @@
 #include <cstdio>
 
 #include "CalcEngine.h"
+#include "GridNav.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -104,22 +105,22 @@ void CalculatorActivity::loop() {
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
   if (mappedInput.wasPressed(navUp)) {
-    selRow = (selRow + ROWS - 1) % ROWS;
+    GridNav::stepUp(selCol, selRow, COLS, ROWS);
     requestUpdate();
     return;
   }
   if (mappedInput.wasPressed(navDown)) {
-    selRow = (selRow + 1) % ROWS;
+    GridNav::stepDown(selCol, selRow, COLS, ROWS);
     requestUpdate();
     return;
   }
   if (mappedInput.wasPressed(navLeft)) {
-    selCol = (selCol + COLS - 1) % COLS;
+    GridNav::stepLeft(selCol, selRow, COLS, ROWS);
     requestUpdate();
     return;
   }
   if (mappedInput.wasPressed(navRight)) {
-    selCol = (selCol + 1) % COLS;
+    GridNav::stepRight(selCol, selRow, COLS, ROWS);
     requestUpdate();
     return;
   }

@@ -153,6 +153,7 @@ bool loadAppConfig(AppUserConfig& out) {
     }
   }
   out.activeWidgetId = doc["activeWidget"] | std::string("");
+  out.compactDrawer = doc["compactDrawer"] | true;
   return true;
 }
 
@@ -164,6 +165,7 @@ bool saveAppConfig(const AppUserConfig& cfg) {
   JsonArray pin = doc["pinned"].to<JsonArray>();
   for (const auto& id : cfg.pinnedOrder) pin.add(id);
   if (!cfg.activeWidgetId.empty()) doc["activeWidget"] = cfg.activeWidgetId;
+  doc["compactDrawer"] = cfg.compactDrawer;
 
   std::string json;
   serializeJson(doc, json);

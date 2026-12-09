@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstring>
 
+#include "GridNav.h"
+
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -169,16 +171,16 @@ void ChessActivity::loop() {
         startNewMatch();
       }
     } else if (mappedInput.wasPressed(navUp)) {
-      curY = (curY + 7) % 8;
+      GridNav::stepUp(curX, curY, 8, 8);
       dirty = true;
     } else if (mappedInput.wasPressed(navDown)) {
-      curY = (curY + 1) % 8;
+      GridNav::stepDown(curX, curY, 8, 8);
       dirty = true;
     } else if (mappedInput.wasPressed(navLeft)) {
-      curX = (curX + 7) % 8;
+      GridNav::stepLeft(curX, curY, 8, 8);
       dirty = true;
     } else if (mappedInput.wasPressed(navRight)) {
-      curX = (curX + 1) % 8;
+      GridNav::stepRight(curX, curY, 8, 8);
       dirty = true;
     } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm) && isLocalTurn()) {
       const bool flip = (playMode == p2p::PlayMode::EspNowP2p && !localIsWhite);
@@ -348,7 +350,7 @@ void ChessActivity::render(RenderLock&&) {
   renderer.drawText(SMALL_FONT_ID, cardX + 14, cardY + 42, lastMoveText.c_str(), true);
 
   const bool ended = (st == chess::Status::Checkmate || st == chess::Status::Stalemate);
-  const auto labels = mappedInput.mapLabels(selectedSq >= 0 ? "Deselect" : "Modes",
+  const auto labels = mappedInput.mapLabels(selectedSq >= 0 ? "Cancel" : "Menu",
                                             ended ? "Rematch" : (selectedSq >= 0 ? "Move" : "Pick"), "Up", "Down");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   GUI.drawSideButtonHints(renderer, "<", ">");
