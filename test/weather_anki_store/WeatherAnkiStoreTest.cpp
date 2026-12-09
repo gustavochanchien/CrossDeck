@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "util/AnkiStore.h"
+#include "util/BeginnerHanziBitmaps.h"
 #include "util/WeatherStore.h"
 
 namespace {
@@ -301,6 +302,102 @@ TEST_F(WeatherAnkiStoreTest, FullDeckUploadStudyReviewStreakAndCleanup) {
   EXPECT_FALSE(Storage.exists(anki::REVIEWS_LOG_FILE));
   EXPECT_TRUE(anki::deleteDeck("spanish"));
   EXPECT_EQ(anki::loadSummary().deckCount, 0);
+}
+
+TEST_F(WeatherAnkiStoreTest, ParsesTsvCsvAndTxtFlashcardRows) {
+  std::string f, b;
+  // 3-column TSV joins extra columns onto back + unescapes \n
+  ASSERT_TRUE(anki::parseFlashcardRow("你好\tnǐ hǎo\tHello\\nLiterally: you good", false, f, b));
+  EXPECT_EQ(f, "你好");
+  EXPECT_EQ(b, "nǐ hǎo\nHello\nLiterally: you good");
+
+  // CSV with quoted commas and escaped quotes
+  ASSERT_TRUE(anki::parseFlashcardRow("\"Hello, world\",\"Hola, \"\"mundo\"\"\"", true, f, b));
+  EXPECT_EQ(f, "Hello, world");
+  EXPECT_EQ(b, "Hola, \"mundo\"");
+
+  // Plain .txt fallback delimiters and comment skipping
+  EXPECT_FALSE(anki::parseFlashcardRow("# comment line", false, f, b));
+  ASSERT_TRUE(anki::parseFlashcardRow("E-Ink :: Electrophoretic display", false, f, b));
+  EXPECT_EQ(f, "E-Ink");
+  EXPECT_EQ(b, "Electrophoretic display");
+  ASSERT_TRUE(anki::parseFlashcardRow("H2O | Water", false, f, b));
+  EXPECT_EQ(f, "H2O");
+  EXPECT_EQ(b, "Water");
+}
+
+TEST_F(WeatherAnkiStoreTest, SeedsDefaultBeginnerChineseAndSyncsSdFlashcardsFolder) {
+  // First sync seeds /flashcards/Beginner Chinese.tsv and imports it into decks.json
+  ASSERT_TRUE(anki::syncFlashcardsFolder());
+  EXPECT_TRUE(Storage.exists("/flashcards/Beginner Chinese.tsv"));
+
+  std::vector<anki::DeckInfo> decks;
+  ASSERT_TRUE(anki::loadDecks(decks));
+  ASSERT_EQ(decks.size(), 1u);
+  EXPECT_EQ(decks[0].id, "beginner_chinese");
+  EXPECT_EQ(decks[0].name, "Beginner Chinese");
+  EXPECT_EQ(decks[0].total, 35);
+
+  // Every single Hanzi in the starter Chinese deck MUST exist in BeginnerHanziBitmaps.h (zero tofu boxes!)
+  std::vector<anki::Card> cards;
+  ASSERT_TRUE(anki::loadSessionQueue("beginner_chinese", cards, 64, 64));
+  ASSERT_EQ(cards.size(), 35u);
+  for (const auto& c : cards) {
+    size_t pos = 0;
+    while (pos < c.front.size()) {
+      const unsigned char c0 = static_cast<unsigned char>(c.front[pos]);
+      uint32_t cp = 0;
+      if (c0 < 0x80) {
+        cp = c0;
+        pos += 1;
+      } else if ((c0 & 0xF0) == 0xE0 && pos + 2 < c.front.size()) {
+        cp = ((c0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(c.front[pos + 1]) & 0x3Fu) << 6) |
+             (static_cast<unsigned char>(c.front[pos + 2]) & 0x3Fu);
+        pos += 3;
+      } else {
+        pos += 1;
+        continue;
+      }
+      if (cp >= 0x4E00 && cp <= 0x9FFF) {
+        EXPECT_NE(anki::findBeginnerHanziBitmap(cp), nullptr)
+            << "Missing built-in Hanzi bitmap for codepoint U+" << std::hex << cp;
+      }
+    }
+  }
+
+  // Second sync with no changes is a fast no-op
+  EXPECT_FALSE(anki::syncFlashcardsFolder());
+
+  // Review card 1 ("一"), then edit /flashcards/Beginner Chinese.tsv -> progress must be preserved!
+  const anki::Card reviewed = anki::computeNextSchedule(cards[0], anki::Rating::Good, anki::currentEpochDay());
+  ASSERT_TRUE(anki::recordReview("beginner_chinese", "Beginner Chinese", reviewed, anki::Rating::Good));
+
+  std::string tsv;
+  ASSERT_TRUE(Storage.readFileToString("TEST", "/flashcards/Beginner Chinese.tsv", 65536, tsv));
+  tsv += "Bonus\tExtra card added by user\n";
+  ASSERT_TRUE(Storage.writeFile("/flashcards/Beginner Chinese.tsv", String(tsv.c_str())));
+  ASSERT_TRUE(anki::syncFlashcardsFolder());
+
+  ASSERT_TRUE(anki::loadDecks(decks));
+  EXPECT_EQ(decks[0].total, 36);
+  EXPECT_EQ(decks[0].newCount, 35);  // Card 1 kept its reviewed SM-2 schedule!
+
+  // Drop a custom CSV file into /flashcards/ -> auto-imported!
+  ASSERT_TRUE(Storage.writeFile("/flashcards/Custom Vocab.csv",
+                                String("Front,Back\n\"Bonjour, ami\",\"Hello, friend\"\nMerci,Thank you\n")));
+  ASSERT_TRUE(anki::syncFlashcardsFolder());
+  ASSERT_TRUE(anki::loadDecks(decks));
+  ASSERT_EQ(decks.size(), 2u);
+  const auto it = std::find_if(decks.begin(), decks.end(), [](const anki::DeckInfo& d) { return d.id == "custom_vocab"; });
+  ASSERT_NE(it, decks.end());
+  EXPECT_EQ(it->name, "Custom Vocab");
+  EXPECT_EQ(it->total, 2);
+
+  // Deleting an imported deck stays deleted until the SD file is edited
+  ASSERT_TRUE(anki::deleteDeck("custom_vocab"));
+  EXPECT_FALSE(anki::syncFlashcardsFolder());
+  ASSERT_TRUE(anki::loadDecks(decks));
+  EXPECT_EQ(decks.size(), 1u);
 }
 
 }  // namespace

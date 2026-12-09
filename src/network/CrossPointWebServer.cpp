@@ -3265,6 +3265,7 @@ void CrossPointWebServer::handlePostTime() {
 }
 
 void CrossPointWebServer::handleGetAnkiDecks() const {
+  anki::syncFlashcardsFolder();
   std::vector<anki::DeckInfo> decks;
   anki::loadDecks(decks);
   anki::Stats st;

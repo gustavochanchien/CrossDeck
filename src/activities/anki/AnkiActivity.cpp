@@ -11,6 +11,7 @@
 #include <sstream>
 
 #include "apps/QrExportActivity.h"
+#include "util/BeginnerHanziBitmaps.h"
 
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -18,6 +19,75 @@
 namespace {
 constexpr int OUTER_X = 18;
 constexpr int CARD_RADIUS = 12;
+
+bool decodeUtf8Codepoint(const std::string& s, size_t& pos, uint32_t& outCp) {
+  if (pos >= s.size()) return false;
+  const unsigned char c0 = static_cast<unsigned char>(s[pos]);
+  if (c0 < 0x80) {
+    outCp = c0;
+    pos += 1;
+    return true;
+  }
+  if ((c0 & 0xE0) == 0xC0 && pos + 1 < s.size()) {
+    outCp = ((c0 & 0x1Fu) << 6) | (static_cast<unsigned char>(s[pos + 1]) & 0x3Fu);
+    pos += 2;
+    return true;
+  }
+  if ((c0 & 0xF0) == 0xE0 && pos + 2 < s.size()) {
+    outCp = ((c0 & 0x0Fu) << 12) | ((static_cast<unsigned char>(s[pos + 1]) & 0x3Fu) << 6) |
+            (static_cast<unsigned char>(s[pos + 2]) & 0x3Fu);
+    pos += 3;
+    return true;
+  }
+  if ((c0 & 0xF8) == 0xF0 && pos + 3 < s.size()) {
+    outCp = ((c0 & 0x07u) << 18) | ((static_cast<unsigned char>(s[pos + 1]) & 0x3Fu) << 12) |
+            ((static_cast<unsigned char>(s[pos + 2]) & 0x3Fu) << 6) |
+            (static_cast<unsigned char>(s[pos + 3]) & 0x3Fu);
+    pos += 4;
+    return true;
+  }
+  pos += 1;
+  outCp = '?';
+  return true;
+}
+
+// If `line` consists solely of Hanzi characters present in our built-in bitmap table (plus optional spaces),
+// returns those glyph pointers so we can render crisp giant flashcard characters without needing an SD CJK font.
+bool extractHanziLineGlyphs(const std::string& line, std::vector<const uint8_t*>& outGlyphs) {
+  outGlyphs.clear();
+  size_t pos = 0;
+  uint32_t cp = 0;
+  while (decodeUtf8Codepoint(line, pos, cp)) {
+    if (cp == ' ' || cp == '\t') continue;
+    const uint8_t* bm = anki::findBeginnerHanziBitmap(cp);
+    if (!bm) {
+      outGlyphs.clear();
+      return false;
+    }
+    outGlyphs.push_back(bm);
+  }
+  return !outGlyphs.empty();
+}
+
+void drawHanziBitmap(GfxRenderer& renderer, const uint8_t* bm, const int x, const int y, const int scale) {
+  for (int row = 0; row < anki::HANZI_GLYPH_SIZE; ++row) {
+    const uint8_t* rowPtr = bm + row * anki::HANZI_GLYPH_ROW_BYTES;
+    int col = 0;
+    while (col < anki::HANZI_GLYPH_SIZE) {
+      const bool on = ((rowPtr[col >> 3] >> (7 - (col & 7))) & 1u) != 0;
+      if (!on) {
+        col++;
+        continue;
+      }
+      int runEnd = col + 1;
+      while (runEnd < anki::HANZI_GLYPH_SIZE && ((rowPtr[runEnd >> 3] >> (7 - (runEnd & 7))) & 1u) != 0) {
+        runEnd++;
+      }
+      renderer.fillRect(x + col * scale, y + row * scale, (runEnd - col) * scale, scale, true);
+      col = runEnd;
+    }
+  }
+}
 
 std::vector<std::string> wrapLines(const GfxRenderer& renderer, const int fontId, const std::string& text,
                                    const int maxWidth, const size_t maxLines) {
@@ -80,6 +150,7 @@ void AnkiActivity::onEnter() {
 }
 
 void AnkiActivity::reloadDecks() {
+  anki::syncFlashcardsFolder();
   anki::loadDecks(decks);
   anki::loadStats(stats);
   if (selectedDeck >= static_cast<int>(decks.size())) {
@@ -232,6 +303,58 @@ void AnkiActivity::loop() {
 
 void AnkiActivity::drawWrappedCenteredText(const std::string& text, const int fontId, const int x, const int y,
                                            const int w, const int maxH, const bool bold) {
+  // Check if the first paragraph is a pure built-in Hanzi line (e.g. "水", "你好") so we render it
+  // large and crisp on e-ink even when no SD CJK font is installed.
+  const size_t firstNl = text.find('\n');
+  const std::string firstLine = (firstNl == std::string::npos) ? text : text.substr(0, firstNl);
+  std::vector<const uint8_t*> hanziGlyphs;
+  if (extractHanziLineGlyphs(firstLine, hanziGlyphs)) {
+    const std::string rest = (firstNl == std::string::npos) ? "" : text.substr(firstNl + 1);
+    const int lineH = renderer.getLineHeight(fontId) + 6;
+    const auto restLines =
+        rest.empty() ? std::vector<std::string>{}
+                     : wrapLines(renderer, fontId, rest, w, static_cast<size_t>(std::max(1, maxH / lineH)));
+    const int restH = restLines.empty() ? 0 : (14 + static_cast<int>(restLines.size()) * lineH);
+    const int availHanziH = std::max(anki::HANZI_GLYPH_SIZE, maxH - restH);
+
+    int scale = 1;
+    const int maxScale = (bold && hanziGlyphs.size() == 1) ? 3 : 2;
+    for (int s = maxScale; s >= 1; --s) {
+      const int gPx = anki::HANZI_GLYPH_SIZE * s;
+      const int gap = 10 * s;
+      const int totalW = static_cast<int>(hanziGlyphs.size()) * gPx +
+                         static_cast<int>(hanziGlyphs.size() - 1) * gap;
+      if (gPx <= availHanziH && totalW <= w) {
+        scale = s;
+        break;
+      }
+    }
+
+    const int gPx = anki::HANZI_GLYPH_SIZE * scale;
+    const int gap = 10 * scale;
+    const int totalW =
+        static_cast<int>(hanziGlyphs.size()) * gPx + static_cast<int>(hanziGlyphs.size() - 1) * gap;
+    const int totalH = gPx + restH;
+    int curY = y + std::max(0, (maxH - totalH) / 2);
+    int curX = x + std::max(0, (w - totalW) / 2);
+    for (const uint8_t* bm : hanziGlyphs) {
+      drawHanziBitmap(renderer, bm, curX, curY, scale);
+      curX += gPx + gap;
+    }
+
+    if (!restLines.empty()) {
+      curY += gPx + 14;
+      const EpdFontFamily::Style style = bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+      for (const auto& line : restLines) {
+        const int tw = renderer.getTextWidth(fontId, line.c_str(), style);
+        const int drawX = x + std::max(0, (w - tw) / 2);
+        renderer.drawText(fontId, drawX, curY, line.c_str(), true, style);
+        curY += lineH;
+      }
+    }
+    return;
+  }
+
   const int lineH = renderer.getLineHeight(fontId) + 6;
   const size_t maxLines = static_cast<size_t>(std::max(1, maxH / std::max(12, lineH)));
   const auto lines = wrapLines(renderer, fontId, text, w, maxLines);
@@ -275,7 +398,7 @@ void AnkiActivity::renderDeckList() {
     const int boxY = listTop + std::max(10, (listBottom - listTop - boxH) / 2);
     renderer.drawRoundedRect(safe.x + OUTER_X, boxY, contentW, boxH, 2, CARD_RADIUS, true);
     drawWrappedCenteredText(
-        "No Anki decks yet.\n\nTap Hotspot on Home, open the Companion App on your phone, and drop any .apkg or .csv deck (or create cards).",
+        "No flashcard decks yet.\n\nDrop .tsv, .csv, or .txt files into /flashcards on the SD card, or import .apkg decks via the Companion App.",
         UI_10_FONT_ID, safe.x + OUTER_X + 18, boxY + 14, contentW - 36, boxH - 28, false);
   } else {
     const int rowH = 66;

@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <map>
 
 #include "util/WeatherStore.h"
 
@@ -89,6 +90,246 @@ void rollOverStatsIfNewDay(Stats& stats) {
   if (lastEd > 0 && todayEd > lastEd + 1) {
     stats.streakDays = 0;
   }
+}
+
+std::string trimAscii(const std::string& s) {
+  size_t a = 0;
+  while (a < s.size() && (s[a] == ' ' || s[a] == '\t' || s[a] == '\r' || s[a] == '\n')) a++;
+  size_t b = s.size();
+  while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\r' || s[b - 1] == '\n')) b--;
+  return s.substr(a, b - a);
+}
+
+std::string unescapeNewlines(const std::string& s) {
+  if (s.find("\\n") == std::string::npos) return s;
+  std::string out;
+  out.reserve(s.size());
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '\\' && i + 1 < s.size() && s[i + 1] == 'n') {
+      out.push_back('\n');
+      ++i;
+    } else {
+      out.push_back(s[i]);
+    }
+  }
+  return out;
+}
+
+std::string toLowerAscii(std::string s) {
+  for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return s;
+}
+
+bool isHeaderRow(const std::string& f, const std::string& b) {
+  const std::string lf = toLowerAscii(trimAscii(f));
+  const std::string lb = toLowerAscii(trimAscii(b));
+  const bool frontHdr = (lf == "front" || lf == "question" || lf == "term" || lf == "hanzi" || lf == "character" ||
+                         lf == "word" || lf == "chinese");
+  const bool backHdr = (lb == "back" || lb == "answer" || lb == "definition" || lb == "pinyin" || lb == "meaning" ||
+                        lb == "english" || lb == "translation" || lb.rfind("pinyin\n", 0) == 0);
+  return frontHdr && backHdr;
+}
+
+bool hasFlashcardExt(const std::string& lowerName, std::string& outExt) {
+  const size_t dot = lowerName.find_last_of('.');
+  if (dot == std::string::npos) return false;
+  outExt = lowerName.substr(dot);
+  return outExt == ".tsv" || outExt == ".csv" || outExt == ".txt" || outExt == ".jsonl";
+}
+
+std::string prettifyDeckNameFromFilename(const std::string& fileName) {
+  const size_t dot = fileName.find_last_of('.');
+  std::string stem = (dot == std::string::npos) ? fileName : fileName.substr(0, dot);
+  for (char& c : stem) {
+    if (c == '_' || c == '-') c = ' ';
+  }
+  stem = trimAscii(stem);
+  return stem.empty() ? "Flashcards" : stem;
+}
+
+constexpr const char* DEFAULT_BEGINNER_CHINESE_FILENAME = "Beginner Chinese.tsv";
+
+constexpr const char* DEFAULT_BEGINNER_CHINESE_TSV =
+    "# CrossInk Flashcards (/flashcards) — Edit or add your own .tsv, .csv, .txt, or .jsonl files!\n"
+    "# Format: Front<TAB>Pinyin<TAB>Meaning (extra columns join onto the card back)\n"
+    "Front\tPinyin\tMeaning\n"
+    "一\tyī\tOne\\nA single horizontal stroke\n"
+    "二\tèr\tTwo\\nTwo horizontal strokes\n"
+    "三\tsān\tThree\\nThree horizontal strokes\n"
+    "人\trén\tPerson / People\\nShaped like a walking figure\n"
+    "大\tdà\tBig / Large\\nPerson stretching both arms wide\n"
+    "小\txiǎo\tSmall / Little\\nTiny pieces split to the sides\n"
+    "口\tkǒu\tMouth / Opening\\nA square open mouth\n"
+    "目\tmù\tEye\\nAn eye standing upright\n"
+    "手\tshǒu\tHand\\nOutstretched fingers and palm\n"
+    "心\txīn\tHeart / Mind\\nCore radical for feelings\n"
+    "日\trì\tSun / Day\\nSun with a bar across the middle\n"
+    "月\tyuè\tMoon / Month\\nCrescent moon shape\n"
+    "明\tmíng\tBright / Clear\\nSun + Moon together\n"
+    "山\tshān\tMountain\\nThree rising mountain peaks\n"
+    "水\tshuǐ\tWater\\nFlowing stream with droplets\n"
+    "火\thuǒ\tFire\\nRising flames and sparks\n"
+    "木\tmù\tTree / Wood\\nTrunk, branches, and roots\n"
+    "天\ttiān\tSky / Day / Heaven\\nLine above Big = the sky\n"
+    "我\twǒ\tI / Me\n"
+    "你\tnǐ\tYou\n"
+    "他\ttā\tHe / Him\n"
+    "好\thǎo\tGood / Well\\nRadical: woman + child\n"
+    "是\tshì\tTo be (am / is / are)\n"
+    "不\tbù\tNo / Not\n"
+    "爱\tài\tLove\n"
+    "书\tshū\tBook\n"
+    "茶\tchá\tTea\n"
+    "吃\tchī\tTo eat\n"
+    "喝\thē\tTo drink\n"
+    "学\txué\tTo learn / Study\n"
+    "你好\tnǐ hǎo\tHello / Hi\\nLiterally: \"you good\"\n"
+    "谢谢\txièxie\tThank you\n"
+    "再见\tzàijiàn\tGoodbye\\nLiterally: \"again see\"\n"
+    "中国\tZhōngguó\tChina\\nLiterally: \"Middle Kingdom\"\n"
+    "学习\txuéxí\tTo study / Practice\n";
+
+struct SdImportRecord {
+  std::string deckId;
+  uint32_t size = 0;
+  bool deleted = false;
+};
+
+void loadSdImports(std::map<std::string, SdImportRecord>& out) {
+  out.clear();
+  std::string raw;
+  if (!Storage.readFileToString("ANKI", SD_IMPORTS_FILE, 8192, raw) || raw.empty()) return;
+  JsonDocument doc;
+  if (deserializeJson(doc, raw.c_str(), raw.size()) || !doc.is<JsonObject>()) return;
+  for (JsonPairConst kv : doc.as<JsonObjectConst>()) {
+    if (!kv.value().is<JsonObjectConst>()) continue;
+    SdImportRecord rec;
+    rec.deckId = kv.value()["id"] | "";
+    rec.size = kv.value()["size"] | 0u;
+    rec.deleted = kv.value()["deleted"] | false;
+    if (!rec.deckId.empty()) {
+      out[kv.key().c_str()] = std::move(rec);
+    }
+  }
+}
+
+void saveSdImports(const std::map<std::string, SdImportRecord>& recs) {
+  Storage.ensureDirectoryExists("/.crossink");
+  Storage.ensureDirectoryExists(ANKI_DIR);
+  JsonDocument doc;
+  JsonObject root = doc.to<JsonObject>();
+  for (const auto& kv : recs) {
+    JsonObject obj = root[kv.first].to<JsonObject>();
+    obj["id"] = kv.second.deckId;
+    obj["size"] = kv.second.size;
+    if (kv.second.deleted) obj["deleted"] = true;
+  }
+  String encoded;
+  serializeJson(doc, encoded);
+  Storage.writeFile(SD_IMPORTS_FILE, encoded);
+}
+
+void loadExistingProgressByFront(const std::string& deckId, std::map<std::string, Card>& out) {
+  out.clear();
+  const std::string path = deckFilePath(deckId);
+  HalFile file;
+  if (!Storage.openFileForRead("ANKI", path, file)) return;
+  std::string line;
+  Card c;
+  while (out.size() < 400 && readLine(file, line)) {
+    if (!parseCardLine(line, c)) continue;
+    if (c.dueDay > 0 || c.reps > 0 || c.lapses > 0) {
+      out[c.front] = c;
+    }
+  }
+  file.close();
+}
+
+bool importTextDeckFile(const std::string& srcPath, const std::string& deckId, const std::string& deckName,
+                        const bool isCsv, const bool isJsonl) {
+  HalFile in;
+  if (!Storage.openFileForRead("ANKI", srcPath, in)) return false;
+
+  std::map<std::string, Card> prevProgress;
+  loadExistingProgressByFront(deckId, prevProgress);
+
+  Storage.ensureDirectoryExists("/.crossink");
+  Storage.ensureDirectoryExists(ANKI_DIR);
+  const std::string dstPath = deckFilePath(deckId);
+  const std::string tmpPath = dstPath + ".tmp";
+  HalFile out;
+  if (!Storage.openFileForWrite("ANKI", tmpPath, out)) {
+    in.close();
+    return false;
+  }
+
+  std::string line;
+  uint32_t nextId = 1;
+  bool firstLine = true;
+  bool checkedHeader = false;
+  uint32_t cardCount = 0;
+
+  while (readLine(in, line)) {
+    if (firstLine) {
+      firstLine = false;
+      if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
+          static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF) {
+        line.erase(0, 3);
+      }
+    }
+    if (line.empty()) continue;
+
+    Card card;
+    if (isJsonl) {
+      if (!parseCardLine(line, card)) continue;
+      if (card.id == 0) card.id = nextId;
+      nextId = std::max(nextId + 1, card.id + 1);
+    } else {
+      std::string front, back;
+      if (!parseFlashcardRow(line, isCsv, front, back)) continue;
+      if (!checkedHeader) {
+        checkedHeader = true;
+        if (isHeaderRow(front, back)) continue;
+      }
+      card.id = nextId++;
+      card.front = std::move(front);
+      card.back = std::move(back);
+      auto it = prevProgress.find(card.front);
+      if (it != prevProgress.end()) {
+        card.dueDay = it->second.dueDay;
+        card.interval = it->second.interval;
+        card.ease = it->second.ease;
+        card.reps = it->second.reps;
+        card.lapses = it->second.lapses;
+        card.ankiCardId = it->second.ankiCardId;
+      }
+    }
+
+    const std::string encoded = serializeCardLine(card);
+    if (out.write(reinterpret_cast<const uint8_t*>(encoded.data()), encoded.size()) != encoded.size() ||
+        out.write('\n') != 1) {
+      in.close();
+      out.close();
+      Storage.remove(tmpPath.c_str());
+      return false;
+    }
+    cardCount++;
+  }
+
+  in.close();
+  out.close();
+
+  if (cardCount == 0) {
+    Storage.remove(tmpPath.c_str());
+    return false;
+  }
+
+  Storage.remove(dstPath.c_str());
+  if (!Storage.rename(tmpPath.c_str(), dstPath.c_str())) {
+    Storage.remove(tmpPath.c_str());
+    return false;
+  }
+  return recountDeck(deckId, deckName, nullptr);
 }
 
 }  // namespace
@@ -416,6 +657,17 @@ bool deleteDeck(const std::string& rawId) {
   if (Storage.exists(path.c_str())) {
     Storage.remove(path.c_str());
   }
+  std::map<std::string, SdImportRecord> imports;
+  loadSdImports(imports);
+  bool touchedImports = false;
+  for (auto& kv : imports) {
+    if (kv.second.deckId == id) {
+      kv.second.deleted = true;
+      touchedImports = true;
+    }
+  }
+  if (touchedImports) saveSdImports(imports);
+
   std::vector<DeckInfo> decks;
   loadDecks(decks);
   decks.erase(std::remove_if(decks.begin(), decks.end(), [&](const DeckInfo& d) { return d.id == id; }), decks.end());
@@ -586,6 +838,194 @@ bool clearReviewsLog() {
     return Storage.remove(REVIEWS_LOG_FILE);
   }
   return true;
+}
+
+bool parseFlashcardRow(const std::string& rawLine, const bool isCsv, std::string& outFront, std::string& outBack) {
+  outFront.clear();
+  outBack.clear();
+  const std::string trimmed = trimAscii(rawLine);
+  if (trimmed.empty() || trimmed[0] == '#') return false;
+
+  std::vector<std::string> fields;
+  if (isCsv) {
+    std::string cur;
+    bool inQuotes = false;
+    for (size_t i = 0; i < rawLine.size(); ++i) {
+      const char c = rawLine[i];
+      if (inQuotes) {
+        if (c == '"') {
+          if (i + 1 < rawLine.size() && rawLine[i + 1] == '"') {
+            cur.push_back('"');
+            ++i;
+          } else {
+            inQuotes = false;
+          }
+        } else {
+          cur.push_back(c);
+        }
+      } else {
+        if (c == '"' && cur.empty()) {
+          inQuotes = true;
+        } else if (c == ',') {
+          fields.push_back(trimAscii(cur));
+          cur.clear();
+        } else {
+          cur.push_back(c);
+        }
+      }
+    }
+    fields.push_back(trimAscii(cur));
+  } else if (rawLine.find('\t') != std::string::npos) {
+    size_t start = 0;
+    while (start <= rawLine.size()) {
+      const size_t tab = rawLine.find('\t', start);
+      if (tab == std::string::npos) {
+        fields.push_back(trimAscii(rawLine.substr(start)));
+        break;
+      }
+      fields.push_back(trimAscii(rawLine.substr(start, tab - start)));
+      start = tab + 1;
+    }
+  } else {
+    // Plain .txt fallback delimiters: `::`, `|`, or `;`
+    size_t sepPos = trimmed.find("::");
+    size_t sepLen = 2;
+    if (sepPos == std::string::npos) {
+      sepPos = trimmed.find('|');
+      sepLen = 1;
+    }
+    if (sepPos == std::string::npos) {
+      sepPos = trimmed.find(';');
+      sepLen = 1;
+    }
+    if (sepPos == std::string::npos) return false;
+    fields.push_back(trimAscii(trimmed.substr(0, sepPos)));
+    fields.push_back(trimAscii(trimmed.substr(sepPos + sepLen)));
+  }
+
+  if (fields.size() < 2) return false;
+  outFront = unescapeNewlines(fields[0]);
+  if (outFront.empty()) return false;
+
+  for (size_t i = 1; i < fields.size(); ++i) {
+    if (fields[i].empty()) continue;
+    if (!outBack.empty()) outBack.push_back('\n');
+    outBack += unescapeNewlines(fields[i]);
+  }
+  return !outBack.empty();
+}
+
+bool seedDefaultChineseFlashcards() {
+  Storage.ensureDirectoryExists(FLASHCARDS_DIR);
+  const std::string defaultPath = std::string(FLASHCARDS_DIR) + "/" + DEFAULT_BEGINNER_CHINESE_FILENAME;
+  if (Storage.exists(defaultPath.c_str())) return false;
+  return Storage.writeFile(defaultPath.c_str(), String(DEFAULT_BEGINNER_CHINESE_TSV));
+}
+
+bool syncFlashcardsFolder() {
+  Storage.ensureDirectoryExists(FLASHCARDS_DIR);
+
+  // First-run seeding: populate /flashcards/Beginner Chinese.tsv once so users can start studying right away.
+  if (!Storage.exists(STARTER_SEEDED_FILE)) {
+    bool hasAnyFlashcardFile = false;
+    HalFile probeDir = Storage.open(FLASHCARDS_DIR, O_RDONLY);
+    if (probeDir && probeDir.isDirectory()) {
+      HalFile entry;
+      while ((entry = probeDir.openNextFile())) {
+        if (!entry.isDirectory()) {
+          char nameBuf[128] = {0};
+          entry.getName(nameBuf, sizeof(nameBuf));
+          std::string ext;
+          if (nameBuf[0] && nameBuf[0] != '.' && hasFlashcardExt(toLowerAscii(nameBuf), ext)) {
+            hasAnyFlashcardFile = true;
+            entry.close();
+            break;
+          }
+        }
+        entry.close();
+      }
+      probeDir.close();
+    } else if (probeDir) {
+      probeDir.close();
+    }
+
+    if (!hasAnyFlashcardFile) {
+      seedDefaultChineseFlashcards();
+    }
+    Storage.ensureDirectoryExists("/.crossink");
+    Storage.ensureDirectoryExists(ANKI_DIR);
+    Storage.writeFile(STARTER_SEEDED_FILE, String("1"));
+  }
+
+  HalFile dir = Storage.open(FLASHCARDS_DIR, O_RDONLY);
+  if (!dir || !dir.isDirectory()) {
+    if (dir) dir.close();
+    return false;
+  }
+
+  std::map<std::string, SdImportRecord> imports;
+  loadSdImports(imports);
+  bool importsDirty = false;
+  bool anyDeckChanged = false;
+
+  std::vector<DeckInfo> existingDecks;
+  loadDecks(existingDecks);
+  auto hasDeckId = [&](const std::string& id) {
+    for (const auto& d : existingDecks) {
+      if (d.id == id) return true;
+    }
+    return false;
+  };
+
+  HalFile entry;
+  int scanned = 0;
+  while (scanned < 64 && (entry = dir.openNextFile())) {
+    if (entry.isDirectory()) {
+      entry.close();
+      continue;
+    }
+    char nameBuf[128] = {0};
+    entry.getName(nameBuf, sizeof(nameBuf));
+    const uint32_t fileSize = static_cast<uint32_t>(entry.size());
+    entry.close();
+
+    if (!nameBuf[0] || nameBuf[0] == '.') continue;
+    const std::string fileName = nameBuf;
+    std::string ext;
+    if (!hasFlashcardExt(toLowerAscii(fileName), ext)) continue;
+    if (fileSize == 0 || fileSize > 262144u) continue;
+    scanned++;
+
+    const std::string deckName = prettifyDeckNameFromFilename(fileName);
+    const std::string deckId = sanitizeDeckId(deckName);
+
+    auto it = imports.find(fileName);
+    const bool alreadyImportedSameSize =
+        (it != imports.end() && it->second.size == fileSize && it->second.deckId == deckId);
+    if (alreadyImportedSameSize) {
+      if (it->second.deleted) continue;
+      if (hasDeckId(deckId) && Storage.exists(deckFilePath(deckId).c_str())) continue;
+    }
+
+    const std::string fullPath = std::string(FLASHCARDS_DIR) + "/" + fileName;
+    const bool ok = importTextDeckFile(fullPath, deckId, deckName, ext == ".csv", ext == ".jsonl");
+    if (ok) {
+      SdImportRecord rec;
+      rec.deckId = deckId;
+      rec.size = fileSize;
+      rec.deleted = false;
+      imports[fileName] = std::move(rec);
+      importsDirty = true;
+      anyDeckChanged = true;
+      LOG_INF("ANKI", "Synced SD flashcards '%s' -> deck '%s'", fileName.c_str(), deckId.c_str());
+    }
+  }
+  dir.close();
+
+  if (importsDirty) {
+    saveSdImports(imports);
+  }
+  return anyDeckChanged;
 }
 
 }  // namespace anki

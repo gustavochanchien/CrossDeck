@@ -139,16 +139,29 @@ def test_live_http_api(tmp_sd: Path):
         code, _, raw = http_json(base, "/api/anki/stats", "POST", {"dailyGoal": 25})
         assert code == 200 and json.loads(raw)["ok"] is True
 
-        # GET /api/anki/decks
+        # GET /api/anki/decks auto-seeds /flashcards/Beginner Chinese.tsv and returns both decks
         code, _, raw = http_json(base, "/api/anki/decks")
         decks_doc = json.loads(raw)
         assert decks_doc["stats"]["dailyGoal"] == 25
-        assert len(decks_doc["decks"]) == 1 and decks_doc["decks"][0]["id"] == "math"
+        deck_ids = [d["id"] for d in decks_doc["decks"]]
+        assert deck_ids[0] == "math" and "beginner_chinese" in deck_ids, f"Unexpected decks: {decks_doc['decks']}"
+        zh_deck = next(d for d in decks_doc["decks"] if d["id"] == "beginner_chinese")
+        assert zh_deck["total"] == 35 and zh_deck["name"] == "Beginner Chinese"
+        assert (tmp_sd / "flashcards" / "Beginner Chinese.tsv").exists(), "Expected /flashcards/Beginner Chinese.tsv seeded"
 
-        # GET /api/status reflects new weather & Anki counts
+        # Dropping a custom .csv deck in /flashcards/ is automatically imported on next /api/anki/decks
+        (tmp_sd / "flashcards" / "Quick Spanish.csv").write_text(
+            'Front,Back\n"Buenos dias","Good morning"\nGracias,Thank you\n', encoding="utf-8"
+        )
+        code, _, raw = http_json(base, "/api/anki/decks")
+        decks_doc2 = json.loads(raw)
+        sp_deck = next((d for d in decks_doc2["decks"] if d["id"] == "quick_spanish"), None)
+        assert sp_deck is not None and sp_deck["total"] == 2, f"Custom /flashcards CSV not auto-imported: {decks_doc2}"
+
+        # GET /api/status reflects new weather & Anki counts (math=2 + beginner_chinese=35 + quick_spanish=2)
         code, _, raw = http_json(base, "/api/status")
         st2 = json.loads(raw)
-        assert st2["ankiDecks"] == 1 and st2["ankiNew"] == 2 and st2["weatherLocation"] == "Test City"
+        assert st2["ankiDecks"] == 3 and st2["ankiNew"] == 39 and st2["weatherLocation"] == "Test City"
 
         # Upload & delete a second throwaway deck
         code, _, _ = http_json(base, "/api/anki/deck?id=temp&name=Temp", "POST", c1, "application/x-ndjson")
@@ -277,21 +290,28 @@ def test_ui_anki_settings_and_sleep(tmp_sd: Path):
         "3800:CONFIRM:80;"   # Flip -> Card 1 Answer
         "4300:LEFT:80;"      # Rate Good (Back button = Good -> advances to Card 2 Front)
         "4800:LEFT:80;"      # Back -> Return to Anki Deck List
-        "5300:LEFT:80;"      # Back -> Return to App Drawer
-        "5800:RIGHT:80;"     # Down -> Select slot 1 (Hello Counter WASM app)
-        "6300:CONFIRM:80;"   # Launch Hello Counter WASM app!
-        "6900:CONFIRM:80;"   # WASM on_input(Confirm) -> Count = 1
-        "7300:CONFIRM:80;"   # WASM on_input(Confirm) -> Count = 2
-        "7700:RIGHT:80;"     # WASM on_input(Down) -> Count = 1
-        "8100:DOWN:80;"      # WASM on_input(Right) -> Zero-Wi-Fi QR Export ("Count: 1")
-        "8600:LEFT:80;"      # Close QR Export -> back to Hello Counter
-        "9100:LEFT:80;"      # Back -> exit Hello Counter to App Drawer
-        "9600:LEFT:80;"      # Back -> Hub Home
-        "10200:SLEEP;"       # Enter Daily Dashboard Sleep Screen
-        "11200:QUIT"
+        "5200:RIGHT:80;"     # Down -> Select slot 1 (Beginner Chinese deck!)
+        "5600:CONFIRM:80;"   # Open Beginner Chinese -> Card 1 Front (large Hanzi bitmap!)
+        "6100:CONFIRM:80;"   # Flip -> Card 1 Answer (Pinyin + English)
+        "6600:UP:80;"        # Side < -> Return to Anki Deck List
+        "7100:LEFT:80;"      # Back -> Return to App Drawer
+        "7600:RIGHT:80;"     # Down -> Select slot 1 (Hello Counter WASM app)
+        "8100:CONFIRM:80;"   # Launch Hello Counter WASM app!
+        "8700:CONFIRM:80;"   # WASM on_input(Confirm) -> Count = 1
+        "9100:CONFIRM:80;"   # WASM on_input(Confirm) -> Count = 2
+        "9500:RIGHT:80;"     # WASM on_input(Down) -> Count = 1
+        "9900:DOWN:80;"      # WASM on_input(Right) -> Zero-Wi-Fi QR Export ("Count: 1")
+        "10400:LEFT:80;"     # Close QR Export -> back to Hello Counter
+        "10900:LEFT:80;"     # Back -> exit Hello Counter to App Drawer
+        "11400:LEFT:80;"     # Back -> Hub Home
+        "12000:SLEEP;"       # Enter Daily Dashboard Sleep Screen
+        "13000:QUIT"
     )
-    env["CROSSPOINT_SIM_SCREENSHOTS"] = f"6600:{shots}/wasm_app.bmp;8350:{shots}/wasm_qr.bmp;10900:{shots}/sleep_ok.bmp"
-    res = subprocess.run([str(SIM_BIN)], env=env, capture_output=True, text=True, timeout=20)
+    env["CROSSPOINT_SIM_SCREENSHOTS"] = (
+        f"5850:{shots}/chinese_front.bmp;6350:{shots}/chinese_back.bmp;"
+        f"8400:{shots}/wasm_app.bmp;10150:{shots}/wasm_qr.bmp;12700:{shots}/sleep_ok.bmp"
+    )
+    res = subprocess.run([str(SIM_BIN)], env=env, capture_output=True, text=True, timeout=22)
     assert res.returncode == 0, f"Simulator UI run failed:\n{res.stdout}\n{res.stderr}"
 
     # Verify Anki review persisted to reviews.jsonl & stats.json
@@ -309,7 +329,7 @@ def test_ui_anki_settings_and_sleep(tmp_sd: Path):
     kv_bytes = wasm_kv.read_bytes()
     assert len(kv_bytes) == 4 and struct.unpack("<i", kv_bytes)[0] == 1, f"Expected count==1, got {kv_bytes!r}"
 
-    for shot_name in ("wasm_app.bmp", "wasm_qr.bmp", "sleep_ok.bmp"):
+    for shot_name in ("chinese_front.bmp", "chinese_back.bmp", "wasm_app.bmp", "wasm_qr.bmp", "sleep_ok.bmp"):
         p = shots / shot_name
         assert p.exists() and p.stat().st_size > 100000, f"Missing or tiny screenshot {shot_name}"
 

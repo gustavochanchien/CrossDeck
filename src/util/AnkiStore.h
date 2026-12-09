@@ -9,9 +9,12 @@
 namespace anki {
 
 constexpr const char* ANKI_DIR = "/.crossink/anki";
+constexpr const char* FLASHCARDS_DIR = "/flashcards";
 constexpr const char* DECKS_INDEX_FILE = "/.crossink/anki/decks.json";
 constexpr const char* STATS_FILE = "/.crossink/anki/stats.json";
 constexpr const char* REVIEWS_LOG_FILE = "/.crossink/anki/reviews.jsonl";
+constexpr const char* SD_IMPORTS_FILE = "/.crossink/anki/sd_imports.json";
+constexpr const char* STARTER_SEEDED_FILE = "/.crossink/anki/.starter_seeded";
 constexpr uint16_t DEFAULT_DAILY_GOAL = 20;
 constexpr uint16_t DEFAULT_DAILY_NEW_LIMIT = 15;
 constexpr size_t MAX_SESSION_CARDS = 30;
@@ -103,6 +106,19 @@ bool loadSessionQueue(const std::string& deckId, std::vector<Card>& outQueue,
 
 // Persist a single reviewed card back to its deck JSONL, append reviews.jsonl, and update stats + decks.json.
 bool recordReview(const std::string& deckId, const std::string& deckName, const Card& updatedCard, Rating rating);
+
+// Parse one human-readable flashcard row (.tsv, .csv, or .txt) into front & back text.
+// Supports 2+ columns (joining extra columns onto back with newlines), quoted CSV fields,
+// escaped \n sequences, and fallback `::` / `|` delimiters for .txt files.
+bool parseFlashcardRow(const std::string& rawLine, bool isCsv, std::string& outFront, std::string& outBack);
+
+// Ensure /flashcards exists (seeding the default Beginner Chinese deck on first run) and
+// auto-import any new or modified .tsv/.csv/.txt/.jsonl files into the Anki deck store
+// while preserving existing SM-2 review schedules. Returns true if any deck changed.
+bool syncFlashcardsFolder();
+
+// Seed /flashcards/Beginner Chinese.tsv if missing (returns true on write).
+bool seedDefaultChineseFlashcards();
 
 // Clear reviews.jsonl after a successful 2-way AnkiConnect sync.
 bool clearReviewsLog();
