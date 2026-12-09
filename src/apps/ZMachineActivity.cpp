@@ -256,42 +256,42 @@ void ZMachineActivity::loop() {
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
   if (mode == Mode::StoryList) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      finish();
+    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+      finishAfterBackPress();
       return;
     }
     if (!stories.empty()) {
-      if (mappedInput.wasReleased(navUp)) {
+      if (mappedInput.wasPressed(navUp)) {
         selectedStory = (selectedStory + static_cast<int>(stories.size()) - 1) % static_cast<int>(stories.size());
         dirty = true;
-      } else if (mappedInput.wasReleased(navDown)) {
+      } else if (mappedInput.wasPressed(navDown)) {
         selectedStory = (selectedStory + 1) % static_cast<int>(stories.size());
         dirty = true;
-      } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
         openStory(selectedStory);
       }
     }
   } else {
     // Playing mode
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
       vm.close();
       scanStories();
       mode = Mode::StoryList;
       dirty = true;
-    } else if (mappedInput.wasReleased(navLeft)) {
+    } else if (mappedInput.wasPressed(navLeft)) {
       cmdIdx = (cmdIdx + kQuickCommandCount - 1) % kQuickCommandCount;
       dirty = true;
-    } else if (mappedInput.wasReleased(navRight)) {
+    } else if (mappedInput.wasPressed(navRight)) {
       cmdIdx = (cmdIdx + 1) % kQuickCommandCount;
       dirty = true;
-    } else if (mappedInput.wasReleased(navUp)) {
+    } else if (mappedInput.wasPressed(navUp)) {
       const int maxScroll = std::max(0, static_cast<int>(transcript.size()) - 10);
       scrollFromBottom = std::min(maxScroll, scrollFromBottom + 6);
       dirty = true;
-    } else if (mappedInput.wasReleased(navDown)) {
+    } else if (mappedInput.wasPressed(navDown)) {
       scrollFromBottom = std::max(0, scrollFromBottom - 6);
       dirty = true;
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
       if (vm.state() == zmachine::RunState::Halted || vm.state() == zmachine::RunState::Error) {
         openStory(activeStory);
       } else if (cmdIdx == 0) {

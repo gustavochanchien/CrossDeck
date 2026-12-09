@@ -55,6 +55,7 @@ class AppRegistry final {
   bool initialized = false;
   std::vector<AppDescriptor> nativeApps;
   std::vector<AppDescriptor> wasmApps;
+  std::vector<WasmAppManifest> wasmManifests;
   AppUserConfig config;
 };
 

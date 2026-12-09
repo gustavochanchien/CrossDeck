@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <string>
 
@@ -46,6 +45,9 @@ struct AppWidgetSummary {
   std::string line2;
 };
 
+using ActivityFactoryFn = std::unique_ptr<Activity> (*)(GfxRenderer&, MappedInputManager&);
+using WidgetSummaryFn = AppWidgetSummary (*)();
+
 struct AppDescriptor {
   std::string id;
   std::string name;
@@ -58,8 +60,8 @@ struct AppDescriptor {
   bool supportsWidget = false;
   std::string wasmPath;    // Only populated for AppSource::Wasm
   uint32_t wasmBytes = 0;  // Only populated for AppSource::Wasm
-  std::function<std::unique_ptr<Activity>(GfxRenderer&, MappedInputManager&)> createActivity;
-  std::function<AppWidgetSummary()> getWidgetSummary;
+  ActivityFactoryFn createActivity = nullptr;
+  WidgetSummaryFn getWidgetSummary = nullptr;
 };
 
 inline const char* categoryLabel(const AppCategory category) {

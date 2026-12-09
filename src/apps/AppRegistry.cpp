@@ -5,12 +5,16 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "BattleshipActivity.h"
 #include "CalculatorActivity.h"
+#include "ChessActivity.h"
 #include "DailyQuotesActivity.h"
 #include "FluidLabActivity.h"
 #include "Magic8BallActivity.h"
+#include "MastermindActivity.h"
 #include "MinesweeperActivity.h"
 #include "QrWalletActivity.h"
+#include "TicTacToeActivity.h"
 #include "TodoActivity.h"
 #include "WasmAppActivity.h"
 #include "ZMachineActivity.h"
@@ -20,6 +24,108 @@
 #include "util/TodoStore.h"
 
 namespace apps {
+namespace {
+
+template <typename T>
+std::unique_ptr<Activity> makeNative(GfxRenderer& r, MappedInputManager& in) {
+  return makeUniqueNoThrow<T>(r, in);
+}
+
+AppWidgetSummary ankiWidgetSummary() {
+  AppWidgetSummary ws;
+  const anki::Summary s = anki::loadSummary();
+  ws.valid = true;
+  ws.title = "Anki";
+  char buf[48];
+  if (s.totalCards == 0) {
+    ws.line1 = "No decks yet";
+    ws.line2 = "Drop .apkg via Companion App";
+  } else {
+    const unsigned ready = static_cast<unsigned>(s.totalDue + s.totalNew);
+    std::snprintf(buf, sizeof(buf), "%u due · %u/%u today", ready,
+                  static_cast<unsigned>(s.doneToday), static_cast<unsigned>(s.dailyGoal));
+    ws.line1 = buf;
+    std::snprintf(buf, sizeof(buf), "%u decks · %ud streak", static_cast<unsigned>(s.deckCount),
+                  static_cast<unsigned>(s.streakDays));
+    ws.line2 = buf;
+  }
+  return ws;
+}
+
+AppWidgetSummary todoWidgetSummary() {
+  AppWidgetSummary ws;
+  const todo::TodoSummary s = todo::loadSummary();
+  ws.valid = true;
+  ws.title = "To-Do";
+  char buf[48];
+  if (s.openCount == 0 && s.doneCount == 0) {
+    ws.line1 = "No tasks yet";
+    ws.line2 = "Add in Companion App";
+  } else if (s.openCount == 0) {
+    std::snprintf(buf, sizeof(buf), "All %u tasks done!", static_cast<unsigned>(s.doneCount));
+    ws.line1 = buf;
+    ws.line2 = "Nice work";
+  } else {
+    std::snprintf(buf, sizeof(buf), "%u open · %u done", static_cast<unsigned>(s.openCount),
+                  static_cast<unsigned>(s.doneCount));
+    ws.line1 = buf;
+    ws.line2 = s.topOpenText;
+  }
+  return ws;
+}
+
+AppWidgetSummary quotesWidgetSummary() {
+  AppWidgetSummary ws;
+  daily::DailySnippet sn;
+  if (daily::resolveCurrentSnippet(false, sn)) {
+    ws.valid = true;
+    ws.title = sn.sourceLabel;
+    ws.line1 = sn.title.empty() ? sn.body : sn.title;
+    ws.line2 = sn.title.empty() ? sn.attribution : sn.body;
+  }
+  return ws;
+}
+
+struct NativeAppSpec {
+  const char* id;
+  const char* name;
+  const char* subtitle;
+  AppCategory category;
+  AppIconId icon;
+  ActivityFactoryFn factory;
+  WidgetSummaryFn widget;
+};
+
+constexpr NativeAppSpec kNativeSpecs[] = {
+    {"anki", "Anki", "Spaced-repetition flashcards", AppCategory::Study, AppIconId::Anki, &makeNative<AnkiActivity>,
+     &ankiWidgetSummary},
+    {"todo", "To-Do List", "Tasks synced with your phone", AppCategory::Tools, AppIconId::Todo,
+     &makeNative<TodoActivity>, &todoWidgetSummary},
+    {"qr_wallet", "QR Wallet", "Saved links, Wi-Fi & passes", AppCategory::Tools, AppIconId::Qr,
+     &makeNative<QrWalletActivity>, nullptr},
+    {"daily_quotes", "Daily Quotes", "Quotes, words & med terms", AppCategory::Study, AppIconId::Book,
+     &makeNative<DailyQuotesActivity>, &quotesWidgetSummary},
+    {"calculator", "Calculator", "Scientific math & history tape", AppCategory::Tools, AppIconId::Calc,
+     &makeNative<CalculatorActivity>, nullptr},
+    {"magic_8ball", "Magic 8-Ball", "Shake X3 or tap to ask fate", AppCategory::Games, AppIconId::Dice,
+     &makeNative<Magic8BallActivity>, nullptr},
+    {"fluid_lab", "IMU Fluid Lab", "Gravity particles & Hz refresh test", AppCategory::Tools, AppIconId::Fluid,
+     &makeNative<FluidLabActivity>, nullptr},
+    {"minesweeper", "Minesweeper", "Classic puzzle with best times", AppCategory::Games, AppIconId::Minesweeper,
+     &makeNative<MinesweeperActivity>, nullptr},
+    {"zmachine", "Interactive Fiction", "Hitchhiker's & /games .z3/.z5", AppCategory::Games, AppIconId::Book,
+     &makeNative<ZMachineActivity>, nullptr},
+    {"tictactoe", "Tic-Tac-Toe", "Solo AI, Pass & Play & P2P", AppCategory::Games, AppIconId::Gamepad,
+     &makeNative<TicTacToeActivity>, nullptr},
+    {"mastermind", "Code Breaker", "Guess the 4-symbol sequence", AppCategory::Games, AppIconId::Gamepad,
+     &makeNative<MastermindActivity>, nullptr},
+    {"battleship", "Battleship", "8x8 naval duel · AI & P2P", AppCategory::Games, AppIconId::Gamepad,
+     &makeNative<BattleshipActivity>, nullptr},
+    {"chess", "Chess", "Full rules · 2-ply AI & P2P", AppCategory::Games, AppIconId::Gamepad,
+     &makeNative<ChessActivity>, nullptr},
+};
+
+}  // namespace
 
 AppRegistry& AppRegistry::instance() {
   static AppRegistry reg;
@@ -45,211 +151,31 @@ void AppRegistry::reloadAll() {
 
 void AppRegistry::registerNativeApps() {
   nativeApps.clear();
-
-  // App #1: Native Anki Flashcards (migrated into the unified CrossInkApp platform)
-  AppDescriptor ankiApp;
-  ankiApp.id = "anki";
-  ankiApp.name = "Anki";
-  ankiApp.subtitle = "Spaced-repetition flashcards";
-  ankiApp.author = "CrossInk";
-  ankiApp.version = "1.0";
-  ankiApp.category = AppCategory::Study;
-  ankiApp.source = AppSource::Native;
-  ankiApp.icon = AppIconId::Anki;
-  ankiApp.supportsWidget = true;
-  ankiApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
-    return makeUniqueNoThrow<AnkiActivity>(r, in);
-  };
-  ankiApp.getWidgetSummary = []() -> AppWidgetSummary {
-    AppWidgetSummary ws;
-    const anki::Summary s = anki::loadSummary();
-    ws.valid = true;
-    ws.title = "Anki";
-    char buf[48];
-    if (s.totalCards == 0) {
-      ws.line1 = "No decks yet";
-      ws.line2 = "Drop .apkg via Companion App";
-    } else {
-      const unsigned ready = static_cast<unsigned>(s.totalDue + s.totalNew);
-      std::snprintf(buf, sizeof(buf), "%u due · %u/%u today", ready,
-                    static_cast<unsigned>(s.doneToday), static_cast<unsigned>(s.dailyGoal));
-      ws.line1 = buf;
-      std::snprintf(buf, sizeof(buf), "%u decks · %ud streak", static_cast<unsigned>(s.deckCount),
-                    static_cast<unsigned>(s.streakDays));
-      ws.line2 = buf;
-    }
-    return ws;
-  };
-  nativeApps.push_back(std::move(ankiApp));
-
-  // App #2: To-Do List (Wi-Fi / PWA sync on update + Zero-Wi-Fi QR export)
-  AppDescriptor todoApp;
-  todoApp.id = "todo";
-  todoApp.name = "To-Do List";
-  todoApp.subtitle = "Tasks synced with your phone";
-  todoApp.author = "CrossInk";
-  todoApp.version = "1.0";
-  todoApp.category = AppCategory::Tools;
-  todoApp.source = AppSource::Native;
-  todoApp.icon = AppIconId::Todo;
-  todoApp.supportsWidget = true;
-  todoApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
-    return makeUniqueNoThrow<TodoActivity>(r, in);
-  };
-  todoApp.getWidgetSummary = []() -> AppWidgetSummary {
-    AppWidgetSummary ws;
-    const todo::TodoSummary s = todo::loadSummary();
-    ws.valid = true;
-    ws.title = "To-Do";
-    char buf[48];
-    if (s.openCount == 0 && s.doneCount == 0) {
-      ws.line1 = "No tasks yet";
-      ws.line2 = "Add in Companion App";
-    } else if (s.openCount == 0) {
-      std::snprintf(buf, sizeof(buf), "All %u tasks done!", static_cast<unsigned>(s.doneCount));
-      ws.line1 = buf;
-      ws.line2 = "Nice work";
-    } else {
-      std::snprintf(buf, sizeof(buf), "%u open · %u done", static_cast<unsigned>(s.openCount),
-                    static_cast<unsigned>(s.doneCount));
-      ws.line1 = buf;
-      ws.line2 = s.topOpenText;
-    }
-    return ws;
-  };
-  nativeApps.push_back(std::move(todoApp));
-
-  // App #3: QR Wallet (Links, Wi-Fi codes, cleaned photo QR codes)
-  AppDescriptor qrApp;
-  qrApp.id = "qr_wallet";
-  qrApp.name = "QR Wallet";
-  qrApp.subtitle = "Saved links, Wi-Fi & passes";
-  qrApp.author = "CrossInk";
-  qrApp.version = "1.0";
-  qrApp.category = AppCategory::Tools;
-  qrApp.source = AppSource::Native;
-  qrApp.icon = AppIconId::Qr;
-  qrApp.supportsWidget = false;
-  qrApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
-    return makeUniqueNoThrow<QrWalletActivity>(r, in);
-  };
-  nativeApps.push_back(std::move(qrApp));
-
-  // App #4: Daily Quotes & Dictionary (/quotes SD folder, multi-file & cadence picker)
-  AppDescriptor quotesApp;
-  quotesApp.id = "daily_quotes";
-  quotesApp.name = "Daily Quotes";
-  quotesApp.subtitle = "Quotes, words & med terms";
-  quotesApp.author = "CrossInk";
-  quotesApp.version = "1.0";
-  quotesApp.category = AppCategory::Study;
-  quotesApp.source = AppSource::Native;
-  quotesApp.icon = AppIconId::Book;
-  quotesApp.supportsWidget = true;
-  quotesApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
-    return makeUniqueNoThrow<DailyQuotesActivity>(r, in);
-  };
-  quotesApp.getWidgetSummary = []() -> AppWidgetSummary {
-    AppWidgetSummary ws;
-    daily::DailySnippet sn;
-    if (daily::resolveCurrentSnippet(false, sn)) {
-      ws.valid = true;
-      ws.title = sn.sourceLabel;
-      ws.line1 = sn.title.empty() ? sn.body : sn.title;
-      ws.line2 = sn.title.empty() ? sn.attribution : sn.body;
-    }
-    return ws;
-  };
-  nativeApps.push_back(std::move(quotesApp));
-
-  // App #5: Calculator (Scientific & RPN-friendly expression evaluator + history tape)
-  AppDescriptor calcApp;
-  calcApp.id = "calculator";
-  calcApp.name = "Calculator";
-  calcApp.subtitle = "Scientific math & history tape";
-  calcApp.author = "CrossInk";
-  calcApp.version = "1.0";
-  calcApp.category = AppCategory::Tools;
-  calcApp.source = AppSource::Native;
-  calcApp.icon = AppIconId::Calc;
-  calcApp.supportsWidget = false;
-  calcApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
-    return makeUniqueNoThrow<CalculatorActivity>(r, in);
-  };
-  nativeApps.push_back(std::move(calcApp));
-
-  // App #6: Magic 8-Ball (IMU shake detector + classic 20 mystic answers)
-  AppDescriptor eightBallApp;
-  eightBallApp.id = "magic_8ball";
-  eightBallApp.name = "Magic 8-Ball";
-  eightBallApp.subtitle = "Shake X3 or tap to ask fate";
-  eightBallApp.author = "CrossInk";
-  eightBallApp.version = "1.0";
-  eightBallApp.category = AppCategory::Games;
-  eightBallApp.source = AppSource::Native;
-  eightBallApp.icon = AppIconId::Dice;
-  eightBallApp.supportsWidget = false;
-  eightBallApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
-    return makeUniqueNoThrow<Magic8BallActivity>(r, in);
-  };
-  nativeApps.push_back(std::move(eightBallApp));
-
-  // App #7: IMU Fluid Simulation & E-Ink Refresh Lab
-  AppDescriptor fluidApp;
-  fluidApp.id = "fluid_lab";
-  fluidApp.name = "IMU Fluid Lab";
-  fluidApp.subtitle = "Gravity particles & Hz refresh test";
-  fluidApp.author = "CrossInk";
-  fluidApp.version = "1.0";
-  fluidApp.category = AppCategory::Tools;
-  fluidApp.source = AppSource::Native;
-  fluidApp.icon = AppIconId::Fluid;
-  fluidApp.supportsWidget = false;
-  fluidApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
-    return makeUniqueNoThrow<FluidLabActivity>(r, in);
-  };
-  nativeApps.push_back(std::move(fluidApp));
-
-  // App #8: Minesweeper (3 difficulties, 3x3 safe start, best-time tracking)
-  AppDescriptor mineApp;
-  mineApp.id = "minesweeper";
-  mineApp.name = "Minesweeper";
-  mineApp.subtitle = "Classic puzzle with best times";
-  mineApp.author = "CrossInk";
-  mineApp.version = "1.0";
-  mineApp.category = AppCategory::Games;
-  mineApp.source = AppSource::Native;
-  mineApp.icon = AppIconId::Minesweeper;
-  mineApp.supportsWidget = false;
-  mineApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
-    return makeUniqueNoThrow<MinesweeperActivity>(r, in);
-  };
-  nativeApps.push_back(std::move(mineApp));
-
-  // App #9: Interactive Fiction (Z-Machine v3/v4/v5 engine for Hitchhiker's Guide & /games/*.z3/.z5)
-  AppDescriptor zmApp;
-  zmApp.id = "zmachine";
-  zmApp.name = "Interactive Fiction";
-  zmApp.subtitle = "Hitchhiker's & /games .z3/.z5";
-  zmApp.author = "CrossInk";
-  zmApp.version = "1.0";
-  zmApp.category = AppCategory::Games;
-  zmApp.source = AppSource::Native;
-  zmApp.icon = AppIconId::Book;
-  zmApp.supportsWidget = false;
-  zmApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
-    return makeUniqueNoThrow<ZMachineActivity>(r, in);
-  };
-  nativeApps.push_back(std::move(zmApp));
+  nativeApps.reserve(sizeof(kNativeSpecs) / sizeof(kNativeSpecs[0]));
+  for (const auto& s : kNativeSpecs) {
+    AppDescriptor d;
+    d.id = s.id;
+    d.name = s.name;
+    d.subtitle = s.subtitle;
+    d.author = "CrossInk";
+    d.version = "1.0";
+    d.category = s.category;
+    d.source = AppSource::Native;
+    d.icon = s.icon;
+    d.supportsWidget = (s.widget != nullptr);
+    d.createActivity = s.factory;
+    d.getWidgetSummary = s.widget;
+    nativeApps.push_back(std::move(d));
+  }
 }
 
 void AppRegistry::loadWasmApps() {
   wasmApps.clear();
-  std::vector<WasmAppManifest> manifests;
-  if (!scanInstalledWasmApps(manifests)) return;
+  wasmManifests.clear();
+  if (!scanInstalledWasmApps(wasmManifests)) return;
 
-  wasmApps.reserve(manifests.size());
-  for (const auto& m : manifests) {
+  wasmApps.reserve(wasmManifests.size());
+  for (const auto& m : wasmManifests) {
     AppDescriptor desc;
     desc.id = m.id;
     desc.name = m.name;
@@ -262,10 +188,6 @@ void AppRegistry::loadWasmApps() {
     desc.supportsWidget = false;
     desc.wasmPath = m.wasmPath;
     desc.wasmBytes = m.wasmBytes;
-    const WasmAppManifest copy = m;
-    desc.createActivity = [copy](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
-      return makeUniqueNoThrow<WasmAppActivity>(r, in, copy);
-    };
     wasmApps.push_back(std::move(desc));
   }
 }
@@ -315,9 +237,13 @@ const AppDescriptor* AppRegistry::findById(const std::string& id) const {
 
 std::unique_ptr<Activity> AppRegistry::createAppActivity(const std::string& id, GfxRenderer& renderer,
                                                          MappedInputManager& mappedInput) const {
-  const AppDescriptor* desc = findById(id);
-  if (!desc || !desc->createActivity) return nullptr;
-  return desc->createActivity(renderer, mappedInput);
+  for (const auto& a : nativeApps) {
+    if (a.id == id && a.createActivity) return a.createActivity(renderer, mappedInput);
+  }
+  for (const auto& m : wasmManifests) {
+    if (m.id == id) return makeUniqueNoThrow<WasmAppActivity>(renderer, mappedInput, m);
+  }
+  return nullptr;
 }
 
 void AppRegistry::setEnabled(const std::string& id, const bool enabled) {
@@ -342,14 +268,14 @@ void AppRegistry::setActiveWidget(const std::string& id) {
 }
 
 size_t AppRegistry::enabledCount() const {
-  size_t count = 0;
+  size_t c = 0;
   for (const auto& a : nativeApps) {
-    if (!config.isDisabled(a.id)) ++count;
+    if (!config.isDisabled(a.id)) ++c;
   }
   for (const auto& a : wasmApps) {
-    if (!config.isDisabled(a.id)) ++count;
+    if (!config.isDisabled(a.id)) ++c;
   }
-  return count;
+  return c;
 }
 
 size_t AppRegistry::wasmCount() const { return wasmApps.size(); }

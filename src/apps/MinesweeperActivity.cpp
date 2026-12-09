@@ -1,7 +1,6 @@
 #include "MinesweeperActivity.h"
 
 #include <Arduino.h>
-#include <ArduinoJson.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 
@@ -50,12 +49,13 @@ void MinesweeperActivity::startNewGame(const minesweeper::Difficulty diff) {
 void MinesweeperActivity::loadBestTimes() {
   bestSec[0] = bestSec[1] = bestSec[2] = 0;
   std::string raw;
-  if (!Storage.readFileToString("MINE", BEST_TIMES_FILE, 512, raw) || raw.empty()) return;
-  JsonDocument doc;
-  if (deserializeJson(doc, raw.c_str(), raw.size()) != DeserializationError::Ok) return;
-  bestSec[0] = doc["easy"] | 0u;
-  bestSec[1] = doc["medium"] | 0u;
-  bestSec[2] = doc["hard"] | 0u;
+  if (!Storage.readFileToString("MINE", BEST_TIMES_FILE, 256, raw) || raw.empty()) return;
+  unsigned e = 0, m = 0, h = 0;
+  if (std::sscanf(raw.c_str(), "{\"easy\":%u,\"medium\":%u,\"hard\":%u}", &e, &m, &h) == 3) {
+    bestSec[0] = e;
+    bestSec[1] = m;
+    bestSec[2] = h;
+  }
 }
 
 void MinesweeperActivity::saveBestTimeIfRecord(const uint32_t elapsedSec) {
@@ -65,13 +65,10 @@ void MinesweeperActivity::saveBestTimeIfRecord(const uint32_t elapsedSec) {
   bestSec[idx] = std::max<uint32_t>(1, elapsedSec);
 
   Storage.ensureDirectoryExists("/.crossink");
-  JsonDocument doc;
-  doc["easy"] = bestSec[0];
-  doc["medium"] = bestSec[1];
-  doc["hard"] = bestSec[2];
-  String encoded;
-  serializeJson(doc, encoded);
-  Storage.writeFile(BEST_TIMES_FILE, encoded);
+  char buf[96];
+  std::snprintf(buf, sizeof(buf), "{\"easy\":%u,\"medium\":%u,\"hard\":%u}", static_cast<unsigned>(bestSec[0]),
+                static_cast<unsigned>(bestSec[1]), static_cast<unsigned>(bestSec[2]));
+  Storage.writeFile(BEST_TIMES_FILE, String(buf));
 }
 
 void MinesweeperActivity::loop() {

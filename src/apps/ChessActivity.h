@@ -1,0 +1,56 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+#include "ChessEngine.h"
+#include "P2pLink.h"
+#include "P2pUi.h"
+#include "activities/Activity.h"
+
+namespace apps {
+
+class ChessActivity final : public Activity {
+ public:
+  explicit ChessActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
+      : Activity("Chess", renderer, mappedInput) {}
+
+  void onEnter() override;
+  void onExit() override;
+  void loop() override;
+  void render(RenderLock&&) override;
+
+ private:
+  enum class Screen : uint8_t {
+    ModePicker = 0,
+    P2pLobby = 1,
+    Playing = 2,
+  };
+
+  void startNewMatch();
+  bool isLocalTurn() const;
+  void refreshSelectedMoves();
+  void commitMove(const chess::Move& m, bool sendOverP2p);
+  void drawPiece(int cx, int cy, int8_t piece, bool onSelected) const;
+
+  Screen screen = Screen::ModePicker;
+  p2p::PlayMode playMode = p2p::PlayMode::SoloCpu;
+  int modeCursor = 0;
+
+  chess::Position pos;
+  p2p::P2pLink link;
+  bool localIsWhite = true;
+
+  int curX = 4;  // e2
+  int curY = 6;
+  int selectedSq = -1;
+  bool legalDestMask[64] = {false};
+
+  int lastFrom = -1;
+  int lastTo = -1;
+  chess::Status cachedStatus = chess::Status::Playing;
+  std::string lastMoveText;
+  bool dirty = true;
+};
+
+}  // namespace apps

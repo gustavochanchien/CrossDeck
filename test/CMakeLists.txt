@@ -255,5 +255,6 @@ add_test(NAME EegoPanelIdleRegression
 add_subdirectory(weather_anki_store)
 add_subdirectory(app_platform)
 add_subdirectory(phase3_apps)
+add_subdirectory(phase4_p2p)
 add_test(NAME PersonalHubRegressions
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_personal_hub_regressions.py)
