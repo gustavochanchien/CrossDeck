@@ -25,6 +25,7 @@ import {
   uploadToDevice,
 } from './uploader.js';
 import { initSyncHub } from './sync-hub.js';
+import { initAppsTab } from './apps-tab.js';
 import {
   DEFAULT_HOTSPOT_SSID,
   DEFAULT_HOTSPOT_URL,
@@ -294,10 +295,12 @@ const els = {
   statusPill: $('statusPill'),
   statusText: $('statusText'),
   tabSend: $('tabSend'),
+  tabApps: $('tabApps'),
   tabAnki: $('tabAnki'),
   tabSync: $('tabSync'),
   tabDevice: $('tabDevice'),
   viewSend: $('viewSend'),
+  viewApps: $('viewApps'),
   viewAnki: $('viewAnki'),
   viewSync: $('viewSync'),
   viewDevice: $('viewDevice'),
@@ -1318,10 +1321,15 @@ function initUI() {
     showBanner,
     isConnected: () => Boolean(state.device && state.device.connected),
   });
+  const appsTab = initAppsTab({
+    showBanner,
+    isConnected: () => Boolean(state.device && state.device.connected),
+  });
 
   const activateTab = (name) => {
     const map = [
       ['send', els.tabSend, els.viewSend],
+      ['apps', els.tabApps, els.viewApps],
       ['anki', els.tabAnki, els.viewAnki],
       ['sync', els.tabSync, els.viewSync],
       ['device', els.tabDevice, els.viewDevice],
@@ -1331,11 +1339,13 @@ function initUI() {
       if (view) view.classList.toggle('hidden', key !== name);
     }
     if (name === 'device') loadDeviceFiles(state.devicePath);
+    if (name === 'apps' && appsTab) appsTab.refreshAppsView();
     if (name === 'anki' && syncHub) syncHub.refreshAnkiView();
     if (name === 'sync' && syncHub) syncHub.refreshSyncView();
   };
 
   els.tabSend.addEventListener('click', () => activateTab('send'));
+  if (els.tabApps) els.tabApps.addEventListener('click', () => activateTab('apps'));
   if (els.tabAnki) els.tabAnki.addEventListener('click', () => activateTab('anki'));
   if (els.tabSync) els.tabSync.addEventListener('click', () => activateTab('sync'));
   els.tabDevice.addEventListener('click', () => activateTab('device'));

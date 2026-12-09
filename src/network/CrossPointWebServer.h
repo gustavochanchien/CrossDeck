@@ -173,6 +173,12 @@ class CrossPointWebServer {
   void handleDeleteAnkiReviews();
   void handlePostAnkiStats();
 
+  // App Platform & WASM app management handlers
+  void handleGetApps() const;
+  void handleInstallWasmApp();
+  void handleDeleteWasmApp();
+  void handlePostAppConfig();
+
   // Wi-Fi credential handlers
   void handleGetWifiNetworks() const;
   void handlePostWifiNetwork();

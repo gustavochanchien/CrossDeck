@@ -1,0 +1,299 @@
+#include "AppDrawerActivity.h"
+
+#include <GfxRenderer.h>
+#include <Memory.h>
+
+#include <algorithm>
+#include <cstdio>
+
+#include "AppManagerActivity.h"
+#include "AppRegistry.h"
+#include "components/UITheme.h"
+#include "fontIds.h"
+
+namespace apps {
+namespace {
+
+constexpr int OUTER_X = 20;
+constexpr int CARD_RADIUS = 10;
+
+void drawAppBadgeIcon(GfxRenderer& renderer, const AppIconId icon, const int x, const int y, const bool inverted) {
+  const bool fg = !inverted;
+  const bool bg = inverted;
+  const Color fgCol = fg ? Color::Black : Color::White;
+  const Color bgCol = bg ? Color::Black : Color::White;
+  renderer.fillRoundedRect(x, y, 36, 36, 8, bgCol);
+  renderer.drawRoundedRect(x, y, 36, 36, 2, 8, fg);
+
+  switch (icon) {
+    case AppIconId::Anki: {
+      // Stacked flashcards + spark
+      renderer.drawRoundedRect(x + 9, y + 6, 18, 22, 2, 3, fg);
+      renderer.fillRoundedRect(x + 6, y + 10, 18, 20, 3, bgCol);
+      renderer.drawRoundedRect(x + 6, y + 10, 18, 20, 2, 3, fg);
+      renderer.drawLine(x + 15, y + 15, x + 15, y + 25, 2, fg);
+      renderer.drawLine(x + 10, y + 20, x + 20, y + 20, 2, fg);
+      break;
+    }
+    case AppIconId::Wasm: {
+      // Crisp "WA" code box glyph
+      const int tw = renderer.getTextWidth(SMALL_FONT_ID, "WA", EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, x + (36 - tw) / 2, y + 10, "WA", fg, EpdFontFamily::BOLD);
+      break;
+    }
+    case AppIconId::Qr: {
+      renderer.fillRect(x + 7, y + 7, 9, 9, fg);
+      renderer.fillRect(x + 9, y + 9, 5, 5, bg);
+      renderer.fillRect(x + 20, y + 7, 9, 9, fg);
+      renderer.fillRect(x + 22, y + 9, 5, 5, bg);
+      renderer.fillRect(x + 7, y + 20, 9, 9, fg);
+      renderer.fillRect(x + 9, y + 22, 5, 5, bg);
+      renderer.fillRect(x + 20, y + 20, 4, 4, fg);
+      renderer.fillRect(x + 25, y + 25, 4, 4, fg);
+      break;
+    }
+    default: {
+      // 4-tile grid glyph
+      renderer.fillRoundedRect(x + 7, y + 7, 9, 9, 2, fgCol);
+      renderer.fillRoundedRect(x + 20, y + 7, 9, 9, 2, fgCol);
+      renderer.fillRoundedRect(x + 7, y + 20, 9, 9, 2, fgCol);
+      renderer.drawRoundedRect(x + 20, y + 20, 9, 9, 2, 2, fg);
+      break;
+    }
+  }
+}
+
+void drawManagerGlyph(GfxRenderer& renderer, const int x, const int y, const bool inverted) {
+  const bool fg = !inverted;
+  const bool bg = inverted;
+  renderer.fillRoundedRect(x, y, 36, 36, 8, bg ? Color::Black : Color::White);
+  renderer.drawRoundedRect(x, y, 36, 36, 2, 8, fg);
+  // 3 horizontal sliders glyph
+  for (int row = 0; row < 3; ++row) {
+    const int ly = y + 10 + row * 8;
+    renderer.drawLine(x + 8, ly, x + 28, ly, 2, fg);
+    const int kx = (row == 1) ? (x + 20) : (x + 13);
+    renderer.fillRect(kx, ly - 3, 5, 7, fg);
+  }
+}
+
+}  // namespace
+
+int AppDrawerActivity::tabCategoryFilter() const {
+  switch (activeTab) {
+    case 1:
+      return static_cast<int>(AppCategory::Study);
+    case 2:
+      return static_cast<int>(AppCategory::Tools);
+    case 3:
+      return static_cast<int>(AppCategory::Games);
+    case 4:
+      return static_cast<int>(AppCategory::Wasm);
+    case 0:
+    default:
+      return -1;
+  }
+}
+
+const char* AppDrawerActivity::tabTitle(const int tab) {
+  switch (tab) {
+    case 1:
+      return "Study";
+    case 2:
+      return "Tools";
+    case 3:
+      return "Games";
+    case 4:
+      return "WASM";
+    case 0:
+    default:
+      return "All";
+  }
+}
+
+void AppDrawerActivity::reloadItems() {
+  auto& reg = AppRegistry::instance();
+  reg.reloadAll();
+  items = reg.visibleApps(tabCategoryFilter());
+  const int totalSlots = static_cast<int>(items.size()) + 1;  // +1 for App Manager card
+  if (selectedIdx >= totalSlots) selectedIdx = std::max(0, totalSlots - 1);
+}
+
+void AppDrawerActivity::onEnter() {
+  Activity::onEnter();
+  AppRegistry::instance().ensureInitialized();
+  reloadItems();
+  requestUpdate();
+}
+
+void AppDrawerActivity::launchSelected() {
+  if (selectedIdx == static_cast<int>(items.size())) {
+    auto mgr = makeUniqueNoThrow<AppManagerActivity>(renderer, mappedInput);
+    if (!mgr) return;
+    startActivityForResult(std::move(mgr), [this](const ActivityResult&) {
+      reloadItems();
+      requestUpdate();
+    });
+    return;
+  }
+  if (selectedIdx < 0 || selectedIdx >= static_cast<int>(items.size())) return;
+  const AppDescriptor* app = items[static_cast<size_t>(selectedIdx)];
+  if (!app) return;
+
+  auto act = AppRegistry::instance().createAppActivity(app->id, renderer, mappedInput);
+  if (!act) return;
+  startActivityForResult(std::move(act), [this](const ActivityResult&) {
+    reloadItems();
+    requestUpdate();
+  });
+}
+
+void AppDrawerActivity::loop() {
+  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    finishAfterBackPress();
+    return;
+  }
+
+  const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
+  const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
+  const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
+  const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
+
+  // Side / Left-Right switches category tabs cleanly
+  if (mappedInput.wasPressed(navRight)) {
+    activeTab = (activeTab + 1) % TAB_COUNT;
+    selectedIdx = 0;
+    reloadItems();
+    requestUpdate();
+    return;
+  }
+  if (mappedInput.wasPressed(navLeft)) {
+    activeTab = (activeTab + TAB_COUNT - 1) % TAB_COUNT;
+    selectedIdx = 0;
+    reloadItems();
+    requestUpdate();
+    return;
+  }
+
+  const int totalSlots = static_cast<int>(items.size()) + 1;
+  if (mappedInput.wasPressed(navDown)) {
+    selectedIdx = (selectedIdx + 1) % totalSlots;
+    requestUpdate();
+    return;
+  }
+  if (mappedInput.wasPressed(navUp)) {
+    selectedIdx = (selectedIdx + totalSlots - 1) % totalSlots;
+    requestUpdate();
+    return;
+  }
+
+  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    launchSelected();
+    return;
+  }
+}
+
+void AppDrawerActivity::render(RenderLock&&) {
+  renderer.clearScreen();
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int contentW = safe.width - OUTER_X * 2;
+
+  // Header
+  const int headerY = safe.y + 10;
+  renderer.drawText(UI_12_FONT_ID, safe.x + OUTER_X, headerY, "Apps", true, EpdFontFamily::BOLD);
+  char countBuf[40];
+  const auto& reg = AppRegistry::instance();
+  std::snprintf(countBuf, sizeof(countBuf), "%u apps · %u WASM", static_cast<unsigned>(reg.enabledCount()),
+                static_cast<unsigned>(reg.wasmCount()));
+  const int cw = renderer.getTextWidth(SMALL_FONT_ID, countBuf);
+  renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - OUTER_X - cw, headerY + 6, countBuf, true);
+
+  // Category tab strip
+  const int tabY = headerY + renderer.getLineHeight(UI_12_FONT_ID) + 12;
+  const int tabH = 30;
+  const int tabGap = 6;
+  const int tabW = (contentW - tabGap * (TAB_COUNT - 1)) / TAB_COUNT;
+  for (int t = 0; t < TAB_COUNT; ++t) {
+    const int tx = safe.x + OUTER_X + t * (tabW + tabGap);
+    const bool active = (t == activeTab);
+    if (active) {
+      renderer.fillRoundedRect(tx, tabY, tabW, tabH, 6, Color::Black);
+    } else {
+      renderer.drawRoundedRect(tx, tabY, tabW, tabH, 1, 6, true);
+    }
+    const char* lbl = tabTitle(t);
+    const int lw = renderer.getTextWidth(SMALL_FONT_ID, lbl, active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+    renderer.drawText(SMALL_FONT_ID, tx + std::max(2, (tabW - lw) / 2), tabY + 6, lbl, !active,
+                      active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+  }
+
+  const int gridTop = tabY + tabH + 14;
+  const int gridBottom = safe.y + safe.height - metrics.buttonHintsHeight - 14;
+  constexpr int COLS = 2;
+  constexpr int GAP_X = 12;
+  constexpr int GAP_Y = 12;
+  const int cardW = (contentW - GAP_X) / COLS;
+  const int cardH = 104;
+  const int visibleRows = std::max(1, (gridBottom - gridTop + GAP_Y) / (cardH + GAP_Y));
+  const int perPage = visibleRows * COLS;
+  const int totalSlots = static_cast<int>(items.size()) + 1;
+  const int pageStart = (selectedIdx / perPage) * perPage;
+
+  if (items.empty() && activeTab == 4) {
+    // Helpful empty state in WASM tab while keeping App Manager selectable below
+    const int hintY = gridTop + cardH + 28;
+    renderer.drawCenteredText(UI_10_FONT_ID, hintY, "No WASM apps installed yet.", true, EpdFontFamily::BOLD);
+    renderer.drawCenteredText(SMALL_FONT_ID, hintY + 30, "Drop .wasm + app.json into /.crossink/apps/", true);
+    renderer.drawCenteredText(SMALL_FONT_ID, hintY + 52, "or install via Hotspot Companion App.", true);
+  }
+
+  for (int slot = pageStart; slot < std::min(totalSlots, pageStart + perPage); ++slot) {
+    const int rel = slot - pageStart;
+    const int row = rel / COLS;
+    const int col = rel % COLS;
+    const int cx = safe.x + OUTER_X + col * (cardW + GAP_X);
+    const int cy = gridTop + row * (cardH + GAP_Y);
+    const bool selected = (slot == selectedIdx);
+    const bool isManagerCard = (slot == static_cast<int>(items.size()));
+
+    if (selected) {
+      renderer.fillRoundedRect(cx, cy, cardW, cardH, CARD_RADIUS, Color::Black);
+    } else {
+      renderer.fillRoundedRect(cx, cy, cardW, cardH, CARD_RADIUS, Color::White);
+      renderer.drawRoundedRect(cx, cy, cardW, cardH, 2, CARD_RADIUS, true);
+    }
+
+    const int iconX = cx + 12;
+    const int iconY = cy + 12;
+    const int textX = iconX + 46;
+    const int textW = cardW - (textX - cx) - 10;
+
+    if (isManagerCard) {
+      drawManagerGlyph(renderer, iconX, iconY, selected);
+      renderer.drawText(UI_10_FONT_ID, textX, cy + 14, "App Manager", !selected, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, textX, cy + 40, "Show, pin & uninstall", !selected);
+      renderer.drawText(SMALL_FONT_ID, cx + 12, cy + cardH - 24, "Manage installed apps", !selected);
+    } else {
+      const AppDescriptor* app = items[static_cast<size_t>(slot)];
+      drawAppBadgeIcon(renderer, app->icon, iconX, iconY, selected);
+      const std::string titleStr = renderer.truncatedText(UI_10_FONT_ID, app->name.c_str(), textW, EpdFontFamily::BOLD);
+      renderer.drawText(UI_10_FONT_ID, textX, cy + 14, titleStr.c_str(), !selected, EpdFontFamily::BOLD);
+
+      // Badge line: PIN / WASM / category
+      std::string badge = (app->source == AppSource::Wasm) ? "WASM" : categoryLabel(app->category);
+      if (reg.isPinned(app->id)) badge = "* " + badge;
+      renderer.drawText(SMALL_FONT_ID, textX, cy + 40, badge.c_str(), !selected);
+
+      const std::string sub = renderer.truncatedText(SMALL_FONT_ID, app->subtitle.c_str(), cardW - 24);
+      renderer.drawText(SMALL_FONT_ID, cx + 12, cy + cardH - 24, sub.c_str(), !selected);
+    }
+  }
+
+  const auto labels = mappedInput.mapLabels("Back", "Open", "Up", "Down");
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  GUI.drawSideButtonHints(renderer, "<", ">");
+  renderer.displayBuffer();
+}
+
+}  // namespace apps

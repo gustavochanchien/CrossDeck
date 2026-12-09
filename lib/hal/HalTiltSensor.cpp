@@ -79,7 +79,7 @@ void HalTiltSensor::update(const uint8_t enabled, const uint8_t direction, const
     return;
   }
 
-  const bool shouldBeAwake = (enabled != CrossPointTiltPageTurn::TILT_OFF) && inReader;
+  const bool shouldBeAwake = _appActive || ((enabled != CrossPointTiltPageTurn::TILT_OFF) && inReader);
 
   // State machine: keep the sensor awake only while tilt is enabled in a reader.
   if (shouldBeAwake && !_isAwake) {
@@ -91,7 +91,7 @@ void HalTiltSensor::update(const uint8_t enabled, const uint8_t direction, const
   }
 
   // If disabled or outside a reader, skip polling and avoid unnecessary I2C traffic.
-  if (!shouldBeAwake) {
+  if (!shouldBeAwake || !inReader || enabled == CrossPointTiltPageTurn::TILT_OFF) {
     return;
   }
 
@@ -193,4 +193,38 @@ void HalTiltSensor::clearPendingEvents() {
   _tiltBackEvent = false;
   _hadActivity = false;
   // Intentionally preserve _inTilt so a held tilt doesn't retrigger on next poll
+}
+
+bool HalTiltSensor::acquireAppSensor() {
+  if (!_sdkImu.present()) return false;
+  _appActive = true;
+  if (!_isAwake) {
+    if (_sdkImu.wake()) {
+      _isAwake = true;
+      _wakeMs = millis();
+    } else {
+      _appActive = false;
+      return false;
+    }
+  }
+  return true;
+}
+
+void HalTiltSensor::releaseAppSensor() {
+  if (!_appActive) return;
+  _appActive = false;
+  if (_isAwake) {
+    _sdkImu.sleep();
+    _isAwake = false;
+  }
+}
+
+bool HalTiltSensor::readAccel(float& ax, float& ay, float& az) const {
+  if (!_sdkImu.present() || !_isAwake) return false;
+  Imu::Sample sample;
+  if (!_sdkImu.read(sample)) return false;
+  ax = sample.ax;
+  ay = sample.ay;
+  az = sample.az;
+  return true;
 }

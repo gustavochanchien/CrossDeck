@@ -23,7 +23,7 @@ class HubHomeUi final {
 
   enum class TileAction : uint8_t {
     Library = 0,
-    Anki = 1,
+    Apps = 1,
     Hotspot = 2,
     Files = 3,
     Stats = 4,
@@ -47,6 +47,7 @@ class HubHomeUi final {
     uint32_t todayReadingSeconds = 0;
     uint16_t readingStreakDays = 0;
     anki::Summary ankiSummary;
+    uint16_t enabledAppCount = 1;
     weather::ResolvedWeather weather;
     uint64_t sdTotalBytes = 0;
     uint64_t sdUsedBytes = 0;

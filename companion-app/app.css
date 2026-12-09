@@ -166,7 +166,7 @@ body {
 /* Segmented Tabs */
 .tabs {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 13px;
@@ -178,9 +178,9 @@ body {
   border: none;
   background: transparent;
   color: var(--text-muted);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
-  padding: 9px 12px;
+  padding: 9px 8px;
   border-radius: 10px;
   cursor: pointer;
   transition: background 0.15s, color 0.15s;

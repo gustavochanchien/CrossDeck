@@ -174,8 +174,29 @@ async function runTests() {
   const jsRef = indexHtml.match(/\/app\/app\.js\?v=\d+/)?.[0];
   assert.ok(cssRef && swSrc.includes(`'${cssRef}'`), `sw.js must precache ${cssRef}`);
   assert.ok(jsRef && swSrc.includes(`'${jsRef}'`), `sw.js must precache ${jsRef}`);
+  assert.ok(swSrc.includes("'/app/apps-tab.js'"), 'sw.js must precache /app/apps-tab.js');
+  assert.ok(indexHtml.includes('id="tabApps"') && indexHtml.includes('id="viewApps"'), 'index.html must include Apps tab');
 
-  console.log('ALL Companion App Anki/SQLite/CSV/APKG/PWA tests PASSED (6/6 suites).');
+  // 7. WASM App Installer helpers (companion-app/apps-tab.js)
+  const appsTab = await import('../../companion-app/apps-tab.js');
+  assert.equal(appsTab.sanitizeAppId('Hello Counter!! v2'), 'hello_counter_v2');
+  assert.equal(appsTab.sanitizeAppId('   '), 'app');
+  assert.equal(appsTab.isValidWasmBytes(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8])), false);
+  const sampleWasmPath = path.resolve(__dirname, '../../examples/wasm-hello-counter/app.wasm');
+  const sampleWasm = new Uint8Array(fs.readFileSync(sampleWasmPath));
+  assert.equal(appsTab.isValidWasmBytes(sampleWasm), true);
+  const installPayload = appsTab.buildInstallPayload({
+    id: 'Hello Counter',
+    name: 'Hello Counter',
+    subtitle: 'Starter WASM app',
+    category: 'tools',
+    wasmBytes: sampleWasm,
+  });
+  assert.equal(installPayload.id, 'hello_counter');
+  assert.equal(installPayload.category, 'tools');
+  assert.deepEqual(new Uint8Array(Buffer.from(installPayload.wasmBase64, 'base64')), sampleWasm);
+
+  console.log('ALL Companion App Anki/SQLite/CSV/APKG/PWA/Apps tests PASSED (7/7 suites).');
 }
 
 runTests().catch((err) => {

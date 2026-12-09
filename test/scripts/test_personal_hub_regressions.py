@@ -189,6 +189,37 @@ def check_web_offline_localstorage_notice() -> None:
     )
 
 
+def check_app_platform_and_wasm_guards() -> None:
+    lib_json = (ROOT / "lib/wasm3/library.json").read_text(encoding="utf-8")
+    assert "-DM3_IN_IRAM" in lib_json, (
+        "lib/wasm3/library.json MUST define -DM3_IN_IRAM so wasm3 opcode handlers stay in Flash "
+        "instead of consuming ESP32-C3 IRAM."
+    )
+    assert "d_m3MaxLinearMemoryPages=1" in lib_json, (
+        "lib/wasm3/library.json must cap WASM linear memory to 1 page (64 KB) for ESP32-C3 SRAM."
+    )
+
+    share_py = (ROOT / "lib/EpdFont/scripts/share_builtin_tables.py").read_text(encoding="utf-8")
+    assert '"x3"' in share_py or "'x3'" in share_py, (
+        "lib/EpdFont/scripts/share_builtin_tables.py must include 'x3' so [env:x3] reclaims ~179 KB of font tables."
+    )
+
+    pio_ini = (ROOT / "platformio.ini").read_text(encoding="utf-8")
+    assert "[env:x3]" in pio_ini and "CROSSINK_ENABLE_WASM_APPS=1" in pio_ini, (
+        "platformio.ini must define [env:x3] with CROSSINK_ENABLE_WASM_APPS=1."
+    )
+    # Ensure [env:default] does NOT accidentally enable wasm3 on the shared x3-x4 build
+    m_def = re.search(r"\[env:default\]([\s\S]*?)(?:\n\[env:|\Z)", pio_ini)
+    assert m_def and "CROSSINK_ENABLE_WASM_APPS=1" not in m_def.group(1), (
+        "[env:default] shared x3-x4 build must keep WASM runtime disabled to preserve flash headroom."
+    )
+
+    sample_wasm = ROOT / "examples/wasm-hello-counter/app.wasm"
+    assert sample_wasm.is_file(), "Starter examples/wasm-hello-counter/app.wasm must exist."
+    raw = sample_wasm.read_bytes()
+    assert len(raw) >= 64 and raw[:4] == b"\x00asm", "Starter app.wasm must have valid \\0asm header."
+
+
 def main() -> None:
     check_esp32c3_responsiveness_guards()
     check_fat32_home_stall_guards()
@@ -196,6 +227,7 @@ def main() -> None:
     check_uc8253_and_keyboard_guards()
     check_webserver_heap_and_settings_capacity_guards()
     check_web_offline_localstorage_notice()
+    check_app_platform_and_wasm_guards()
     check_sync_anki_script_parity()
     print("ALL Personal Hub & ESP32-C3 regression guards PASSED.")
 

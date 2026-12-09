@@ -3,6 +3,7 @@
 #include <BookKey.h>
 #include <FilePublication.h>
 #include <TransferWriteCheckpoint.h>
+#include <Util.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -55,6 +56,8 @@
 #include "WebDAVHandler.h"
 #include "WifiCredentialStore.h"
 #include "network/WeatherSync.h"
+#include "apps/AppRegistry.h"
+#include "apps/AppStore.h"
 #include "util/AnkiStore.h"
 #include "util/WeatherStore.h"
 #include "activities/boot_sleep/ImageFolderIndex.h"
@@ -632,6 +635,16 @@ void CrossPointWebServer::begin() {
   server->on("/api/anki/stats", HTTP_POST, [this] {
     if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handlePostAnkiStats();
   });
+  server->on("/api/apps", HTTP_GET, [this] { handleGetApps(); });
+  server->on("/api/apps/install", HTTP_POST, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handleInstallWasmApp();
+  });
+  server->on("/api/apps", HTTP_DELETE, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handleDeleteWasmApp();
+  });
+  server->on("/api/apps/config", HTTP_POST, [this] {
+    if (!webtransfer::rejectMutationDuringWebSocketUpload(*server)) handlePostAppConfig();
+  });
   server->on("/api/files", HTTP_GET, [this] { handleFileListData(); });
   server->on("/download", HTTP_GET, [this] { handleDownload(); });
 
@@ -1110,6 +1123,17 @@ void CrossPointWebServer::handleStatus() const {
     const weather::ResolvedWeather rw = weather::resolveNow();
     doc["weatherLocation"] = rw.location;
     doc["weatherFreshness"] = static_cast<uint8_t>(rw.freshness);
+  }
+  {
+    auto& reg = apps::AppRegistry::instance();
+    reg.ensureInitialized();
+    doc["installedApps"] = reg.enabledCount();
+    doc["wasmApps"] = reg.wasmCount();
+#if defined(CROSSINK_ENABLE_WASM_APPS) && CROSSINK_ENABLE_WASM_APPS
+    doc["wasmEnabled"] = true;
+#else
+    doc["wasmEnabled"] = false;
+#endif
   }
 #ifdef SIMULATOR
   doc["wsPort"] = crosspoint_simulator::mapFirmwarePort(wsPort);
@@ -3370,4 +3394,195 @@ void CrossPointWebServer::handlePostAnkiStats() {
   }
   const bool ok = anki::saveStats(st);
   server->send(ok ? 200 : 500, "application/json", ok ? "{\"ok\":true}" : "{\"error\":\"Save failed\"}");
+}
+
+void CrossPointWebServer::handleGetApps() const {
+  auto& reg = apps::AppRegistry::instance();
+  reg.reloadAll();
+
+  JsonDocument doc;
+#if defined(CROSSINK_ENABLE_WASM_APPS) && CROSSINK_ENABLE_WASM_APPS
+  doc["wasmEnabled"] = true;
+#else
+  doc["wasmEnabled"] = false;
+#endif
+  doc["maxWasmBytes"] = 65536;
+  doc["activeWidget"] = reg.userConfig().activeWidgetId;
+
+  JsonArray arr = doc["apps"].to<JsonArray>();
+  for (const auto* desc : reg.allApps()) {
+    if (!desc) continue;
+    JsonObject o = arr.add<JsonObject>();
+    o["id"] = desc->id;
+    o["name"] = desc->name;
+    o["subtitle"] = desc->subtitle;
+    o["author"] = desc->author;
+    o["version"] = desc->version;
+    o["category"] = apps::categoryLabel(desc->category);
+    o["source"] = (desc->source == apps::AppSource::Wasm) ? "wasm" : "native";
+    o["enabled"] = reg.isEnabled(desc->id);
+    o["pinned"] = reg.isPinned(desc->id);
+    o["supportsWidget"] = desc->supportsWidget;
+    o["wasmBytes"] = desc->wasmBytes;
+  }
+
+  String out;
+  serializeJson(doc, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handleInstallWasmApp() {
+  const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 96000) {
+    server->send(400, "application/json", "{\"error\":\"Payload empty or exceeds 64 KB WASM limit\"}");
+    return;
+  }
+
+  JsonDocument doc;
+  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+
+  const char* wasmB64 = doc["wasmBase64"].as<const char*>();
+  if (!wasmB64 || !wasmB64[0]) {
+    server->send(400, "application/json", "{\"error\":\"Missing wasmBase64\"}");
+    return;
+  }
+
+  const size_t b64Len = strlen(wasmB64);
+  const size_t maxDecoded = (b64Len / 4) * 3 + 4;
+  if (maxDecoded < 8 || maxDecoded > 65540) {
+    server->send(400, "application/json", "{\"error\":\"WASM binary must be 8 B to 64 KB\"}");
+    return;
+  }
+
+  auto decoded = makeUniqueNoThrow<uint8_t[]>(maxDecoded);
+  if (!decoded) {
+    server->send(503, "application/json", "{\"error\":\"Out of memory decoding WASM\"}");
+    return;
+  }
+
+  const int32_t decodedLen = freeink::content::base64Decode(wasmB64, b64Len, decoded.get(), maxDecoded);
+  if (decodedLen < 8 || decodedLen > 65536) {
+    server->send(400, "application/json", "{\"error\":\"Invalid base64 or WASM exceeds 64 KB\"}");
+    return;
+  }
+
+  // Build canonical app.json manifest from either nested `manifest` object or top-level fields.
+  JsonDocument manifestDoc;
+  if (doc["manifest"].is<JsonObjectConst>()) {
+    manifestDoc.set(doc["manifest"]);
+  } else {
+    manifestDoc.to<JsonObject>();
+  }
+
+  const std::string rawId = doc["id"] | (manifestDoc["id"] | (doc["name"] | std::string("")));
+  if (rawId.empty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing app id or name\"}");
+    return;
+  }
+  const std::string cleanId = apps::sanitizeAppId(rawId);
+
+  // Refuse overwriting a built-in native app id.
+  auto& reg = apps::AppRegistry::instance();
+  reg.ensureInitialized();
+  if (const auto* existing = reg.findById(cleanId); existing && existing->source == apps::AppSource::Native) {
+    server->send(400, "application/json", "{\"error\":\"Cannot overwrite built-in app id\"}");
+    return;
+  }
+
+  manifestDoc["id"] = cleanId;
+  if (manifestDoc["name"].isNull() || String(manifestDoc["name"].as<const char*>() ? manifestDoc["name"].as<const char*>() : "").isEmpty()) {
+    manifestDoc["name"] = doc["name"] | cleanId;
+  }
+  if (manifestDoc["subtitle"].isNull() && !doc["subtitle"].isNull()) manifestDoc["subtitle"] = doc["subtitle"];
+  if (manifestDoc["author"].isNull() && !doc["author"].isNull()) manifestDoc["author"] = doc["author"];
+  if (manifestDoc["version"].isNull() && !doc["version"].isNull()) manifestDoc["version"] = doc["version"];
+  if (manifestDoc["category"].isNull() && !doc["category"].isNull()) manifestDoc["category"] = doc["category"];
+  if (manifestDoc["entry"].isNull()) manifestDoc["entry"] = "app.wasm";
+
+  std::string manifestJson;
+  serializeJson(manifestDoc, manifestJson);
+
+  apps::WasmAppManifest installed;
+  if (!apps::installWasmApp(cleanId, manifestJson, decoded.get(), static_cast<size_t>(decodedLen), &installed)) {
+    server->send(400, "application/json", "{\"error\":\"Invalid WASM header or SD write failed\"}");
+    return;
+  }
+
+  reg.reloadAll();
+
+  JsonDocument resp;
+  resp["ok"] = true;
+  resp["id"] = installed.id;
+  resp["name"] = installed.name;
+  resp["category"] = apps::categoryLabel(installed.category);
+  resp["wasmBytes"] = installed.wasmBytes;
+#if defined(CROSSINK_ENABLE_WASM_APPS) && CROSSINK_ENABLE_WASM_APPS
+  resp["wasmEnabled"] = true;
+#else
+  resp["wasmEnabled"] = false;
+#endif
+
+  String out;
+  serializeJson(resp, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handleDeleteWasmApp() {
+  const String rawId = server->arg("id");
+  if (rawId.isEmpty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing id\"}");
+    return;
+  }
+  const std::string cleanId = apps::sanitizeAppId(rawId.c_str());
+  auto& reg = apps::AppRegistry::instance();
+  reg.ensureInitialized();
+  if (const auto* existing = reg.findById(cleanId); existing && existing->source == apps::AppSource::Native) {
+    server->send(400, "application/json", "{\"error\":\"Built-in apps cannot be uninstalled\"}");
+    return;
+  }
+  const bool ok = apps::deleteWasmApp(cleanId);
+  reg.reloadAll();
+  server->send(ok ? 200 : 404, "application/json", ok ? "{\"ok\":true}" : "{\"error\":\"App not found\"}");
+}
+
+void CrossPointWebServer::handlePostAppConfig() {
+  const String body = server->arg("plain");
+  JsonDocument doc;
+  if (body.isEmpty() || deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+  const std::string id = doc["id"] | std::string("");
+  if (id.empty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing id\"}");
+    return;
+  }
+
+  auto& reg = apps::AppRegistry::instance();
+  reg.ensureInitialized();
+  if (!reg.findById(id)) {
+    server->send(404, "application/json", "{\"error\":\"Unknown app id\"}");
+    return;
+  }
+
+  if (!doc["enabled"].isNull()) {
+    reg.setEnabled(id, doc["enabled"].as<bool>());
+  }
+  if (!doc["pinned"].isNull()) {
+    const bool wantPinned = doc["pinned"].as<bool>();
+    if (reg.isPinned(id) != wantPinned) {
+      reg.togglePinned(id);
+    }
+  }
+  if (!doc["movePinned"].isNull()) {
+    reg.movePinned(id, doc["movePinned"].as<int>());
+  }
+  if (!doc["activeWidget"].isNull() && doc["activeWidget"].as<bool>()) {
+    reg.setActiveWidget(id);
+  }
+
+  server->send(200, "application/json", "{\"ok\":true}");
 }

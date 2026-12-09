@@ -1,0 +1,117 @@
+#include "QrExportActivity.h"
+
+#include <GfxRenderer.h>
+
+#include <algorithm>
+#include <cstdio>
+
+#include "QrExportChunker.h"
+#include "components/UITheme.h"
+#include "fontIds.h"
+#include "util/QrUtils.h"
+
+namespace apps {
+
+QrExportActivity::QrExportActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, std::string title,
+                                   std::string payload, std::string subtitle)
+    : Activity("QrExport", renderer, mappedInput),
+      title(std::move(title)),
+      subtitle(std::move(subtitle)),
+      rawBytes(payload.size()),
+      chunks(chunkQrPayload(payload)) {}
+
+void QrExportActivity::onEnter() {
+  Activity::onEnter();
+  pageIndex = 0;
+  requestUpdate();
+}
+
+void QrExportActivity::loop() {
+  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    finishAfterBackPress();
+    return;
+  }
+
+  if (chunks.size() <= 1) {
+    if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      finish();
+    }
+    return;
+  }
+
+  const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
+  const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
+  if (mappedInput.wasPressed(navDown) || mappedInput.wasPressed(MappedInputManager::Button::Right) ||
+      mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    pageIndex = (pageIndex + 1) % chunks.size();
+    requestUpdate();
+    return;
+  }
+  if (mappedInput.wasPressed(navUp) || mappedInput.wasPressed(MappedInputManager::Button::Left)) {
+    pageIndex = (pageIndex + chunks.size() - 1) % chunks.size();
+    requestUpdate();
+    return;
+  }
+}
+
+void QrExportActivity::render(RenderLock&&) {
+  renderer.clearScreen();
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  constexpr int PAD_X = 22;
+
+  const int headerY = safe.y + 10;
+  const std::string heading = title.empty() ? "QR Export" : title;
+  renderer.drawText(UI_12_FONT_ID, safe.x + PAD_X, headerY, heading.c_str(), true, EpdFontFamily::BOLD);
+
+  char pageBuf[32];
+  if (chunks.empty()) {
+    std::snprintf(pageBuf, sizeof(pageBuf), "Empty");
+  } else {
+    std::snprintf(pageBuf, sizeof(pageBuf), "%u / %u", static_cast<unsigned>(pageIndex + 1),
+                  static_cast<unsigned>(chunks.size()));
+  }
+  const int pw = renderer.getTextWidth(UI_10_FONT_ID, pageBuf, EpdFontFamily::BOLD);
+  renderer.drawText(UI_10_FONT_ID, safe.x + safe.width - PAD_X - pw, headerY + 4, pageBuf, true, EpdFontFamily::BOLD);
+
+  const int dividerY = headerY + renderer.getLineHeight(UI_12_FONT_ID) + 10;
+  renderer.drawLine(safe.x + PAD_X, dividerY, safe.x + safe.width - PAD_X, dividerY, true);
+
+  const int bodyTop = dividerY + 18;
+  const int bodyBottom = safe.y + safe.height - metrics.buttonHintsHeight - 16;
+  const int bodyH = std::max(120, bodyBottom - bodyTop);
+
+  if (chunks.empty()) {
+    renderer.drawCenteredText(UI_10_FONT_ID, bodyTop + bodyH / 2 - 12, "Nothing to export yet.", true);
+  } else {
+    // Keep generous white quiet-zone around QR for instant phone camera scanning
+    const int maxQrDim = std::min({safe.width - PAD_X * 2 - 24, bodyH - 92, 360});
+    const int qrDim = std::max(160, maxQrDim);
+    const int qrX = safe.x + (safe.width - qrDim) / 2;
+    const int qrY = bodyTop + 8;
+
+    renderer.drawRoundedRect(qrX - 10, qrY - 10, qrDim + 20, qrDim + 20, 2, 10, true);
+    QrUtils::drawQrCode(renderer, Rect(qrX, qrY, qrDim, qrDim), chunks[pageIndex]);
+
+    int textY = qrY + qrDim + 24;
+    const std::string hint = subtitle.empty() ? "Scan with your phone camera (no Wi-Fi needed)" : subtitle;
+    renderer.drawCenteredText(UI_10_FONT_ID, textY, hint.c_str(), true);
+    textY += renderer.getLineHeight(UI_10_FONT_ID) + 6;
+
+    char metaBuf[64];
+    if (chunks.size() > 1) {
+      std::snprintf(metaBuf, sizeof(metaBuf), "Part %u of %u  ·  %u bytes total", static_cast<unsigned>(pageIndex + 1),
+                    static_cast<unsigned>(chunks.size()), static_cast<unsigned>(rawBytes));
+    } else {
+      std::snprintf(metaBuf, sizeof(metaBuf), "%u bytes  ·  Direct QR payload", static_cast<unsigned>(rawBytes));
+    }
+    renderer.drawCenteredText(SMALL_FONT_ID, textY, metaBuf, true);
+  }
+
+  const auto labels = chunks.size() > 1 ? mappedInput.mapLabels("Back", "Next", "Prev", "Next")
+                                        : mappedInput.mapLabels("Back", "Done", "", "");
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  renderer.displayBuffer();
+}
+
+}  // namespace apps

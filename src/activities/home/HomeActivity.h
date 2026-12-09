@@ -45,6 +45,7 @@ class HomeActivity final : public Activity {
   bool lastHubRecentsLoaded = false;
   int hubLastCol = 0;
   anki::Summary hubAnkiSummary;
+  uint16_t hubEnabledAppCount = 1;
   weather::ResolvedWeather hubWeather;
   uint64_t hubSdTotalBytes = 0;
   uint64_t hubSdUsedBytes = 0;
@@ -128,6 +129,7 @@ class HomeActivity final : public Activity {
   void onPluginsOpen();
   void onReadingStatsOpen();
   void onSavedItemsOpen();
+  void onAppsOpen();
   void onAnkiOpen();
   void refreshHubDashData();
 

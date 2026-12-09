@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/app/icon.svg">
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-  <link rel="stylesheet" href="/app/app.css?v=3">
+  <link rel="stylesheet" href="/app/app.css?v=4">
 </head>
 <body>
   <header class="topbar">
@@ -35,6 +35,7 @@
   <main class="container">
     <nav class="tabs" aria-label="Views">
       <button id="tabSend" class="tab-btn active" type="button">Send</button>
+      <button id="tabApps" class="tab-btn" type="button">Apps</button>
       <button id="tabAnki" class="tab-btn" type="button">Anki</button>
       <button id="tabSync" class="tab-btn" type="button">Weather</button>
       <button id="tabDevice" class="tab-btn" type="button">Files</button>
@@ -473,6 +474,71 @@
       </div>
     </section>
 
+    <!-- APPS & WASM INSTALLER VIEW -->
+    <section id="viewApps" class="view-section hidden">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Installed Apps</h3>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span id="appsRuntimeBadge" class="stats-chip">WASM</span>
+            <button id="refreshAppsBtn" class="btn btn-sm" type="button">Refresh</button>
+          </div>
+        </div>
+        <div id="installedAppsList" class="file-list">
+          <div class="muted-center">Connect to your X3 to view and install apps.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Install 3rd-Party WASM App</h3>
+          <span class="stats-chip">Max 64 KB</span>
+        </div>
+        <p class="field-sub" style="margin-bottom:12px;">
+          Install sandboxed WebAssembly apps (<code>.wasm</code>) straight onto your X3 SD card under <code>/.crossink/apps/</code>. No reflashing needed!
+        </p>
+        <div class="action-stack" style="margin-bottom:10px;">
+          <label class="btn" for="wasmFileInput" style="text-align:center;">Pick .wasm Binary</label>
+          <input id="wasmFileInput" type="file" class="hidden" accept=".wasm,application/wasm">
+          <label class="btn btn-sm" for="manifestFileInput" style="text-align:center;">Optional: Load app.json</label>
+          <input id="manifestFileInput" type="file" class="hidden" accept=".json,application/json">
+        </div>
+        <div id="wasmFileLabel" class="field-sub" style="margin-bottom:10px;"></div>
+        <div class="two-col">
+          <div class="field-group">
+            <label class="field-label" for="wasmAppNameInput">App Name</label>
+            <input id="wasmAppNameInput" type="text" placeholder="e.g. Hello Counter">
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="wasmAppIdInput">App ID</label>
+            <input id="wasmAppIdInput" type="text" placeholder="e.g. hello_counter">
+          </div>
+        </div>
+        <div class="field-group" style="margin-top:10px;">
+          <label class="field-label" for="wasmAppSubtitleInput">Subtitle</label>
+          <input id="wasmAppSubtitleInput" type="text" placeholder="Short description for App Drawer">
+        </div>
+        <div class="two-col" style="margin-top:10px;">
+          <div class="field-group">
+            <label class="field-label" for="wasmAppAuthorInput">Author</label>
+            <input id="wasmAppAuthorInput" type="text" placeholder="Your name">
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="wasmAppCategorySelect">Category</label>
+            <select id="wasmAppCategorySelect">
+              <option value="wasm">WASM</option>
+              <option value="tools">Tools</option>
+              <option value="games">Games</option>
+              <option value="study">Study</option>
+            </select>
+          </div>
+        </div>
+        <div class="action-stack" style="margin-top:12px;">
+          <button id="installWasmAppBtn" class="btn btn-primary" type="button">Install WASM App to X3</button>
+        </div>
+      </div>
+    </section>
+
     <!-- ON DEVICE FILE MANAGER VIEW -->
     <section id="viewDevice" class="view-section hidden">
       <div class="card">
@@ -494,6 +560,6 @@
     </section>
   </main>
 
-  <script type="module" src="/app/app.js?v=4"></script>
+  <script type="module" src="/app/app.js?v=5"></script>
 </body>
 </html>

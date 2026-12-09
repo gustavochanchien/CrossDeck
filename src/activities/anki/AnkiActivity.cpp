@@ -2,11 +2,15 @@
 
 #include <GfxRenderer.h>
 #include <HalGPIO.h>
+#include <HalStorage.h>
 #include <I18n.h>
+#include <Memory.h>
 
 #include <algorithm>
 #include <cstdio>
 #include <sstream>
+
+#include "apps/QrExportActivity.h"
 
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -144,6 +148,27 @@ void AnkiActivity::loop() {
         startDeck(selectedDeck);
         return;
       }
+    }
+    // Right (>) exports Anki summary & recent review log as a Zero-Wi-Fi scannable QR code.
+    if (mappedInput.wasPressed(mappedInput.menuButton(MappedInputManager::Button::Right))) {
+      char summaryBuf[192];
+      std::snprintf(summaryBuf, sizeof(summaryBuf),
+                    "{\"type\":\"anki_export\",\"doneToday\":%u,\"goal\":%u,\"streak\":%u,\"totalReviews\":%lu,\"decks\":%u}",
+                    static_cast<unsigned>(stats.doneToday), static_cast<unsigned>(stats.dailyGoal),
+                    static_cast<unsigned>(stats.streakDays), static_cast<unsigned long>(stats.totalReviews),
+                    static_cast<unsigned>(decks.size()));
+      std::string payload = summaryBuf;
+      std::string recentReviews;
+      if (Storage.readFileToString("ANKI", anki::REVIEWS_LOG_FILE, 1024, recentReviews) && !recentReviews.empty()) {
+        payload += "\n";
+        payload += recentReviews;
+      }
+      auto qrAct = makeUniqueNoThrow<apps::QrExportActivity>(renderer, mappedInput, "Anki QR Export",
+                                                             std::move(payload), "Scan with phone (no Wi-Fi needed)");
+      if (qrAct) {
+        startActivityForResult(std::move(qrAct), [this](const ActivityResult&) { requestUpdate(); });
+      }
+      return;
     }
     return;
   }
@@ -289,6 +314,7 @@ void AnkiActivity::renderDeckList() {
 
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), decks.empty() ? "" : "Study", tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  GUI.drawSideButtonHints(renderer, "", "QR>");
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }
 

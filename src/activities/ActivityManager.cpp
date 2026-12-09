@@ -35,6 +35,7 @@
 #include "ReleaseNotes.h"
 #include "SilentRestart.h"
 #include "anki/AnkiActivity.h"
+#include "apps/AppDrawerActivity.h"
 #include "boot_sleep/BootActivity.h"
 #include "boot_sleep/SleepActivity.h"
 #include "browser/OpdsBookBrowserActivity.h"
@@ -1090,6 +1091,15 @@ void ActivityManager::goToLibrary() {
     return;
   }
   replaceActivity(std::move(library));
+}
+
+void ActivityManager::goToApps() {
+  auto drawer = makeUniqueNoThrow<apps::AppDrawerActivity>(renderer, mappedInput);
+  if (!drawer) {
+    LOG_ERR("ACT", "Cannot allocate AppDrawer activity");
+    return;
+  }
+  pushActivity(std::move(drawer));
 }
 
 void ActivityManager::goToAnki() {

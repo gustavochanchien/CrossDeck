@@ -27,20 +27,13 @@ bool containsPoint(const Rect& r, const int x, const int y) {
   return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
 }
 
-void drawAnkiIcon(GfxRenderer& renderer, const int x, const int y, const bool fgBlack) {
-  const Color bg = fgBlack ? Color::White : Color::Black;
-  // Back stacked card
-  renderer.drawRoundedRect(x + 8, y + 2, 20, 22, 2, 3, fgBlack);
-  // Front card (filled with tile background so lines overlap cleanly)
-  renderer.fillRoundedRect(x + 3, y + 7, 20, 23, 3, bg);
-  renderer.drawRoundedRect(x + 3, y + 7, 20, 23, 2, 3, fgBlack);
-  // Crisp star/spark glyph on front card
-  const int cx = x + 13;
-  const int cy = y + 18;
-  renderer.drawLine(cx, cy - 5, cx, cy + 5, 2, fgBlack);
-  renderer.drawLine(cx - 5, cy, cx + 5, cy, 2, fgBlack);
-  renderer.drawLine(cx - 3, cy - 3, cx + 3, cy + 3, fgBlack);
-  renderer.drawLine(cx + 3, cy - 3, cx - 3, cy + 3, fgBlack);
+void drawAppsIcon(GfxRenderer& renderer, const int x, const int y, const bool fgBlack) {
+  // Crisp 2x2 rounded App Drawer glyph
+  const Color c = fgBlack ? Color::Black : Color::White;
+  renderer.fillRoundedRect(x + 3, y + 3, 11, 11, 3, c);
+  renderer.fillRoundedRect(x + 18, y + 3, 11, 11, 3, c);
+  renderer.fillRoundedRect(x + 3, y + 18, 11, 11, 3, c);
+  renderer.drawRoundedRect(x + 18, y + 18, 11, 11, 2, 3, fgBlack);
 }
 
 const freeink::Icon* iconForTileAction(const HubHomeUi::TileAction action) {
@@ -55,7 +48,7 @@ const freeink::Icon* iconForTileAction(const HubHomeUi::TileAction action) {
       return &icon_reading_stats_32;
     case HubHomeUi::TileAction::Settings:
       return &icon_lyra_settings_32;
-    case HubHomeUi::TileAction::Anki:
+    case HubHomeUi::TileAction::Apps:
     default:
       return nullptr;
   }
@@ -80,7 +73,7 @@ HubHomeUi::TileAction HubHomeUi::tileActionAt(const int tileIndex, const bool /*
     case 0:
       return TileAction::Library;
     case 1:
-      return TileAction::Anki;
+      return TileAction::Apps;
     case 2:
       return TileAction::Hotspot;
     case 3:
@@ -372,8 +365,8 @@ void HubHomeUi::drawTile(const int tileIndex, const TileSpec& spec, const bool s
   const int totalContentH = iconSize + gap1 + titleH + (showSub ? (gap2 + subH) : 0);
 
   int curY = r.y + std::max(8, (r.height - totalContentH) / 2);
-  if (spec.action == TileAction::Anki) {
-    drawAnkiIcon(renderer, r.x + (r.width - iconSize) / 2, curY, fgBlack);
+  if (spec.action == TileAction::Apps) {
+    drawAppsIcon(renderer, r.x + (r.width - iconSize) / 2, curY, fgBlack);
   } else if (const freeink::Icon* icon = iconForTileAction(spec.action)) {
     drawLucideIcon(renderer, *icon, r.x + (r.width - iconSize) / 2, curY, fgBlack);
   }
@@ -402,14 +395,20 @@ void HubHomeUi::render(const State& state) {
   drawHeroCard(state, state.selectorIndex == 0);
 
   // Build dynamic subtitles for the 6 Hub tiles
-  char ankiSub[40];
-  if (state.ankiSummary.deckCount == 0) {
-    std::snprintf(ankiSub, sizeof(ankiSub), "Add via Hotspot");
-  } else if (state.ankiSummary.totalDue > 0 || state.ankiSummary.totalNew > 0) {
-    const unsigned ready = static_cast<unsigned>(state.ankiSummary.totalDue + state.ankiSummary.totalNew);
-    std::snprintf(ankiSub, sizeof(ankiSub), "%u due · %u done", ready, static_cast<unsigned>(state.ankiSummary.doneToday));
+  char appsSub[40];
+  const unsigned ready = static_cast<unsigned>(state.ankiSummary.totalDue + state.ankiSummary.totalNew);
+  if (state.enabledAppCount > 1) {
+    if (ready > 0) {
+      std::snprintf(appsSub, sizeof(appsSub), "%u apps · %u due", static_cast<unsigned>(state.enabledAppCount), ready);
+    } else {
+      std::snprintf(appsSub, sizeof(appsSub), "%u installed", static_cast<unsigned>(state.enabledAppCount));
+    }
+  } else if (state.ankiSummary.deckCount == 0) {
+    std::snprintf(appsSub, sizeof(appsSub), "Anki & WASM");
+  } else if (ready > 0) {
+    std::snprintf(appsSub, sizeof(appsSub), "Anki · %u due", ready);
   } else {
-    std::snprintf(ankiSub, sizeof(ankiSub), "%u/%u done", static_cast<unsigned>(state.ankiSummary.doneToday),
+    std::snprintf(appsSub, sizeof(appsSub), "Anki %u/%u", static_cast<unsigned>(state.ankiSummary.doneToday),
                   static_cast<unsigned>(state.ankiSummary.dailyGoal));
   }
 
@@ -447,7 +446,7 @@ void HubHomeUi::render(const State& state) {
 
   const std::array<TileSpec, TILE_COUNT> tiles = {{
       {tr(STR_LIBRARY), libSub, TileAction::Library},
-      {"Anki", ankiSub, TileAction::Anki},
+      {"Apps", appsSub, TileAction::Apps},
       {tr(STR_HUB_HOTSPOT), "Sync & Weather", TileAction::Hotspot},
       {tr(STR_BROWSE_FILES), filesSub, TileAction::Files},
       {tr(STR_READING_STATS), statsSub, TileAction::Stats},

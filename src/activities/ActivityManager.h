@@ -174,6 +174,7 @@ class ActivityManager {
   void markReleaseNotesShown() { releaseNotesShown = true; }
   void goToFileBrowser(std::string path = {});
   void goToLibrary();
+  void goToApps();
   void goToAnki();
   void goToBrowser();
   bool goToPlugins(bool networkBootReady = false);

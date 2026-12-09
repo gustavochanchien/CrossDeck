@@ -22,6 +22,8 @@
 #include <vector>
 
 #include "../anki/AnkiActivity.h"
+#include "apps/AppDrawerActivity.h"
+#include "apps/AppRegistry.h"
 #include "../reader/BookReadingStats.h"
 #include "../reader/BookStatsActivity.h"
 #include "../reader/BookStatsTracking.h"
@@ -2163,8 +2165,8 @@ void HomeActivity::activateHubSelection() {
     case HubHomeUi::TileAction::Library:
       onLibraryOpen();
       break;
-    case HubHomeUi::TileAction::Anki:
-      onAnkiOpen();
+    case HubHomeUi::TileAction::Apps:
+      onAppsOpen();
       break;
     case HubHomeUi::TileAction::Files:
       onFileBrowserOpen();
@@ -2268,6 +2270,7 @@ void HomeActivity::render(RenderLock&&) {
     state.todayReadingSeconds = hubTodayReadingSeconds;
     state.readingStreakDays = hubReadingStreakDays;
     state.ankiSummary = hubAnkiSummary;
+    state.enabledAppCount = hubEnabledAppCount;
     state.weather = hubWeather;
     state.sdTotalBytes = hubSdTotalBytes;
     state.sdUsedBytes = hubSdUsedBytes;
@@ -2615,6 +2618,9 @@ void HomeActivity::onSavedItemsOpen() {
 
 void HomeActivity::refreshHubDashData() {
   hubAnkiSummary = anki::loadSummary();
+  apps::AppRegistry::instance().ensureInitialized();
+  apps::AppRegistry::instance().reloadAll();
+  hubEnabledAppCount = static_cast<uint16_t>(apps::AppRegistry::instance().enabledCount());
   hubWeather = weather::resolveNow();
   // Storage.totalBytes() is O(1); avoid Storage.usedBytes() on Home entry since
   // FAT32 freeClusterCount() can block SPI for several seconds on large SD cards.
@@ -2633,6 +2639,20 @@ void HomeActivity::refreshHubDashData() {
   } else {
     hubReadingStreakDays = allDevicesGlobalStats.displayLongestReadingStreak();
   }
+}
+
+void HomeActivity::onAppsOpen() {
+  auto drawerAct = makeUniqueNoThrow<apps::AppDrawerActivity>(renderer, mappedInput);
+  if (!drawerAct) {
+    LOG_ERR("HOME", "OOM: AppDrawer activity");
+    requestUpdate();
+    return;
+  }
+  startActivityForResult(std::move(drawerAct), [this](const ActivityResult&) {
+    refreshHubDashData();
+    lastHubRenderedSelector = -1;
+    requestUpdate();
+  });
 }
 
 void HomeActivity::onAnkiOpen() {

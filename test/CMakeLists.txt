@@ -253,5 +253,6 @@ add_subdirectory(xtc_parser)
 add_test(NAME EegoPanelIdleRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_eego_panel_idle.py)
 add_subdirectory(weather_anki_store)
+add_subdirectory(app_platform)
 add_test(NAME PersonalHubRegressions
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_personal_hub_regressions.py)
