@@ -63,11 +63,65 @@ void drawAppBadgeIcon(GfxRenderer& renderer, const AppIconId icon, const int x, 
       break;
     }
     case AppIconId::Book: {
-      // Quote / Dictionary card glyph
+      // Quote / Dictionary / Interactive Fiction card glyph
       renderer.drawRoundedRect(x + 7, y + 7, 22, 22, 2, 3, fg);
       renderer.drawLine(x + 12, y + 13, x + 24, y + 13, 2, fg);
       renderer.drawLine(x + 12, y + 19, x + 24, y + 19, 1, fg);
       renderer.drawLine(x + 12, y + 24, x + 20, y + 24, 1, fg);
+      break;
+    }
+    case AppIconId::Calc: {
+      // 4-quadrant + - x = calculator badge
+      renderer.drawLine(x + 18, y + 7, x + 18, y + 29, 1, fg);
+      renderer.drawLine(x + 7, y + 18, x + 29, y + 18, 1, fg);
+      // Plus top-left
+      renderer.drawLine(x + 12, y + 9, x + 12, y + 15, 2, fg);
+      renderer.drawLine(x + 9, y + 12, x + 15, y + 12, 2, fg);
+      // Minus top-right
+      renderer.drawLine(x + 21, y + 12, x + 27, y + 12, 2, fg);
+      // Equals bottom-right
+      renderer.drawLine(x + 21, y + 22, x + 27, y + 22, 2, fg);
+      renderer.drawLine(x + 21, y + 26, x + 27, y + 26, 2, fg);
+      // Dot/multiply bottom-left
+      renderer.drawLine(x + 10, y + 22, x + 15, y + 27, 2, fg);
+      renderer.drawLine(x + 15, y + 22, x + 10, y + 27, 2, fg);
+      break;
+    }
+    case AppIconId::Dice: {
+      // Magic 8-Ball solid circle with inner "8"
+      renderer.fillRoundedRect(x + 6, y + 6, 24, 24, 12, fgCol);
+      renderer.fillRoundedRect(x + 11, y + 11, 14, 14, 7, bgCol);
+      const int tw = renderer.getTextWidth(SMALL_FONT_ID, "8", EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, x + (36 - tw) / 2, y + 10, "8", fg, EpdFontFamily::BOLD);
+      break;
+    }
+    case AppIconId::Fluid: {
+      // Cluster of fluid droplets inside tilt beaker
+      renderer.drawRoundedRect(x + 7, y + 7, 22, 22, 2, 4, fg);
+      renderer.fillRoundedRect(x + 10, y + 20, 5, 5, 2, fgCol);
+      renderer.fillRoundedRect(x + 16, y + 21, 5, 5, 2, fgCol);
+      renderer.fillRoundedRect(x + 22, y + 19, 5, 5, 2, fgCol);
+      renderer.fillRoundedRect(x + 13, y + 14, 4, 4, 2, fgCol);
+      renderer.fillRoundedRect(x + 20, y + 13, 4, 4, 2, fgCol);
+      break;
+    }
+    case AppIconId::Minesweeper: {
+      // Crisp naval mine silhouette (center disc + 8 spikes)
+      renderer.fillRoundedRect(x + 12, y + 12, 12, 12, 6, fgCol);
+      renderer.drawLine(x + 18, y + 7, x + 18, y + 29, 2, fg);
+      renderer.drawLine(x + 7, y + 18, x + 29, y + 18, 2, fg);
+      renderer.drawLine(x + 10, y + 10, x + 26, y + 26, 2, fg);
+      renderer.drawLine(x + 26, y + 10, x + 10, y + 26, 2, fg);
+      renderer.fillRect(x + 15, y + 15, 3, 3, bg);
+      break;
+    }
+    case AppIconId::Gamepad: {
+      // Classic P2P controller glyph (D-pad + action dots)
+      renderer.drawRoundedRect(x + 6, y + 11, 24, 15, 2, 6, fg);
+      renderer.drawLine(x + 12, y + 15, x + 12, y + 22, 2, fg);
+      renderer.drawLine(x + 9, y + 18, x + 15, y + 18, 2, fg);
+      renderer.fillRect(x + 21, y + 16, 3, 3, fg);
+      renderer.fillRect(x + 24, y + 19, 3, 3, fg);
       break;
     }
     default: {

@@ -5,10 +5,15 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "CalculatorActivity.h"
 #include "DailyQuotesActivity.h"
+#include "FluidLabActivity.h"
+#include "Magic8BallActivity.h"
+#include "MinesweeperActivity.h"
 #include "QrWalletActivity.h"
 #include "TodoActivity.h"
 #include "WasmAppActivity.h"
+#include "ZMachineActivity.h"
 #include "activities/anki/AnkiActivity.h"
 #include "util/AnkiStore.h"
 #include "util/DailySnippetStore.h"
@@ -156,6 +161,86 @@ void AppRegistry::registerNativeApps() {
     return ws;
   };
   nativeApps.push_back(std::move(quotesApp));
+
+  // App #5: Calculator (Scientific & RPN-friendly expression evaluator + history tape)
+  AppDescriptor calcApp;
+  calcApp.id = "calculator";
+  calcApp.name = "Calculator";
+  calcApp.subtitle = "Scientific math & history tape";
+  calcApp.author = "CrossInk";
+  calcApp.version = "1.0";
+  calcApp.category = AppCategory::Tools;
+  calcApp.source = AppSource::Native;
+  calcApp.icon = AppIconId::Calc;
+  calcApp.supportsWidget = false;
+  calcApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
+    return makeUniqueNoThrow<CalculatorActivity>(r, in);
+  };
+  nativeApps.push_back(std::move(calcApp));
+
+  // App #6: Magic 8-Ball (IMU shake detector + classic 20 mystic answers)
+  AppDescriptor eightBallApp;
+  eightBallApp.id = "magic_8ball";
+  eightBallApp.name = "Magic 8-Ball";
+  eightBallApp.subtitle = "Shake X3 or tap to ask fate";
+  eightBallApp.author = "CrossInk";
+  eightBallApp.version = "1.0";
+  eightBallApp.category = AppCategory::Games;
+  eightBallApp.source = AppSource::Native;
+  eightBallApp.icon = AppIconId::Dice;
+  eightBallApp.supportsWidget = false;
+  eightBallApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
+    return makeUniqueNoThrow<Magic8BallActivity>(r, in);
+  };
+  nativeApps.push_back(std::move(eightBallApp));
+
+  // App #7: IMU Fluid Simulation & E-Ink Refresh Lab
+  AppDescriptor fluidApp;
+  fluidApp.id = "fluid_lab";
+  fluidApp.name = "IMU Fluid Lab";
+  fluidApp.subtitle = "Gravity particles & Hz refresh test";
+  fluidApp.author = "CrossInk";
+  fluidApp.version = "1.0";
+  fluidApp.category = AppCategory::Tools;
+  fluidApp.source = AppSource::Native;
+  fluidApp.icon = AppIconId::Fluid;
+  fluidApp.supportsWidget = false;
+  fluidApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
+    return makeUniqueNoThrow<FluidLabActivity>(r, in);
+  };
+  nativeApps.push_back(std::move(fluidApp));
+
+  // App #8: Minesweeper (3 difficulties, 3x3 safe start, best-time tracking)
+  AppDescriptor mineApp;
+  mineApp.id = "minesweeper";
+  mineApp.name = "Minesweeper";
+  mineApp.subtitle = "Classic puzzle with best times";
+  mineApp.author = "CrossInk";
+  mineApp.version = "1.0";
+  mineApp.category = AppCategory::Games;
+  mineApp.source = AppSource::Native;
+  mineApp.icon = AppIconId::Minesweeper;
+  mineApp.supportsWidget = false;
+  mineApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
+    return makeUniqueNoThrow<MinesweeperActivity>(r, in);
+  };
+  nativeApps.push_back(std::move(mineApp));
+
+  // App #9: Interactive Fiction (Z-Machine v3/v4/v5 engine for Hitchhiker's Guide & /games/*.z3/.z5)
+  AppDescriptor zmApp;
+  zmApp.id = "zmachine";
+  zmApp.name = "Interactive Fiction";
+  zmApp.subtitle = "Hitchhiker's & /games .z3/.z5";
+  zmApp.author = "CrossInk";
+  zmApp.version = "1.0";
+  zmApp.category = AppCategory::Games;
+  zmApp.source = AppSource::Native;
+  zmApp.icon = AppIconId::Book;
+  zmApp.supportsWidget = false;
+  zmApp.createActivity = [](GfxRenderer& r, MappedInputManager& in) -> std::unique_ptr<Activity> {
+    return makeUniqueNoThrow<ZMachineActivity>(r, in);
+  };
+  nativeApps.push_back(std::move(zmApp));
 }
 
 void AppRegistry::loadWasmApps() {

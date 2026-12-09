@@ -87,6 +87,27 @@ class HalFile {
     return static_cast<unsigned char>(it->second[pos++]);
   }
 
+  int read(void* buf, size_t count) {
+    if (!openFlag || !buf) return -1;
+    auto it = fake_storage::files.find(path);
+    if (it == fake_storage::files.end() || pos >= it->second.size()) return 0;
+    const size_t avail = it->second.size() - pos;
+    const size_t n = (count < avail) ? count : avail;
+    std::memcpy(buf, it->second.data() + pos, n);
+    pos += n;
+    return static_cast<int>(n);
+  }
+
+  bool seek(size_t offset) {
+    if (!openFlag) return false;
+    pos = offset;
+    return true;
+  }
+
+  size_t write(const void* data, size_t len) {
+    return write(static_cast<const uint8_t*>(data), len);
+  }
+
   size_t write(const uint8_t* data, size_t len) {
     if (!openFlag || !writable) return 0;
     auto& buf = fake_storage::files[path];
