@@ -221,6 +221,8 @@ struct MappedInputManager {
   Gpio gpio;
   std::array<bool,BUTTON_COUNT> held{},injectedReleases{},simulatorPressed{},simulatorReleased{};
   struct {bool pressed=false,pressedThisFrame=false,releasedThisFrame=false,longPressFired=false;} simulatorTouch;
+  bool rightEdgeTracking=false,synthConfirmPress=false,synthConfirmRelease=false,pendingSynthConfirmRelease=false;
+  bool synthDownPress=false,synthDownRelease=false,pendingSynthDownRelease=false;
   bool isPhysicalPressed(Button b)const{return held[size_t(b)];}
   bool wasAnyPressed()const{assert(false && "peek must not route mapped input");return false;}
   bool wasAnyReleased()const{assert(false && "peek must not consume tap suppression");return false;}

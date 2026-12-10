@@ -60,6 +60,10 @@ class HalDisplay {
   void returnFrameBufferStorage() {}
   void drawImage(const uint8_t*, int, int, int, int) {}
   void displayBuffer(RefreshMode, bool) { refreshHints.push_back(readerRefresh); }
+  void displayRegion(uint16_t, uint16_t, uint16_t, uint16_t, RefreshMode = FAST_REFRESH, bool = false) {
+    refreshHints.push_back(readerRefresh);
+  }
+  void setFastUiMode(bool) {}
   void displayBufferAsync(RefreshMode) {}
   void waitRefreshComplete() {}
   bool supportsAsyncRefresh() const { return true; }

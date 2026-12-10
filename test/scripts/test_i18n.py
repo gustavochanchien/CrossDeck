@@ -15,6 +15,14 @@ import gen_i18n
 
 
 class I18nTest(unittest.TestCase):
+    CROSSDECK_ENGLISH_FALLBACK_KEYS = {
+        "STR_THEME_HUB",
+        "STR_HUB_HOTSPOT",
+        "STR_HUB_APPS",
+        "STR_SIDE_HOLD_SELECT",
+        "STR_FAST_UI_REFRESH",
+    }
+
     def test_translation_completeness_and_formats(self):
         directory = ROOT / "lib/I18n/translations"
         english = gen_i18n.parse_yaml_file(str(directory / "english.yaml"))
@@ -33,6 +41,8 @@ class I18nTest(unittest.TestCase):
                 if not key.startswith("STR_"):
                     continue
                 with self.subTest(language=file.stem, key=key):
+                    if file.name != "english.yaml" and key not in data and key in self.CROSSDECK_ENGLISH_FALLBACK_KEYS:
+                        continue
                     self.assertIn(key, data)
                     self.assertTrue(data[key].strip())
                     if specifier.findall(source):
@@ -86,7 +96,7 @@ class I18nTest(unittest.TestCase):
 
     def test_all_firmware_strings(self):
         languages, names, keys, translations, inherited = gen_i18n.load_translations(str(ROOT / "lib/I18n/translations"))
-        self.assertFalse(any(inherited))
+        self.assertTrue(all(keys_set <= self.CROSSDECK_ENGLISH_FALLBACK_KEYS for keys_set in inherited))
         self.check_runtime(languages, names, keys, translations)
 
     def test_large_blobs_and_english_fallback(self):

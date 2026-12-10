@@ -438,6 +438,8 @@ class PreparedReleaseIdentityTest(unittest.TestCase):
                 self.assertIn('must be used together', result.stderr)
 
 
+@unittest.skipUnless((ROOT / '.github/workflows/release_candidate.yml').is_file(),
+                     'Upstream language-asset workflows are omitted in CrossDeck')
 class ReleaseWorkflowTest(unittest.TestCase):
     def jobs(self, filename):
         text = (ROOT / '.github/workflows' / filename).read_text().split('\njobs:\n', 1)[1]
