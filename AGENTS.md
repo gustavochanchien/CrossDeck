@@ -1,7 +1,7 @@
 # CrossDeck — Shared Agent Guide
 
-This is the canonical repo instruction file.
-`CLAUDE.md` should point here so Codex and Claude read the same guidance.
+This is the single canonical repository instruction file for all AI coding agents
+(Antigravity, Codex, Claude, Cursor, etc.) and human collaborators.
 
 Project: Open-source Pocket E-Ink OS (downstream distribution of CrossInk / CrossPoint Reader) for ESP32-C3 and ESP32-S3 devices — combining EPUB reading with a Personal Hub, native Anki flashcards, 14-day Weather, sandboxed `wasm3` apps, ESP-NOW P2P games, and an offline Companion PWA.
 
@@ -178,16 +178,56 @@ SDK.
 - Cache identity is tied to the book path hash; moving or renaming a book creates a different cache.
 - Clear the relevant `.crosspoint/epub_<hash>/` cache when testing EPUB parser, layout, image, or binary cache format changes that may otherwise reuse stale output.
 
-## Git Workflow
+## Multi-Agent & Collaborator Workflow
+
+CrossDeck is actively developed by multiple collaborators running multiple parallel AI agents. Follow these rules on every task so humans and agents never overwrite each other's work or break `main`.
+
+### 1. Trunk-Based Branching & Protected `main`
+
+- **Never push directly to `main`** (except explicit maintainer hotfixes). Every change goes through a short-lived feature branch and Pull Request.
+- **Branch naming:** `<owner>/<type>-<short-topic>` where `<type>` is `feat`, `fix`, `docs`, `refactor`, `test`, `perf`, `security`, or `chore`.
+  - Examples: `scott/fix-wifi-reconnect`, `danny/feat-sim-p2p-udp`.
+- **Commit messages:** `<type>: <short summary>` (or `<type>(<scope>): <short summary>`).
+- **Merge strategy:** Rebase onto `origin/main` before marking a PR ready, ensure all `CrossDeck CI` jobs pass (including `[env:x3]` flash budget), and **Squash and merge** into `main`. Delete merged branches immediately.
+- **Do not commit** unless the user explicitly asks or committing is part of the workflow being run.
+- Before staging, check `git status --short` and ensure ignored/local artifacts (`.pio/`, `compile_commands.json`, `platformio.local.ini`) are not staged.
+
+### 2. Git Worktrees for Parallel Agents (1 Agent = 1 Worktree)
+
+- **Never run two agents in the same working directory.** Concurrent agents sharing a checkout will collide on `git checkout`, staged hunks, and `.pio/` build directories.
+- Keep your primary checkout (`CrossDeck/`) clean and parked on `main` (pull-only).
+- Spawn an isolated sibling worktree per agent task using the helper script:
+  ```bash
+  ./scripts/new_worktree.sh <owner> <type> <short-topic>
+  # Example: ./scripts/new_worktree.sh scott fix chess-cursor
+  # Creates ../CrossDeck-wt/chess-cursor on branch scott/fix-chess-cursor
+  ```
+- **Submodule gotcha (`freeink-sdk/`):** `git worktree add` does **not** populate nested submodules automatically. `scripts/new_worktree.sh` runs `git submodule update --init --recursive --reference <main-repo>/freeink-sdk` for you; if creating a worktree manually, always run `git submodule update --init --recursive` before building.
+- **Worktree lifecycle:** Do not switch branches inside an active agent worktree. Once the PR merges, remove the worktree to reclaim `.pio/` disk space (~0.5–1 GB each):
+  ```bash
+  git worktree remove ../CrossDeck-wt/<short-topic>
+  git worktree prune
+  ```
+
+### 3. Live Coordination Between Collaborators & Agents
+
+- **Check open PRs before editing:** At the start of a task, inspect open PRs (`gh pr list --state open --json number,title,headRefName,author`) so you do not refactor files another collaborator or agent is already modifying.
+- **Open a Draft PR early:** For any task larger than a quick fix, push an initial commit and open a **Draft PR** right away. GitHub's open PR list acts as the shared ownership board across machines.
+- **Keep scope tight:** One PR = one logical change. Avoid opportunistic formatting or unrelated cleanups outside the files your task owns.
+- **Coordinate before touching "Hot Files":**
+  - `platformio.ini` — `[env:x3]` has tight ESP32-C3 flash headroom (~17 KB free). Check CI binary size before merging any feature that adds code or assets.
+  - `src/SettingsList.h` & `src/SettingsList.cpp` — `BASE_SETTINGS_CAPACITY` must match the exact `add()` count (enforced by `test/scripts/test_personal_hub_regressions.py`).
+  - `src/CrossPointSettings.{h,cpp}` & `src/network/CrossPointWebServer.cpp` — high-traffic central files; prefer adding new self-contained helpers in `src/network/` or `src/util/` rather than growing monoliths.
+  - `lib/I18n/translations/english.yaml` & `CHANGELOG.md` — add entries cleanly and expect to rebase if another PR merges first.
+  - `freeink-sdk` submodule gitlink — only one PR at a time should advance the submodule pointer.
+- **Generated files:** Edit source files only (`web/`, `lib/I18n/translations/`, `src/components/icons/`). If a change requires regenerating outputs (`scripts/build_web.py`, `scripts/gen_i18n.py`, `firebase/prepare_hosting.py`), regenerate them **after** rebasing onto `origin/main` so merge conflicts never happen in generated blobs.
+
+### 4. Upstream & Conflict Resolution Hygiene
 
 - Check `git status --short` before edits and before reporting results. Preserve unrelated user changes.
 - When resolving merge, rebase, or cherry-pick conflicts, inspect the relevant commit messages for upstream PR references such as `#2608`. Open the PR in its source repository and read its description and changed files before resolving the conflict so the intended behavior is understood.
-- Do not resolve conflicts by automatically keeping CrossInk's current implementation or by discarding the upstream change wholesale. Preserve or adapt the upstream intent unless it is already fully implemented, would introduce a regression, or would substantially and unjustifiably change CrossInk's UX or behavior. When rejecting an upstream change, state the concrete reason.
+- Do not resolve conflicts by automatically keeping CrossDeck's current implementation or by discarding the upstream change wholesale. Preserve or adapt the upstream intent unless it is already fully implemented, would introduce a regression, or would substantially and unjustifiably change CrossDeck's UX or behavior. When rejecting an upstream change, state the concrete reason.
 - If a referenced PR cannot be accessed, inspect the source commit diff and nearby history, then report that the PR intent could not be verified instead of guessing.
-- Do not commit unless the user explicitly asks or committing is part of the skill utilized.
-- Before staging, ensure ignored/generated/local files such as `.pio/`, `*.generated.h`, `compile_commands.json`, and `platformio.local.ini` are not included.
-- Branch names should use repo-style prefixes such as `feat/`, `fix/`, `docs/`, `refactor/`, `test/`, or `chore/`.
-- Suggested commit messages should follow `<type>: <short summary>`, using types like `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, or `perf`.
 
 ## Changelog
 
