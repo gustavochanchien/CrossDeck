@@ -129,6 +129,22 @@ m3ApiRawFunction(mock_qr_export) {
   m3ApiSuccess();
 }
 
+m3ApiRawFunction(mock_screen_w) {
+  (void)runtime;
+  (void)_mem;
+  (void)_ctx;
+  m3ApiReturnType(int32_t);
+  m3ApiReturn(528);
+}
+
+m3ApiRawFunction(mock_screen_h) {
+  (void)runtime;
+  (void)_mem;
+  (void)_ctx;
+  m3ApiReturnType(int32_t);
+  m3ApiReturn(792);
+}
+
 }  // namespace
 
 TEST(QrExportChunkerTest, ShortPayloadIsRawVerbatim) {
@@ -242,6 +258,10 @@ TEST(Wasm3RuntimeTest, ExecutesStarterHelloCounterEndToEnd) {
   ASSERT_EQ(m3_LinkRawFunctionEx(mod, "crossink", "kv_read", "i(iiii)", &mock_kv_read, &host), m3Err_none);
   ASSERT_EQ(m3_LinkRawFunctionEx(mod, "crossink", "kv_write", "i(iiii)", &mock_kv_write, &host), m3Err_none);
   ASSERT_EQ(m3_LinkRawFunctionEx(mod, "crossink", "qr_export", "v(iiii)", &mock_qr_export, &host), m3Err_none);
+  const M3Result swErr = m3_LinkRawFunctionEx(mod, "crossink", "screen_w", "i()", &mock_screen_w, &host);
+  ASSERT_TRUE(swErr == m3Err_none || swErr == m3Err_functionLookupFailed);
+  const M3Result shErr = m3_LinkRawFunctionEx(mod, "crossink", "screen_h", "i()", &mock_screen_h, &host);
+  ASSERT_TRUE(shErr == m3Err_none || shErr == m3Err_functionLookupFailed);
 
   IM3Function fnInit = nullptr;
   IM3Function fnInput = nullptr;
