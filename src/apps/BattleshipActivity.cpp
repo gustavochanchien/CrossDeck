@@ -160,7 +160,9 @@ void BattleshipActivity::loop() {
             // Opponent fired at our fleet (boards[0])
             const int sx = pkt.payload[1];
             const int sy = pkt.payload[2];
+            if (sx < 0 || sx >= battleship::SIZE || sy < 0 || sy >= battleship::SIZE) continue;
             const auto res = boards[0].receiveShot(sx, sy);
+            if (!res.valid) continue;
             uint8_t reply[6] = {
                 3,
                 static_cast<uint8_t>(sx),
@@ -188,13 +190,12 @@ void BattleshipActivity::loop() {
             // Result of our shot on enemy waters (boards[1])
             const int sx = pkt.payload[1];
             const int sy = pkt.payload[2];
+            if (sx < 0 || sx >= battleship::SIZE || sy < 0 || sy >= battleship::SIZE) continue;
             const bool hit = pkt.payload[3] != 0;
-            const uint8_t sunkLen = pkt.payload[4];
+            const uint8_t sunkLen = pkt.payload[4] <= 4 ? pkt.payload[4] : 0;
             const bool allSunk = pkt.payload[5] != 0;
-            if (sx < battleship::SIZE && sy < battleship::SIZE) {
-              boards[1].shots[sy * battleship::SIZE + sx] =
-                  hit ? battleship::CellShot::Hit : battleship::CellShot::Miss;
-            }
+            boards[1].shots[sy * battleship::SIZE + sx] =
+                hit ? battleship::CellShot::Hit : battleship::CellShot::Miss;
             awaitingShotReply = false;
             if (sunkLen > 0 && p2pEnemyShipsLeft > 0) p2pEnemyShipsLeft--;
             char coord[4];

@@ -428,7 +428,11 @@ export function initHubTools({ showBanner, isConnected, uploadFile }) {
         listEl.appendChild(row);
       }
     } catch (err) {
-      listEl.innerHTML = `<div class="muted-center">${err.message || 'Could not load QR Wallet'}</div>`;
+      listEl.textContent = '';
+      const msg = document.createElement('div');
+      msg.className = 'muted-center';
+      msg.textContent = err.message || 'Could not load QR Wallet';
+      listEl.appendChild(msg);
     }
   }
 

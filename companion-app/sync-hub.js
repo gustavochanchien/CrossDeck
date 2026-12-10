@@ -263,7 +263,11 @@ export function initSyncHub({ showBanner, isConnected }) {
         listEl.appendChild(row);
       }
     } catch (err) {
-      listEl.innerHTML = `<div class="muted-center">${err.message || 'Error loading decks'}</div>`;
+      listEl.textContent = '';
+      const msg = document.createElement('div');
+      msg.className = 'muted-center';
+      msg.textContent = err.message || 'Error loading decks';
+      listEl.appendChild(msg);
     }
   }
 
@@ -434,25 +438,44 @@ export function initSyncHub({ showBanner, isConnected }) {
   function renderWeatherSummary(boxId, w) {
     const box = $(boxId);
     if (!box) return;
+    box.textContent = '';
     if (!w || !w.days || !w.days.length) {
-      box.innerHTML = '<div class="muted-center">No 14-day forecast cached yet.</div>';
+      const empty = document.createElement('div');
+      empty.className = 'muted-center';
+      empty.textContent = 'No 14-day forecast cached yet.';
+      box.appendChild(empty);
       return;
     }
     const unit = w.unit === 'C' ? '°C' : '°F';
-    const previewDays = w.days
-      .slice(0, 5)
-      .map((d) => `<span class="format-tag">${d.d.slice(5)}: ${d.hi}/${d.lo}${unit} ${wmoLabel(d.c)}</span>`)
-      .join(' ');
     const envBits = [];
     if (w.aqi != null && Number.isFinite(Number(w.aqi))) envBits.push(`AQI ${w.aqi}`);
     if (w.uvMax != null && Number.isFinite(Number(w.uvMax))) envBits.push(`UV ${w.uvMax}`);
     if (w.pollenLevel && POLLEN_LABELS[w.pollenLevel]) envBits.push(`Pollen ${POLLEN_LABELS[w.pollenLevel]}`);
     const envMeta = envBits.length ? ` · ${envBits.join(' · ')}` : '';
-    box.innerHTML = `
-      <div style="font-weight:600;margin-bottom:4px;">${w.location || 'Saved Location'} · ${w.currentTemp ?? w.days[0].hi}${unit} ${wmoLabel(w.currentCode ?? w.days[0].c)}</div>
-      <div class="field-sub" style="margin-bottom:8px;">${w.days.length}-day cache (fetched ${w.fetchedDay || 'today'})${envMeta}</div>
-      <div class="format-tags">${previewDays}</div>
-    `;
+
+    const title = document.createElement('div');
+    title.style.fontWeight = '600';
+    title.style.marginBottom = '4px';
+    title.textContent = `${w.location || 'Saved Location'} · ${w.currentTemp ?? w.days[0].hi}${unit} ${wmoLabel(w.currentCode ?? w.days[0].c)}`;
+
+    const sub = document.createElement('div');
+    sub.className = 'field-sub';
+    sub.style.marginBottom = '8px';
+    sub.textContent = `${w.days.length}-day cache (fetched ${w.fetchedDay || 'today'})${envMeta}`;
+
+    const tags = document.createElement('div');
+    tags.className = 'format-tags';
+    for (const d of w.days.slice(0, 5)) {
+      const tag = document.createElement('span');
+      tag.className = 'format-tag';
+      const dayLabel = typeof d.d === 'string' ? d.d.slice(5) : '';
+      tag.textContent = `${dayLabel}: ${d.hi}/${d.lo}${unit} ${wmoLabel(d.c)}`;
+      tags.appendChild(tag);
+    }
+
+    box.appendChild(title);
+    box.appendChild(sub);
+    box.appendChild(tags);
   }
 
   async function refreshSyncView() {

@@ -26,7 +26,7 @@ int compareMac(const uint8_t a[6], const uint8_t b[6]) {
 
 }  // namespace
 
-P2pLink* P2pLink::activeInstance = nullptr;
+std::atomic<P2pLink*> P2pLink::activeInstance{nullptr};
 
 uint16_t computeCrc16(const uint8_t* data, const size_t len) {
   uint16_t crc = 0xFFFFu;
@@ -83,7 +83,7 @@ bool deserializePacket(const uint8_t in[PACKET_SIZE], const size_t len, Packet& 
 
 #ifndef SIMULATOR
 void P2pLink::onEspNowRecv(const void* recvInfo, const uint8_t* data, const int len) {
-  P2pLink* self = activeInstance;
+  P2pLink* self = activeInstance.load(std::memory_order_acquire);
   if (!self || !recvInfo || !data || len != static_cast<int>(PACKET_SIZE)) return;
   const auto* info = static_cast<const esp_now_recv_info_t*>(recvInfo);
   if (!info->src_addr) return;
@@ -93,15 +93,23 @@ void P2pLink::onEspNowRecv(const void* recvInfo, const uint8_t* data, const int 
 
 void P2pLink::injectRawFrame(const uint8_t senderMac[6], const uint8_t data[PACKET_SIZE], const size_t len) {
   if (!senderMac || !data || len != PACKET_SIZE) return;
-  const uint8_t nextHead = static_cast<uint8_t>((rxHead + 1) % RX_RING_CAP);
-  if (nextHead == rxTail) return;  // ring full
-  std::memcpy(rxRing[rxHead].mac, senderMac, 6);
-  std::memcpy(rxRing[rxHead].data, data, PACKET_SIZE);
-  rxHead = nextHead;
+  const uint8_t head = rxHead.load(std::memory_order_relaxed);
+  const uint8_t nextHead = static_cast<uint8_t>((head + 1) % RX_RING_CAP);
+  if (nextHead == rxTail.load(std::memory_order_acquire)) return;  // ring full
+  std::memcpy(rxRing[head].mac, senderMac, 6);
+  std::memcpy(rxRing[head].data, data, PACKET_SIZE);
+  rxHead.store(nextHead, std::memory_order_release);
 }
 
 bool P2pLink::addEspNowPeer(const uint8_t mac[6]) {
 #ifndef SIMULATOR
+  // Prevent ESP-NOW 20-peer table exhaustion from spoofed beacons/invites:
+  // evict any previous unicast peer before registering a different one.
+  const bool isBroadcast = (compareMac(mac, kBroadcastMac) == 0);
+  if (!isBroadcast && peerRegistered && compareMac(peerMac, mac) != 0 && compareMac(peerMac, kBroadcastMac) != 0) {
+    esp_now_del_peer(peerMac);
+    peerRegistered = false;
+  }
   if (esp_now_is_peer_exist(mac)) return true;
   esp_now_peer_info_t info{};
   std::memcpy(info.peer_addr, mac, 6);
@@ -133,15 +141,16 @@ bool P2pLink::begin(const GameId game) {
   peerRegistered = false;
   nextSeq = 1;
   lastRxSeq = 0;
+  hasLastRxSeq = false;
   lastBeaconMs = 0;
   waitingAck = false;
   pendingRetries = 0;
   appHead = appTail = 0;
-  rxHead = 0;
-  rxTail = 0;
+  rxHead.store(0, std::memory_order_relaxed);
+  rxTail.store(0, std::memory_order_relaxed);
   std::memset(peerMac, 0, sizeof(peerMac));
 
-  activeInstance = this;
+  activeInstance.store(this, std::memory_order_release);
 
 #ifndef SIMULATOR
   WiFi.mode(WIFI_STA);
@@ -175,6 +184,8 @@ bool P2pLink::begin(const GameId game) {
 }
 
 void P2pLink::end() {
+  P2pLink* expected = this;
+  activeInstance.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
   if (linkState != LinkState::Idle) {
 #ifndef SIMULATOR
     esp_now_unregister_recv_cb();
@@ -182,11 +193,11 @@ void P2pLink::end() {
     WiFi.mode(WIFI_OFF);
 #endif
   }
-  if (activeInstance == this) activeInstance = nullptr;
   linkState = LinkState::Idle;
   activeGame = GameId::None;
   peerRegistered = false;
   waitingAck = false;
+  hasLastRxSeq = false;
 }
 
 void P2pLink::handleRxFrame(const uint8_t mac[6], const Packet& pkt, const uint32_t nowMs) {
@@ -198,8 +209,9 @@ void P2pLink::handleRxFrame(const uint8_t mac[6], const Packet& pkt, const uint3
     if (type == MsgType::Beacon) {
       // Deterministic tie-breaker: higher MAC invites and becomes Host (Player 1)
       if (compareMac(selfMac, mac) > 0) {
+        const bool added = addEspNowPeer(mac);
         std::memcpy(peerMac, mac, 6);
-        peerRegistered = addEspNowPeer(peerMac);
+        peerRegistered = added;
         hostRole = true;
         Packet inv{};
         inv.gameId = static_cast<uint8_t>(activeGame);
@@ -208,8 +220,9 @@ void P2pLink::handleRxFrame(const uint8_t mac[6], const Packet& pkt, const uint3
         sendRaw(peerMac, inv);
       }
     } else if (type == MsgType::Invite) {
+      const bool added = addEspNowPeer(mac);
       std::memcpy(peerMac, mac, 6);
-      peerRegistered = addEspNowPeer(peerMac);
+      peerRegistered = added;
       hostRole = false;
       Packet acc{};
       acc.gameId = static_cast<uint8_t>(activeGame);
@@ -218,9 +231,11 @@ void P2pLink::handleRxFrame(const uint8_t mac[6], const Packet& pkt, const uint3
       sendRaw(peerMac, acc);
       linkState = LinkState::Connected;
       lastRxSeq = 0;
-    } else if (type == MsgType::Accept && peerRegistered && compareMac(mac, peerMac) == 0) {
+      hasLastRxSeq = false;
+    } else if (type == MsgType::Accept && hostRole && peerRegistered && compareMac(mac, peerMac) == 0) {
       linkState = LinkState::Connected;
       lastRxSeq = 0;
+      hasLastRxSeq = false;
     }
     return;
   }
@@ -254,9 +269,10 @@ void P2pLink::handleRxFrame(const uint8_t mac[6], const Packet& pkt, const uint3
     ack.seq = pkt.seq;
     sendRaw(peerMac, ack);
 
-    // Deduplicate retransmitted moves
-    if (pkt.seq == lastRxSeq) return;
+    // Monotonic replay/duplicate guard (handles 16-bit wraparound cleanly)
+    if (hasLastRxSeq && static_cast<int16_t>(pkt.seq - lastRxSeq) <= 0) return;
     lastRxSeq = pkt.seq;
+    hasLastRxSeq = true;
 
     const uint8_t nextApp = static_cast<uint8_t>((appHead + 1) % RX_RING_CAP);
     if (nextApp != appTail) {
@@ -270,10 +286,12 @@ void P2pLink::handleRxFrame(const uint8_t mac[6], const Packet& pkt, const uint3
 void P2pLink::poll(const uint32_t nowMs) {
   if (linkState == LinkState::Idle || linkState == LinkState::Error) return;
 
-  // Drain incoming raw frames
-  while (rxTail != rxHead) {
-    RxEntry entry = rxRing[rxTail];
-    rxTail = static_cast<uint8_t>((rxTail + 1) % RX_RING_CAP);
+  // Drain incoming raw frames (acquire/release matches producer in injectRawFrame)
+  for (;;) {
+    const uint8_t tail = rxTail.load(std::memory_order_relaxed);
+    if (tail == rxHead.load(std::memory_order_acquire)) break;
+    RxEntry entry = rxRing[tail];
+    rxTail.store(static_cast<uint8_t>((tail + 1) % RX_RING_CAP), std::memory_order_release);
     Packet pkt{};
     if (deserializePacket(entry.data, PACKET_SIZE, pkt)) {
       handleRxFrame(entry.mac, pkt, nowMs);

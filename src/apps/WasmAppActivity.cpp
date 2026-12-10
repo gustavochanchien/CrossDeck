@@ -20,6 +20,7 @@
 #include "util/QrUtils.h"
 
 #if defined(CROSSINK_ENABLE_WASM_APPS) && CROSSINK_ENABLE_WASM_APPS
+#include <m3_env.h>
 #include <wasm3.h>
 #endif
 
@@ -128,7 +129,9 @@ struct WasmHostBridge {
     m3ApiGetArg(int32_t, fill);
     m3ApiGetArg(int32_t, black);
     auto* st = stateOf(_ctx->userdata);
-    if (st->inRender && w > 0 && h > 0) {
+    const int32_t maxW = static_cast<int32_t>(st->owner->renderer.getScreenWidth());
+    const int32_t maxH = static_cast<int32_t>(st->owner->renderer.getScreenHeight());
+    if (st->inRender && w > 0 && h > 0 && w <= maxW * 2 && h <= maxH * 2) {
       if (fill) {
         st->owner->renderer.fillRect(x, y, w, h, black != 0);
       } else {
@@ -179,8 +182,10 @@ struct WasmHostBridge {
     m3ApiGetArg(uint32_t, ptr);
     m3ApiGetArg(uint32_t, len);
     auto* st = stateOf(_ctx->userdata);
+    const int32_t maxQr = static_cast<int32_t>(
+        std::min(st->owner->renderer.getScreenWidth(), st->owner->renderer.getScreenHeight()));
     std::string payload;
-    if (st->inRender && size >= 64 && readGuestSlice(runtime, ptr, len, payload, 512)) {
+    if (st->inRender && size >= 64 && size <= maxQr && readGuestSlice(runtime, ptr, len, payload, 512)) {
       QrUtils::drawQrCode(st->owner->renderer, Rect(x, y, size, size), payload);
     }
     m3ApiSuccess();
@@ -413,6 +418,19 @@ bool WasmAppActivity::initRuntime() {
     errorMessage = std::string("Parse error: ") + res;
     teardownRuntime();
     return false;
+  }
+
+  // Enforce the 1-page (64 KB) linear memory cap across all targets (ESP32 and
+  // simulator) before loading, and clamp maxPages so memory.grow cannot OOM.
+  if (rt->module->memoryInfo.initPages > 1) {
+    m3_FreeModule(rt->module);
+    rt->module = nullptr;
+    errorMessage = "App exceeds 64 KB linear memory limit.";
+    teardownRuntime();
+    return false;
+  }
+  if (rt->module->memoryInfo.maxPages == 0 || rt->module->memoryInfo.maxPages > 1) {
+    rt->module->memoryInfo.maxPages = 1;
   }
 
   res = m3_LoadModule(rt->runtime, rt->module);

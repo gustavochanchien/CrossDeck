@@ -202,6 +202,12 @@ bool scanInstalledWasmApps(std::vector<WasmAppManifest>& out) {
 
     WasmAppManifest manifest;
     if (!parseWasmManifestJson(rawManifest, folderId, manifest)) continue;
+    // Pin manifest.id to its directory name so one app cannot spoof another
+    // app's id in app.json and read/overwrite that app's sandboxed KV folder.
+    manifest.id = folderId;
+    const bool duplicateId = std::any_of(out.begin(), out.end(),
+                                         [&](const WasmAppManifest& e) { return e.id == manifest.id; });
+    if (duplicateId) continue;
     // Preserve actual directory name on disk in case of mixed case.
     manifest.wasmPath = std::string(APPS_DIR) + "/" + nameBuf + "/" + manifest.entry;
     if (!Storage.exists(manifest.wasmPath.c_str())) continue;
@@ -213,7 +219,7 @@ bool scanInstalledWasmApps(std::vector<WasmAppManifest>& out) {
     }
     manifest.wasmBytes = static_cast<uint32_t>(wf.size());
     wf.close();
-    if (manifest.wasmBytes < 8) continue;  // Minimum valid WASM magic+version header
+    if (manifest.wasmBytes < 8 || manifest.wasmBytes > 65536) continue;  // Enforce 8 B .. 64 KB WASM cap
 
     out.push_back(std::move(manifest));
   }
@@ -226,7 +232,7 @@ bool scanInstalledWasmApps(std::vector<WasmAppManifest>& out) {
 
 bool installWasmApp(const std::string& rawId, const std::string& manifestJson, const uint8_t* wasmBytes,
                     const size_t wasmLen, WasmAppManifest* outManifest) {
-  if (!wasmBytes || wasmLen < 8 || wasmLen > 262144) {
+  if (!wasmBytes || wasmLen < 8 || wasmLen > 65536 || manifestJson.size() > 4096) {
     return false;
   }
   // Check standard WebAssembly binary magic "\0asm" (0x00 0x61 0x73 0x6D).

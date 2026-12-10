@@ -203,7 +203,11 @@ export function initAppsTab({ showBanner, isConnected }) {
       const payload = await res.json();
       renderApps(payload);
     } catch (err) {
-      els.appsList.innerHTML = `<div class="muted-center">${err.message || 'Could not load apps'}</div>`;
+      els.appsList.textContent = '';
+      const msg = document.createElement('div');
+      msg.className = 'muted-center';
+      msg.textContent = err.message || 'Could not load apps';
+      els.appsList.appendChild(msg);
     }
   }
 

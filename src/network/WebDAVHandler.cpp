@@ -404,6 +404,8 @@ void WebDAVHandler::handleGet(WebServer& s) {
   String contentType = getMimeType(path);
   const size_t fileSize = file.size();
   file.close();  // The storage helper opens its own reader.
+  s.sendHeader("X-Content-Type-Options", "nosniff");
+  s.sendHeader("Content-Security-Policy", "default-src 'none'; sandbox");
   s.setContentLength(fileSize);
   s.send(200, contentType.c_str(), "");
 
@@ -932,6 +934,12 @@ void WebDAVHandler::urlEncodePath(const String& path, String& out) const {
       out += "%3F";
     } else if (c == '&') {
       out += "%26";
+    } else if (c == '<') {
+      out += "%3C";
+    } else if (c == '>') {
+      out += "%3E";
+    } else if (c == '"') {
+      out += "%22";
     } else if ((uint8_t)c > 127) {
       // Encode non-ASCII bytes
       char hex[4];

@@ -2,7 +2,7 @@
 // Caches the entire Companion App (including pdf.js, JSZip, and sql.js WASM)
 // so opening the app from your phone/laptop Home Screen always works offline.
 
-const CACHE_NAME = 'crossdeck-pwa-v1';
+const CACHE_NAME = 'crossdeck-pwa-v2';
 
 const PRECACHE_URLS = [
   '/',

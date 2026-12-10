@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -96,6 +97,7 @@ class P2pLink {
 
   uint16_t nextSeq = 1;
   uint16_t lastRxSeq = 0;
+  bool hasLastRxSeq = false;
   uint32_t lastBeaconMs = 0;
 
   // Pending reliable move retry
@@ -109,12 +111,12 @@ class P2pLink {
   uint8_t appHead = 0;
   uint8_t appTail = 0;
 
-  // ISR / Wi-Fi callback RX ring buffer
-  volatile uint8_t rxHead = 0;
-  volatile uint8_t rxTail = 0;
+  // ISR / Wi-Fi callback SPSC RX ring buffer (acquire/release synchronized)
+  std::atomic<uint8_t> rxHead{0};
+  std::atomic<uint8_t> rxTail{0};
   RxEntry rxRing[RX_RING_CAP];
 
-  static P2pLink* activeInstance;
+  static std::atomic<P2pLink*> activeInstance;
 #ifndef SIMULATOR
   static void onEspNowRecv(const void* recvInfo, const uint8_t* data, int len);
 #endif

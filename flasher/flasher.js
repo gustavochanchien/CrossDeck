@@ -160,6 +160,15 @@ const espTerminal = {
   },
 };
 
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
 function showStatus(kind, htmlMessage) {
   if (!htmlMessage) {
     el.statusBanner.className = "callout hidden";
@@ -433,13 +442,13 @@ function refreshValidationAndControls() {
     );
     if (!check.ok) {
       el.validationAlert.className = "callout error";
-      el.validationAlert.innerHTML = `<div><strong>Cannot flash this binary:</strong><br/>${check.errors.join("<br/>")}</div>`;
+      el.validationAlert.innerHTML = `<div><strong>Cannot flash this binary:</strong><br/>${check.errors.map(escapeHtml).join("<br/>")}</div>`;
       el.flashBtn.disabled = true;
       return;
     }
     if (check.warnings.length > 0) {
       el.validationAlert.className = "callout warn";
-      el.validationAlert.innerHTML = `<div><strong>Heads up:</strong> ${check.warnings.join(" ")}</div>`;
+      el.validationAlert.innerHTML = `<div><strong>Heads up:</strong> ${check.warnings.map(escapeHtml).join(" ")}</div>`;
     } else {
       el.validationAlert.className = "callout hidden";
       el.validationAlert.innerHTML = "";
@@ -466,7 +475,7 @@ function renderPartitionSummary() {
   const ota = state.otaData;
   if (!p || !p.app0) {
     el.partitionSummary.innerHTML =
-      `Connected to <strong>${state.connectedChip}</strong> (${state.flashSizeMb} MB flash). Standard OTA partition table was not found at <code>0x8000</code>; use Direct <code>app0</code> (<code>0x10000</code>) mode.`;
+      `Connected to <strong>${escapeHtml(state.connectedChip)}</strong> (${escapeHtml(state.flashSizeMb)} MB flash). Standard OTA partition table was not found at <code>0x8000</code>; use Direct <code>app0</code> (<code>0x10000</code>) mode.`;
     return;
   }
 
@@ -479,7 +488,7 @@ function renderPartitionSummary() {
     <div class="inspect-grid">
       <div class="inspect-item">
         <label>Active Boot Slot</label>
-        <div class="val mono">${activeName} (seq ${ota ? ota.activeSeq : 0})</div>
+        <div class="val mono">${escapeHtml(activeName)} (seq ${ota ? ota.activeSeq : 0})</div>
       </div>
       <div class="inspect-item">
         <label>app0 (ota_0)</label>
@@ -497,7 +506,7 @@ function renderPartitionSummary() {
   `;
 
   if (inactivePart) {
-    el.dualSlotHint.innerHTML = `Will flash inactive slot <code>${inactivePart.label || `app${inactiveIdx}`}</code> (${formatHexOffset(inactivePart.offset)}) and keep your current <code>${activeName}</code> slot untouched.`;
+    el.dualSlotHint.innerHTML = `Will flash inactive slot <code>${escapeHtml(inactivePart.label || `app${inactiveIdx}`)}</code> (${formatHexOffset(inactivePart.offset)}) and keep your current <code>${escapeHtml(activeName)}</code> slot untouched.`;
   }
 }
 
@@ -570,14 +579,14 @@ async function connectDevice() {
     logLine(`Connected to ${chip} (${flashMb} MB flash${mac ? `, MAC ${mac}` : ""}).`);
 
     await readDevicePartitionsAndOta();
-    showStatus("ok", `Connected to <strong>${chip}</strong> (${flashMb} MB flash). Ready to back up or flash CrossDeck.`);
+    showStatus("ok", `Connected to <strong>${escapeHtml(chip)}</strong> (${escapeHtml(flashMb)} MB flash). Ready to back up or flash CrossDeck.`);
   } catch (err) {
     logLine(`Connection failed: ${err.message}`);
     await disconnectDevice(true);
     if (err.name !== "NotFoundError") {
       showStatus(
         "error",
-        `<strong>Connection failed:</strong> ${err.message}. Try a data-capable USB-C cable or enter Download Mode (hold Boot + tap Reset).`
+        `<strong>Connection failed:</strong> ${escapeHtml(err.message)}. Try a data-capable USB-C cable or enter Download Mode (hold Boot + tap Reset).`
       );
     }
   } finally {
@@ -708,12 +717,12 @@ async function flashFirmware() {
 
     showStatus(
       "ok",
-      `<strong>CrossDeck flashed successfully!</strong> Your ${state.selectedDevice.name} is rebooting into <code>${targetLabel}</code>.`
+      `<strong>CrossDeck flashed successfully!</strong> Your ${escapeHtml(state.selectedDevice.name)} is rebooting into <code>${escapeHtml(targetLabel)}</code>.`
     );
     await disconnectDevice(true);
   } catch (err) {
     logLine(`Flash error: ${err.message}`);
-    showStatus("error", `<strong>Flash failed:</strong> ${err.message}`);
+    showStatus("error", `<strong>Flash failed:</strong> ${escapeHtml(err.message)}`);
   } finally {
     state.busy = false;
     setTimeout(() => setProgress(null, 0), 2500);
@@ -756,11 +765,11 @@ async function switchBootSlot() {
     });
     setProgress("Rebooting…", 100);
     await state.loader.after("hard_reset");
-    showStatus("ok", `Switched boot slot to <strong>${nextPart.label || `app${nextIdx}`}</strong> (seq ${otaPlan.newSeq}). Device is rebooting.`);
+    showStatus("ok", `Switched boot slot to <strong>${escapeHtml(nextPart.label || `app${nextIdx}`)}</strong> (seq ${otaPlan.newSeq}). Device is rebooting.`);
     await disconnectDevice(true);
   } catch (err) {
     logLine(`Slot switch failed: ${err.message}`);
-    showStatus("error", `<strong>Slot switch failed:</strong> ${err.message}`);
+    showStatus("error", `<strong>Slot switch failed:</strong> ${escapeHtml(err.message)}`);
   } finally {
     state.busy = false;
     setTimeout(() => setProgress(null, 0), 2000);
@@ -804,10 +813,10 @@ async function backupFullFlash() {
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 
     logLine(`Saved backup: ${filename}`);
-    showStatus("ok", `Saved full flash backup as <code>${filename}</code>. Keep this file safe for instant recovery.`);
+    showStatus("ok", `Saved full flash backup as <code>${escapeHtml(filename)}</code>. Keep this file safe for instant recovery.`);
   } catch (err) {
     logLine(`Backup failed: ${err.message}`);
-    showStatus("error", `<strong>Backup failed:</strong> ${err.message}`);
+    showStatus("error", `<strong>Backup failed:</strong> ${escapeHtml(err.message)}`);
   } finally {
     state.busy = false;
     setTimeout(() => setProgress(null, 0), 2000);
@@ -852,11 +861,11 @@ async function restoreFullBackup(file) {
     });
     setProgress("Rebooting…", 100);
     await state.loader.after("hard_reset");
-    showStatus("ok", `Restored full backup <code>${file.name}</code> successfully. Device is rebooting.`);
+    showStatus("ok", `Restored full backup <code>${escapeHtml(file.name)}</code> successfully. Device is rebooting.`);
     await disconnectDevice(true);
   } catch (err) {
     logLine(`Restore failed: ${err.message}`);
-    showStatus("error", `<strong>Restore failed:</strong> ${err.message}`);
+    showStatus("error", `<strong>Restore failed:</strong> ${escapeHtml(err.message)}`);
   } finally {
     state.busy = false;
     setTimeout(() => setProgress(null, 0), 2000);

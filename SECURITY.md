@@ -4,9 +4,10 @@
 
 CrossDeck is an offline-first microcontroller OS for pocket e-ink hardware:
 
-- **Local-Only Networking:** Wi-Fi stays off during normal use. File transfer and Companion PWA access run only when you explicitly start Hotspot or Join Wi-Fi mode.
-- **Sandboxed WASM Apps:** Third-party `.wasm` apps run inside the `wasm3` interpreter with a 64 KB linear memory cap, per-app sandboxed KV directories under `/.crossink/apps/<id>/data/`, no direct filesystem or raw network access, and a hardware-enforced **hold `Back` for 1.2 s** emergency exit.
-- **ESP-NOW P2P Games:** Peer-to-peer multiplayer operates strictly over short-range local ESP-NOW frames during active multiplayer sessions.
+- **WPA2-Protected Local Hotspot & Hardened HTTP Server:** Wi-Fi stays off during normal use. File transfer and Companion PWA access run only when you explicitly start Hotspot or Join Wi-Fi mode. Hotspot mode uses a fresh per-session random WPA2-PSK passphrase (encoded into the on-screen QR code and printed beside the SSID) rather than an open network. The HTTP/WebDAV server disables wildcard CORS, validates `Host` (preventing DNS rebinding), blocks cross-origin `Origin` and `Sec-Fetch-Site: cross-site` API/mutating requests, sandboxes WebDAV `GET` responses (`Content-Security-Policy: default-src 'none'; sandbox`), enforces strict request body limits, and isolates credential stores (`wifi.json`, `opds.json`, `koreader.json`, `qr_wallet.json`, and `/.crossink/app`) from raw file APIs.
+- **Verified OTA Updates:** OTA release manifests are fetched over TLS with the mbedTLS root CA bundle, and staged firmware images are checked against their manifest SHA-256 digest and ESP32 board/integrity headers before touching the inactive OTA slot.
+- **Sandboxed WASM Apps:** Third-party `.wasm` apps run inside the `wasm3` interpreter with a hard 1-page (64 KB) linear memory cap enforced before module load and on `memory.grow`, directory-pinned app IDs isolating per-app KV storage under `/.crossink/apps/<id>/data/`, no direct filesystem or raw network access, and a hardware-enforced **hold `Back` for 1.2 s** emergency exit.
+- **ESP-NOW P2P Games:** Peer-to-peer multiplayer operates strictly over short-range local ESP-NOW frames during active multiplayer sessions, with CRC-16 verification, monotonic sequence replay protection, peer-table eviction, atomic RX ring synchronization, and strict bounds validation on every remote move payload.
 
 ## Reporting a Vulnerability
 

@@ -1395,7 +1395,7 @@ bool ZMachine::restoreSnapshot(const std::string& pathArg) {
   uint16_t newSp = 0;
   if (!readVal(magic) || magic != SNAP_MAGIC || !readVal(snapVer) || snapVer != ver || !readVal(newPc) ||
       !readVal(newSp) || !readVal(newFp) || !readVal(dynSz) || dynSz != dynRam.size() || newSp > MAX_STACK ||
-      newFp >= MAX_FRAMES) {
+      newFp >= MAX_FRAMES || newPc >= storySize) {
     f.close();
     return false;
   }
@@ -1418,6 +1418,18 @@ bool ZMachine::restoreSnapshot(const std::string& pathArg) {
     return false;
   }
   f.close();
+
+  // Validate restored call frames so a tampered/corrupted save cannot cause
+  // out-of-bounds stack or PC jumps.
+  for (uint8_t i = 0; i <= newFp; ++i) {
+    if (tmpFrames[i].stackBase > newSp || tmpFrames[i].numLocals > 15 || tmpFrames[i].returnPc >= storySize ||
+        tmpFrames[i].storeVar < -1 || tmpFrames[i].storeVar > 255) {
+      return false;
+    }
+    if (i > 0 && tmpFrames[i].stackBase < tmpFrames[i - 1].stackBase) {
+      return false;
+    }
+  }
 
   dynRam = std::move(tmpRam);
   pc = newPc;

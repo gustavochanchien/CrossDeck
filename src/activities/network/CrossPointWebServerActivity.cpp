@@ -7,8 +7,14 @@
 #include <LibraryBuilder.h>
 #include <Memory.h>
 #include <WiFi.h>
+#ifndef SIMULATOR
+#include <esp_random.h>
+#endif
 
 #include <cstddef>
+#include <cstdint>
+
+#include "network/WebServerSecurity.h"
 
 #include "CrossPointState.h"
 #include "FilenameFontSystem.h"
@@ -30,12 +36,21 @@
 namespace {
 // AP Mode configuration
 constexpr const char* AP_SSID = "CrossPoint-Reader";
-constexpr const char* AP_PASSWORD = nullptr;  // Open network for ease of use
 constexpr const char* AP_HOSTNAME = "crosspoint";
 constexpr uint8_t AP_CHANNEL = 1;
 constexpr uint8_t AP_MAX_CONNECTIONS = 4;
 constexpr int QR_CODE_WIDTH = 198;
 constexpr int QR_CODE_HEIGHT = 198;
+
+std::string generateSessionApPassword() {
+  uint8_t rnd[8] = {};
+#ifndef SIMULATOR
+  esp_fill_random(rnd, sizeof(rnd));
+#else
+  for (size_t i = 0; i < sizeof(rnd); ++i) rnd[i] = static_cast<uint8_t>((millis() + i * 37u) & 0xFFu);
+#endif
+  return websec::formatHotspotPassphrase(rnd);
+}
 
 // DNS server for captive portal (redirects all DNS queries to our IP)
 DNSServer* dnsServer = nullptr;
@@ -331,14 +346,10 @@ void CrossPointWebServerActivity::startAccessPoint() {
   WiFi.mode(WIFI_AP);
   delay(100);
 
-  // Start soft AP
-  bool apStarted;
-  if (AP_PASSWORD && strlen(AP_PASSWORD) >= 8) {
-    apStarted = WiFi.softAP(AP_SSID, AP_PASSWORD, AP_CHANNEL, false, AP_MAX_CONNECTIONS);
-  } else {
-    // Open network (no password)
-    apStarted = WiFi.softAP(AP_SSID, nullptr, AP_CHANNEL, false, AP_MAX_CONNECTIONS);
-  }
+  // Start WPA2-PSK SoftAP with a fresh per-session random passphrase so nearby
+  // passersby cannot silently join an open hotspot and access device APIs.
+  apPassword = generateSessionApPassword();
+  const bool apStarted = WiFi.softAP(AP_SSID, apPassword.c_str(), AP_CHANNEL, false, AP_MAX_CONNECTIONS);
 
   if (!apStarted) {
     LOG_ERR("WEBACT", "ERROR: Failed to start Access Point!");
@@ -433,6 +444,7 @@ void CrossPointWebServerActivity::stopWebServer() {
     webServer->stop();
   }
   webServer.reset();
+  apPassword.clear();
 }
 
 void CrossPointWebServerActivity::loop() {
@@ -578,15 +590,21 @@ void CrossPointWebServerActivity::renderServerRunning() const {
                       EpdFontFamily::BOLD);
     startY += height10 + metrics.verticalSpacing * 2;
 
-    // Show QR code for Wifi
+    // Show QR code for Wifi (WPA2-PSK with per-session password)
     // follows spec at https://github.com/zxing/zxing/wiki/Barcode-Contents#wi-fi-network-config-android-ios-11
-    const std::string wifiConfig = std::string("WIFI:T:nopass;S:") + connectedSSID + ";;";
+    const std::string wifiConfig =
+        apPassword.empty() ? (std::string("WIFI:T:nopass;S:") + connectedSSID + ";;")
+                           : (std::string("WIFI:T:WPA;S:") + connectedSSID + ";P:" + apPassword + ";;");
     const Rect qrBoundsWifi(safe.x + metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
     QrUtils::drawQrCode(renderer, qrBoundsWifi, wifiConfig);
 
-    // Show network name
-    renderer.drawText(UI_10_FONT_ID, safe.x + metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing,
-                      startY + 80, connectedSSID.c_str());
+    // Show network name and per-session WPA2 password
+    const int labelX = safe.x + metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing;
+    renderer.drawText(UI_10_FONT_ID, labelX, startY + 68, connectedSSID.c_str());
+    if (!apPassword.empty()) {
+      const std::string passLine = std::string("Pass: ") + apPassword;
+      renderer.drawText(UI_10_FONT_ID, labelX, startY + 96, passLine.c_str(), true, EpdFontFamily::BOLD);
+    }
 
     startY += QR_CODE_HEIGHT + 2 * metrics.verticalSpacing;
 

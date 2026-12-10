@@ -43,6 +43,7 @@ void ChessActivity::refreshSelectedMoves() {
 }
 
 void ChessActivity::commitMove(const chess::Move& m, const bool sendOverP2p) {
+  if (m.from >= 64 || m.to >= 64) return;
   const int8_t mover = pos.sq[m.from];
   if (!pos.makeMove(m)) return;
 

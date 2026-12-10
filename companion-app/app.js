@@ -1298,7 +1298,11 @@ async function loadDeviceFiles(path = state.devicePath) {
       els.deviceFileList.appendChild(row);
     }
   } catch (err) {
-    els.deviceFileList.innerHTML = `<div class="muted-center">${err.message || 'Could not list files'}</div>`;
+    els.deviceFileList.textContent = '';
+    const msg = document.createElement('div');
+    msg.className = 'muted-center';
+    msg.textContent = err.message || 'Could not list files';
+    els.deviceFileList.appendChild(msg);
   }
 }
 

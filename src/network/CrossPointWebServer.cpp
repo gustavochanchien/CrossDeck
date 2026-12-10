@@ -54,6 +54,7 @@
 #include "SdCardFontSystem.h"
 #include "SettingsList.h"
 #include "WebDAVHandler.h"
+#include "WebServerSecurity.h"
 #include "WifiCredentialStore.h"
 #include "network/WeatherSync.h"
 #include "apps/AppRegistry.h"
@@ -538,23 +539,45 @@ void CrossPointWebServer::begin() {
     return;
   }
 
-  // Add Access-Control-Allow-* headers to every response so web-based clients
-  // and PWAs on other origins can use the HTTP API. Preflight OPTIONS requests
-  // are answered in handleNotFound().
-  server->enableCORS(true);
+  // Do NOT emit wildcard Access-Control-Allow-Origin: * — arbitrary websites
+  // visited on the same LAN must not be able to read or mutate device APIs.
+  server->enableCORS(false);
 
 #ifndef SIMULATOR
-  // Run before WebDAV's catch-all GET handler; never redirect body methods.
-  if (apMode) {
-    server->addMiddleware([](WebServer& request, Middleware::Callback next) {
-      if ((request.method() != HTTP_GET && request.method() != HTTP_HEAD) ||
-          !UrlUtils::isForeignHost(request.header("Host").c_str()))
-        return next();
+  // Security & captive-portal middleware (runs before all route & WebDAV handlers):
+  // 1. In AP mode, redirect captive-portal GET/HEAD probes to the local portal.
+  // 2. Defeat DNS-rebinding by enforcing an allowed local Host header.
+  // 3. Defeat cross-origin / cross-site browser attacks (CSRF / drive-by fetch).
+  server->addMiddleware([this](WebServer& request, Middleware::Callback next) {
+    const String host = request.header("Host");
+    const String origin = request.header("Origin");
+    const HTTPMethod method = request.method();
+    const bool isRead = (method == HTTP_GET || method == HTTP_HEAD);
+
+    if (apMode && isRead && origin.isEmpty() && UrlUtils::isForeignHost(host.c_str())) {
       request.sendHeader("Location", "http://" + WiFi.softAPIP().toString() + "/", true);
       request.send(302, "text/plain", "");
       return true;
-    });
-  }
+    }
+
+    const String localIp = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+    const char* localHostname = WiFi.getHostname();
+    if (!websec::isAllowedHost(host.c_str(), localIp.c_str(), localHostname)) {
+      request.send(403, "text/plain", "Forbidden host");
+      return true;
+    }
+    if (!websec::isAllowedOrigin(origin.c_str(), host.c_str(), localIp.c_str(), localHostname)) {
+      request.send(403, "text/plain", "Cross-origin request blocked");
+      return true;
+    }
+    const String secFetchSite = request.header("Sec-Fetch-Site");
+    if (websec::isBlockedCrossSiteRequest(secFetchSite.c_str(), isRead || method == HTTP_OPTIONS,
+                                          request.uri().c_str())) {
+      request.send(403, "text/plain", "Cross-site request blocked");
+      return true;
+    }
+    return next();
+  });
 #endif
 
   // Setup routes
@@ -744,10 +767,12 @@ void CrossPointWebServer::begin() {
 
   server->onNotFound([this] { handleNotFound(); });
 
-  // Collect WebDAV headers and register handlers (companion app /app/* before catch-all WebDAV)
-  const char* davHeaders[] = {"Depth",      "Destination", "Overwrite",     "If",
-                              "Lock-Token", "Timeout",     "If-None-Match", "Host"};
-  server->collectHeaders(davHeaders, 8);
+  // Collect WebDAV and security headers (Origin / Sec-Fetch-Site / Host) and
+  // register handlers (companion app /app/* before catch-all WebDAV)
+  const char* collectedHeaders[] = {"Depth",      "Destination", "Overwrite",      "If",
+                                    "Lock-Token", "Timeout",     "If-None-Match",  "Host",
+                                    "Origin",     "Sec-Fetch-Site"};
+  server->collectHeaders(collectedHeaders, sizeof(collectedHeaders) / sizeof(collectedHeaders[0]));
   server->addHandler(new CompanionAppRequestHandler(*this));
   server->addHandler(new WebDAVHandler());  // Note: WebDAVHandler will be deleted by WebServer when server is stopped
 
@@ -1382,10 +1407,11 @@ void CrossPointWebServer::handleDownload() const {
   char nameBuf[128] = {0};
   String filename = "download";
   if (file.getName(nameBuf, sizeof(nameBuf))) {
-    filename = nameBuf;
+    filename = websec::sanitizeHeaderFilename(nameBuf).c_str();
   }
 
   server->setContentLength(file.size());
+  server->sendHeader("X-Content-Type-Options", "nosniff");
   server->sendHeader("Content-Disposition", "attachment; filename=\"" + filename + "\"");
   server->send(200, contentType.c_str(), "");
 
@@ -1462,6 +1488,11 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     state.error = "";
     uploadStartTime = millis();
     state.bufferPos = 0;
+
+    if (state.fileName.isEmpty()) {
+      state.error = "Invalid filename";
+      return;
+    }
 
     // Get upload path from query parameter (defaults to root if not specified)
     // Note: We use query parameter instead of form data because multipart form
@@ -1854,6 +1885,12 @@ void CrossPointWebServer::handleMove() const {
   }
   newPath += itemName;
 
+  if (isProtectedPath(newPath) || protectedpaths::isSensitivePath(newPath.c_str())) {
+    file.close();
+    server->send(403, "text/plain", "Cannot move to protected path");
+    return;
+  }
+
   if (newPath == itemPath) {
     file.close();
     server->send(200, "text/plain", "Already in destination");
@@ -1908,6 +1945,10 @@ void CrossPointWebServer::handleDelete() const {
   DeserializationError error = DeserializationError(DeserializationError::Code::Ok);
   if (hasPathsArg) {
     pathsArg = server->arg("paths");
+    if (pathsArg.length() > 16384) {
+      server->send(413, "text/plain", "Paths payload too large");
+      return;
+    }
     error = deserializeJson(doc, pathsArg);
   } else {
     pathsArg = server->arg("path");
@@ -2289,6 +2330,10 @@ void CrossPointWebServer::handlePostSettings() {
   }
 
   const String body = server->arg("plain");
+  if (body.length() > 16384) {
+    server->send(413, "text/plain", "Settings payload too large");
+    return;
+  }
   JsonDocument doc;
   const DeserializationError err = deserializeJson(doc, body);
   if (err) {
@@ -2444,6 +2489,10 @@ void CrossPointWebServer::handlePostOpdsServer() {
   }
 
   const String body = server->arg("plain");
+  if (body.length() > 4096) {
+    server->send(413, "text/plain", "OPDS payload too large");
+    return;
+  }
   JsonDocument doc;
   const DeserializationError err = deserializeJson(doc, body);
   if (err) {
@@ -2517,6 +2566,10 @@ void CrossPointWebServer::handleDeleteOpdsServer() {
   }
 
   const String body = server->arg("plain");
+  if (body.length() > 1024) {
+    server->send(413, "text/plain", "Request too large");
+    return;
+  }
   JsonDocument doc;
   const DeserializationError err = deserializeJson(doc, body);
   if (err) {
@@ -2581,6 +2634,10 @@ void CrossPointWebServer::handlePostWifiNetwork() {
   }
 
   const String body = server->arg("plain");
+  if (body.length() > 2048) {
+    server->send(413, "text/plain", "Wi-Fi payload too large");
+    return;
+  }
   JsonDocument doc;
   const DeserializationError err = deserializeJson(doc, body);
   if (err) {
@@ -2648,6 +2705,10 @@ void CrossPointWebServer::handleDeleteWifiNetwork() {
   }
 
   const String body = server->arg("plain");
+  if (body.length() > 1024) {
+    server->send(413, "text/plain", "Request too large");
+    return;
+  }
   JsonDocument doc;
   const DeserializationError err = deserializeJson(doc, body);
   if (err) {
@@ -2712,8 +2773,13 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
     }
 
     case WStype_TEXT: {
-      // Parse control messages
-      String msg = String((char*)payload);
+      // Parse control messages using explicit frame length (payload is not guaranteed NUL-terminated)
+      if (!payload || length == 0 || length > 1024) {
+        wsServer->sendTXT(num, "ERROR:Invalid control frame");
+        break;
+      }
+      const std::string rawMsg(reinterpret_cast<const char*>(payload), length);
+      String msg = rawMsg.c_str();
 
       if (msg.startsWith("START:")) {
         // Reject any START while an upload is already active to prevent
@@ -2729,19 +2795,26 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
 
         if (firstColon > 0 && secondColon > 0) {
           wsUploadFileName = StringUtils::sanitizeFilename(msg.substring(6, firstColon).c_str()).c_str();
+          if (wsUploadFileName.isEmpty()) {
+            wsServer->sendTXT(num, "ERROR:Invalid filename");
+            return;
+          }
           String sizeToken = msg.substring(firstColon + 1, secondColon);
-          bool sizeValid = sizeToken.length() > 0;
+          bool sizeValid = sizeToken.length() > 0 && sizeToken.length() <= 10;
           int digitStart = (sizeValid && sizeToken[0] == '+') ? 1 : 0;
           if (digitStart > 0 && sizeToken.length() < 2) sizeValid = false;
           for (int i = digitStart; i < (int)sizeToken.length() && sizeValid; i++) {
             if (!isdigit((unsigned char)sizeToken[i])) sizeValid = false;
           }
-          if (!sizeValid) {
+          const unsigned long long parsedSize =
+              sizeValid ? strtoull(sizeToken.c_str() + digitStart, nullptr, 10) : 0ULL;
+          constexpr unsigned long long MAX_WS_UPLOAD_BYTES = 256ULL * 1024ULL * 1024ULL;
+          if (!sizeValid || parsedSize > MAX_WS_UPLOAD_BYTES) {
             LOG_DBG("WS", "START rejected: invalid size token '%s'", sizeToken.c_str());
             wsServer->sendTXT(num, "ERROR:Invalid START format");
             return;
           }
-          wsUploadSize = sizeToken.toInt();
+          wsUploadSize = static_cast<size_t>(parsedSize);
           wsUploadPath = normalizeWebPath(msg.substring(secondColon + 1));
           wsUploadReceived = 0;
           wsLastProgressSent = 0;
@@ -3150,6 +3223,10 @@ void CrossPointWebServer::handleFontUpload() {
 
 void CrossPointWebServer::handleFontDelete() {
   String body = server->arg("plain");
+  if (body.length() > 1024) {
+    server->send(413, "application/json", "{\"error\":\"Request too large\"}");
+    return;
+  }
   JsonDocument doc;
   DeserializationError err = deserializeJson(doc, body);
 
@@ -3259,8 +3336,12 @@ void CrossPointWebServer::handlePostWeather() {
 
 void CrossPointWebServer::handlePostTime() {
   const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 1024) {
+    server->send(400, "application/json", "{\"error\":\"Invalid payload\"}");
+    return;
+  }
   JsonDocument doc;
-  if (body.isEmpty() || deserializeJson(doc, body)) {
+  if (deserializeJson(doc, body)) {
     server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
     return;
   }
@@ -3329,6 +3410,12 @@ void CrossPointWebServer::handlePostAnkiDeck() {
     server->send(400, "application/json", "{\"error\":\"Missing deck id or name\"}");
     return;
   }
+  constexpr size_t MAX_ANKI_CHUNK_BYTES = 65536;
+  constexpr size_t MAX_ANKI_DECK_BYTES = 524288;
+  if (body.length() > MAX_ANKI_CHUNK_BYTES) {
+    server->send(413, "application/json", "{\"error\":\"Anki chunk exceeds 64 KB limit\"}");
+    return;
+  }
 
   const std::string deckId = anki::sanitizeDeckId(rawId.isEmpty() ? rawName.c_str() : rawId.c_str());
   const std::string deckName = rawName.isEmpty() ? deckId : std::string(rawName.c_str());
@@ -3343,6 +3430,11 @@ void CrossPointWebServer::handlePostAnkiDeck() {
     const std::string path = anki::deckFilePath(deckId);
     HalFile f = Storage.open(path.c_str(), O_RDWR | O_CREAT | O_APPEND);
     if (f) {
+      if (f.size() + body.length() > MAX_ANKI_DECK_BYTES) {
+        f.close();
+        server->send(413, "application/json", "{\"error\":\"Anki deck exceeds 512 KB limit\"}");
+        return;
+      }
       const size_t w = f.write(reinterpret_cast<const uint8_t*>(body.c_str()), body.length());
       f.close();
       ok = (w == body.length());
@@ -3406,8 +3498,12 @@ void CrossPointWebServer::handleDeleteAnkiReviews() {
 
 void CrossPointWebServer::handlePostAnkiStats() {
   const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 1024) {
+    server->send(400, "application/json", "{\"error\":\"Invalid payload\"}");
+    return;
+  }
   JsonDocument doc;
-  if (body.isEmpty() || deserializeJson(doc, body)) {
+  if (deserializeJson(doc, body)) {
     server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
     return;
   }
@@ -3529,6 +3625,10 @@ void CrossPointWebServer::handleInstallWasmApp() {
 
   std::string manifestJson;
   serializeJson(manifestDoc, manifestJson);
+  if (manifestJson.size() > 4096) {
+    server->send(413, "application/json", "{\"error\":\"Manifest exceeds 4 KB limit\"}");
+    return;
+  }
 
   apps::WasmAppManifest installed;
   if (!apps::installWasmApp(cleanId, manifestJson, decoded.get(), static_cast<size_t>(decodedLen), &installed)) {
@@ -3575,8 +3675,12 @@ void CrossPointWebServer::handleDeleteWasmApp() {
 
 void CrossPointWebServer::handlePostAppConfig() {
   const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 2048) {
+    server->send(400, "application/json", "{\"error\":\"Invalid payload\"}");
+    return;
+  }
   JsonDocument doc;
-  if (body.isEmpty() || deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
     server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
     return;
   }
@@ -3649,8 +3753,12 @@ void CrossPointWebServer::handleGetQuotes() const {
 
 void CrossPointWebServer::handlePostQuotesConfig() {
   const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 4096) {
+    server->send(400, "application/json", "{\"error\":\"Invalid payload\"}");
+    return;
+  }
   JsonDocument doc;
-  if (body.isEmpty() || deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
     server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
     return;
   }
@@ -3669,8 +3777,9 @@ void CrossPointWebServer::handlePostQuotesConfig() {
     cfg.hasExplicitFileSelection = true;
     cfg.enabledFiles.clear();
     for (JsonVariantConst v : doc["enabledFiles"].as<JsonArrayConst>()) {
+      if (cfg.enabledFiles.size() >= 32) break;
       const char* s = v.as<const char*>();
-      if (s && s[0]) cfg.enabledFiles.emplace_back(s);
+      if (websec::isSafeFileNameComponent(s)) cfg.enabledFiles.emplace_back(s);
     }
   }
   daily::saveConfig(cfg);

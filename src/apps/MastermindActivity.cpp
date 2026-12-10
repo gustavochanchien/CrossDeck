@@ -91,6 +91,14 @@ void MastermindActivity::loop() {
         if (mt == p2p::MsgType::Move && pkt.payloadLen >= 1) {
           if (pkt.payload[0] == 1 && pkt.payloadLen >= 5) {
             // Received opponent's secret code for us to crack!
+            bool validCode = true;
+            for (int i = 0; i < mastermind::CODE_LEN; ++i) {
+              if (pkt.payload[1 + i] >= mastermind::NUM_SYMBOLS) {
+                validCode = false;
+                break;
+              }
+            }
+            if (!validCode) continue;
             for (int i = 0; i < mastermind::CODE_LEN; ++i) peerSecret[i] = pkt.payload[1 + i];
             gotPeerSecret = true;
             if (sentMySecret && screen == Screen::WaitPeerSecret) {
@@ -101,8 +109,8 @@ void MastermindActivity::loop() {
             }
             dirty = true;
           } else if (pkt.payload[0] == 2 && pkt.payloadLen >= 3) {
-            peerGuesses = pkt.payload[1];
-            peerResult = pkt.payload[2];
+            peerGuesses = std::min<int>(pkt.payload[1], mastermind::MAX_GUESSES);
+            peerResult = pkt.payload[2] <= 2 ? pkt.payload[2] : 0;
             dirty = true;
           }
         } else if (mt == p2p::MsgType::Rematch) {
