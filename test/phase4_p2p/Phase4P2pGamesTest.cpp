@@ -1,6 +1,9 @@
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <thread>
 
 #include "apps/BattleshipGame.h"
 #include "apps/ChessEngine.h"
@@ -71,6 +74,55 @@ TEST(P2pLinkTest, HandshakeAndMoveDeliveryViaLoopbackFrames) {
   EXPECT_EQ(out.payload[0], 4);
   EXPECT_FALSE(link.popIncoming(out));  // duplicate dropped cleanly
 }
+
+#ifdef SIMULATOR
+TEST(P2pLinkTest, SimulatorLocalhostUdpLoopbackPeersAndDeliversMoves) {
+  p2p::P2pLink nodeA;
+  p2p::P2pLink nodeB;
+
+  ::setenv("CROSSDECK_SIM_P2P_ID", "1", 1);
+  ASSERT_TRUE(nodeA.begin(p2p::GameId::Chess));
+  ::setenv("CROSSDECK_SIM_P2P_ID", "2", 1);
+  ASSERT_TRUE(nodeB.begin(p2p::GameId::Chess));
+  ::unsetenv("CROSSDECK_SIM_P2P_ID");
+
+  for (uint32_t t = 100; t <= 4000 && (!nodeA.isConnected() || !nodeB.isConnected()); t += 150) {
+    nodeA.poll(t);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    nodeB.poll(t + 20);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_TRUE(nodeA.isConnected());
+  ASSERT_TRUE(nodeB.isConnected());
+  EXPECT_NE(nodeA.isHost(), nodeB.isHost());
+
+  const uint8_t movePayload[3] = {52, 36, 0};  // e2 -> e4
+  ASSERT_TRUE(nodeA.sendMove(movePayload, sizeof(movePayload)));
+  EXPECT_TRUE(nodeA.hasPendingAck());
+
+  p2p::Packet rx{};
+  bool gotMove = false;
+  for (uint32_t step = 0; step < 30 && (!gotMove || nodeA.hasPendingAck()); ++step) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    nodeB.poll(3050 + step * 20);
+    if (!gotMove && nodeB.popIncoming(rx)) {
+      gotMove = true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    nodeA.poll(3060 + step * 20);
+  }
+
+  ASSERT_TRUE(gotMove);
+  EXPECT_EQ(rx.type, static_cast<uint8_t>(p2p::MsgType::Move));
+  EXPECT_EQ(rx.payloadLen, 3);
+  EXPECT_EQ(rx.payload[0], 52);
+  EXPECT_EQ(rx.payload[1], 36);
+  EXPECT_FALSE(nodeA.hasPendingAck());
+
+  nodeA.end();
+  nodeB.end();
+}
+#endif
 
 TEST(TicTacToeTest, UnbeatableMinimaxNeverLosesAndBlocksThreats) {
   tictactoe::Game g;
