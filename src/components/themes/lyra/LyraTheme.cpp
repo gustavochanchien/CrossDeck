@@ -454,6 +454,7 @@ void LyraTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
     };
 
     if (topBtn != nullptr && topBtn[0] != '\0') {
+      renderer.fillRoundedRect(buttonMargin, x3ButtonY, buttonWidth, buttonHeight, cornerRadius, Color::White);
       renderer.drawRoundedRect(buttonMargin, x3ButtonY, buttonWidth, buttonHeight, 1, cornerRadius, false, true, false,
                                true, true);
       drawEdgeLabel(buttonMargin, topBtn);
@@ -461,6 +462,7 @@ void LyraTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
 
     if (bottomBtn != nullptr && bottomBtn[0] != '\0') {
       const int rightX = UITheme::getHintSafeX(renderer, screenWidth - buttonWidth, buttonWidth);
+      renderer.fillRoundedRect(rightX, x3ButtonY, buttonWidth, buttonHeight, cornerRadius, Color::White);
       renderer.drawRoundedRect(rightX, x3ButtonY, buttonWidth, buttonHeight, 1, cornerRadius, true, false, true, false,
                                true);
       drawEdgeLabel(rightX, bottomBtn);
@@ -475,10 +477,12 @@ void LyraTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
     const int x = UITheme::getHintSafeX(renderer, screenWidth - buttonWidth, buttonWidth);
 
     if (topBtn != nullptr && topBtn[0] != '\0') {
+      renderer.fillRoundedRect(x, stackTop, buttonWidth, buttonHeight, cornerRadius, Color::White);
       renderer.drawRoundedRect(x, stackTop, buttonWidth, buttonHeight, 1, cornerRadius, true, false, true, false, true);
     }
 
     if (bottomBtn != nullptr && bottomBtn[0] != '\0') {
+      renderer.fillRoundedRect(x, stackTop + buttonHeight + 5, buttonWidth, buttonHeight, cornerRadius, Color::White);
       renderer.drawRoundedRect(x, stackTop + buttonHeight + 5, buttonWidth, buttonHeight, 1, cornerRadius, true, false,
                                true, false, true);
     }

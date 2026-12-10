@@ -20,8 +20,9 @@ void ChessActivity::startNewMatch() {
   lastTo = -1;
   cachedStatus = chess::Status::Playing;
   lastMoveText = "New game — White to move";
-  curX = 4;
-  curY = localIsWhite ? 6 : 1;
+  const bool flip = (playMode == p2p::PlayMode::EspNowP2p && !localIsWhite);
+  curX = flip ? 3 : 4;
+  curY = (localIsWhite || flip) ? 6 : 1;
   dirty = true;
 }
 
