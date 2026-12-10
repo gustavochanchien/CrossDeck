@@ -18,7 +18,7 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 
 ### Performance & Hardware Fixes (ESP32-C3 / Xteink X3)
 - **Efficiency Pack:** Idle e-ink panel power-off (`POF`), adaptive ADC poll backoff, ESP-IDF tickless auto light sleep (`CONFIG_PM_ENABLE`), and busy-wait CPU scaling.
-- **Speed Pack:** Opt-in **Fast UI Refresh** in Display settings, 16 MHz display SPI, partial-window UI updates, and automatic idle settle.
+- **Speed Pack:** Inspired by Bo (*Bo Made It*)'s [InkBoy](https://github.com/kuslota/InkBoy) e-ink work ([video](https://www.youtube.com/watch?v=XiZmM6hwwAU)) — opt-in **Fast UI Refresh** in Display settings with a shortened 6-frame single-phase Turbo UI LUT (~80–95 ms), 16 MHz display SPI, partial-window UI updates, and automatic idle settle.
 - **C3 Stability:** Streaming `/api/settings` to prevent ESP32-C3 OOM crashes, light-sleep ADC stall fix, UC8253 keyboard refresh stall fix, X3 528 px XTCH thumbnail fix, and automated unit + `.apkg` + simulator-X3 E2E suites.
 
 ---

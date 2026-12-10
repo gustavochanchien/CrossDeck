@@ -71,10 +71,13 @@
 - **Solo Games & Toys:** **Minesweeper**, **Z-Machine Interactive Fiction** (`.z3`/`.z5` text adventures), **400p Fixed-Point IMU Fluid Lab** (tilt-driven particle physics on e-ink!), and **Magic 8-Ball**.
 - **ESP-NOW P2P Multiplayer *(Zero Router / Zero Internet)*:** Direct device-to-device wireless play between two CrossDeck handhelds for **Chess**, **Battleship**, **Mastermind**, and **Tic-Tac-Toe**.
 
-### ⚡ Hardware Efficiency & Speed Packs
-- **Efficiency Pack (ESP32-C3 / X3):** Idle e-ink panel power-off (`POF`), adaptive ADC button-poll backoff, ESP-IDF tickless auto light sleep (`CONFIG_PM_ENABLE`), busy-wait CPU frequency scaling, and streaming `/api/settings` to eliminate C3 OOM crashes.
-- **Speed Pack:** Opt-in **Fast UI Refresh** in Display settings, 16 MHz display SPI, partial-window UI updates, and automatic idle settle to clear ghosting without constant full-screen flashes.
-- *(Note: Standalone low-level efficiency, speed, and OOM fixes are also maintained on separate clean PR branches so they can be shared upstream with CrossInk/CrossPoint.)*
+### ⚡ Hardware Efficiency & Speed Packs *(Inspired by Bo's InkBoy)*
+- **Speed Pack (E-Ink Waveform & Bus Optimizations):** Inspired by **Bo (*Bo Made It*)**'s high-refresh e-ink research on [**InkBoy**](https://github.com/kuslota/InkBoy) ([video breakdown](https://www.youtube.com/watch?v=XiZmM6hwwAU)):
+  - **Shortened 6-Frame Single-Phase Turbo UI LUT (`_ultra`):** Pure HOLD on unchanged pixels with direct single-phase BW/WB drive (**~80–95 ms** vs. ~260 ms standard fast refresh) when opt-in **Fast UI Refresh** is enabled in Display settings (also powering the tilt-driven IMU Fluid Lab).
+  - **Automatic Idle Settle:** Runs a clean half-refresh settle pass ~1.2 s after turbo updates so rapid menu navigation stays razor-sharp without constant full-screen flashes.
+  - **16 MHz Display SPI & Partial-Window (`PTL`) Updates:** Cuts frame transfer latency across menus and interactive apps.
+- **Efficiency Pack (ESP32-C3 / X3):** Idle e-ink panel power-off (`POF`) to park the high-voltage booster while the screen is static, adaptive ADC button-poll backoff, ESP-IDF tickless auto light sleep (`CONFIG_PM_ENABLE`), busy-wait CPU frequency scaling, and streaming `/api/settings` to eliminate C3 OOM crashes.
+- *(Standalone low-level efficiency, speed, and OOM fixes are also maintained on separate clean PR branches so they can be shared upstream with CrossInk/CrossPoint.)*
 
 ---
 
@@ -207,6 +210,7 @@ CrossDeck stands on the shoulders of an extraordinary open-source e-ink communit
 - **[CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader)** by Dave Allie and the CrossPoint Reader organization — the foundational ESP32 e-reader firmware.
 - **[CrossInk](https://github.com/uxjulia/CrossInk)** by uxjulia — the typography, reading stats, and UX-refined fork that CrossDeck builds directly on top of.
 - **[FreeInk SDK](https://github.com/Free-Ink/freeink-sdk)** — shared hardware, display, and UI abstractions.
+- **[InkBoy](https://github.com/kuslota/InkBoy)** by **Bo (*Bo Made It*)** ([30 FPS E-Paper YouTube breakdown](https://www.youtube.com/watch?v=XiZmM6hwwAU)) — inspiration for CrossDeck's shortened single-phase differential Turbo UI waveform (`_ultra`), idle panel power-off (`POF`), and fast e-ink refresh techniques.
 - **[wasm3](https://github.com/wasm3/wasm3)** — the ultra-compact WebAssembly interpreter powering CrossDeck's sandboxed SD-card apps on ESP32-C3.
 
 See [SCOPE.md](./SCOPE.md) for CrossDeck's mission and [CONTRIBUTING.md](./CONTRIBUTING.md) if you'd like to contribute apps, fixes, or hardware support.
