@@ -9,6 +9,7 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <PngToBmpConverter.h>
+#include <WebpToBmpConverter.h>
 #include <Txt.h>
 #include <Utf8.h>
 #include <ZipFile.h>
@@ -981,6 +982,29 @@ bool Epub::generateCoverBmp(bool cropped, bool originalThresholds) const {
                           });
   }
 
+  if (FsHelpers::hasWebpExtension(coverImageHref)) {
+    const auto coverWebpTempPath = getCachePath() + "/.cover.webp";
+    if (!extractItemToFile(coverImageHref, coverWebpTempPath)) return false;
+
+    HalFile coverWebp;
+    if (!Storage.openFileForRead("EBP", coverWebpTempPath, coverWebp)) return false;
+
+    HalFile coverBmp;
+    if (!Storage.openFileForWrite("EBP", getCoverBmpPath(cropped, originalThresholds), coverBmp)) {
+      coverWebp.close();
+      Storage.remove(coverWebpTempPath.c_str());
+      return false;
+    }
+    const bool success = WebpToBmpConverter::webpFileToBmpStream(coverWebp, coverBmp, cropped, originalThresholds);
+    coverWebp.close();
+    coverBmp.close();
+    Storage.remove(coverWebpTempPath.c_str());
+    if (!success) {
+      Storage.remove(getCoverBmpPath(cropped, originalThresholds).c_str());
+    }
+    return success;
+  }
+
   LOG_ERR("EBP", "Cover image is not a supported format, skipping");
   return false;
 }
@@ -1113,6 +1137,28 @@ bool Epub::generateThumbBmpForCover(int height, const std::string& coverImageHre
     return generateGifBmp(*this, coverImageHref, getThumbBmpPath(height), [height](HalFile& gif, Print& bmp) {
       return GifToBmpConverter::gifFileTo1BitBmpStreamWithSize(gif, bmp, height * 0.6, height);
     });
+  } else if (FsHelpers::hasWebpExtension(coverImageHref)) {
+    const auto coverWebpTempPath = getCachePath() + "/.cover.webp";
+    if (!extractItemToFile(coverImageHref, coverWebpTempPath)) return false;
+
+    HalFile coverWebp;
+    if (!Storage.openFileForRead("EBP", coverWebpTempPath, coverWebp)) return false;
+
+    HalFile thumbBmp;
+    if (!Storage.openFileForWrite("EBP", getThumbBmpPath(height), thumbBmp)) {
+      coverWebp.close();
+      Storage.remove(coverWebpTempPath.c_str());
+      return false;
+    }
+    const bool success =
+        WebpToBmpConverter::webpFileTo1BitBmpStreamWithSize(coverWebp, thumbBmp, height * 0.6, height, true);
+    coverWebp.close();
+    thumbBmp.close();
+    Storage.remove(coverWebpTempPath.c_str());
+    if (!success) {
+      Storage.remove(getThumbBmpPath(height).c_str());
+    }
+    return success;
   } else {
     LOG_ERR("EBP", "Cover image is not a supported format, skipping thumbnail");
   }

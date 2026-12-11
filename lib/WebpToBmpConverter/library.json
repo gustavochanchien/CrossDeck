@@ -1,0 +1,11 @@
+{
+  "name": "WebpToBmpConverter",
+  "version": "1.0.0",
+  "description": "Low-RAM file-streaming RFC 6386 VP8 lossy WebP to dithered BMP converter for ESP32 e-ink",
+  "dependencies": {
+    "hal": "*",
+    "GfxRenderer": "*",
+    "Logging": "*",
+    "Memory": "*"
+  }
+}

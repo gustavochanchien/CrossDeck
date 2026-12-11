@@ -88,6 +88,13 @@ def check_atomic_sd_writers() -> None:
     assert "Storage.replaceFile(" in zvm_cpp, "ZMachine::saveSnapshot must atomically swap saves via Storage.replaceFile()"
     assert '.bak"' in zvm_cpp, "ZMachine::restoreSnapshot must recover .bak if a save was interrupted"
 
+    neko_cpp = strip_cpp_comments((REPO / "src/apps/NekoLiteActivity.cpp").read_text(encoding="utf-8"))
+    assert "Storage.replaceFile(" in neko_cpp, "NekoLiteActivity must atomically swap library.json via Storage.replaceFile()"
+    assert '.bak"' in neko_cpp, "NekoLiteActivity must recover library.json.bak if a write was interrupted"
+
+    xtc_builder_cpp = strip_cpp_comments((REPO / "src/util/MangaXtcBuilder.cpp").read_text(encoding="utf-8"))
+    assert "Storage.replaceFile(" in xtc_builder_cpp, "MangaXtcBuilder must atomically swap .xtc chapters via Storage.replaceFile()"
+
 
 def check_docs() -> None:
     app_dev = (REPO / "docs/app-development.md").read_text(encoding="utf-8")

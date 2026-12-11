@@ -16,6 +16,7 @@ export const BUILTIN_APPS = [
   { id: "todo", name: "To-Do List", subtitle: "Tasks synced with your phone", category: "tools" },
   { id: "qr_wallet", name: "QR Wallet", subtitle: "Saved links, Wi-Fi & passes", category: "tools" },
   { id: "daily_quotes", name: "Daily Quotes", subtitle: "Quotes, words & med terms", category: "study" },
+  { id: "neko_lite", name: "Neko-Lite", subtitle: "MangaDex downloader & reader", category: "study" },
   { id: "calculator", name: "Calculator", subtitle: "Scientific math & history tape", category: "tools" },
   { id: "magic_8ball", name: "Magic 8-Ball", subtitle: "Shake X3 or tap to ask fate", category: "games" },
   { id: "fluid_lab", name: "IMU Fluid Lab", subtitle: "Gravity particles & Hz refresh test", category: "tools" },
