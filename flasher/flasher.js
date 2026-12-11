@@ -29,7 +29,7 @@ const DEVICES = [
     chip: "ESP32-C3",
     screen: "528×792 · IMU · WASM",
     assetPrefixes: ["crossdeck-x3-x4", "firmware-x3", "firmware-x3-x4"],
-    acceptedBoardTags: ["x3", "x3-x4"],
+    acceptedBoardTags: ["x3", "x3-x4", "x4"],
     baudrate: 921600,
   },
   {
@@ -49,7 +49,7 @@ const DEVICES = [
     chip: "ESP32-S3",
     screen: "800×480 · 8 MB PSRAM",
     assetPrefixes: ["crossdeck-x4c", "firmware-x4-classic"],
-    acceptedBoardTags: ["x4-classic"],
+    acceptedBoardTags: ["x4c", "x4-classic"],
     baudrate: 921600,
   },
   {
@@ -59,7 +59,7 @@ const DEVICES = [
     chip: "ESP32-S3",
     screen: "800×480 · Touch + Light",
     assetPrefixes: ["crossdeck-x4pro", "firmware-x4-pro"],
-    acceptedBoardTags: ["x4-pro"],
+    acceptedBoardTags: ["x4pro", "x4-pro"],
     baudrate: 921600,
   },
   {

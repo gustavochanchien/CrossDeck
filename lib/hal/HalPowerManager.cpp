@@ -52,11 +52,13 @@ void HalPowerManager::begin() {
   pmCfg.max_freq_mhz = normalFreq;
   pmCfg.min_freq_mhz = minFreqMhz;
   pmCfg.light_sleep_enable = false;
-  if (esp_pm_configure(&pmCfg) == ESP_OK) {
+  esp_err_t pmErr = esp_pm_configure(&pmCfg);
+  if (pmErr == ESP_OK) {
     pmConfigured = true;
   } else {
     pmCfg.min_freq_mhz = std::min(normalFreq, 40);
-    pmConfigured = (esp_pm_configure(&pmCfg) == ESP_OK);
+    pmErr = esp_pm_configure(&pmCfg);
+    pmConfigured = (pmErr == ESP_OK);
   }
   if (pmConfigured) {
     if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "crossdeck-cpu", &activeCpuLock) == ESP_OK) {
@@ -67,7 +69,8 @@ void HalPowerManager::begin() {
     }
     LOG_INF("PWR", "ESP-IDF DFS enabled (%d-%d MHz, light_sleep=0)", pmCfg.min_freq_mhz, normalFreq);
   } else {
-    LOG_ERR("PWR", "esp_pm_configure failed; falling back to static clocks");
+    LOG_ERR("PWR", "esp_pm_configure failed (err=%d, normal=%d); falling back to static clocks",
+            static_cast<int>(pmErr), normalFreq);
   }
 #endif
 }

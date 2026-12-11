@@ -302,8 +302,7 @@ void HomeActivity::onEnter() {
       hubWeather = {};
     }
     hubSdTotalBytes = Storage.sdTotalBytes();
-    hubSdUsedBytes = 0;
-    Storage.sdUsedBytes(hubSdUsedBytes);
+    hubSdUsedBytes = 0;  // Avoid 4.7s FAT32 full-card scan blocking Home boot; HubHomeUi shows "<N> GB SD" instantaneously.
     if (hasContinueReading) {
       continueReadingProgress = loadBookProgress(recentBooks.front().path);
     }
@@ -481,28 +480,28 @@ void HomeActivity::loop() {
     }
 
     if (mappedInput.wasPressed(MappedInputManager::Button::Left)) {
-      if (selectorIndex == 0 && recentBooks.size() > 1) {
-        hubBookIndex = (hubBookIndex + static_cast<int>(recentBooks.size()) - 1) % static_cast<int>(recentBooks.size());
+      if (selectorIndex == 0 && hubBookIndex > 0) {
+        --hubBookIndex;
         continueReadingProgress = loadBookProgress(recentBooks[hubBookIndex].path);
-      } else if (selectorIndex > 0) {
-        const int rowBase = (selectorIndex <= 3) ? 1 : 4;
-        const int col = (selectorIndex - rowBase + 2) % 3;
-        selectorIndex = rowBase + col;
-        hubLastCol = col;
+      } else {
+        selectorIndex = (selectorIndex + HubHomeUi::TOTAL_ITEMS - 1) % HubHomeUi::TOTAL_ITEMS;
+        if (selectorIndex > 0) {
+          hubLastCol = (selectorIndex - 1) % 3;
+        }
       }
       requestUpdate();
       return;
     }
 
     if (mappedInput.wasPressed(MappedInputManager::Button::Right)) {
-      if (selectorIndex == 0 && recentBooks.size() > 1) {
-        hubBookIndex = (hubBookIndex + 1) % static_cast<int>(recentBooks.size());
+      if (selectorIndex == 0 && hubBookIndex + 1 < static_cast<int>(recentBooks.size())) {
+        ++hubBookIndex;
         continueReadingProgress = loadBookProgress(recentBooks[hubBookIndex].path);
-      } else if (selectorIndex > 0) {
-        const int rowBase = (selectorIndex <= 3) ? 1 : 4;
-        const int col = (selectorIndex - rowBase + 1) % 3;
-        selectorIndex = rowBase + col;
-        hubLastCol = col;
+      } else {
+        selectorIndex = (selectorIndex + 1) % HubHomeUi::TOTAL_ITEMS;
+        if (selectorIndex > 0) {
+          hubLastCol = (selectorIndex - 1) % 3;
+        }
       }
       requestUpdate();
       return;
@@ -684,6 +683,11 @@ void HomeActivity::render(RenderLock&&) {
 
   renderer.clearScreen();
   if (hubHomeUi) {
+    if (!recentsLoaded && !recentsLoading && !recentBooks.empty()) {
+      recentsLoading = true;
+      loadRecentCovers(hubHomeUi->heroCoverHeight());
+      renderer.clearScreen();
+    }
     HubHomeUi::State st;
     st.recentBooks = &recentBooks;
     st.bookIndex = hubBookIndex;
@@ -703,10 +707,6 @@ void HomeActivity::render(RenderLock&&) {
     renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH
                                                                    : HalDisplay::FAST_REFRESH);
     firstRenderDone = true;
-    if (!recentsLoaded && !recentsLoading && !recentBooks.empty()) {
-      recentsLoading = true;
-      loadRecentCovers(hubHomeUi->heroCoverHeight());
-    }
     return;
   }
   if (coverGridUi) {

@@ -975,9 +975,15 @@ void CrossPointWebServer::handleStatus() const {
   doc["wsPort"] = wsPort;
   doc["companionApp"] = hasCompanionApp();
   doc["sdTotalBytes"] = Storage.sdTotalBytes();
-  uint64_t sdUsed = 0;
-  if (Storage.sdUsedBytes(sdUsed)) {
-    doc["sdUsedBytes"] = sdUsed;
+  {
+    static bool sdUsedCached = false;
+    static uint64_t sdUsedVal = 0;
+    if (!sdUsedCached) {
+      sdUsedCached = Storage.sdUsedBytes(sdUsedVal);
+    }
+    if (sdUsedCached) {
+      doc["sdUsedBytes"] = sdUsedVal;
+    }
   }
   {
     const anki::Summary as = anki::loadSummary();

@@ -38,7 +38,8 @@ void drawFreeInkIcon(GfxRenderer& renderer, const freeink::Icon& icon, const int
   for (int row = 0; row < h; ++row) {
     const uint8_t* rowPtr = bmp.data + row * stride;
     for (int col = 0; col < w; ++col) {
-      if ((rowPtr[col >> 3] & (0x80u >> (col & 7))) != 0) {
+      // freeink::Icon uses Mask1 polarity (bit 0 = ink, bit 1 = transparent).
+      if ((rowPtr[col >> 3] & (0x80u >> (col & 7))) == 0) {
         renderer.drawPixel(x + col, y + row, fgBlack);
       }
     }
@@ -406,7 +407,7 @@ void HubHomeUi::drawTile(const int tileIndex, const TileSpec& spec, const bool s
 void HubHomeUi::render(const State& state) {
   computeLayout();
 
-  GUI.drawHeader(renderer, UITheme::getInstance().getHeaderRect(renderer, true, false), nullptr, nullptr, false);
+  GUI.drawHeader(renderer, UITheme::getInstance().getHeaderRect(renderer, true, false), "CrossDeck", nullptr, false);
 
   drawGlanceStrip(state);
   drawHeroCard(state, state.selectorIndex == 0);
