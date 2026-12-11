@@ -12,7 +12,7 @@
 
 namespace apps {
 namespace {
-constexpr int OUTER_X = 20;
+constexpr int OUTER_X = 34;
 constexpr int CARD_RADIUS = 10;
 }  // namespace
 

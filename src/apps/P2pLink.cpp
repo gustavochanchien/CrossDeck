@@ -6,6 +6,13 @@
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
+#else
+#include <arpa/inet.h>
+#include <cstdlib>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #endif
 
 namespace p2p {
@@ -129,8 +136,16 @@ bool P2pLink::sendRaw(const uint8_t mac[6], const Packet& pkt) {
   return esp_now_send(mac, raw, PACKET_SIZE) == ESP_OK;
 #else
   (void)mac;
-  (void)raw;
-  return true;
+  if (simUdpSock < 0 || simPeerPort == 0) return true;
+  uint8_t frame[6 + PACKET_SIZE];
+  std::memcpy(frame, selfMac, 6);
+  std::memcpy(frame + 6, raw, PACKET_SIZE);
+  sockaddr_in dst{};
+  dst.sin_family = AF_INET;
+  dst.sin_port = htons(simPeerPort);
+  dst.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  return ::sendto(simUdpSock, frame, sizeof(frame), 0, reinterpret_cast<const sockaddr*>(&dst), sizeof(dst)) ==
+         static_cast<ssize_t>(sizeof(frame));
 #endif
 }
 
@@ -170,13 +185,36 @@ bool P2pLink::begin(const GameId game) {
     return false;
   }
 #else
-  // Deterministic simulator MAC
+  // Deterministic simulator MAC + optional localhost UDP peer loopback (CROSSDECK_SIM_P2P_ID=1 or 2)
+  const char* idEnv = std::getenv("CROSSDECK_SIM_P2P_ID");
+  const int envId = (idEnv && idEnv[0] != '\0') ? std::atoi(idEnv) : 0;
+  const int nodeId = (envId == 2) ? 2 : 1;
   selfMac[0] = 0xC3;
   selfMac[1] = 0x51;
   selfMac[2] = 0x4D;
   selfMac[3] = 0x00;
   selfMac[4] = 0x00;
-  selfMac[5] = 0x01;
+  selfMac[5] = static_cast<uint8_t>(nodeId);
+
+  if (envId == 1 || envId == 2) {
+    const uint16_t localPort = static_cast<uint16_t>(nodeId == 2 ? 19402 : 19401);
+    simPeerPort = static_cast<uint16_t>(nodeId == 2 ? 19401 : 19402);
+    simUdpSock = ::socket(AF_INET, SOCK_DGRAM, 0);
+    if (simUdpSock >= 0) {
+      int reuse = 1;
+      ::setsockopt(simUdpSock, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+      const int flags = ::fcntl(simUdpSock, F_GETFL, 0);
+      if (flags >= 0) ::fcntl(simUdpSock, F_SETFL, flags | O_NONBLOCK);
+      sockaddr_in addr{};
+      addr.sin_family = AF_INET;
+      addr.sin_port = htons(localPort);
+      addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      if (::bind(simUdpSock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) < 0) {
+        ::close(simUdpSock);
+        simUdpSock = -1;
+      }
+    }
+  }
 #endif
 
   linkState = LinkState::Searching;
@@ -191,6 +229,12 @@ void P2pLink::end() {
     esp_now_unregister_recv_cb();
     esp_now_deinit();
     WiFi.mode(WIFI_OFF);
+#else
+    if (simUdpSock >= 0) {
+      ::close(simUdpSock);
+      simUdpSock = -1;
+    }
+    simPeerPort = 0;
 #endif
   }
   linkState = LinkState::Idle;
@@ -285,6 +329,17 @@ void P2pLink::handleRxFrame(const uint8_t mac[6], const Packet& pkt, const uint3
 
 void P2pLink::poll(const uint32_t nowMs) {
   if (linkState == LinkState::Idle || linkState == LinkState::Error) return;
+
+#ifdef SIMULATOR
+  if (simUdpSock >= 0) {
+    uint8_t udpBuf[6 + PACKET_SIZE];
+    while (true) {
+      const ssize_t n = ::recvfrom(simUdpSock, udpBuf, sizeof(udpBuf), 0, nullptr, nullptr);
+      if (n != static_cast<ssize_t>(sizeof(udpBuf))) break;
+      injectRawFrame(udpBuf, udpBuf + 6, PACKET_SIZE);
+    }
+  }
+#endif
 
   // Drain incoming raw frames (acquire/release matches producer in injectRawFrame)
   for (;;) {

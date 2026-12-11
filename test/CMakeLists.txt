@@ -146,5 +146,6 @@ add_test(NAME IdleWaitDeadlineRegression
 add_test(NAME WebSettingsStreamingRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_web_settings_streaming.py)
 add_subdirectory(weather_anki_store)
+add_subdirectory(app_platform)
 add_subdirectory(phase3_apps)
 add_subdirectory(phase4_p2p)

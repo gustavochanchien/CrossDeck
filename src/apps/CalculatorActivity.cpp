@@ -13,7 +13,7 @@
 namespace apps {
 namespace {
 
-constexpr int OUTER_X = 28;
+constexpr int OUTER_X = 34;
 
 struct KeyDef {
   const char* label;

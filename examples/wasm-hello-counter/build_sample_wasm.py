@@ -101,7 +101,7 @@ def build_hello_counter_wasm() -> bytes:
         func_type([], [I32]),                                # 7: ()->i32 (format_count)
     ]
 
-    # Imports (indices 0..5)
+    # Imports (indices 0..7)
     imports = [
         w_str("crossink") + w_str("clear") + b"\x00" + uleb(0),      # 0
         w_str("crossink") + w_str("rect") + b"\x00" + uleb(1),       # 1
@@ -109,6 +109,8 @@ def build_hello_counter_wasm() -> bytes:
         w_str("crossink") + w_str("kv_read") + b"\x00" + uleb(3),    # 3
         w_str("crossink") + w_str("kv_write") + b"\x00" + uleb(3),   # 4
         w_str("crossink") + w_str("qr_export") + b"\x00" + uleb(4),  # 5
+        w_str("crossink") + w_str("screen_w") + b"\x00" + uleb(7),   # 6
+        w_str("crossink") + w_str("screen_h") + b"\x00" + uleb(7),   # 7
     ]
     FN_CLEAR = 0
     FN_RECT = 1
@@ -116,16 +118,18 @@ def build_hello_counter_wasm() -> bytes:
     FN_KV_READ = 3
     FN_KV_WRITE = 4
     FN_QR_EXPORT = 5
+    FN_SCREEN_W = 6
+    FN_SCREEN_H = 7
 
-    # Local functions (indices 6..9)
-    # 6: format_count() -> i32 (writes "Count: <N>" at ADDR_BUF, returns byte length)
-    # 7: on_init() -> ()
-    # 8: on_input(btn, pressed) -> i32
-    # 9: on_render() -> ()
-    FN_FORMAT = 6
-    FN_INIT = 7
-    FN_INPUT = 8
-    FN_RENDER = 9
+    # Local functions (indices 8..11)
+    # 8: format_count() -> i32 (writes "Count: <N>" at ADDR_BUF, returns byte length)
+    # 9: on_init() -> ()
+    # 10: on_input(btn, pressed) -> i32
+    # 11: on_render() -> ()
+    FN_FORMAT = 8
+    FN_INIT = 9
+    FN_INPUT = 10
+    FN_RENDER = 11
     func_type_idxs = [uleb(7), uleb(5), uleb(6), uleb(5)]
 
     # Memory section: min=1 page, max=1 page
@@ -240,27 +244,29 @@ def build_hello_counter_wasm() -> bytes:
     b_in += i32_const(0)
     b_in += b"\x0b"
 
-    # Function 9: on_render() -> ()
-    # Local 0: formatted length
+    # Function 11: on_render() -> ()
+    # Locals: 0=formatted length, 1=boxW (screen_w - 72), 2=boxH (screen_h - 76)
     b_ren = bytearray()
-    b_ren += vec([uleb(1) + bytes([I32])])
+    b_ren += vec([uleb(3) + bytes([I32])])
+    b_ren += call(FN_SCREEN_W) + i32_const(72) + b"\x6b" + local_set(1)
+    b_ren += call(FN_SCREEN_H) + i32_const(76) + b"\x6b" + local_set(2)
     # clear(1)
     b_ren += i32_const(1) + call(FN_CLEAR)
-    # rect(24, 24, 480, 740, 0, 1)
-    b_ren += i32_const(24) + i32_const(24) + i32_const(480) + i32_const(740) + i32_const(0) + i32_const(1)
+    # rect(36, 24, boxW, boxH, 0, 1)
+    b_ren += i32_const(36) + i32_const(24) + local_get(1) + local_get(2) + i32_const(0) + i32_const(1)
     b_ren += call(FN_RECT)
-    # rect(24, 96, 480, 2, 1, 1)
-    b_ren += i32_const(24) + i32_const(96) + i32_const(480) + i32_const(2) + i32_const(1) + i32_const(1)
+    # rect(36, 96, boxW, 2, 1, 1)
+    b_ren += i32_const(36) + i32_const(96) + local_get(1) + i32_const(2) + i32_const(1) + i32_const(1)
     b_ren += call(FN_RECT)
-    # text(44, 48, TITLE, 13, 2, 1)
-    b_ren += i32_const(44) + i32_const(48) + i32_const(ADDR_TITLE) + i32_const(len(STR_TITLE)) + i32_const(2) + i32_const(1)
+    # text(56, 48, TITLE, 13, 2, 1)
+    b_ren += i32_const(56) + i32_const(48) + i32_const(ADDR_TITLE) + i32_const(len(STR_TITLE)) + i32_const(2) + i32_const(1)
     b_ren += call(FN_TEXT) + b"\x1a"
-    # len = format_count(); text(44, 160, BUF, len, 2, 1)
+    # len = format_count(); text(56, 160, BUF, len, 2, 1)
     b_ren += call(FN_FORMAT) + local_set(0)
-    b_ren += i32_const(44) + i32_const(160) + i32_const(ADDR_BUF) + local_get(0) + i32_const(2) + i32_const(1)
+    b_ren += i32_const(56) + i32_const(160) + i32_const(ADDR_BUF) + local_get(0) + i32_const(2) + i32_const(1)
     b_ren += call(FN_TEXT) + b"\x1a"
-    # text(44, 710, HINT, 34, 0, 0)
-    b_ren += i32_const(44) + i32_const(710) + i32_const(ADDR_HINT) + i32_const(len(STR_HINT)) + i32_const(0) + i32_const(0)
+    # text(56, 24 + boxH - 36, HINT, 34, 0, 0)
+    b_ren += i32_const(56) + local_get(2) + i32_const(12) + b"\x6b" + i32_const(ADDR_HINT) + i32_const(len(STR_HINT)) + i32_const(0) + i32_const(0)
     b_ren += call(FN_TEXT) + b"\x1a"
     b_ren += b"\x0b"
 

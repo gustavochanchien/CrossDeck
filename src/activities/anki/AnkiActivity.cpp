@@ -17,7 +17,7 @@
 #include "fontIds.h"
 
 namespace {
-constexpr int OUTER_X = 18;
+constexpr int OUTER_X = 34;
 constexpr int CARD_RADIUS = 12;
 
 bool decodeUtf8Codepoint(const std::string& s, size_t& pos, uint32_t& outCp) {

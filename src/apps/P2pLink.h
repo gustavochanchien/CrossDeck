@@ -119,6 +119,9 @@ class P2pLink {
   static std::atomic<P2pLink*> activeInstance;
 #ifndef SIMULATOR
   static void onEspNowRecv(const void* recvInfo, const uint8_t* data, int len);
+#else
+  int simUdpSock = -1;
+  uint16_t simPeerPort = 0;
 #endif
 };
 

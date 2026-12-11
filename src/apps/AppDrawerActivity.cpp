@@ -307,7 +307,7 @@ void AppDrawerActivity::render(RenderLock&&) {
 
   if (compact) {
     // Compact single-column App List (default): fits ~12 apps cleanly on one screen!
-    constexpr int ROW_H = 44;
+    constexpr int ROW_H = 46;
     constexpr int ROW_GAP = 5;
     const int perPage = std::max(1, (gridBottom - gridTop + ROW_GAP) / (ROW_H + ROW_GAP));
     const int pageStart = (selectedIdx / perPage) * perPage;
@@ -334,15 +334,15 @@ void AppDrawerActivity::render(RenderLock&&) {
       }
 
       const int iconX = cx + 6;
-      const int iconY = cy + 4;
+      const int iconY = cy + (ROW_H - 36) / 2;
       const int textX = iconX + 44;
 
       if (isManagerRow) {
         drawManagerGlyph(renderer, iconX, iconY, selected);
-        renderer.drawText(UI_10_FONT_ID, textX, cy + 12, "App Manager", !selected, EpdFontFamily::BOLD);
+        renderer.drawText(UI_10_FONT_ID, textX, cy + 13, "App Manager", !selected, EpdFontFamily::BOLD);
         const char* tag = "Layout & Manage";
         const int tw = renderer.getTextWidth(SMALL_FONT_ID, tag);
-        renderer.drawText(SMALL_FONT_ID, cx + contentW - 12 - tw, cy + 14, tag, !selected);
+        renderer.drawText(SMALL_FONT_ID, cx + contentW - 12 - tw, cy + 15, tag, !selected);
       } else {
         const AppDescriptor* app = items[static_cast<size_t>(slot)];
         drawAppBadgeIcon(renderer, app->icon, iconX, iconY, selected);
@@ -350,14 +350,14 @@ void AppDrawerActivity::render(RenderLock&&) {
         std::string tag = (app->source == AppSource::Wasm) ? "WASM" : categoryLabel(app->category);
         if (reg.isPinned(app->id)) tag = "* " + tag;
         const int tagW = renderer.getTextWidth(SMALL_FONT_ID, tag.c_str());
-        renderer.drawText(SMALL_FONT_ID, cx + contentW - 12 - tagW, cy + 14, tag.c_str(), !selected);
+        renderer.drawText(SMALL_FONT_ID, cx + contentW - 12 - tagW, cy + 15, tag.c_str(), !selected);
 
         const int availW = contentW - (textX - cx) - tagW - 22;
         const std::string titleStr =
             renderer.truncatedText(UI_10_FONT_ID, app->name.c_str(), std::max(60, availW), EpdFontFamily::BOLD);
-        renderer.drawText(UI_10_FONT_ID, textX, cy + 5, titleStr.c_str(), !selected, EpdFontFamily::BOLD);
+        renderer.drawText(UI_10_FONT_ID, textX, cy + 3, titleStr.c_str(), !selected, EpdFontFamily::BOLD);
         const std::string sub = renderer.truncatedText(SMALL_FONT_ID, app->subtitle.c_str(), std::max(60, availW));
-        renderer.drawText(SMALL_FONT_ID, textX, cy + 25, sub.c_str(), !selected);
+        renderer.drawText(SMALL_FONT_ID, textX, cy + 22, sub.c_str(), !selected);
       }
     }
 

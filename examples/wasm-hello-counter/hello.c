@@ -12,6 +12,8 @@
 #define CI_IMPORT(name) __attribute__((import_module("crossink"), import_name(name)))
 #define CI_EXPORT(name) __attribute__((export_name(name)))
 
+CI_IMPORT("screen_w") extern int32_t ci_screen_w(void);
+CI_IMPORT("screen_h") extern int32_t ci_screen_h(void);
 CI_IMPORT("clear") extern void ci_clear(int32_t white);
 CI_IMPORT("rect") extern void ci_rect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t fill, int32_t black);
 CI_IMPORT("text") extern int32_t ci_text(int32_t x, int32_t y, const char* ptr, int32_t len, int32_t size, int32_t bold);
@@ -78,13 +80,18 @@ int32_t on_input(int32_t btn, int32_t pressed) {
 
 CI_EXPORT("on_render")
 void on_render(void) {
+  const int32_t w = ci_screen_w();
+  const int32_t h = ci_screen_h();
+  const int32_t boxX = 36;
+  const int32_t boxW = w - 72;
+  const int32_t boxH = h - 76;
   ci_clear(1);
-  ci_rect(24, 24, 480, 740, 0, 1);
-  ci_rect(24, 96, 480, 2, 1, 1);
-  ci_text(44, 48, "Hello Counter", 13, 2, 1);
+  ci_rect(boxX, 24, boxW, boxH, 0, 1);
+  ci_rect(boxX, 96, boxW, 2, 1, 1);
+  ci_text(boxX + 20, 48, "Hello Counter", 13, 2, 1);
 
   char line[24];
   int32_t n = format_count(line);
-  ci_text(44, 160, line, n, 2, 1);
-  ci_text(44, 710, "UP/OK:+1  DOWN:-1  >:QR  BACK:Exit", 34, 0, 0);
+  ci_text(boxX + 20, 160, line, n, 2, 1);
+  ci_text(boxX + 20, 24 + boxH - 36, "UP/OK:+1  DOWN:-1  >:QR  BACK:Exit", 34, 0, 0);
 }
