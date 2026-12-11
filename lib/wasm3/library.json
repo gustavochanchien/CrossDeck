@@ -1,0 +1,20 @@
+{
+  "name": "wasm3",
+  "version": "0.5.0",
+  "description": "Minimal MIT-licensed WebAssembly interpreter core for CrossInk SD-card apps",
+  "license": "MIT",
+  "build": {
+    "flags": [
+      "-DM3_IN_IRAM",
+      "-Dd_m3MaxLinearMemoryPages=1",
+      "-Dd_m3CodePageAlignSize=1024",
+      "-Dd_m3MaxFunctionStackHeight=128",
+      "-Dd_m3VerboseErrorMessages=0",
+      "-Dd_m3EnableExtendedOpcodes=1",
+      "-Wno-unused-function",
+      "-Wno-unused-variable",
+      "-Wno-sign-compare",
+      "-Wno-missing-field-initializers"
+    ]
+  }
+}

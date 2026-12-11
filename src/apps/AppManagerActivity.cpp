@@ -1,0 +1,230 @@
+#include "AppManagerActivity.h"
+
+#include <GfxRenderer.h>
+
+#include <algorithm>
+#include <cstdio>
+
+#include "AppRegistry.h"
+#include "AppStore.h"
+#include "components/UITheme.h"
+#include "fontIds.h"
+
+namespace apps {
+namespace {
+constexpr int OUTER_X = 32;
+constexpr int CARD_RADIUS = 10;
+}  // namespace
+
+void AppManagerActivity::reload() {
+  auto& reg = AppRegistry::instance();
+  reg.reloadAll();
+  allItems = reg.allApps();
+  const int totalRows = static_cast<int>(allItems.size()) + 1;  // row 0 = Drawer Layout toggle
+  if (selectedIdx >= totalRows) {
+    selectedIdx = std::max(0, totalRows - 1);
+  }
+}
+
+void AppManagerActivity::onEnter() {
+  Activity::onEnter();
+  pendingDeleteId.clear();
+  statusBanner.clear();
+  reload();
+  requestUpdate();
+}
+
+void AppManagerActivity::loop() {
+  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (!pendingDeleteId.empty()) {
+      pendingDeleteId.clear();
+      statusBanner = "Uninstall cancelled";
+      requestUpdate();
+      return;
+    }
+    finishAfterBackPress();
+    return;
+  }
+
+  if (allItems.empty()) return;
+
+  const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
+  const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
+  const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
+  const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
+
+  const int totalRows = static_cast<int>(allItems.size()) + 1;
+  if (mappedInput.wasPressed(navDown)) {
+    pendingDeleteId.clear();
+    selectedIdx = (selectedIdx + 1) % totalRows;
+    requestUpdate();
+    return;
+  }
+  if (mappedInput.wasPressed(navUp)) {
+    pendingDeleteId.clear();
+    selectedIdx = (selectedIdx + totalRows - 1) % totalRows;
+    requestUpdate();
+    return;
+  }
+
+  auto& reg = AppRegistry::instance();
+  if (selectedIdx == 0) {
+    if (mappedInput.wasPressed(MappedInputManager::Button::Confirm) || mappedInput.wasPressed(navLeft) ||
+        mappedInput.wasPressed(navRight)) {
+      const bool nextCompact = !reg.isCompactDrawer();
+      reg.setCompactDrawer(nextCompact);
+      statusBanner = nextCompact ? "Drawer set to Compact List" : "Drawer set to Card Grid";
+      requestUpdate();
+    }
+    return;
+  }
+
+  const AppDescriptor* app = allItems[static_cast<size_t>(selectedIdx - 1)];
+  if (!app) return;
+
+  // Confirm: toggle enabled/disabled in App Drawer (or confirm pending WASM delete)
+  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    if (!pendingDeleteId.empty() && pendingDeleteId == app->id) {
+      const std::string delName = app->name;
+      if (deleteWasmApp(app->id)) {
+        statusBanner = "Removed " + delName;
+      } else {
+        statusBanner = "Failed to remove " + delName;
+      }
+      pendingDeleteId.clear();
+      reload();
+      requestUpdate();
+      return;
+    }
+    const bool nextEnabled = !reg.isEnabled(app->id);
+    reg.setEnabled(app->id, nextEnabled);
+    statusBanner = app->name + (nextEnabled ? " shown in Apps" : " hidden from Apps");
+    reload();
+    requestUpdate();
+    return;
+  }
+
+  // Right (>): pin/unpin to top of App Drawer
+  if (mappedInput.wasPressed(navRight)) {
+    pendingDeleteId.clear();
+    reg.togglePinned(app->id);
+    statusBanner = app->name + (reg.isPinned(app->id) ? " pinned to top" : " unpinned");
+    reload();
+    requestUpdate();
+    return;
+  }
+
+  // Left (<): delete WASM app (2-step) or select Dashboard widget for widget-capable native app
+  if (mappedInput.wasPressed(navLeft)) {
+    if (app->source == AppSource::Wasm) {
+      pendingDeleteId = app->id;
+      statusBanner = "Press Select to uninstall " + app->name + " (Back cancels)";
+      requestUpdate();
+      return;
+    }
+    if (app->supportsWidget) {
+      const bool already = (reg.userConfig().activeWidgetId == app->id);
+      reg.setActiveWidget(already ? "" : app->id);
+      statusBanner = already ? "Dashboard widget cleared" : (app->name + " set as Dashboard widget");
+      reload();
+      requestUpdate();
+      return;
+    }
+  }
+}
+
+void AppManagerActivity::render(RenderLock&&) {
+  renderer.clearScreen();
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int contentW = safe.width - OUTER_X * 2;
+
+  const int headerY = safe.y + 10;
+  renderer.drawText(UI_12_FONT_ID, safe.x + OUTER_X, headerY, "App Manager", true, EpdFontFamily::BOLD);
+  char subBuf[40];
+  std::snprintf(subBuf, sizeof(subBuf), "%u installed", static_cast<unsigned>(allItems.size()));
+  const int sw = renderer.getTextWidth(SMALL_FONT_ID, subBuf);
+  renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - OUTER_X - sw, headerY + 6, subBuf, true);
+
+  const int dividerY = headerY + renderer.getLineHeight(UI_12_FONT_ID) + 10;
+  renderer.drawLine(safe.x + OUTER_X, dividerY, safe.x + safe.width - OUTER_X, dividerY, true);
+
+  int listTop = dividerY + 12;
+  if (!statusBanner.empty()) {
+    const int bh = 34;
+    renderer.drawRoundedRect(safe.x + OUTER_X, listTop, contentW, bh, 2, 6, true);
+    const std::string msg = renderer.truncatedText(SMALL_FONT_ID, statusBanner.c_str(), contentW - 18);
+    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 10, listTop + 8, msg.c_str(), true, EpdFontFamily::BOLD);
+    listTop += bh + 10;
+  }
+
+  const int totalRows = static_cast<int>(allItems.size()) + 1;
+  const int listBottom = safe.y + safe.height - metrics.buttonHintsHeight - 36;
+  const int rowH = 62;
+  const int rowGap = 8;
+  const int maxVisible = std::max(1, (listBottom - listTop) / (rowH + rowGap));
+  const int startIdx = std::max(0, selectedIdx - maxVisible + 1);
+  const auto& reg = AppRegistry::instance();
+
+  int y = listTop;
+  for (int row = startIdx; row < totalRows && row < startIdx + maxVisible; ++row) {
+    const bool selected = (row == selectedIdx);
+    if (selected) {
+      renderer.fillRoundedRect(safe.x + OUTER_X, y, contentW, rowH, CARD_RADIUS, Color::Black);
+    } else {
+      renderer.drawRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 2, CARD_RADIUS, true);
+    }
+
+    if (row == 0) {
+      renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, "Apps Drawer Layout", !selected,
+                        EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 36, "Switch between compact list & cards", !selected);
+      const char* modeLbl = reg.isCompactDrawer() ? "LIST" : "GRID";
+      const int mw = renderer.getTextWidth(SMALL_FONT_ID, modeLbl, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + contentW - 14 - mw, y + 12, modeLbl, !selected,
+                        EpdFontFamily::BOLD);
+      y += rowH + rowGap;
+      continue;
+    }
+
+    const AppDescriptor* app = allItems[static_cast<size_t>(row - 1)];
+    const bool enabled = reg.isEnabled(app->id);
+    const bool pinned = reg.isPinned(app->id);
+    const bool isWidget = (reg.userConfig().activeWidgetId == app->id);
+
+    std::string title = app->name;
+    if (pinned) title = "* " + title;
+    const std::string truncTitle = renderer.truncatedText(UI_10_FONT_ID, title.c_str(), contentW - 140, EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, truncTitle.c_str(), !selected, EpdFontFamily::BOLD);
+
+    // Status pill on right
+    const char* stateLabel = enabled ? "ON" : "HIDDEN";
+    const int stW = renderer.getTextWidth(SMALL_FONT_ID, stateLabel, EpdFontFamily::BOLD);
+    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + contentW - 14 - stW, y + 12, stateLabel, !selected,
+                      EpdFontFamily::BOLD);
+
+    std::string meta = (app->source == AppSource::Wasm) ? "WASM" : "Native";
+    meta += " · ";
+    meta += categoryLabel(app->category);
+    if (!app->version.empty()) {
+      meta += " · v";
+      meta += app->version;
+    }
+    if (isWidget) meta += " · Widget";
+    const std::string truncMeta = renderer.truncatedText(SMALL_FONT_ID, meta.c_str(), contentW - 28);
+    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 36, truncMeta.c_str(), !selected);
+
+    y += rowH + rowGap;
+  }
+
+  // Action help strip above bottom hints
+  const char* sideHelp = "< Widget / Remove     > Pin to Top";
+  renderer.drawCenteredText(SMALL_FONT_ID, safe.y + safe.height - metrics.buttonHintsHeight - 26, sideHelp, true);
+
+  const auto labels = mappedInput.mapLabels("Back", pendingDeleteId.empty() ? "Toggle" : "Delete", "Up", "Down");
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  GUI.drawSideButtonHints(renderer, "<", ">");
+  renderer.displayBuffer();
+}
+
+}  // namespace apps

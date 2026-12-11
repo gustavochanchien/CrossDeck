@@ -154,6 +154,27 @@ bool HalStorage::writeFile(const char* path, const String& content) {
 
 bool HalStorage::ensureDirectoryExists(const char* path) { HAL_STORAGE_WRAPPED_CALL(ensureDirectoryExists, path); }
 
+std::vector<String> HalStorage::listFiles(const char* path, const int maxFiles) {
+  std::vector<String> result;
+  if (!path || maxFiles <= 0) return result;
+  HalFile dir = open(path);
+  if (!dir || !dir.isDirectory()) return result;
+  dir.rewindDirectory();
+  char name[256];
+  while (static_cast<int>(result.size()) < maxFiles) {
+    HalFile entry = dir.openNextFile();
+    if (!entry) break;
+    if (!entry.isDirectory()) {
+      name[0] = '\0';
+      entry.getName(name, sizeof(name));
+      if (name[0] != '\0') result.emplace_back(name);
+    }
+    entry.close();
+  }
+  dir.close();
+  return result;
+}
+
 class HalFile::Impl {
  public:
   Impl(FsFile&& fsFile) : file(std::move(fsFile)) {}

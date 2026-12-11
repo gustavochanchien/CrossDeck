@@ -17,6 +17,7 @@
 #include "OpdsServerStore.h"
 #include "SdCardFontSystem.h"
 #include "anki/AnkiActivity.h"
+#include "apps/AppDrawerActivity.h"
 #include "boot_sleep/BootActivity.h"
 #include "boot_sleep/SleepActivity.h"
 #include "browser/OpdsBookBrowserActivity.h"
@@ -309,7 +310,14 @@ void ActivityManager::goToAnki() {
   replaceActivity(std::move(activity));
 }
 
-void ActivityManager::goToAppDrawer() { goToAnki(); }
+void ActivityManager::goToAppDrawer() {
+  auto activity = makeUniqueNoThrow<AppDrawerActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: App Drawer activity");
+    return;
+  }
+  replaceActivity(std::move(activity));
+}
 
 void ActivityManager::goToJoinNetwork() {
   // Post heap-defrag reboot: enter the web-server activity straight in Join

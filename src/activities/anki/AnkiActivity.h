@@ -15,6 +15,16 @@ class AnkiActivity final : public Activity {
   void onEnter() override;
   void loop() override;
   void render(RenderLock&&) override;
+  bool handleHomeGesture() override {
+    if (mode != Mode::DeckList) {
+      reloadDecks();
+      mode = Mode::DeckList;
+      partialFlipPending = false;
+      requestUpdate();
+      return true;
+    }
+    return false;
+  }
 
  private:
   enum class Mode : uint8_t {

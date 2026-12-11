@@ -246,6 +246,7 @@ class GfxRenderer {
   void displayRegion(int, int, int, int, HalDisplay::RefreshMode refreshMode = HalDisplay::FAST_REFRESH) const {
     displayBuffer(refreshMode);
   }
+  void setFastUiMode(bool enabled) const { display.setFastUiMode(enabled); }
   // One-shot: the next displayBuffer(), displayBufferAsync(), or
   // displayGrayscaleBase() call uses `mode`
   // instead of what its caller asked for, then the override clears itself.

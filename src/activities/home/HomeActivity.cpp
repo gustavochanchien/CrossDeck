@@ -24,6 +24,7 @@
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
 #include "RecentBooksStore.h"
+#include "apps/AppRegistry.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/WeatherSync.h"
@@ -290,6 +291,8 @@ void HomeActivity::onEnter() {
   if (hubHomeUi) {
     hubBookIndex = 0;
     hubLastCol = 0;
+    apps::AppRegistry::instance().ensureInitialized();
+    hubEnabledAppCount = static_cast<uint16_t>(apps::AppRegistry::instance().enabledCount());
     hubAnkiSummary = anki::loadSummary();
     hubOpenTodoCount = 0;
     {

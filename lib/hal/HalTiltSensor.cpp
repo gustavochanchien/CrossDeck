@@ -68,7 +68,7 @@ bool HalTiltSensor::deepSleep() {
 }
 
 void HalTiltSensor::update(const uint8_t mode, const uint8_t orientation, const bool inReader) {
-  if (!_available) {
+  if (!_available || _appActive) {
     return;
   }
 
@@ -171,4 +171,38 @@ void HalTiltSensor::clearPendingEvents() {
   _tiltBackEvent = false;
   _hadActivity = false;
   // Intentionally preserve _inTilt so a held tilt doesn't retrigger on next poll
+}
+
+bool HalTiltSensor::acquireAppSensor() {
+  if (!_sdkImu.present()) return false;
+  _appActive = true;
+  if (!_isAwake) {
+    if (_sdkImu.wake()) {
+      _isAwake = true;
+      _wakeMs = millis();
+    } else {
+      _appActive = false;
+      return false;
+    }
+  }
+  return true;
+}
+
+void HalTiltSensor::releaseAppSensor() {
+  if (!_appActive) return;
+  _appActive = false;
+  if (_isAwake) {
+    _sdkImu.sleep();
+    _isAwake = false;
+  }
+}
+
+bool HalTiltSensor::readAccel(float& ax, float& ay, float& az) const {
+  if (!_sdkImu.present() || !_isAwake) return false;
+  Imu::Sample sample;
+  if (!_sdkImu.read(sample)) return false;
+  ax = sample.ax;
+  ay = sample.ay;
+  az = sample.az;
+  return true;
 }
