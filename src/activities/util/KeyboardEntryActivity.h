@@ -104,8 +104,50 @@ class KeyboardEntryActivity : public Activity {
   bool hintVisible = false;
   unsigned long hintShowTime = 0;
 
+  // 4-Key Huffman & D-Pad QWERTY mode state (non-touch boards, via SETTINGS.keyboardStyle)
+  uint8_t activeKeyboardStyle = 0;
+  uint8_t huffLayer = 0;  // 0 = ABC, 1 = 123, 2 = #+=
+  uint8_t huffPath[2] = {};
+  uint8_t huffDepth = 0;
+  uint8_t huffShiftMode = 0;  // 0 = lower, 1 = 1-shot Shift, 2 = CAPS LOCK
+  bool huffF1Held = false;
+  bool huffF1LongHandled = false;
+  unsigned long huffF1DownMs = 0;
+  bool huffF4Held = false;
+  bool huffF4LongHandled = false;
+  unsigned long huffF4DownMs = 0;
+  bool huffLHeld = false;
+  bool huffLLongHandled = false;
+  unsigned long huffLDownMs = 0;
+  bool huffRHeld = false;
+  bool huffRLongHandled = false;
+  bool huffRInsertedChar = false;
+  unsigned long huffRDownMs = 0;
+
+  // D-Pad QWERTY press-edge & hold-repeat state
+  bool dpadF1Held = false;
+  bool dpadF1LongHandled = false;
+  unsigned long dpadF1DownMs = 0;
+  bool dpadF2Held = false;
+  bool dpadF2LongHandled = false;
+  bool dpadF2InsertedNormal = false;
+  unsigned long dpadF2DownMs = 0;
+  uint8_t dpadRepeatBtn = 0xFF;
+  unsigned long dpadRepeatStartMs = 0;
+  unsigned long dpadRepeatLastMs = 0;
+
+  // Anti-ghosting refresh scheduler for Huffman & D-Pad QWERTY
+  std::atomic<bool> cleanRefreshPending{false};
+  uint8_t fastRefreshStreak = 0;
+  unsigned long lastKeyActivityMs = 0;
+
   void onComplete(std::string text);
   void onCancel();
+  void loopHuffman();
+  void handleHuffmanFrontPress(int fIdx);
+  void renderHuffman(int underlineBottom);
+  void loopDpadQwerty();
+  bool checkIdleSettleCleanup(unsigned long now, bool anyKeyDown);
   bool cursorPositionFromPoint(int x, int y, size_t& position) const;
   std::string displayTextForCurrentState() const;
   // Advance of s[start, end) measured in place by temporarily null-terminating
@@ -142,6 +184,12 @@ class KeyboardEntryActivity : public Activity {
   static constexpr uint16_t DEL_LONG_PRESS_MS = 1500;
   static constexpr uint16_t TOUCH_LONG_PRESS_MS = 350;
   static constexpr uint16_t TOUCH_DEL_LONG_PRESS_MS = 900;
+  static constexpr uint16_t ALT_MODE_HOLD_MS = 750;
+  static constexpr uint16_t ALT_MODE_SUBMIT_HOLD_MS = 650;
+  static constexpr uint16_t DPAD_REPEAT_START_MS = 420;
+  static constexpr uint16_t DPAD_REPEAT_INTERVAL_MS = 150;
+  static constexpr uint8_t ANTI_GHOST_STREAK = 8;
+  static constexpr uint16_t ANTI_GHOST_IDLE_MS = 700;
 
   // App-specific key id: toggles the URL snippet panel (URL fields only).
   static constexpr int16_t URL_PANEL_KEY = -3;
