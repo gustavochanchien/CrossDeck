@@ -1,3 +1,4 @@
+#include <BufferedFile.h>
 #include <Epub.h>
 #include <Epub/Page.h>
 #include <Epub/converters/ImageDimsProbe.h>
@@ -425,7 +426,8 @@ TEST_F(ChapterHtmlSlimParserTest, PageImageDeserializeRejectsMissingImageBlock) 
   }
   HalFile input;
   ASSERT_TRUE(input.open(path.c_str(), "rb"));
-  EXPECT_EQ(PageImage::deserialize(input), nullptr);
+  serialization::BufferedFileReader reader(input, 256);
+  EXPECT_EQ(PageImage::deserialize(reader), nullptr);
 }
 
 TEST_P(ChapterHtmlSlimParserTest, KeepsCssVerticalAlignAndInternalLinkMetadata) {
