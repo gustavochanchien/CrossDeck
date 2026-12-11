@@ -223,7 +223,7 @@ static void runDisplayMaintenanceWhileAwake() {
 // The EEGO A4 and Xteink X3 (UC8253) do this on every screen: parking the panel
 // charge pump after idle cuts static draw to ~0 mA without slowing rapid page turns.
 static void idleDisplayWhileAwake() {
-  if (!BoardConfig::isEegoA4() && !BoardConfig::isX3() &&
+  if (!BoardConfig::isEegoA4() && !gpio.deviceIsX3() &&
       (!activityManager.preventAutoSleep() || millis() - lastInputTime < 30000)) {
     return;
   }
