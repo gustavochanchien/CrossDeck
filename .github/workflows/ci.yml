@@ -2,7 +2,7 @@ name: CrossDeck CI
 
 on:
   push:
-    branches: [main, scott/rebase-crosspoint]
+    branches: [main, staging, scott/rebase-crosspoint]
   pull_request:
 
 concurrency:
