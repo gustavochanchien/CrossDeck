@@ -94,6 +94,14 @@ class CrossPointHttpServer final : public WebServer {
  public:
   explicit CrossPointHttpServer(uint16_t port) : WebServer(port) {}
 
+  bool hasActiveClient() { return _currentClient.connected() || _currentStatus != HC_NONE; }
+  void clearHandledWrite() { handledWrite = false; }
+  bool takeHandledWrite() {
+    const bool w = handledWrite;
+    handledWrite = false;
+    return w;
+  }
+
   void releaseRequestArguments() {
     if (_currentArgs) {
       delete[] _currentArgs;
@@ -121,7 +129,9 @@ class CrossPointHttpServer final : public WebServer {
   }
 
  private:
+  bool handledWrite = false;
   size_t checkedWrite(const size_t wanted, const size_t sent) {
+    if (sent > 0) handledWrite = true;
     if (sent < wanted && _currentClient.connected()) {
       LOG_ERR("WEB", "Client stalled after %u of %u bytes, closing it", static_cast<unsigned>(sent),
               static_cast<unsigned>(wanted));
@@ -710,39 +720,59 @@ void CrossPointWebServer::stop() {
   LOG_DBG("WEB", "[MEM] Free heap final: %d bytes", ESP.getFreeHeap());
 }
 
-void CrossPointWebServer::handleClient() {
+bool CrossPointWebServer::handleClient() {
   static unsigned long lastDebugPrint = 0;
 
   // Check running flag FIRST before accessing server
   if (!running) {
-    return;
+    return false;
   }
 
   // Double-check server pointer is valid
   if (!server) {
     LOG_DBG("WEB", "WARNING: handleClient called with null server!");
-    return;
+    return false;
   }
 
+  const unsigned long now = millis();
   // Print debug every 10 seconds to confirm handleClient is being called
-  if (millis() - lastDebugPrint > 10000) {
+  if (now - lastDebugPrint > 10000) {
     LOG_DBG("WEB", "handleClient active, server running on port %d", port);
-    lastDebugPrint = millis();
+    lastDebugPrint = now;
   }
 
+  auto* httpServer = static_cast<CrossPointHttpServer*>(server.get());
+  httpServer->clearHandledWrite();
+  bool hadActivity = httpServer->hasActiveClient();
   server->handleClient();
+  hadActivity = hadActivity || httpServer->takeHandledWrite() || httpServer->hasActiveClient();
   // WebServer otherwise keeps the last request's argument strings allocated
   // until another request arrives. They are no longer observable once its
   // handler returns, so release them now instead of retaining a JSON body.
   releaseRequestArguments(server.get());
 
-  // Handle WebSocket events
+  // Handle WebSocket events; only check 120 s idle timeouts once per second.
   if (wsServer) {
+    const uint8_t wsBefore = wsServer->connectedClients(false);
     wsServer->loop();
-    closeIdleWsClients(*wsServer);
+    const uint8_t wsAfter = wsServer->connectedClients(false);
+    if (wsBefore > 0 || wsAfter > 0 || wsUploadInProgress) {
+      hadActivity = true;
+    }
+    if (now - lastWsIdleCheckMs >= 1000) {
+      lastWsIdleCheckMs = now;
+      closeIdleWsClients(*wsServer);
+    }
   }
 
-  answerDiscovery();
+  if (now - lastDiscoveryPollMs >= 50) {
+    lastDiscoveryPollMs = now;
+    if (answerDiscovery()) {
+      hadActivity = true;
+    }
+  }
+
+  return hadActivity;
 }
 
 // Discovery uses a plain socket: NetworkUDP keeps a 1,460-byte send buffer
@@ -770,23 +800,24 @@ void CrossPointWebServer::closeDiscoverySocket() {
 }
 
 // Answers a "hello" broadcast with the device name and WebSocket port.
-void CrossPointWebServer::answerDiscovery() const {
-  if (discoverySocket < 0) return;
+bool CrossPointWebServer::answerDiscovery() const {
+  if (discoverySocket < 0) return false;
   char buffer[16];
   sockaddr_in from = {};
   socklen_t fromLen = sizeof(from);
   const int len =
       recvfrom(discoverySocket, buffer, sizeof(buffer) - 1, 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
-  if (len <= 0) return;
+  if (len <= 0) return false;
   buffer[len] = '\0';
-  if (strcmp(buffer, "hello") != 0) return;
+  if (strcmp(buffer, "hello") != 0) return false;
   const char* hostname = WiFi.getHostname();
   char message[96];
   const int messageLen = snprintf(message, sizeof(message), "crosspoint (on %s);%u",
                                   hostname && hostname[0] ? hostname : "crosspoint", static_cast<unsigned>(wsPort));
-  if (messageLen <= 0) return;
+  if (messageLen <= 0) return false;
   sendto(discoverySocket, message, std::min(static_cast<size_t>(messageLen), sizeof(message) - 1), 0,
          reinterpret_cast<sockaddr*>(&from), fromLen);
+  return true;
 }
 
 CrossPointWebServer::WsUploadStatus CrossPointWebServer::getWsUploadStatus() const {
