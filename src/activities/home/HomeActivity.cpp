@@ -294,17 +294,10 @@ void HomeActivity::onEnter() {
     apps::AppRegistry::instance().ensureInitialized();
     hubEnabledAppCount = static_cast<uint16_t>(apps::AppRegistry::instance().enabledCount());
     hubAnkiSummary = anki::loadSummary();
-    hubOpenTodoCount = 0;
-    {
-      std::vector<todo::TodoItem> todos;
-      todo::loadItems(todos);
-      for (const auto& t : todos) {
-        if (!t.done) ++hubOpenTodoCount;
-      }
-    }
+    hubOpenTodoCount = todo::loadSummary().openCount;
     weather::WeatherData wd;
     if (weather::load(wd)) {
-      weather::resolve(wd, hubWeather);
+      hubWeather = weather::resolveForData(wd);
     } else {
       hubWeather = {};
     }
@@ -399,7 +392,7 @@ void HomeActivity::loop() {
       if (weather::tryDailyHomeWifiSync(false)) {
         weather::WeatherData wd;
         if (weather::load(wd)) {
-          weather::resolve(wd, hubWeather);
+          hubWeather = weather::resolveForData(wd);
           requestUpdate();
         }
       }
