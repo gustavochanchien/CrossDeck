@@ -217,6 +217,12 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
            .withWebHidden());
 
   // --- System ---
+  if (!BoardConfig::hasTouch()) {
+    emit(SettingInfo::Enum(StrId::STR_KEYBOARD_STYLE, &CrossPointSettings::keyboardStyle,
+                           {StrId::STR_KB_STYLE_STANDARD, StrId::STR_KB_STYLE_HUFFMAN,
+                            StrId::STR_KB_STYLE_DPAD_QWERTY},
+                           "keyboardStyle", StrId::STR_CAT_SYSTEM));
+  }
   emit(SettingInfo::Value(
       StrId::STR_TIME_TO_SLEEP, &CrossPointSettings::sleepTimeoutMinutes,
       {CrossPointSettings::MIN_SLEEP_TIMEOUT_MINUTES, CrossPointSettings::MAX_SLEEP_TIMEOUT_MINUTES, 1},

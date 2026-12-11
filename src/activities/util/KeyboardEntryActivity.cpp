@@ -6,8 +6,10 @@
 #include <I18n.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
+#include "CrossPointSettings.h"
 #include "HapticFeedback.h"
 #include "KeyboardLayoutSet.h"
 #include "MappedInputManager.h"
@@ -130,6 +132,127 @@ const fui::KeyboardLayout URL_LAYOUT{URL_ROWS, 5};
 const fui::KeyboardLayout URL_SHIFT_LAYOUT{URL_SHIFT_ROWS, 5};
 const fui::KeyboardLayout URL_SNIPPET_LAYOUT{URL_SNIP_ROWS, 4};
 
+// ---------------------------------------------------------------------------
+// 4-Key Huffman (H4-Writer) tables — 3 layers (ABC, 123, #+=)
+// Exact Kraft 4-ary tree on ABC: 11 letters at 2 taps + 20 leaves at 3 taps.
+// ---------------------------------------------------------------------------
+constexpr char HUFF_ACT_SHIFT = '\x01';
+constexpr char HUFF_ACT_NUM = '\x02';
+constexpr char HUFF_ACT_SYM = '\x03';
+constexpr char HUFF_ACT_ABC = '\x04';
+constexpr char HUFF_ACT_OK = '\x05';
+constexpr char HUFF_ACT_URL0 = '\x06';  // https://
+constexpr char HUFF_ACT_URL1 = '\x07';  // http://
+constexpr char HUFF_ACT_URL2 = '\x08';  // .com
+constexpr char HUFF_ACT_URL3 = '\x09';  // .org
+
+struct HuffSubBranch {
+  char leaves[4];
+  const char* shortLabel;
+};
+
+constexpr HuffSubBranch HUFF_ALPHA_SUB[5] = {
+    {{'c', 'u', 'm', 'w'}, "cumw"},
+    {{'f', 'g', 'y', 'p'}, "fgyp"},
+    {{'b', 'v', 'k', 'j'}, "bvkj"},
+    {{'x', 'q', 'z', '.'}, "xqz."},
+    {{',', HUFF_ACT_SHIFT, HUFF_ACT_NUM, HUFF_ACT_OK}, "cmd"},
+};
+
+struct HuffAlphaRoot {
+  char leaf[4];
+  int8_t subIdx[4];
+  const char* shortLabel;
+  const char* line1;
+  const char* line2;
+};
+
+constexpr HuffAlphaRoot HUFF_ALPHA[4] = {
+    {{'e', 't', 'a', 0}, {-1, -1, -1, 0}, "e t a+", "e t a", "cumw >"},
+    {{'o', 'i', 'n', 0}, {-1, -1, -1, 1}, "o i n+", "o i n", "fgyp >"},
+    {{'s', 'h', 'r', 0}, {-1, -1, -1, 2}, "s h r+", "s h r", "bvkj >"},
+    {{'d', 'l', 0, 0}, {-1, -1, 3, 4}, "d l+", "d l", "xqz / cmd"},
+};
+
+// Layer 1 (123): 16 pure 2-tap slots (all digits + core URL/password chars)
+constexpr char HUFF_NUM[4][4] = {
+    {'1', '2', '3', '4'},
+    {'5', '6', '7', '8'},
+    {'9', '0', '.', '-'},
+    {'/', ':', HUFF_ACT_SYM, HUFF_ACT_ABC},
+};
+constexpr const char* HUFF_NUM_SHORT[4] = {"1-4", "5-8", "9 0 . -", "/ : #+="};
+constexpr const char* HUFF_NUM_LINE1[4] = {"1 2 3 4", "5 6 7 8", "9 0 . -", "/ :"};
+constexpr const char* HUFF_NUM_LINE2[4] = {"", "", "", "#+=  ABC"};
+
+// Layer 2 (#+=): extended symbols (+ URL snippets on F3->F4 when InputType::Url)
+constexpr HuffSubBranch HUFF_SYM_SUB[4] = {
+    {{'!', '#', '$', '%'}, "!#$%"},
+    {{'=', '(', ')', '\''}, "=()'"},
+    {{'<', '>', '[', ']'}, "<>[]"},
+    {{HUFF_ACT_URL0, HUFF_ACT_URL1, HUFF_ACT_URL2, HUFF_ACT_URL3}, "url"},
+};
+
+constexpr HuffAlphaRoot HUFF_SYM[4] = {
+    {{'@', '_', '?', 0}, {-1, -1, -1, 0}, "@ _ ?+", "@ _ ?", "!#$% >"},
+    {{'&', '*', '+', 0}, {-1, -1, -1, 1}, "& * ++", "& * +", "=()' >"},
+    {{'"', ',', ';', 0}, {-1, -1, -1, 2}, "\" , ;+", "\" , ;", "<>[] >"},
+    {{'~', '\\', HUFF_ACT_NUM, HUFF_ACT_ABC}, {-1, -1, -1, -1}, "~ \\ 123", "~ \\", "123 ABC"},
+};
+
+const char* huffLeafLabel(const char c, const uint8_t shiftMode, char scratch[10]) {
+  switch (c) {
+    case HUFF_ACT_SHIFT:
+      return shiftMode == 2 ? "CAP*" : (shiftMode == 1 ? "Shf*" : "Shf");
+    case HUFF_ACT_NUM:
+      return "123";
+    case HUFF_ACT_SYM:
+      return "#+=";
+    case HUFF_ACT_ABC:
+      return "ABC";
+    case HUFF_ACT_OK:
+      return "OK";
+    case HUFF_ACT_URL0:
+      return "https://";
+    case HUFF_ACT_URL1:
+      return "http://";
+    case HUFF_ACT_URL2:
+      return ".com";
+    case HUFF_ACT_URL3:
+      return ".org";
+    default:
+      scratch[0] = (shiftMode > 0 && c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+      scratch[1] = '\0';
+      return scratch;
+  }
+}
+
+void computeHuffCols(const int screenW, int xs[4], int& colW) {
+  if (screenW >= 520) {
+    // Aligned over X3 calibrated 2+2 bottom physical button centers (105, 197, 331, 423)
+    colW = 104;
+    xs[0] = 36;
+    xs[1] = 148;
+    xs[2] = 276;
+    xs[3] = 388;
+  } else {
+    colW = 98;
+    xs[0] = 24;
+    xs[1] = 130;
+    xs[2] = 252;
+    xs[3] = 358;
+  }
+}
+
+void drawCenteredTextInRect(const GfxRenderer& renderer, const int fontId, const int x, const int y, const int w,
+                            const int h, const char* text, const bool black = true,
+                            const EpdFontFamily::Style style = EpdFontFamily::REGULAR) {
+  if (!text || !*text) return;
+  const int tw = renderer.getTextWidth(fontId, text, style);
+  const int th = renderer.getLineHeight(fontId);
+  renderer.drawText(fontId, x + (w - tw) / 2, y + (h - th) / 2, text, black, style);
+}
+
 }  // namespace
 
 void KeyboardEntryActivity::onEnter() {
@@ -149,6 +272,31 @@ void KeyboardEntryActivity::onEnter() {
   passwordVisible = false;
   selRow = 0;
   selCol = 0;
+  activeKeyboardStyle =
+      mappedInput.hasTouch() ? CrossPointSettings::KEYBOARD_STANDARD : SETTINGS.keyboardStyle;
+  if (activeKeyboardStyle >= CrossPointSettings::KEYBOARD_STYLE_COUNT) {
+    activeKeyboardStyle = CrossPointSettings::KEYBOARD_STANDARD;
+  }
+  if (activeKeyboardStyle == CrossPointSettings::KEYBOARD_DPAD_QWERTY) {
+    // Start in the center of the letter row ('t') so any letter is within ~4 steps.
+    selRow = 1;
+    selCol = 4;
+    clampSelection();
+  }
+  huffLayer = 0;
+  huffDepth = 0;
+  huffShiftMode = 0;
+  huffF1Held = huffF1LongHandled = false;
+  huffF4Held = huffF4LongHandled = false;
+  huffLHeld = huffLLongHandled = false;
+  huffRHeld = huffRLongHandled = huffRInsertedChar = false;
+  dpadF1Held = dpadF1LongHandled = false;
+  dpadF2Held = dpadF2LongHandled = dpadF2InsertedNormal = false;
+  dpadRepeatBtn = 0xFF;
+  fastRefreshStreak = 0;
+  lastKeyActivityMs = millis();
+  cleanRefreshPending.store(activeKeyboardStyle != CrossPointSettings::KEYBOARD_STANDARD,
+                            std::memory_order_release);
   delPressCount = 0;
   hintVisible = false;
   hintShowTime = 0;
@@ -549,6 +697,15 @@ fui::Rect KeyboardEntryActivity::keyboardRect() const {
 }
 
 void KeyboardEntryActivity::loop() {
+  if (activeKeyboardStyle == CrossPointSettings::KEYBOARD_HUFFMAN) {
+    loopHuffman();
+    return;
+  }
+  if (activeKeyboardStyle == CrossPointSettings::KEYBOARD_DPAD_QWERTY) {
+    loopDpadQwerty();
+    return;
+  }
+
   int tx = 0;
   int ty = 0;
 
@@ -934,58 +1091,75 @@ void KeyboardEntryActivity::render(RenderLock&&) {
     }
   }
 
+  const int tipsLh = renderer.getLineHeight(SMALL_FONT_ID);
+  const int underlineBottom = inputStartY + inputHeight + lineHeight + metrics.verticalSpacing + 4;
+
+  if (activeKeyboardStyle == CrossPointSettings::KEYBOARD_HUFFMAN) {
+    renderHuffman(underlineBottom);
+    return;
+  }
+
   const fui::Rect kbRect = keyboardRect();
   const int keysHeight = keyboardKeysHeight(metrics, currentLayout().rowCount, mappedInput.hasTouch());
   const fui::Rect keysRect{kbRect.x, static_cast<int16_t>(kbRect.y + (kbRect.height - keysHeight) / 2), kbRect.width,
                            static_cast<int16_t>(keysHeight)};
 
-  const int tipsLh = renderer.getLineHeight(SMALL_FONT_ID);
-  const int underlineBottom = inputStartY + inputHeight + lineHeight + metrics.verticalSpacing + 4;
   auto drawTip = [&](const char* tip, int y) { renderer.drawCenteredText(SMALL_FONT_ID, y, tip, true); };
 
-  // Reserve the Clear Text row even when the entry is empty.
-  const int tipCount = cursorMode ? 1 : urlPanel ? 3 : symbols ? 2 : 3 + (inputType == InputType::Url ? 1 : 0);
-  const int tipsHeight = (tipCount + 1) * tipsLh;
-  // Reserve cursor instructions even for an empty field; passwords need a second row.
-  const int tipsTop = underlineBottom + (cursorMode ? (isPassword ? 2 : 1) * tipsLh : 0);
-
-  if (kbRect.y - tipsTop >= tipsHeight) {
-    int y = tipsTop + (kbRect.y - tipsTop - tipsHeight) / 2;
-    drawTip(tr(STR_KB_TIPS), y);
-    y += tipsLh;
-    if (!cursorMode) {
-      drawTip(tr(STR_KB_HINT_EDIT_ENTRY), y);
-      y += tipsLh;
+  if (activeKeyboardStyle == CrossPointSettings::KEYBOARD_DPAD_QWERTY) {
+    const int availTipSpace = kbRect.y - underlineBottom;
+    if (availTipSpace >= tipsLh * 2) {
+      const int ty = underlineBottom + (availTipSpace - tipsLh * 2) / 2;
+      drawTip("L/R: Row   |   F3/F4: Col   |   F2: OK (hold Alt)", ty);
+      drawTip(isPassword ? "F1: Del (hold Cancel)   |   L+F2: Show/Hide"
+                         : "F1: Del (hold Cancel)   |   Hold F2 on Del: Clear",
+              ty + tipsLh);
     }
-    if (cursorMode) {
-      drawTip(tr(STR_KB_HINT_RETURN_KEYBOARD), y);
-    } else if (urlPanel) {
-      drawTip(tr(STR_KB_HINT_EXIT_URL_MODE), y);
+  } else {
+    // Reserve the Clear Text row even when the entry is empty.
+    const int tipCount = cursorMode ? 1 : urlPanel ? 3 : symbols ? 2 : 3 + (inputType == InputType::Url ? 1 : 0);
+    const int tipsHeight = (tipCount + 1) * tipsLh;
+    // Reserve cursor instructions even for an empty field; passwords need a second row.
+    const int tipsTop = underlineBottom + (cursorMode ? (isPassword ? 2 : 1) * tipsLh : 0);
+
+    if (kbRect.y - tipsTop >= tipsHeight) {
+      int y = tipsTop + (kbRect.y - tipsTop - tipsHeight) / 2;
+      drawTip(tr(STR_KB_TIPS), y);
       y += tipsLh;
-      if (!text.empty()) {
-        drawTip(tr(STR_KB_HINT_CLEAR_TEXT), y);
-      }
-    } else if (symbols) {
-      if (!text.empty()) {
-        drawTip(tr(STR_KB_HINT_CLEAR_TEXT), y);
-      }
-    } else {
-      const char* altCharTip;
-      if (inputType == InputType::Url) {
-        altCharTip = tr(STR_KB_HINT_SECONDARY_CHAR);
-      } else if (shifted) {
-        altCharTip = tr(STR_KB_HINT_LOWER_SECONDARY);
-      } else {
-        altCharTip = tr(STR_KB_HINT_UPPER_SECONDARY);
-      }
-      drawTip(altCharTip, y);
-      y += tipsLh;
-      if (inputType == InputType::Url) {
-        drawTip(tr(STR_KB_HINT_URL_SNIPPETS), y);
+      if (!cursorMode) {
+        drawTip(tr(STR_KB_HINT_EDIT_ENTRY), y);
         y += tipsLh;
       }
-      if (!text.empty()) {
-        drawTip(tr(STR_KB_HINT_CLEAR_TEXT), y);
+      if (cursorMode) {
+        drawTip(tr(STR_KB_HINT_RETURN_KEYBOARD), y);
+      } else if (urlPanel) {
+        drawTip(tr(STR_KB_HINT_EXIT_URL_MODE), y);
+        y += tipsLh;
+        if (!text.empty()) {
+          drawTip(tr(STR_KB_HINT_CLEAR_TEXT), y);
+        }
+      } else if (symbols) {
+        if (!text.empty()) {
+          drawTip(tr(STR_KB_HINT_CLEAR_TEXT), y);
+        }
+      } else {
+        const char* altCharTip;
+        if (inputType == InputType::Url) {
+          altCharTip = tr(STR_KB_HINT_SECONDARY_CHAR);
+        } else if (shifted) {
+          altCharTip = tr(STR_KB_HINT_LOWER_SECONDARY);
+        } else {
+          altCharTip = tr(STR_KB_HINT_UPPER_SECONDARY);
+        }
+        drawTip(altCharTip, y);
+        y += tipsLh;
+        if (inputType == InputType::Url) {
+          drawTip(tr(STR_KB_HINT_URL_SNIPPETS), y);
+          y += tipsLh;
+        }
+        if (!text.empty()) {
+          drawTip(tr(STR_KB_HINT_CLEAR_TEXT), y);
+        }
       }
     }
   }
@@ -1030,6 +1204,14 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   interactions.publish();
   interactionsReady = true;
 
+  if (activeKeyboardStyle == CrossPointSettings::KEYBOARD_DPAD_QWERTY) {
+    GUI.drawButtonHints(renderer, "Del", "OK", "<", ">");
+    GUI.drawSideButtonHints(renderer, "^", "v");
+    const bool doClean = cleanRefreshPending.exchange(false, std::memory_order_acq_rel);
+    renderer.displayBuffer(doClean ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+    return;
+  }
+
   const auto hints = mappedInput.mapDirectionalMenuHints(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN),
                                                          tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
   GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
@@ -1041,6 +1223,482 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   }
 
   renderer.displayBuffer();
+}
+
+bool KeyboardEntryActivity::checkIdleSettleCleanup(const unsigned long now, const bool anyKeyDown) {
+  if (anyKeyDown || fastRefreshStreak < ANTI_GHOST_STREAK) return false;
+  if (now - lastKeyActivityMs < ANTI_GHOST_IDLE_MS) return false;
+  fastRefreshStreak = 0;
+  cleanRefreshPending.store(true, std::memory_order_release);
+  requestUpdate();
+  return true;
+}
+
+void KeyboardEntryActivity::handleHuffmanFrontPress(const int fIdx) {
+  auto commitChar = [&](const char ch) {
+    char out[2] = {ch, '\0'};
+    if (huffShiftMode > 0 && ch >= 'a' && ch <= 'z') {
+      out[0] = static_cast<char>(ch - 'a' + 'A');
+      if (huffShiftMode == 1) huffShiftMode = 0;
+    }
+    insertUtf8(out);
+  };
+
+  auto applyLeaf = [&](const char ch) -> bool {
+    switch (ch) {
+      case HUFF_ACT_SHIFT:
+        huffShiftMode = static_cast<uint8_t>((huffShiftMode + 1) % 3);
+        return false;
+      case HUFF_ACT_NUM:
+        huffLayer = 1;
+        cleanRefreshPending.store(true, std::memory_order_release);
+        fastRefreshStreak = 0;
+        return false;
+      case HUFF_ACT_SYM:
+        huffLayer = 2;
+        cleanRefreshPending.store(true, std::memory_order_release);
+        fastRefreshStreak = 0;
+        return false;
+      case HUFF_ACT_ABC:
+        huffLayer = 0;
+        cleanRefreshPending.store(true, std::memory_order_release);
+        fastRefreshStreak = 0;
+        return false;
+      case HUFF_ACT_OK:
+        onComplete(text);
+        return true;
+      case HUFF_ACT_URL0:
+        insertUtf8("https://");
+        return false;
+      case HUFF_ACT_URL1:
+        insertUtf8("http://");
+        return false;
+      case HUFF_ACT_URL2:
+        insertUtf8(".com");
+        return false;
+      case HUFF_ACT_URL3:
+        insertUtf8(".org");
+        return false;
+      default:
+        commitChar(ch);
+        return false;
+    }
+  };
+
+  bool finished = false;
+  if (huffLayer == 1) {
+    // Pure 2-tap 123 layer
+    if (huffDepth == 0) {
+      huffPath[0] = static_cast<uint8_t>(fIdx);
+      huffDepth = 1;
+    } else {
+      const char ch = HUFF_NUM[huffPath[0]][fIdx];
+      huffDepth = 0;
+      finished = applyLeaf(ch);
+    }
+  } else {
+    // 2-to-3 tap tree (ABC or #+=)
+    const HuffAlphaRoot* table = (huffLayer == 0) ? HUFF_ALPHA : HUFF_SYM;
+    const HuffSubBranch* subTable = (huffLayer == 0) ? HUFF_ALPHA_SUB : HUFF_SYM_SUB;
+    if (huffDepth == 0) {
+      huffPath[0] = static_cast<uint8_t>(fIdx);
+      huffDepth = 1;
+    } else if (huffDepth == 1) {
+      const HuffAlphaRoot& br = table[huffPath[0]];
+      if (br.leaf[fIdx] != 0) {
+        huffDepth = 0;
+        finished = applyLeaf(br.leaf[fIdx]);
+      } else {
+        huffPath[1] = static_cast<uint8_t>(fIdx);
+        huffDepth = 2;
+      }
+    } else {
+      int8_t sub = table[huffPath[0]].subIdx[huffPath[1]];
+      if (huffLayer == 2 && sub == 2 && inputType == InputType::Url) sub = 3;
+      huffDepth = 0;
+      if (sub >= 0) {
+        finished = applyLeaf(subTable[sub].leaves[fIdx]);
+      }
+    }
+  }
+
+  if (!finished) {
+    lastKeyActivityMs = millis();
+    if (!cleanRefreshPending.load(std::memory_order_relaxed)) ++fastRefreshStreak;
+    requestUpdate();
+  }
+}
+
+void KeyboardEntryActivity::loopHuffman() {
+  const unsigned long now = millis();
+  const auto frontBtns = MappedInputManager::frontButtonsInPhysicalOrder();
+  const bool sideUp = gpio.isPressed(HalGPIO::BTN_UP);
+  const bool sideDown = gpio.isPressed(HalGPIO::BTN_DOWN);
+
+  // Left Edge (L): press = Undo step / Backspace; hold = Clear All
+  if (gpio.wasPressed(HalGPIO::BTN_UP)) {
+    huffLHeld = true;
+    huffLLongHandled = false;
+    huffLDownMs = now;
+    if (huffDepth > 0) {
+      --huffDepth;
+    } else {
+      backspaceUtf8();
+    }
+    lastKeyActivityMs = now;
+    ++fastRefreshStreak;
+    requestUpdate();
+  }
+  if (huffLHeld && !huffLLongHandled) {
+    if (!sideUp) {
+      huffLHeld = false;
+    } else if (now - huffLDownMs >= ALT_MODE_HOLD_MS) {
+      huffLLongHandled = true;
+      huffLHeld = false;
+      text.clear();
+      cursorPos = 0;
+      huffDepth = 0;
+      fastRefreshStreak = 0;
+      cleanRefreshPending.store(true, std::memory_order_release);
+      requestUpdate();
+      return;
+    }
+  }
+
+  // Right Edge (R): press = Space (or '.' for URLs); hold = Submit (OK), cleanly removing the press char
+  if (gpio.wasPressed(HalGPIO::BTN_DOWN)) {
+    huffRHeld = true;
+    huffRLongHandled = false;
+    huffRDownMs = now;
+    huffDepth = 0;
+    const size_t beforeLen = text.length();
+    insertUtf8(inputType == InputType::Url ? "." : " ");
+    huffRInsertedChar = (text.length() > beforeLen);
+    lastKeyActivityMs = now;
+    ++fastRefreshStreak;
+    requestUpdate();
+  }
+  if (huffRHeld && !huffRLongHandled) {
+    if (!sideDown) {
+      huffRHeld = false;
+      huffRInsertedChar = false;
+    } else if (now - huffRDownMs >= ALT_MODE_SUBMIT_HOLD_MS) {
+      huffRLongHandled = true;
+      huffRHeld = false;
+      if (huffRInsertedChar) {
+        backspaceUtf8();
+        huffRInsertedChar = false;
+      }
+      onComplete(text);
+      return;
+    }
+  }
+
+  // Front buttons F1..F4: navigate the 4-ary prefix tree immediately on press
+  for (int i = 0; i < 4; ++i) {
+    if (gpio.wasPressed(frontBtns[i])) {
+      if (i == 0) {
+        huffF1Held = true;
+        huffF1LongHandled = false;
+        huffF1DownMs = now;
+      } else if (i == 3 && inputType == InputType::Password) {
+        huffF4Held = true;
+        huffF4LongHandled = false;
+        huffF4DownMs = now;
+      }
+      handleHuffmanFrontPress(i);
+      return;
+    }
+  }
+
+  // Hold F1 (alone) -> Cancel cleanly
+  if (huffF1Held && !huffF1LongHandled) {
+    if (!gpio.isPressed(frontBtns[0]) || sideUp || sideDown) {
+      huffF1Held = false;
+    } else if (now - huffF1DownMs >= ALT_MODE_HOLD_MS) {
+      huffF1LongHandled = true;
+      huffF1Held = false;
+      mappedInput.suppressNextBackRelease();
+      onCancel();
+      return;
+    }
+  }
+
+  // Hold F4 (alone, Password mode) -> Toggle password visibility
+  if (huffF4Held && !huffF4LongHandled) {
+    if (!gpio.isPressed(frontBtns[3]) || sideUp || sideDown) {
+      huffF4Held = false;
+    } else if (now - huffF4DownMs >= ALT_MODE_HOLD_MS) {
+      huffF4LongHandled = true;
+      huffF4Held = false;
+      if (huffDepth > 0) --huffDepth;
+      passwordVisible = !passwordVisible;
+      fastRefreshStreak = 0;
+      cleanRefreshPending.store(true, std::memory_order_release);
+      requestUpdate();
+      return;
+    }
+  }
+
+  const bool anyDown = sideUp || sideDown || gpio.isPressed(frontBtns[0]) || gpio.isPressed(frontBtns[1]) ||
+                       gpio.isPressed(frontBtns[2]) || gpio.isPressed(frontBtns[3]);
+  checkIdleSettleCleanup(now, anyDown);
+}
+
+void KeyboardEntryActivity::renderHuffman(const int underlineBottom) {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int screenW = renderer.getScreenWidth();
+  const int screenH = renderer.getScreenHeight();
+  const int bodyBottom = screenH - metrics.buttonHintsHeight - 12;
+
+  int colX[4];
+  int colW = 100;
+  computeHuffCols(screenW, colX, colW);
+
+  // Compact control & status header above the 4 Huffman cards
+  const int tipsLh = renderer.getLineHeight(SMALL_FONT_ID);
+  const int tipY = std::max(underlineBottom + 10, 240);
+  renderer.drawCenteredText(
+      SMALL_FONT_ID, tipY,
+      inputType == InputType::Password ? "Hold R: OK  |  Hold F1: Cancel  |  Hold L: Clear  |  Hold F4: Show"
+                                       : "Hold R: OK  |  Hold F1: Cancel  |  Hold L: Clear",
+      true);
+
+  const char* layerTag = huffLayer == 0 ? (huffShiftMode == 2 ? "CAPS" : (huffShiftMode == 1 ? "SHIFT" : "abc"))
+                                        : (huffLayer == 1 ? "123" : "#+=");
+  char pathBuf[64];
+  if (huffDepth == 0) {
+    std::snprintf(pathBuf, sizeof(pathBuf), "4-Key Huffman  [%s]", layerTag);
+  } else if (huffDepth == 1) {
+    std::snprintf(pathBuf, sizeof(pathBuf), "[%s]  Step 2: F%u -> pick key   (L = back)", layerTag,
+                  static_cast<unsigned>(huffPath[0] + 1));
+  } else {
+    std::snprintf(pathBuf, sizeof(pathBuf), "[%s]  Step 3: F%u -> F%u -> pick key   (L = back)", layerTag,
+                  static_cast<unsigned>(huffPath[0] + 1), static_cast<unsigned>(huffPath[1] + 1));
+  }
+  const int pathY = tipY + tipsLh + 14;
+  renderer.drawText(UI_10_FONT_ID, colX[0], pathY, pathBuf, true, EpdFontFamily::BOLD);
+
+  // 4 airy white cards with crisp 1px/2px borders (no giant black fills -> minimal e-ink ghosting!)
+  const int cardY = pathY + renderer.getLineHeight(UI_10_FONT_ID) + 12;
+  const int footerReserve = (huffDepth == 0 && huffLayer == 0) ? 58 : 16;
+  const int cardH = std::clamp(bodyBottom - cardY - footerReserve, 170, 280);
+  const int borderW = (huffDepth > 0) ? 2 : 1;
+
+  char hintF[4][12] = {"F1", "F2", "F3", "F4"};
+  char scratch[10];
+
+  for (int i = 0; i < 4; ++i) {
+    renderer.fillRoundedRect(colX[i], cardY, colW, cardH, 10, Color::White);
+    renderer.drawRoundedRect(colX[i], cardY, colW, cardH, borderW, 10, true);
+
+    char fTag[6];
+    std::snprintf(fTag, sizeof(fTag), "F%d", i + 1);
+    drawCenteredTextInRect(renderer, SMALL_FONT_ID, colX[i], cardY + 10, colW, 22, fTag, true);
+
+    if (huffLayer == 1) {
+      if (huffDepth == 0) {
+        drawCenteredTextInRect(renderer, UI_12_FONT_ID, colX[i], cardY + cardH / 2 - 28, colW, 36, HUFF_NUM_LINE1[i],
+                               true, EpdFontFamily::BOLD);
+        if (HUFF_NUM_LINE2[i][0] != '\0') {
+          drawCenteredTextInRect(renderer, UI_10_FONT_ID, colX[i], cardY + cardH / 2 + 16, colW, 30, HUFF_NUM_LINE2[i],
+                                 true);
+        }
+        std::snprintf(hintF[i], sizeof(hintF[i]), "%s", HUFF_NUM_SHORT[i]);
+      } else {
+        const char* lbl = huffLeafLabel(HUFF_NUM[huffPath[0]][i], 0, scratch);
+        const int fid = (std::strlen(lbl) > 2) ? UI_12_FONT_ID : NOTOSANS_18_FONT_ID;
+        drawCenteredTextInRect(renderer, fid, colX[i], cardY + cardH / 2 - 26, colW, 52, lbl, true,
+                               EpdFontFamily::BOLD);
+        std::snprintf(hintF[i], sizeof(hintF[i]), "%s", lbl);
+      }
+    } else {
+      const HuffAlphaRoot* table = (huffLayer == 0) ? HUFF_ALPHA : HUFF_SYM;
+      const HuffSubBranch* subTable = (huffLayer == 0) ? HUFF_ALPHA_SUB : HUFF_SYM_SUB;
+      if (huffDepth == 0) {
+        const HuffAlphaRoot& br = table[i];
+        const char* l2 = (huffLayer == 2 && i == 2 && inputType == InputType::Url) ? "url >" : br.line2;
+        drawCenteredTextInRect(renderer, UI_12_FONT_ID, colX[i], cardY + cardH / 2 - 36, colW, 36, br.line1, true,
+                               EpdFontFamily::BOLD);
+        renderer.drawLine(colX[i] + 14, cardY + cardH / 2 + 4, colX[i] + colW - 14, cardY + cardH / 2 + 4, 1, true);
+        drawCenteredTextInRect(renderer, UI_10_FONT_ID, colX[i], cardY + cardH / 2 + 14, colW, 32, l2, true);
+        std::snprintf(hintF[i], sizeof(hintF[i]), "%s", br.shortLabel);
+      } else if (huffDepth == 1) {
+        const HuffAlphaRoot& br = table[huffPath[0]];
+        if (br.leaf[i] != 0) {
+          const char* lbl = huffLeafLabel(br.leaf[i], huffLayer == 0 ? huffShiftMode : 0, scratch);
+          const int fid = (std::strlen(lbl) > 2) ? UI_12_FONT_ID : NOTOSANS_18_FONT_ID;
+          drawCenteredTextInRect(renderer, fid, colX[i], cardY + cardH / 2 - 26, colW, 52, lbl, true,
+                                 EpdFontFamily::BOLD);
+          std::snprintf(hintF[i], sizeof(hintF[i]), "%s", lbl);
+        } else {
+          int8_t sub = br.subIdx[i];
+          if (huffLayer == 2 && sub == 2 && inputType == InputType::Url) sub = 3;
+          drawCenteredTextInRect(renderer, UI_12_FONT_ID, colX[i], cardY + cardH / 2 - 22, colW, 36,
+                                 subTable[sub].shortLabel, true, EpdFontFamily::BOLD);
+          drawCenteredTextInRect(renderer, SMALL_FONT_ID, colX[i], cardY + cardH / 2 + 20, colW, 24, "(more)", true);
+          std::snprintf(hintF[i], sizeof(hintF[i]), "%s", subTable[sub].shortLabel);
+        }
+      } else {
+        int8_t sub = table[huffPath[0]].subIdx[huffPath[1]];
+        if (huffLayer == 2 && sub == 2 && inputType == InputType::Url) sub = 3;
+        const char* lbl = huffLeafLabel(subTable[sub].leaves[i], huffLayer == 0 ? huffShiftMode : 0, scratch);
+        const int fid = (std::strlen(lbl) > 3) ? UI_10_FONT_ID : (std::strlen(lbl) > 1 ? UI_12_FONT_ID : NOTOSANS_18_FONT_ID);
+        drawCenteredTextInRect(renderer, fid, colX[i], cardY + cardH / 2 - 26, colW, 52, lbl, true,
+                               EpdFontFamily::BOLD);
+        std::snprintf(hintF[i], sizeof(hintF[i]), "%.7s", lbl);
+      }
+    }
+  }
+
+  if (huffDepth == 0 && huffLayer == 0) {
+    const int refY = cardY + cardH + 14;
+    renderer.drawCenteredText(SMALL_FONT_ID, refY, "2-tap: e=11 t=12 a=13 | o=21 i=22 n=23", true);
+    renderer.drawCenteredText(SMALL_FONT_ID, refY + tipsLh + 2, "s=31 h=32 r=33 | d=41 l=42", true);
+  }
+
+  GUI.drawButtonHints(renderer, hintF[0], hintF[1], hintF[2], hintF[3]);
+  GUI.drawSideButtonHints(renderer, huffDepth > 0 ? "Back" : "Del", inputType == InputType::Url ? "." : "Spc");
+
+  const bool doClean = cleanRefreshPending.exchange(false, std::memory_order_acq_rel);
+  renderer.displayBuffer(doClean ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+}
+
+void KeyboardEntryActivity::loopDpadQwerty() {
+  const unsigned long now = millis();
+  const auto frontBtns = MappedInputManager::frontButtonsInPhysicalOrder();
+  const bool sideUp = gpio.isPressed(HalGPIO::BTN_UP);
+  const bool sideDown = gpio.isPressed(HalGPIO::BTN_DOWN);
+
+  auto stepNav = [&](const uint8_t btn) {
+    if (btn == HalGPIO::BTN_UP) {
+      moveSelectionRow(-1);
+    } else if (btn == HalGPIO::BTN_DOWN) {
+      moveSelectionRow(1);
+    } else if (btn == frontBtns[2]) {
+      moveSelectionCol(-1);
+    } else if (btn == frontBtns[3]) {
+      moveSelectionCol(1);
+    }
+    lastKeyActivityMs = now;
+    ++fastRefreshStreak;
+    requestUpdate();
+  };
+
+  // Directional keys fire immediately on press + smooth hold-repeat (L=Row Up, R=Row Down, F3=Left, F4=Right)
+  const uint8_t navBtns[4] = {HalGPIO::BTN_UP, HalGPIO::BTN_DOWN, frontBtns[2], frontBtns[3]};
+  for (const uint8_t btn : navBtns) {
+    if (gpio.wasPressed(btn)) {
+      dpadRepeatBtn = btn;
+      dpadRepeatStartMs = now;
+      dpadRepeatLastMs = now;
+      stepNav(btn);
+      return;
+    }
+  }
+  if (dpadRepeatBtn != 0xFF) {
+    if (!gpio.isPressed(dpadRepeatBtn)) {
+      dpadRepeatBtn = 0xFF;
+    } else if (now - dpadRepeatStartMs >= DPAD_REPEAT_START_MS &&
+               now - dpadRepeatLastMs >= DPAD_REPEAT_INTERVAL_MS) {
+      dpadRepeatLastMs = now;
+      stepNav(dpadRepeatBtn);
+      return;
+    }
+  }
+
+  // F1: instant press = Backspace; hold (~750ms) = Cancel cleanly
+  if (gpio.wasPressed(frontBtns[0])) {
+    dpadF1Held = true;
+    dpadF1LongHandled = false;
+    dpadF1DownMs = now;
+    if (backspaceUtf8()) {
+      lastKeyActivityMs = now;
+      ++fastRefreshStreak;
+      requestUpdate();
+    }
+  }
+  if (dpadF1Held && !dpadF1LongHandled) {
+    if (!gpio.isPressed(frontBtns[0])) {
+      dpadF1Held = false;
+    } else if (now - dpadF1DownMs >= ALT_MODE_HOLD_MS) {
+      dpadF1LongHandled = true;
+      dpadF1Held = false;
+      mappedInput.suppressNextBackRelease();
+      onCancel();
+      return;
+    }
+  }
+
+  // F2: instant press = OK / activate selected key (cross-pin L+F2 toggles password visibility!)
+  if (gpio.wasPressed(frontBtns[1])) {
+    if (sideUp && inputType == InputType::Password) {
+      passwordVisible = !passwordVisible;
+      dpadRepeatBtn = 0xFF;
+      fastRefreshStreak = 0;
+      cleanRefreshPending.store(true, std::memory_order_release);
+      requestUpdate();
+      return;
+    }
+    dpadF2Held = true;
+    dpadF2LongHandled = false;
+    dpadF2InsertedNormal = false;
+    dpadF2DownMs = now;
+    const fui::KeyboardKey* key = selectedKey();
+    if (key) {
+      const bool isLayerKey = (key->value == fui::QWERTY_KEY_SHIFT || key->value == fui::QWERTY_KEY_MODE ||
+                               key->value == fui::QWERTY_KEY_LANG || key->value == URL_PANEL_KEY);
+      const size_t beforeLen = text.length();
+      if (activateValue(key->value, false)) {
+        dpadF2InsertedNormal = (text.length() > beforeLen);
+        lastKeyActivityMs = now;
+        if (isLayerKey) {
+          fastRefreshStreak = 0;
+          cleanRefreshPending.store(true, std::memory_order_release);
+        } else {
+          ++fastRefreshStreak;
+        }
+        requestUpdate();
+      }
+      return;
+    }
+  }
+
+  // Hold F2: on Del -> Clear All; on letter/digit -> swap just-typed normal char for Alt/Uppercase!
+  if (dpadF2Held && !dpadF2LongHandled) {
+    if (!gpio.isPressed(frontBtns[1])) {
+      dpadF2Held = false;
+      dpadF2InsertedNormal = false;
+    } else if (now - dpadF2DownMs >= LONG_PRESS_MS) {
+      dpadF2LongHandled = true;
+      dpadF2Held = false;
+      const fui::KeyboardKey* key = selectedKey();
+      if (key && key->value == fui::QWERTY_KEY_BACKSPACE) {
+        text.clear();
+        cursorPos = 0;
+        fastRefreshStreak = 0;
+        cleanRefreshPending.store(true, std::memory_order_release);
+        requestUpdate();
+        return;
+      }
+      if (key) {
+        const char* alt = fui::keyboardAltOutputFor(currentLayout(), key->value);
+        if (alt) {
+          if (dpadF2InsertedNormal) backspaceUtf8();
+          insertUtf8(alt);
+          dpadF2InsertedNormal = false;
+          lastKeyActivityMs = now;
+          ++fastRefreshStreak;
+          requestUpdate();
+          return;
+        }
+      }
+    }
+  }
+
+  const bool anyDown = sideUp || sideDown || gpio.isPressed(frontBtns[0]) || gpio.isPressed(frontBtns[1]) ||
+                       gpio.isPressed(frontBtns[2]) || gpio.isPressed(frontBtns[3]);
+  checkIdleSettleCleanup(now, anyDown);
 }
 
 void KeyboardEntryActivity::onComplete(std::string text) {

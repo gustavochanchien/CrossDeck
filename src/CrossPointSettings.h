@@ -240,6 +240,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     LONG_PRESS_MENU_FUNCTION_COUNT
   };
 
+  // Keyboard input style on button-driven boards.
+  enum KEYBOARD_STYLE : uint8_t {
+    KEYBOARD_STANDARD = 0,
+    KEYBOARD_HUFFMAN = 1,
+    KEYBOARD_DPAD_QWERTY = 2,
+    KEYBOARD_STYLE_COUNT
+  };
+
   // Hide battery percentage
   enum HIDE_BATTERY_PERCENTAGE { HIDE_NEVER = 0, HIDE_READER = 1, HIDE_ALWAYS = 2, HIDE_BATTERY_PERCENTAGE_COUNT };
 
@@ -323,7 +331,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
 
   uint8_t statusBarPresetIndex(
       const bool hasButtonHints = !BoardConfig::hasTouch() && BoardConfig::hasHorizontalKeys()) const {
-    const uint8_t effectiveHints = hasButtonHints ? statusBarButtonHints : STATUS_BAR_HINTS_OFF;
+    const uint8_t effectiveHints =
+        hasButtonHints ? statusBarButtonHints : static_cast<uint8_t>(STATUS_BAR_HINTS_OFF);
     if (statusBarChapterPageCount == 1 && statusBarBookProgressPercentage == 1 &&
         statusBarProgressBar == HIDE_PROGRESS && statusBarTitle == CHAPTER_TITLE && statusBarBattery == 1 &&
         effectiveHints == STATUS_BAR_HINTS_OFF) {
@@ -574,6 +583,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Opt-in Fast UI Refresh (shortened single-phase Turbo UI LUT + idle settle on X3).
   uint8_t fastUiRefresh = 0;
   static bool fastUiRefreshSupported() { return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3; }
+  // Keyboard input style (Standard / 4-Key Huffman / D-Pad QWERTY) on non-touch boards.
+  uint8_t keyboardStyle = KEYBOARD_STANDARD;
   // Use book's embedded CSS styles for EPUB rendering (1 = enabled, 0 = disabled)
   uint8_t embeddedStyle = 1;
   // Book-embedded @font-face fonts (PublisherFonts); PSRAM boards only.
