@@ -241,9 +241,8 @@ bool tryDailyHomeWifiSync(const bool force) {
   } else {
     rtcSynced = halClock.syncSystemTimeFromNTP();
   }
-  if (rtcSynced && (!SETTINGS.clockHasBeenSynced || !SETTINGS.clockDateHasBeenSynced)) {
+  if (rtcSynced && !SETTINGS.clockHasBeenSynced) {
     SETTINGS.clockHasBeenSynced = 1;
-    SETTINGS.clockDateHasBeenSynced = 1;
     SETTINGS.saveToFile();
   }
 

@@ -22,6 +22,16 @@ set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
 set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(googletest)
 
+# ArduinoJson 7.4.2 (header-only, matches platformio.ini; reused by BlePageTurner & plugin_event_budget).
+FetchContent_Declare(arduinojson
+  GIT_REPOSITORY https://github.com/bblanchon/ArduinoJson.git
+  GIT_TAG v7.4.2
+  SOURCE_SUBDIR no-build
+)
+FetchContent_MakeAvailable(arduinojson)
+add_library(ArduinoJson INTERFACE)
+target_include_directories(ArduinoJson SYSTEM INTERFACE ${arduinojson_SOURCE_DIR}/src)
+
 set(REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
 # lib/OtShaper, the Indic shaping engine, for tests that shape.

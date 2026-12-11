@@ -437,8 +437,10 @@ void HomeActivity::loop() {
       }
     };
 
-    if (mappedInput.wasTap()) {
-      const int hit = hubHomeUi->hitTest(mappedInput.getTouchX(), mappedInput.getTouchY());
+    int tapX = 0;
+    int tapY = 0;
+    if (mappedInput.wasScreenTapped(tapX, tapY)) {
+      const int hit = hubHomeUi->hitTest(tapX, tapY);
       if (hit >= 0 && hit < HubHomeUi::TOTAL_ITEMS) {
         selectorIndex = hit;
         haptic_feedback::touchAction();

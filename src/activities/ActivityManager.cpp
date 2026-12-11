@@ -311,7 +311,7 @@ void ActivityManager::goToAnki() {
 }
 
 void ActivityManager::goToAppDrawer() {
-  auto activity = makeUniqueNoThrow<AppDrawerActivity>(renderer, mappedInput);
+  auto activity = makeUniqueNoThrow<apps::AppDrawerActivity>(renderer, mappedInput);
   if (!activity) {
     LOG_ERR("ACT", "OOM: App Drawer activity");
     return;

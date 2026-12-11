@@ -88,6 +88,7 @@ class MappedInputManager {
   // One-shot threshold event while the button is down; consumes its release.
   bool wasLongPressed(Button button, unsigned long thresholdMs) const;
   Button menuButton(Button button) const { return button; }
+  void suppressNextBackRelease() const { suppressNextRelease(Button::Back); }
   bool consumeSuppressedRelease() const;
   bool isPressed(Button button) const;
   bool hasTouch() const;
