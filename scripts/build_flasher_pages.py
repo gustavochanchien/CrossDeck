@@ -20,7 +20,70 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 FLASHER_SRC = REPO_ROOT / "flasher"
+EXAMPLES_SRC = REPO_ROOT / "examples"
+COMPANION_SRC = REPO_ROOT / "companion-app"
 MAX_RELEASES = 5
+
+
+def stage_starter_apps(out_dir: Path) -> int:
+    """Mirror official example WASM apps into _site/starter-apps/ for 1-click SD install."""
+    starter_dir = out_dir / "starter-apps"
+    apps_out = []
+    if EXAMPLES_SRC.is_dir():
+        for entry in sorted(EXAMPLES_SRC.iterdir()):
+            if not entry.is_dir():
+                continue
+            manifest_path = entry / "app.json"
+            if not manifest_path.is_file():
+                continue
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            wasm_name = manifest.get("entry") or "app.wasm"
+            wasm_path = entry / wasm_name
+            if not wasm_path.is_file():
+                continue
+            app_id = manifest.get("id") or entry.name
+            dst_app = starter_dir / app_id
+            dst_app.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(manifest_path, dst_app / "app.json")
+            shutil.copy2(wasm_path, dst_app / wasm_name)
+            apps_out.append({
+                "id": app_id,
+                "name": manifest.get("name") or app_id,
+                "subtitle": manifest.get("subtitle") or manifest.get("description") or "Starter WASM App",
+                "author": manifest.get("author") or "CrossDeck",
+                "version": manifest.get("version") or "1.0",
+                "category": manifest.get("category") or "wasm",
+                "entry": wasm_name,
+                "wasmBytes": wasm_path.stat().st_size,
+                "manifestUrl": f"./starter-apps/{app_id}/app.json",
+                "wasmUrl": f"./starter-apps/{app_id}/{wasm_name}",
+            })
+    starter_dir.mkdir(parents=True, exist_ok=True)
+    (starter_dir / "catalog.json").write_text(json.dumps({"apps": apps_out}, indent=2) + "\n", encoding="utf-8")
+    return len(apps_out)
+
+
+def stage_companion_bundle(out_dir: Path) -> int:
+    """Mirror companion-app/ into _site/companion-bundle/ for 1-click /.crossink/app/ SD installs."""
+    bundle_dir = out_dir / "companion-bundle"
+    files_out = []
+    if COMPANION_SRC.is_dir():
+        for src_file in sorted(COMPANION_SRC.rglob("*")):
+            if not src_file.is_file():
+                continue
+            rel = src_file.relative_to(COMPANION_SRC).as_posix()
+            if any(part.startswith(".") for part in rel.split("/")):
+                continue
+            dst = bundle_dir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_file, dst)
+            files_out.append(rel)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    (bundle_dir / "manifest-files.json").write_text(json.dumps({"files": files_out}, indent=2) + "\n", encoding="utf-8")
+    return len(files_out)
 
 
 def api_headers():
@@ -126,7 +189,13 @@ def build_site(out_dir: Path, repo: str, offline: bool = False):
         "releases": manifest_releases,
     }
     (out_dir / "releases.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"Staged CrossDeck Web Flasher at {out_dir} ({len(manifest_releases)} mirrored releases).")
+    starter_count = stage_starter_apps(out_dir)
+    companion_count = stage_companion_bundle(out_dir)
+    print(
+        f"Staged CrossDeck Web Studio at {out_dir} "
+        f"({len(manifest_releases)} mirrored releases, {starter_count} starter WASM apps, "
+        f"{companion_count} Companion PWA files)."
+    )
 
 
 def main():

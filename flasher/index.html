@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CrossDeck Web Flasher — Pocket E-Ink OS</title>
-  <meta name="description" content="Install CrossDeck onto your Xteink X3, X4, X4 Classic, X4 Pro, or Seeed Sticky directly from Chrome or Edge over USB-C — with safe dual-slot flashing and full flash backup." />
+  <title>CrossDeck Web Studio — Flasher, Apps &amp; SD Data Manager</title>
+  <meta name="description" content="Install CrossDeck onto your Xteink X3, X4, X4 Classic, X4 Pro, or Seeed Sticky over USB-C and manage SD-card WASM apps, KV data, button layouts, flashcards, todos, books, and portable backups right from your browser." />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="stylesheet" href="./style.css" />
 </head>
@@ -14,12 +14,12 @@
       <a class="brand" href="./">
         <img class="brand-icon" src="./icon.svg" alt="CrossDeck" />
         <span class="brand-wordmark">Cross<span>Deck</span></span>
-        <span class="brand-tag">Web Flasher</span>
+        <span class="brand-tag">Web Studio</span>
       </a>
       <nav class="header-nav" aria-label="Primary">
-        <a href="#flasher">Flasher</a>
-        <a href="#recovery">Backup &amp; Slots</a>
-        <a href="#sd-update">SD Update</a>
+        <a id="navLinkFlasher" class="active" href="#flasher">Flasher</a>
+        <a id="navLinkManager" href="#manager">Apps &amp; SD Data</a>
+        <a href="https://github.com/gustavochanchien/CrossDeck/blob/main/docs/app-development.md" target="_blank" rel="noopener">Build Apps</a>
         <a href="https://github.com/gustavochanchien/CrossDeck/blob/main/docs/WASM_APP_SDK.md" target="_blank" rel="noopener">WASM SDK</a>
         <a class="nav-gh" href="https://github.com/gustavochanchien/CrossDeck" target="_blank" rel="noopener">GitHub</a>
       </nav>
@@ -30,233 +30,689 @@
     <!-- Hero -->
     <section class="hero">
       <div class="hero-copy">
-        <h1>Install CrossDeck from your browser.</h1>
+        <h1>Flash &amp; manage CrossDeck from your browser.</h1>
         <p>
-          Plug your Xteink e-reader in over USB-C and flash <strong>CrossDeck</strong> — flagship EPUB reading,
-          native Anki flashcards, 14-day weather dashboard, sandboxed WebAssembly apps, and zero-router ESP-NOW
-          multiplayer — right from Chrome or Edge.
+          Install <strong>CrossDeck</strong> over USB-C with safe dual-slot flashing, or open your microSD card directly
+          to manage <strong>WASM apps, per-app KV data, button layouts, flashcards, to-dos, books, and full SD backups</strong> —
+          100% client-side with zero uploads.
         </p>
         <div class="hero-pills">
           <span id="serialSupportPill" class="pill">Checking Web Serial…</span>
-          <span class="pill">Safe Dual-Slot OTA Flash</span>
-          <span class="pill">Chip &amp; Board-Tag Verified</span>
-          <span class="pill">100% Client-Side</span>
+          <span id="fsSupportPill" class="pill">Checking SD File Access…</span>
+          <span class="pill">Safe Dual-Slot OTA</span>
+          <span class="pill">SD-First Persistence</span>
         </div>
       </div>
       <img class="hero-boat" src="./icon.svg" alt="" aria-hidden="true" />
     </section>
 
-    <div id="browserWarning" class="callout warn hidden" role="alert">
-      <div>
-        <strong>Web Serial API not detected in this browser.</strong>
-        USB flashing requires a Chromium desktop browser (<strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>,
-        or <strong>Brave</strong>). You can still download the firmware <code>.bin</code> below and update from your
-        device's SD card under <strong>Settings &rarr; System &rarr; SD Card Firmware Update</strong>.
+    <!-- Primary Workspace Switcher -->
+    <div class="workspace-bar" role="tablist" aria-label="CrossDeck Web Studio Modes">
+      <button id="modeBtnFlasher" class="workspace-tab active" type="button" role="tab" aria-selected="true">
+        <strong>Firmware Flasher</strong>
+        <span>USB-C WebSerial install, dual-boot slots &amp; 16 MB flash backup</span>
+      </button>
+      <button id="modeBtnManager" class="workspace-tab" type="button" role="tab" aria-selected="false">
+        <strong>Apps &amp; SD Data Manager</strong>
+        <span>WASM apps, KV storage, button layouts, Hub data, books &amp; SD backup</span>
+      </button>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- WORKSPACE 1: FIRMWARE FLASHER                                       -->
+    <!-- =================================================================== -->
+    <div id="workspaceFlasher">
+      <div id="browserWarning" class="callout warn hidden" role="alert">
+        <div>
+          <strong>Web Serial API not detected in this browser.</strong>
+          USB flashing requires a Chromium desktop browser (<strong>Google Chrome</strong>, <strong>Microsoft Edge</strong>,
+          or <strong>Brave</strong>). You can still download the firmware <code>.bin</code> below and update from your
+          device's SD card under <strong>Settings &rarr; System &rarr; SD Card Firmware Update</strong>.
+        </div>
+      </div>
+
+      <div id="statusBanner" class="callout hidden" role="status"></div>
+
+      <!-- Step 1: Select Device -->
+      <section id="flasher" class="step-card">
+        <div class="step-header">
+          <div class="step-title-wrap">
+            <span class="step-num">1</span>
+            <div>
+              <h2>Choose Your Device</h2>
+              <p class="step-sub">CrossDeck verifies the connected ESP chip and embedded board tag before writing a single byte.</p>
+            </div>
+          </div>
+        </div>
+        <div id="deviceGrid" class="device-grid" role="radiogroup" aria-label="Target device"></div>
+      </section>
+
+      <!-- Step 2: Select Firmware -->
+      <section class="step-card">
+        <div class="step-header">
+          <div class="step-title-wrap">
+            <span class="step-num">2</span>
+            <div>
+              <h2>Select Firmware Build</h2>
+              <p class="step-sub">Pick an official GitHub Release build or drop a local <code>.bin</code> compiled with PlatformIO.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="seg-tabs" role="tablist">
+          <button id="tabOfficial" class="seg-btn active" type="button" role="tab" aria-selected="true">Official Release</button>
+          <button id="tabLocal" class="seg-btn" type="button" role="tab" aria-selected="false">Custom / Local .bin</button>
+        </div>
+
+        <!-- Official Release Picker -->
+        <div id="panelOfficial">
+          <div class="field-row">
+            <select id="releaseSelect" class="select-input" aria-label="Firmware release version">
+              <option value="">Loading CrossDeck releases…</option>
+            </select>
+            <a id="downloadBinBtn" class="btn btn-sm hidden" href="#" download>Download .bin</a>
+            <a id="githubReleasesLink" class="btn btn-sm" href="https://github.com/gustavochanchien/CrossDeck/releases" target="_blank" rel="noopener">All Releases</a>
+          </div>
+          <div id="releaseEmptyNotice" class="callout warn hidden" style="margin-top: 12px; margin-bottom: 0;">
+            <div>
+              <strong>No published GitHub Release binaries mirrored yet.</strong>
+              Publish a release tag (e.g. <code>v0.1.0</code>) to populate 1-click builds here automatically, or switch to
+              <strong>Custom / Local .bin</strong> to flash a local PlatformIO build (<code>.pio/build/default/firmware.bin</code>) right now.
+            </div>
+          </div>
+          <div id="releaseNotesBox" class="release-notes hidden"></div>
+        </div>
+
+        <!-- Local .bin Dropzone -->
+        <div id="panelLocal" class="hidden">
+          <label id="binDropzone" class="dropzone" for="binFileInput">
+            <strong>Drop a firmware <code>.bin</code> file here, or click to browse</strong>
+            <span>Works with <code>crossdeck-x3-x4.bin</code>, <code>firmware.bin</code>, <code>crossdeck-x4pro.bin</code>, or any custom build.</span>
+          </label>
+          <input id="binFileInput" class="hidden" type="file" accept=".bin,application/octet-stream" />
+        </div>
+
+        <!-- Binary Inspection Summary -->
+        <div id="inspectBox" class="inspect-box hidden">
+          <div class="inspect-grid">
+            <div class="inspect-item">
+              <label>Selected File</label>
+              <div id="inspName" class="val mono">—</div>
+            </div>
+            <div class="inspect-item">
+              <label>Image Size</label>
+              <div id="inspSize" class="val mono">—</div>
+            </div>
+            <div class="inspect-item">
+              <label>ESP Image Chip</label>
+              <div id="inspChip" class="val mono">—</div>
+            </div>
+            <div class="inspect-item">
+              <label>Board Tag</label>
+              <div id="inspBoard" class="val mono">—</div>
+            </div>
+          </div>
+        </div>
+
+        <div id="validationAlert" class="callout error hidden" style="margin-top: 12px; margin-bottom: 0;"></div>
+      </section>
+
+      <!-- Step 3: Connect & Flash -->
+      <section class="step-card">
+        <div class="step-header">
+          <div class="step-title-wrap">
+            <span class="step-num">3</span>
+            <div>
+              <h2>Connect &amp; Flash over USB-C</h2>
+              <p class="step-sub">Use a data-capable USB-C cable. Keep the device plugged in until flashing finishes.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="conn-strip">
+          <div class="conn-status">
+            <span id="connDot" class="dot"></span>
+            <div>
+              <strong id="connHeadline">No device connected</strong>
+              <div id="connDetail" class="step-sub">Click Connect Reader and pick <code>USB JTAG/serial debug unit</code>.</div>
+            </div>
+          </div>
+          <div class="btn-row">
+            <button id="connectBtn" class="btn btn-dark" type="button">Connect Reader</button>
+            <button id="disconnectBtn" class="btn btn-sm hidden" type="button">Disconnect</button>
+          </div>
+        </div>
+
+        <div class="slot-pills" role="radiogroup" aria-label="Flash target slot">
+          <label class="radio-card">
+            <input type="radio" name="flashMode" value="dual_inactive" checked />
+            <div>
+              <strong>Safe Dual-Slot Flash (Recommended)</strong>
+              <span id="dualSlotHint">Writes to the inactive OTA slot and updates <code>otadata</code>, preserving your existing firmware in the other slot.</span>
+            </div>
+          </label>
+          <label class="radio-card">
+            <input type="radio" name="flashMode" value="app0" />
+            <div>
+              <strong>Flash Directly to <code>app0</code> (<code>0x10000</code>)</strong>
+              <span>Writes straight to <code>ota_0</code> and selects it as active. Use if your device has a single app partition.</span>
+            </div>
+          </label>
+        </div>
+
+        <div class="btn-row">
+          <button id="flashBtn" class="btn btn-primary" type="button" disabled>Flash CrossDeck</button>
+          <button id="backupQuickBtn" class="btn" type="button" disabled>Save Full Flash Backup First</button>
+        </div>
+
+        <div id="progressWrap" class="progress-wrap hidden">
+          <div class="progress-head">
+            <span id="progressLabel">Preparing…</span>
+            <span id="progressPct" class="mono">0%</span>
+          </div>
+          <div class="progress-track">
+            <div id="progressFill" class="progress-fill"></div>
+          </div>
+        </div>
+
+        <details id="consoleDetails" class="console-details">
+          <summary>Show Serial / esptool Console</summary>
+          <pre id="consoleLog" class="console-log">CrossDeck Web Flasher ready. Waiting for device connection…</pre>
+        </details>
+      </section>
+
+      <!-- Recovery, Dual-Boot Switch & Guides -->
+      <div class="two-col">
+        <section id="recovery" class="step-card">
+          <div class="step-header">
+            <div class="step-title-wrap">
+              <div>
+                <h2>Recovery &amp; Dual-Boot Tools</h2>
+                <p class="step-sub">Switch between CrossDeck and stock firmware, or back up and restore your full 16 MB flash.</p>
+              </div>
+            </div>
+          </div>
+          <div id="partitionSummary" class="inspect-box" style="margin-top: 0; margin-bottom: 14px;">
+            Connect a device to inspect its live partition table (<code>app0</code>, <code>app1</code>, and active <code>otadata</code> slot).
+          </div>
+          <div class="btn-row">
+            <button id="switchSlotBtn" class="btn btn-sm" type="button" disabled>Switch Active Boot Slot</button>
+            <button id="backupBtn" class="btn btn-sm" type="button" disabled>Save Full Flash Backup</button>
+            <label class="btn btn-sm btn-danger" for="restoreBackupInput" id="restoreBackupLabel">
+              Restore Full Backup (.bin)
+            </label>
+            <input id="restoreBackupInput" class="hidden" type="file" accept=".bin,application/octet-stream" />
+          </div>
+        </section>
+
+        <section id="sd-update" class="step-card">
+          <div class="step-header">
+            <div class="step-title-wrap">
+              <div>
+                <h2>SD Card, Companion PWA &amp; Tips</h2>
+                <p class="step-sub">Alternative install methods and quick troubleshooting.</p>
+              </div>
+            </div>
+          </div>
+          <ul class="guide-list">
+            <li><strong>Already on CrossDeck / CrossPoint?</strong> Copy any <code>crossdeck-*.bin</code> onto your SD card and run <strong>Settings &rarr; System &rarr; SD Card Firmware Update</strong> (no USB needed).</li>
+            <li><strong>Your Data Stays Safe:</strong> All settings, button layouts, reading progress, flashcards, and WASM apps live on your SD card and survive every firmware update.</li>
+            <li><strong>Download Mode (if USB won't connect):</strong> Hold the <strong>Boot</strong> button, tap <strong>Reset</strong> (or power on while holding), then release and click <em>Connect Reader</em>.</li>
+            <li><strong>1-Click Companion PWA:</strong> Switch to <strong>Apps &amp; SD Data Manager</strong> above to install the offline Companion PWA directly to <code>/.crossink/app/</code> on your SD card.</li>
+            <li><strong>CLI Fallback:</strong> <code>esptool --chip esp32c3 --baud 921600 write-flash -z 0x10000 firmware.bin</code></li>
+          </ul>
+        </section>
       </div>
     </div>
 
-    <div id="statusBanner" class="callout hidden" role="status"></div>
-
-    <!-- Step 1: Select Device -->
-    <section id="flasher" class="step-card">
-      <div class="step-header">
-        <div class="step-title-wrap">
-          <span class="step-num">1</span>
-          <div>
-            <h2>Choose Your Device</h2>
-            <p class="step-sub">CrossDeck verifies the connected ESP chip and embedded board tag before writing a single byte.</p>
-          </div>
-        </div>
-      </div>
-      <div id="deviceGrid" class="device-grid" role="radiogroup" aria-label="Target device"></div>
-    </section>
-
-    <!-- Step 2: Select Firmware -->
-    <section class="step-card">
-      <div class="step-header">
-        <div class="step-title-wrap">
-          <span class="step-num">2</span>
-          <div>
-            <h2>Select Firmware Build</h2>
-            <p class="step-sub">Pick an official GitHub Release build or drop a local <code>.bin</code> compiled with PlatformIO.</p>
-          </div>
+    <!-- =================================================================== -->
+    <!-- WORKSPACE 2: APPS & SD DATA MANAGER                                 -->
+    <!-- =================================================================== -->
+    <div id="workspaceManager" class="hidden">
+      <div id="fsApiWarning" class="callout warn hidden" role="alert">
+        <div>
+          <strong>File System Access API not available in this browser.</strong>
+          Direct SD card editing requires <strong>Chrome</strong>, <strong>Edge</strong>, or <strong>Brave</strong> on desktop.
+          You can still click <strong>Try Demo SD</strong> below to explore the interface, or use your device's wireless
+          <strong>CrossDeck-Hub</strong> Hotspot from any phone or browser.
         </div>
       </div>
 
-      <div class="seg-tabs" role="tablist">
-        <button id="tabOfficial" class="seg-btn active" type="button" role="tab" aria-selected="true">Official Release</button>
-        <button id="tabLocal" class="seg-btn" type="button" role="tab" aria-selected="false">Custom / Local .bin</button>
-      </div>
+      <div id="sdBanner" class="callout hidden" role="status"></div>
 
-      <!-- Official Release Picker -->
-      <div id="panelOfficial">
-        <div class="field-row">
-          <select id="releaseSelect" class="select-input" aria-label="Firmware release version">
-            <option value="">Loading CrossDeck releases…</option>
-          </select>
-          <a id="downloadBinBtn" class="btn btn-sm hidden" href="#" download>Download .bin</a>
-          <a id="githubReleasesLink" class="btn btn-sm" href="https://github.com/gustavochanchien/CrossDeck/releases" target="_blank" rel="noopener">All Releases</a>
-        </div>
-        <div id="releaseEmptyNotice" class="callout warn hidden" style="margin-top: 12px; margin-bottom: 0;">
-          <div>
-            <strong>No published GitHub Release binaries mirrored yet.</strong>
-            Publish a release tag (e.g. <code>v0.1.0</code>) to populate 1-click builds here automatically, or switch to
-            <strong>Custom / Local .bin</strong> to flash a local PlatformIO build (<code>.pio/build/x3/firmware-x3.bin</code>) right now.
-          </div>
-        </div>
-        <div id="releaseNotesBox" class="release-notes hidden"></div>
-      </div>
-
-      <!-- Local .bin Dropzone -->
-      <div id="panelLocal" class="hidden">
-        <label id="binDropzone" class="dropzone" for="binFileInput">
-          <strong>Drop a firmware <code>.bin</code> file here, or click to browse</strong>
-          <span>Works with <code>firmware-x3.bin</code>, <code>firmware-x3-x4.bin</code>, <code>firmware-x4-pro.bin</code>, or any custom build.</span>
-        </label>
-        <input id="binFileInput" class="hidden" type="file" accept=".bin,application/octet-stream" />
-      </div>
-
-      <!-- Binary Inspection Summary -->
-      <div id="inspectBox" class="inspect-box hidden">
-        <div class="inspect-grid">
-          <div class="inspect-item">
-            <label>Selected File</label>
-            <div id="inspName" class="val mono">—</div>
-          </div>
-          <div class="inspect-item">
-            <label>Image Size</label>
-            <div id="inspSize" class="val mono">—</div>
-          </div>
-          <div class="inspect-item">
-            <label>ESP Image Chip</label>
-            <div id="inspChip" class="val mono">—</div>
-          </div>
-          <div class="inspect-item">
-            <label>Board Tag</label>
-            <div id="inspBoard" class="val mono">—</div>
-          </div>
-        </div>
-      </div>
-
-      <div id="validationAlert" class="callout error hidden" style="margin-top: 12px; margin-bottom: 0;"></div>
-    </section>
-
-    <!-- Step 3: Connect & Flash -->
-    <section class="step-card">
-      <div class="step-header">
-        <div class="step-title-wrap">
-          <span class="step-num">3</span>
-          <div>
-            <h2>Connect &amp; Flash over USB-C</h2>
-            <p class="step-sub">Use a data-capable USB-C cable. Keep the device plugged in until flashing finishes.</p>
-          </div>
-        </div>
-      </div>
-
-      <div class="conn-strip">
-        <div class="conn-status">
-          <span id="connDot" class="dot"></span>
-          <div>
-            <strong id="connHeadline">No device connected</strong>
-            <div id="connDetail" class="step-sub">Click Connect Reader and pick <code>USB JTAG/serial debug unit</code>.</div>
-          </div>
-        </div>
-        <div class="btn-row">
-          <button id="connectBtn" class="btn btn-dark" type="button">Connect Reader</button>
-          <button id="disconnectBtn" class="btn btn-sm hidden" type="button">Disconnect</button>
-        </div>
-      </div>
-
-      <div class="slot-pills" role="radiogroup" aria-label="Flash target slot">
-        <label class="radio-card">
-          <input type="radio" name="flashMode" value="dual_inactive" checked />
-          <div>
-            <strong>Safe Dual-Slot Flash (Recommended)</strong>
-            <span id="dualSlotHint">Writes to the inactive OTA slot and updates <code>otadata</code>, preserving your existing firmware in the other slot.</span>
-          </div>
-        </label>
-        <label class="radio-card">
-          <input type="radio" name="flashMode" value="app0" />
-          <div>
-            <strong>Flash Directly to <code>app0</code> (<code>0x10000</code>)</strong>
-            <span>Writes straight to <code>ota_0</code> and selects it as active. Use if your device has a single app partition.</span>
-          </div>
-        </label>
-      </div>
-
-      <div class="btn-row">
-        <button id="flashBtn" class="btn btn-primary" type="button" disabled>Flash CrossDeck</button>
-        <button id="backupQuickBtn" class="btn" type="button" disabled>Save Full Flash Backup First</button>
-      </div>
-
-      <div id="progressWrap" class="progress-wrap hidden">
-        <div class="progress-head">
-          <span id="progressLabel">Preparing…</span>
-          <span id="progressPct" class="mono">0%</span>
-        </div>
-        <div class="progress-track">
-          <div id="progressFill" class="progress-fill"></div>
-        </div>
-      </div>
-
-      <details id="consoleDetails" class="console-details">
-        <summary>Show Serial / esptool Console</summary>
-        <pre id="consoleLog" class="console-log">CrossDeck Web Flasher ready. Waiting for device connection…</pre>
-      </details>
-    </section>
-
-    <!-- Recovery, Dual-Boot Switch & Guides -->
-    <div class="two-col">
-      <section id="recovery" class="step-card">
-        <div class="step-header">
-          <div class="step-title-wrap">
+      <!-- SD Connection Strip -->
+      <section class="step-card">
+        <div class="conn-strip" style="margin-bottom: 0;">
+          <div class="conn-status">
+            <span id="sdConnDot" class="dot"></span>
             <div>
-              <h2>Recovery &amp; Dual-Boot Tools</h2>
-              <p class="step-sub">Switch between CrossDeck and stock firmware, or back up and restore your full 16 MB flash.</p>
+              <strong id="sdConnHeadline">No SD card folder opened</strong>
+              <div id="sdConnDetail" class="step-sub">Insert your CrossDeck microSD card, then click <strong>Open SD Card Folder</strong>.</div>
             </div>
           </div>
-        </div>
-        <div id="partitionSummary" class="inspect-box" style="margin-top: 0; margin-bottom: 14px;">
-          Connect a device to inspect its live partition table (<code>app0</code>, <code>app1</code>, and active <code>otadata</code> slot).
-        </div>
-        <div class="btn-row">
-          <button id="switchSlotBtn" class="btn btn-sm" type="button" disabled>Switch Active Boot Slot</button>
-          <button id="backupBtn" class="btn btn-sm" type="button" disabled>Save Full Flash Backup</button>
-          <label class="btn btn-sm btn-danger" for="restoreBackupInput" id="restoreBackupLabel">
-            Restore Full Backup (.bin)
-          </label>
-          <input id="restoreBackupInput" class="hidden" type="file" accept=".bin,application/octet-stream" />
+          <div class="btn-row">
+            <button id="sdOpenBtn" class="btn btn-primary" type="button">Open SD Card Folder</button>
+            <button id="sdDemoBtn" class="btn" type="button">Try Demo SD</button>
+            <button id="sdRefreshBtn" class="btn btn-sm hidden" type="button">Refresh</button>
+            <button id="sdCloseBtn" class="btn btn-sm hidden" type="button">Close SD</button>
+          </div>
         </div>
       </section>
 
-      <section id="sd-update" class="step-card">
-        <div class="step-header">
-          <div class="step-title-wrap">
-            <div>
-              <h2>SD Card, Companion PWA &amp; Tips</h2>
-              <p class="step-sub">Alternative install methods and quick troubleshooting.</p>
-            </div>
+      <!-- Empty / Onboarding State -->
+      <section id="sdEmptyPrompt" class="step-card empty-manager-card">
+        <h2>Manage everything that lives on your CrossDeck SD card.</h2>
+        <p class="step-sub" style="max-width: 64ch;">
+          CrossDeck keeps all persistent user data on your microSD card so it survives every firmware update.
+          Open your SD card folder locally in Chrome or Edge to install apps, edit button layouts, inspect KV data,
+          organize flashcards &amp; books, or export a single-file backup — nothing ever leaves your machine.
+        </p>
+        <div class="feature-grid">
+          <div class="mini-feature">
+            <strong>WASM Apps &amp; KV Storage</strong>
+            <span>Install/update <code>.wasm</code> apps under <code>/.crossink/apps/</code>, inspect/edit per-app KV keys, and pin or hide Hub apps.</span>
+          </div>
+          <div class="mini-feature">
+            <strong>Settings &amp; Button Layouts</strong>
+            <span>Configure <code>Front Button Layout</code>, <code>Menu Side Keys</code>, theme, and Turbo UI refresh directly in <code>/.crosspoint/settings.json</code>.</span>
+          </div>
+          <div class="mini-feature">
+            <strong>Hub Data &amp; Media</strong>
+            <span>Manage To-Do tasks, QR Wallet passes, Anki deck imports, <code>/quotes/</code>, <code>/Books/</code>, <code>/sleep/</code>, and <code>/games/</code>.</span>
+          </div>
+          <div class="mini-feature">
+            <strong>1-Click Portable Backup</strong>
+            <span>Export settings, apps, KV data, todos, QR wallet, and Anki decks to one JSON snapshot — and restore to any SD card.</span>
           </div>
         </div>
-        <ul class="guide-list">
-          <li><strong>Already on CrossInk / CrossDeck?</strong> Copy any <code>firmware-*.bin</code> onto your SD card and run <strong>Settings &rarr; System &rarr; SD Card Firmware Update</strong> (no USB needed).</li>
-          <li><strong>Download Mode (if USB won't connect):</strong> Hold the <strong>Boot</strong> button, tap <strong>Reset</strong> (or power on while holding), then release and click <em>Connect Reader</em>.</li>
-          <li><strong>Companion App on SD:</strong> Copy the repo's <code>companion-app/</code> files into <code>/.crossink/app/</code> on your SD card for 1-tap Hotspot PDF/CBZ/Anki/Weather sync.</li>
-          <li><strong>CLI Fallback:</strong> <code>esptool.py --chip esp32c3 --baud 921600 write_flash 0x10000 firmware-x3.bin</code></li>
-        </ul>
+        <div class="btn-row" style="margin-top: 16px;">
+          <button id="sdOpenHeroBtn" class="btn btn-primary" type="button">Open SD Card Folder</button>
+          <button id="sdDemoHeroBtn" class="btn" type="button">Try Interactive Demo SD</button>
+        </div>
       </section>
+
+      <!-- Connected SD Workspace -->
+      <div id="sdWorkspaceBody" class="hidden">
+        <!-- Overview Stat Strip -->
+        <section class="step-card">
+          <div class="stat-grid">
+            <div class="stat-tile">
+              <label>WASM Apps</label>
+              <div id="statWasmApps" class="stat-val">—</div>
+            </div>
+            <div class="stat-tile">
+              <label>Front Button Layout</label>
+              <div id="statButtonLayout" class="stat-val">—</div>
+            </div>
+            <div class="stat-tile">
+              <label>Anki Decks</label>
+              <div id="statAnkiDecks" class="stat-val">—</div>
+            </div>
+            <div class="stat-tile">
+              <label>To-Do Tasks</label>
+              <div id="statTodos" class="stat-val">—</div>
+            </div>
+            <div class="stat-tile">
+              <label>QR Wallet</label>
+              <div id="statQrItems" class="stat-val">—</div>
+            </div>
+            <div class="stat-tile">
+              <label>Books Folder</label>
+              <div id="statBooks" class="stat-val">—</div>
+            </div>
+          </div>
+          <div class="companion-strip">
+            <div>
+              <strong>On-Device Companion PWA (<code>/.crossink/app/</code>):</strong>
+              <span id="statCompanion" class="stat-val">—</span>
+            </div>
+            <button id="installCompanionBtn" class="btn btn-sm" type="button">Install Companion PWA to SD</button>
+          </div>
+        </section>
+
+        <!-- Sub-Tabs -->
+        <div class="seg-tabs manager-subtabs" role="tablist" aria-label="SD Manager sections">
+          <button id="sdTabBtn_apps" class="seg-btn active" type="button" role="tab" aria-selected="true">Apps &amp; KV Data</button>
+          <button id="sdTabBtn_settings" class="seg-btn" type="button" role="tab" aria-selected="false">Settings &amp; Controls</button>
+          <button id="sdTabBtn_hub" class="seg-btn" type="button" role="tab" aria-selected="false">Hub Data</button>
+          <button id="sdTabBtn_files" class="seg-btn" type="button" role="tab" aria-selected="false">Books, Files &amp; Backup</button>
+        </div>
+
+        <!-- SUB-TAB 1: APPS & KV DATA -->
+        <div id="sdPanel_apps">
+          <section class="step-card">
+            <div class="step-header">
+              <div>
+                <h2>Installed WASM Apps (<code>/.crossink/apps/</code>)</h2>
+                <p class="step-sub">Sandboxed WebAssembly apps run directly off your SD card without reflashing firmware.</p>
+              </div>
+            </div>
+            <div id="installedWasmList" class="item-list"></div>
+          </section>
+
+          <!-- Per-App KV Inspector -->
+          <section id="kvInspectorCard" class="step-card hidden">
+            <div class="step-header">
+              <div>
+                <h2 id="kvInspectorTitle">SD KV Storage</h2>
+                <p class="step-sub">Inspect, edit, export, or delete sandboxed per-app keys (max 4 KB per key, preserved across app &amp; firmware updates).</p>
+              </div>
+            </div>
+            <div id="kvKeysList" class="item-list" style="margin-bottom: 14px;"></div>
+            <div class="kv-editor-box">
+              <div class="form-grid">
+                <label class="field-stack">
+                  <span>Key Name</span>
+                  <input id="kvKeyInput" class="text-input mono" type="text" placeholder="e.g. count or state" maxlength="32" />
+                </label>
+                <label class="field-stack" style="grid-column: 1 / -1;">
+                  <span>UTF-8 Value (max 4 KB)</span>
+                  <textarea id="kvValueInput" class="text-input mono" rows="3" placeholder="Enter value to write to /.crossink/apps/<id>/data/<key>"></textarea>
+                </label>
+              </div>
+              <div class="btn-row" style="margin-top: 10px;">
+                <button id="kvSaveBtn" class="btn btn-sm btn-primary" type="button">Save Key to SD</button>
+              </div>
+            </div>
+          </section>
+
+          <!-- Install / Update WASM App + Starter Catalog -->
+          <div class="two-col">
+            <section class="step-card">
+              <div class="step-header">
+                <div>
+                  <h2>Install or Update WASM App</h2>
+                  <p class="step-sub">Validates <code>\0asm</code> magic &amp; 64 KB cap. Reinstalling preserves existing <code>data/</code> keys.</p>
+                </div>
+              </div>
+              <div class="form-grid">
+                <label class="field-stack">
+                  <span>1. Pick <code>.wasm</code> Binary (Required)</span>
+                  <input id="wasmFileInput" class="file-input" type="file" accept=".wasm,application/wasm" />
+                </label>
+                <label class="field-stack">
+                  <span>2. Pick <code>app.json</code> (Optional)</span>
+                  <input id="manifestFileInput" class="file-input" type="file" accept=".json,application/json" />
+                </label>
+                <label class="field-stack">
+                  <span>App ID</span>
+                  <input id="wasmAppIdInput" class="text-input mono" type="text" placeholder="my_tool" maxlength="36" />
+                </label>
+                <label class="field-stack">
+                  <span>Display Name</span>
+                  <input id="wasmAppNameInput" class="text-input" type="text" placeholder="My Tool" maxlength="36" />
+                </label>
+                <label class="field-stack">
+                  <span>Subtitle</span>
+                  <input id="wasmAppSubInput" class="text-input" type="text" placeholder="Short description" maxlength="64" />
+                </label>
+                <label class="field-stack">
+                  <span>Category</span>
+                  <select id="wasmAppCatInput" class="select-input">
+                    <option value="tools">Tools</option>
+                    <option value="study">Study</option>
+                    <option value="games">Games</option>
+                    <option value="wasm">WASM</option>
+                  </select>
+                </label>
+              </div>
+              <div id="wasmInstallStatus" class="step-sub" style="margin-top: 10px;">Select a compiled <code>.wasm</code> binary (up to 64 KB).</div>
+              <div class="btn-row" style="margin-top: 12px;">
+                <button id="installWasmBtn" class="btn btn-primary" type="button" disabled>Install App to SD</button>
+              </div>
+            </section>
+
+            <section class="step-card">
+              <div class="step-header">
+                <div>
+                  <h2>Starter WASM Apps</h2>
+                  <p class="step-sub">Install official example apps straight onto your SD card in one click.</p>
+                </div>
+              </div>
+              <div id="starterAppsList" class="item-list"></div>
+            </section>
+          </div>
+
+          <!-- Built-In Hub Apps Config -->
+          <section class="step-card">
+            <div class="step-header">
+              <div>
+                <h2>Built-In Hub Apps &amp; Drawer Order (<code>/.crossink/apps.json</code>)</h2>
+                <p class="step-sub">Pin favorite apps to the top or hide built-in apps you don't use.</p>
+              </div>
+              <label class="inline-check">
+                <input id="compactDrawerToggle" type="checkbox" checked />
+                <span>Compact Drawer</span>
+              </label>
+            </div>
+            <div id="builtinAppsList" class="chip-grid"></div>
+          </section>
+        </div>
+
+        <!-- SUB-TAB 2: SETTINGS & CONTROLS -->
+        <div id="sdPanel_settings" class="hidden">
+          <section class="step-card">
+            <div class="step-header">
+              <div>
+                <h2>Device Settings &amp; Button Layouts (<code>/.crosspoint/settings.json</code>)</h2>
+                <p id="settingsFileNote" class="step-sub">Edit CrossDeck's SD-backed settings directly from your computer.</p>
+              </div>
+            </div>
+            <div class="form-grid">
+              <label class="field-stack">
+                <span>Front Button Layout</span>
+                <select id="setFrontLayout" class="select-input"></select>
+              </label>
+              <label class="field-stack">
+                <span>Menu Side Keys</span>
+                <select id="setMenuSideKeys" class="select-input"></select>
+              </label>
+              <label class="field-stack">
+                <span>Home UI Theme</span>
+                <select id="setUiTheme" class="select-input"></select>
+              </label>
+              <label class="field-stack">
+                <span>Full Refresh Frequency</span>
+                <select id="setRefreshFreq" class="select-input"></select>
+              </label>
+              <label class="field-stack">
+                <span>Auto-Sleep Timeout (minutes)</span>
+                <input id="setSleepMinutes" class="text-input mono" type="number" min="1" max="255" value="10" />
+              </label>
+            </div>
+            <div class="toggle-row">
+              <label class="inline-check"><input id="setFastUi" type="checkbox" /> <span>Fast UI Refresh (Turbo LUT)</span></label>
+              <label class="inline-check"><input id="setNightMode" type="checkbox" /> <span>Night Mode (Inverted)</span></label>
+              <label class="inline-check"><input id="setPluginsEnabled" type="checkbox" /> <span>SD Plugins Enabled</span></label>
+            </div>
+            <div class="btn-row" style="margin-top: 16px;">
+              <button id="saveSettingsBtn" class="btn btn-primary" type="button">Save Settings to SD</button>
+            </div>
+
+            <details class="console-details" style="margin-top: 18px;">
+              <summary>Advanced: Edit Raw <code>/.crosspoint/settings.json</code></summary>
+              <textarea id="rawSettingsJson" class="text-input mono" rows="12" style="margin-top: 10px; width: 100%;"></textarea>
+              <div class="btn-row" style="margin-top: 10px;">
+                <button id="saveRawSettingsBtn" class="btn btn-sm" type="button">Save Raw JSON</button>
+              </div>
+            </details>
+          </section>
+        </div>
+
+        <!-- SUB-TAB 3: HUB DATA -->
+        <div id="sdPanel_hub" class="hidden">
+          <div class="two-col">
+            <!-- To-Do List -->
+            <section class="step-card">
+              <div class="step-header">
+                <div>
+                  <h2>To-Do List (<code>/.crossink/todos.json</code>)</h2>
+                  <p class="step-sub">Synced directly with the Hub To-Do app and Daily Dashboard glance strip.</p>
+                </div>
+              </div>
+              <form id="addTodoForm" class="inline-form">
+                <input id="todoTextInput" class="text-input" type="text" placeholder="Add a new task…" maxlength="120" required />
+                <label class="inline-check"><input id="todoPriorityInput" type="checkbox" /> <span>High</span></label>
+                <button class="btn btn-sm btn-primary" type="submit">Add</button>
+              </form>
+              <div id="todoItemsList" class="item-list" style="margin-top: 12px;"></div>
+            </section>
+
+            <!-- QR Wallet -->
+            <section class="step-card">
+              <div class="step-header">
+                <div>
+                  <h2>QR Wallet (<code>/.crossink/qr_wallet.json</code>)</h2>
+                  <p class="step-sub">Save Wi-Fi networks, links, or tickets for offline display on e-ink.</p>
+                </div>
+              </div>
+              <form id="addQrForm" class="form-grid" style="margin-bottom: 12px;">
+                <label class="field-stack">
+                  <span>Label</span>
+                  <input id="qrLabelInput" class="text-input" type="text" placeholder="e.g. Home Wi-Fi" maxlength="40" required />
+                </label>
+                <label class="field-stack">
+                  <span>Type</span>
+                  <select id="qrCategoryInput" class="select-input">
+                    <option value="url">URL / Link</option>
+                    <option value="wifi">Wi-Fi Network</option>
+                    <option value="pass">Pass / Ticket</option>
+                    <option value="text">Plain Text</option>
+                  </select>
+                </label>
+                <label id="qrPayloadField" class="field-stack" style="grid-column: 1 / -1;">
+                  <span>Payload</span>
+                  <input id="qrPayloadInput" class="text-input mono" type="text" placeholder="https://…" maxlength="512" />
+                </label>
+                <div id="qrWifiFields" class="form-grid hidden" style="grid-column: 1 / -1;">
+                  <label class="field-stack">
+                    <span>Wi-Fi SSID</span>
+                    <input id="qrWifiSsidInput" class="text-input" type="text" placeholder="Network Name" />
+                  </label>
+                  <label class="field-stack">
+                    <span>Wi-Fi Password</span>
+                    <input id="qrWifiPassInput" class="text-input" type="text" placeholder="Leave blank if open" />
+                  </label>
+                </div>
+                <div style="grid-column: 1 / -1;">
+                  <button class="btn btn-sm btn-primary" type="submit">Add to QR Wallet</button>
+                </div>
+              </form>
+              <div id="qrItemsList" class="item-list"></div>
+            </section>
+          </div>
+
+          <div class="two-col">
+            <!-- Anki Decks -->
+            <section class="step-card">
+              <div class="step-header">
+                <div>
+                  <h2>Anki Flashcards (<code>/flashcards/</code>)</h2>
+                  <p class="step-sub">Drop <code>.tsv</code>, <code>.csv</code>, <code>.txt</code>, or <code>.jsonl</code> decks — CrossDeck auto-syncs them into SM-2 decks.</p>
+                </div>
+              </div>
+              <label class="dropzone compact-dropzone" for="flashcardsUploadInput">
+                <strong>Add Flashcard Files to <code>/flashcards/</code></strong>
+                <span>Tab-separated (<code>front\tback</code>), CSV, or JSONL</span>
+              </label>
+              <input id="flashcardsUploadInput" class="hidden" type="file" multiple accept=".tsv,.csv,.txt,.jsonl" />
+              <div id="ankiDecksList" class="item-list" style="margin-top: 12px;"></div>
+            </section>
+
+            <!-- Daily Quotes -->
+            <section class="step-card">
+              <div class="step-header">
+                <div>
+                  <h2>Daily Quotes &amp; Vocab (<code>/quotes/</code>)</h2>
+                  <p class="step-sub">Text or TSV files rotated on the Daily Dashboard sleep screen and Quotes app.</p>
+                </div>
+              </div>
+              <label class="dropzone compact-dropzone" for="quotesUploadInput">
+                <strong>Add Quote / Vocab Lists to <code>/quotes/</code></strong>
+                <span>Plain <code>.txt</code> lines or <code>.tsv</code> word lists</span>
+              </label>
+              <input id="quotesUploadInput" class="hidden" type="file" multiple accept=".txt,.tsv,.csv" />
+              <div id="quoteFilesList" class="item-list" style="margin-top: 12px;"></div>
+            </section>
+          </div>
+        </div>
+
+        <!-- SUB-TAB 4: BOOKS, FILES & PORTABLE BACKUP -->
+        <div id="sdPanel_files" class="hidden">
+          <!-- Portable SD Data Backup & Restore -->
+          <section class="step-card">
+            <div class="step-header">
+              <div>
+                <h2>Portable SD Data Backup &amp; Restore</h2>
+                <p class="step-sub">Export all CrossDeck settings, button layouts, installed WASM apps + KV data, todos, QR wallet, and Anki decks into one JSON snapshot.</p>
+              </div>
+            </div>
+            <label class="inline-check" style="margin-bottom: 14px;">
+              <input id="backupIncludeCreds" type="checkbox" />
+              <span>Include Wi-Fi, KOReader &amp; OPDS token files (off by default so backups are safe to store/share)</span>
+            </label>
+            <div class="btn-row">
+              <button id="exportBackupBtn" class="btn btn-primary" type="button">Export SD Data Backup (.json)</button>
+              <label class="btn" for="restoreBackupJsonInput">Restore Backup to SD (.json)</label>
+              <input id="restoreBackupJsonInput" class="hidden" type="file" accept=".json,application/json" />
+            </div>
+            <div id="restorePreviewBox" class="inspect-box hidden" style="margin-top: 14px;">
+              <div id="restorePreviewText" style="margin-bottom: 10px;"></div>
+              <button id="confirmRestoreBackupBtn" class="btn btn-sm btn-primary" type="button">Confirm &amp; Write Backup to SD</button>
+            </div>
+          </section>
+
+          <!-- Content Folders -->
+          <div class="two-col">
+            <section class="step-card">
+              <div class="step-header">
+                <div>
+                  <h2>Books (<code>/Books/</code>)</h2>
+                  <p class="step-sub">Copy EPUB, XTC/XTCH, or TXT books straight onto your SD card.</p>
+                </div>
+              </div>
+              <label class="dropzone compact-dropzone" for="booksUploadInput">
+                <strong>Add Books to <code>/Books/</code></strong>
+                <span><code>.epub</code>, <code>.xtc</code>, <code>.xtch</code>, <code>.txt</code>, <code>.md</code></span>
+              </label>
+              <input id="booksUploadInput" class="hidden" type="file" multiple accept=".epub,.xtc,.xtch,.txt,.md" />
+              <div id="booksFilesList" class="item-list" style="margin-top: 12px;"></div>
+            </section>
+
+            <section class="step-card">
+              <div class="step-header">
+                <div>
+                  <h2>Sleep Screens &amp; Interactive Fiction</h2>
+                  <p class="step-sub">Custom <code>/sleep/</code> BMP covers and <code>/games/</code> Z-Machine stories (<code>.z3</code>/<code>.z5</code>).</p>
+                </div>
+              </div>
+              <div class="btn-row" style="margin-bottom: 12px;">
+                <label class="btn btn-sm" for="sleepUploadInput">Add Sleep BMPs (/sleep)</label>
+                <input id="sleepUploadInput" class="hidden" type="file" multiple accept=".bmp" />
+                <label class="btn btn-sm" for="gamesUploadInput">Add Z-Machine Games (/games)</label>
+                <input id="gamesUploadInput" class="hidden" type="file" multiple accept=".z3,.z5,.z8,.dat" />
+              </div>
+              <div class="step-sub" style="font-weight: 700; margin-bottom: 6px;">/sleep/</div>
+              <div id="sleepFilesList" class="item-list" style="margin-bottom: 12px;"></div>
+              <div class="step-sub" style="font-weight: 700; margin-bottom: 6px;">/games/</div>
+              <div id="gamesFilesList" class="item-list"></div>
+            </section>
+          </div>
+        </div>
+      </div>
     </div>
 
     <footer class="site-footer">
       <span><strong>CrossDeck</strong> — Open-Source Pocket E-Ink OS (MIT License)</span>
       <span>
         Powered by <a href="https://github.com/espressif/esptool-js" target="_blank" rel="noopener">esptool-js</a> &bull;
-        Built on <a href="https://github.com/uxjulia/CrossInk" target="_blank" rel="noopener">CrossInk</a> &amp;
-        <a href="https://github.com/crosspoint-reader/crosspoint-reader" target="_blank" rel="noopener">CrossPoint Reader</a>
+        Built on <a href="https://github.com/crosspoint-reader/crosspoint-reader" target="_blank" rel="noopener">CrossPoint Reader</a> &amp;
+        <a href="https://github.com/Free-Ink/freeink-sdk" target="_blank" rel="noopener">FreeInk SDK</a>
       </span>
     </footer>
   </main>
 
   <script type="module" src="./flasher.js"></script>
+  <script type="module" src="./sd-manager.js"></script>
 </body>
 </html>

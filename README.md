@@ -97,13 +97,13 @@
 
 ## Quick Start
 
-### Option A — 1-Click Browser Web Flasher *(Recommended)*
+### Option A — 1-Click Browser Web Studio: Flasher + Apps & SD Data Manager *(Recommended)*
 
-Flash CrossDeck directly over USB-C in **Google Chrome** or **Microsoft Edge** (supports safe dual-slot OTA flashing, chip/board-tag verification, 1-click slot switching back to stock, and full flash backup):
+Flash CrossDeck directly over USB-C **and** manage your SD card's WASM apps, per-app KV data, button layouts, flashcards, to-dos, books, Companion PWA, and portable backups right in **Google Chrome** or **Microsoft Edge**:
 
-👉 **[Open the CrossDeck Web Flasher](https://gustavochanchien.github.io/CrossDeck/)**
+👉 **[Open CrossDeck Web Studio (Flasher & SD Manager)](https://gustavochanchien.github.io/CrossDeck/)**
 
-*(The flasher source lives in [`flasher/`](./flasher) and automatically mirrors published GitHub Release binaries via GitHub Pages.)*
+*(The source lives in [`flasher/`](./flasher) and automatically mirrors published GitHub Release binaries, starter WASM apps, and Companion PWA assets via GitHub Pages.)*
 
 ### Option B — Build & Flash from Source (PlatformIO)
 
@@ -199,7 +199,7 @@ Write sandboxed apps in **C, Rust, Zig, TinyGo, or AssemblyScript** targeting `w
 | [`src/`](./src) | Firmware entry point, Activities, Hub, Anki, Weather, Games, P2P, and `wasm3` App Platform |
 | [`lib/`](./lib) | Core libraries (`Epub`, `GfxRenderer`, `EpdFont`, `I18n`, `Xtc`, `Txt`, `Serialization`) |
 | [`freeink-sdk/`](./freeink-sdk) | Hardware abstraction & e-ink panel driver submodule (includes X3 Speed & Efficiency patches) |
-| [`flasher/`](./flasher) | Browser WebSerial Flasher webpage (deployed to GitHub Pages with safe dual-slot OTA & full flash backup) |
+| [`flasher/`](./flasher) | Browser Web Studio (WebSerial Flasher + File System Access Apps & SD Data Manager, deployed to GitHub Pages) |
 | [`companion-app/`](./companion-app) | Offline-first Companion PWA (PDF/CBZ/EPUB/Anki/Weather/Apps/QR) |
 | [`firebase/`](./firebase) | Firebase Hosting staging & deploy scripts for HTTPS PWA distribution |
 | [`web/`](./web) | Built-in flash-served fallback web portal sources (`scripts/build_web.py`) |
