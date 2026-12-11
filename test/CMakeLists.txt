@@ -258,3 +258,7 @@ add_subdirectory(phase3_apps)
 add_subdirectory(phase4_p2p)
 add_test(NAME PersonalHubRegressions
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_personal_hub_regressions.py)
+add_test(NAME IdleWaitDeadlineRegression
+  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_idle_wait_deadline.py)
+add_test(NAME WebSettingsStreamingRegression
+  COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_web_settings_streaming.py)

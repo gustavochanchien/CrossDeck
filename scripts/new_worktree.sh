@@ -61,10 +61,10 @@ git -C "$REPO_ROOT" worktree add -b "$BRANCH" "$WT_DIR" "$BASE_REF"
 
 if [ -d "${REPO_ROOT}/freeink-sdk/.git" ] || [ -f "${REPO_ROOT}/freeink-sdk/.git" ]; then
   echo "Initializing freeink-sdk submodule (reusing local objects)..."
-  git -C "$WT_DIR" submodule update --init --recursive --reference "${REPO_ROOT}/freeink-sdk"
+  git -C "$WT_DIR" submodule update --init --reference "${REPO_ROOT}/freeink-sdk" -- freeink-sdk
 else
   echo "Initializing freeink-sdk submodule..."
-  git -C "$WT_DIR" submodule update --init --recursive
+  git -C "$WT_DIR" submodule update --init -- freeink-sdk
 fi
 
 cat <<EOF

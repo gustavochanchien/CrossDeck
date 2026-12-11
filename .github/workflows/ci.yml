@@ -47,6 +47,14 @@ jobs:
       - name: Run Personal Hub & ESP32-C3 regression guards
         run: python3 test/scripts/test_personal_hub_regressions.py
 
+      - name: Run deadline idle & web settings streaming tests
+        run: |
+          python3 test/scripts/test_idle_wait_deadline.py
+          python3 test/scripts/test_web_settings_streaming.py
+
+      - name: Run EPD OTP safety audit
+        run: python3 freeink-sdk/tools/check_epd_otp_safety.py
+
       - name: Run Web Flasher partition & safety tests
         run: node test/scripts/test_web_flasher.mjs
 

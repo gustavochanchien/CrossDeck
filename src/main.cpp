@@ -144,6 +144,7 @@ inline esp_sleep_wakeup_cause_t esp_sleep_get_wakeup_cause() { return ESP_SLEEP_
 #include "util/Dictionary.h"
 #include "util/DictionaryRegistry.h"
 #include "util/FrontlightSchedule.h"
+#include "util/IdleWaitPolicy.h"
 #include "util/ScreenshotUtil.h"
 #include "util/SleepWakePolicy.h"
 
@@ -2365,10 +2366,20 @@ void loop() {
     powerManager.setPowerSaving(false);  // Make sure we're at full performance when skipLoopDelay is requested
     yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
   } else {
-    if (millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS) {
-      // If we've been inactive for a while, increase the delay to save power
-      powerManager.setPowerSaving(true);  // Lower CPU frequency after extended inactivity
-      waitForInput(50);
+    const unsigned long idleElapsedMs = millis() - lastActivityTime;
+    if (idleElapsedMs >= HalPowerManager::IDLE_POWER_SAVING_MS) {
+      // If we've been inactive for a while, lower CPU clocks and sleep until
+      // the next deadline (auto-sleep / idle POF / backstop) — gpio.waitForInput()
+      // wakes immediately on any button edge via wakeSignal.
+      powerManager.setPowerSaving(true);
+      idlepolicy::IdleWaitInput idleIn;
+      idleIn.idleElapsedMs = static_cast<uint32_t>(idleElapsedMs);
+      idleIn.sleepTimeoutMs = static_cast<uint32_t>(sleepTimeoutMs);
+      idleIn.minPollDelayMs = inputPollDelayMs;
+#if CROSSINK_APP_CAP_TOUCH
+      idleIn.hasPolledTouch = true;
+#endif
+      waitForInput(idlepolicy::computeIdleWaitMs(idleIn));
     } else {
       // Short delay to prevent tight loop while still being responsive
       waitForInput(inputPollDelayMs);
