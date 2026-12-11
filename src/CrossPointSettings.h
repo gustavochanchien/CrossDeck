@@ -326,6 +326,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t statusBarBattery = 1;
   uint8_t statusBarButtonHints = STATUS_BAR_HINTS_ALIGNED;
   uint8_t xtcStatusBarMode = XTC_STATUS_BAR_HIDE;
+  // Show physical button labels while reading manga / XTC pages (toggled in Neko-Lite or by holding Select).
+  uint8_t mangaReadingLabels = 1;
   // Clock display in status bar (any board whose RTC probe succeeds)
   uint8_t statusBarClock = STATUS_BAR_CLOCK_HIDE;
 

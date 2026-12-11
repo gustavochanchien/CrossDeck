@@ -16,11 +16,27 @@ enum class MangaImageFormat : uint8_t {
   WEBP,
 };
 
+struct MangaImageProbe {
+  MangaImageFormat format = MangaImageFormat::UNKNOWN;
+  int width = 0;
+  int height = 0;
+  bool progressiveJpeg = false;
+  // True if our streaming ESP32 decoders can decode this file at full quality
+  // (non-interlaced PNG <= 2048x3072, baseline JPEG <= 4096x6144, or lossy VP8 WebP).
+  bool fullResDecodable = false;
+  // True if decodable at all (including progressive JPEG 1/8 fallback <= 2048x3072).
+  bool decodable = false;
+};
+
 // Detect JPEG, PNG, or WebP from file magic bytes (rewinds file to offset 0).
 MangaImageFormat detectImageFormat(HalFile& file);
 
+// Fast header-only probe to decide whether a downloaded /data/ page can be decoded
+// at crisp full resolution or should fall back to /data-saver/ while Wi-Fi is still up.
+MangaImageProbe probeImageFile(const std::string& srcPath);
+
 // Decode any supported manga page image (JPEG, PNG, or lossy VP8 WebP) into a
-// 1-bit Atkinson-dithered BMP fitted inside maxWidth x maxHeight without cropping.
+// crisp ink-preserving 1-bit BMP fitted inside maxWidth x maxHeight without cropping.
 bool convertImageTo1BitBmp(const std::string& srcPath, const std::string& bmpPath, int maxWidth, int maxHeight);
 
 // Convert a list of downloaded manga page images (JPEG/PNG/WebP) into a single

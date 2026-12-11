@@ -64,4 +64,15 @@ struct ZoomViewport {
   }
 };
 
+// Map black pixel coverage from a high-res (2x) 1-bit block down to a 4-level e-ink
+// grayscale level (matching BitmapHelpers::grayPlanePixel: 0=black, 1=dark gray,
+// 2=light gray, 3=white). Preserves thin 1px high-res ink lines at 1x zoom while
+// turning 2x dithered screentones into smooth 4-level e-ink grays.
+inline uint8_t mapBlackCoverageToGrayLevel(uint16_t blackCount, uint16_t totalSamples) {
+  if (blackCount == 0 || totalSamples == 0) return 3;               // Pure white
+  if (blackCount * 4u <= totalSamples) return 2;                    // Light gray (1/4 black)
+  if (blackCount * 4u <= totalSamples * 2u) return 1;               // Dark gray (2/4 black)
+  return 0;                                                         // Pure black (3/4 or 4/4 black)
+}
+
 }  // namespace neko

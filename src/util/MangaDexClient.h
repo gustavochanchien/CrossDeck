@@ -28,12 +28,18 @@ struct AtHomeInfo {
   std::vector<std::string> dataSaverPages;
   std::vector<std::string> dataPages;
 
-  // Prefer dataSaver (smaller JPEGs/WebPs suited for ESP32-C3), fall back to full data.
-  bool useDataSaver() const { return !dataSaverPages.empty(); }
+  // Prefer full-quality /data/ (crisp original PNGs / baseline JPEGs) for sharp
+  // manga linework & genuine 2x zoom, with automatic fallback to /data-saver/.
+  bool hasFullQuality() const { return !dataPages.empty(); }
+  bool useDataSaver() const { return dataPages.empty() && !dataSaverPages.empty(); }
   const std::vector<std::string>& preferredPages() const {
-    return !dataSaverPages.empty() ? dataSaverPages : dataPages;
+    return !dataPages.empty() ? dataPages : dataSaverPages;
   }
+  size_t pageCount() const { return preferredPages().size(); }
   std::string pageUrl(size_t index) const;
+  std::string fullPageUrl(size_t index) const;
+  std::string dataSaverPageUrl(size_t index) const;
+  std::string fallbackPageUrl(size_t index) const;
 };
 
 // Pure helpers (host-testable without Wi-Fi/ESP32)

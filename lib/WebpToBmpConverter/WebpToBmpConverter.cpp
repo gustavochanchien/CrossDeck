@@ -779,7 +779,7 @@ bool WebpToBmpConverter::probeDimensions(HalFile& webpFile, int& outWidth, int& 
 
 bool WebpToBmpConverter::webpFileToBmpStreamInternal(HalFile& webpFile, Print& bmpOut, int targetWidth,
                                                      int targetHeight, bool oneBit, bool crop,
-                                                     bool originalThresholds) {
+                                                     bool originalThresholds, bool mangaMode) {
   Vp8ContainerInfo info;
   if (!parseWebpContainer(webpFile, info)) return false;
 
@@ -798,11 +798,12 @@ bool WebpToBmpConverter::webpFileToBmpStreamInternal(HalFile& webpFile, Print& b
   }
   if (!parseVp8FrameHeader(webpFile, info, *st)) return false;
 
+  const BmpProcessMode processMode = (oneBit && mangaMode) ? BmpProcessMode::MangaSharp : BmpProcessMode::Standard;
   BmpStreamWriter output;
-  if (!output.begin(bmpOut, outWidth, outHeight, oneBit, originalThresholds)) return false;
+  if (!output.begin(bmpOut, outWidth, outHeight, oneBit, originalThresholds, processMode)) return false;
 
   GrayRowScaler scaler;
-  if (!scaler.begin(info.width, info.height, output)) return false;
+  if (!scaler.begin(info.width, info.height, output, processMode)) return false;
 
   const int mbW = (info.width + 15) >> 4;
   const int mbH = (info.height + 15) >> 4;
@@ -1045,6 +1046,6 @@ bool WebpToBmpConverter::webpFileToBmpStream(HalFile& webpFile, Print& bmpOut, b
 }
 
 bool WebpToBmpConverter::webpFileTo1BitBmpStreamWithSize(HalFile& webpFile, Print& bmpOut, int targetMaxWidth,
-                                                         int targetMaxHeight, bool crop) {
-  return webpFileToBmpStreamInternal(webpFile, bmpOut, targetMaxWidth, targetMaxHeight, true, crop, false);
+                                                         int targetMaxHeight, bool crop, bool mangaMode) {
+  return webpFileToBmpStreamInternal(webpFile, bmpOut, targetMaxWidth, targetMaxHeight, true, crop, false, mangaMode);
 }

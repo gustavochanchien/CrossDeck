@@ -9,7 +9,8 @@ class Print;
 // the compressed file or full framebuffer into RAM (< 30 KB working memory on ESP32-C3).
 class WebpToBmpConverter {
   static bool webpFileToBmpStreamInternal(HalFile& webpFile, Print& bmpOut, int targetWidth, int targetHeight,
-                                          bool oneBit, bool crop = true, bool originalThresholds = false);
+                                          bool oneBit, bool crop = true, bool originalThresholds = false,
+                                          bool mangaMode = false);
 
  public:
   // Inspect RIFF/WEBP header without decoding pixels. Returns false for non-WebP or
@@ -19,5 +20,5 @@ class WebpToBmpConverter {
   // Convert to 2-bit grayscale BMP (or 1-bit for crisp e-ink manga / covers).
   static bool webpFileToBmpStream(HalFile& webpFile, Print& bmpOut, bool crop = true, bool originalThresholds = false);
   static bool webpFileTo1BitBmpStreamWithSize(HalFile& webpFile, Print& bmpOut, int targetMaxWidth,
-                                              int targetMaxHeight, bool crop = false);
+                                              int targetMaxHeight, bool crop = false, bool mangaMode = false);
 };

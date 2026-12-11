@@ -68,6 +68,12 @@ class XtcParser {
                              std::function<void(const uint8_t* data, size_t size, size_t offset)> callback,
                              size_t chunkSize = 1024);
 
+  // Lightweight random-access row streaming for large 1-bit XTG pages (e.g. 2x high-res manga)
+  // without allocating the full page bitmap in RAM.
+  bool openPageStream(uint32_t pageIndex, uint64_t& outPixelDataOffset, uint16_t& outWidth, uint16_t& outHeight);
+  size_t readPageStreamAt(uint64_t fileOffset, uint8_t* dst, size_t len);
+  void closePageStream();
+
   // Get title/author from metadata
   const std::string& getTitle() const { return m_title; }
   const std::string& getAuthor() const { return m_author; }

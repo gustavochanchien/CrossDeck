@@ -131,6 +131,7 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   doc["shortPwrBtn"] = shortPwrBtn;
   doc["doublePwrBtn"] = doublePwrBtn;
   doc["uiTheme"] = uiTheme;
+  doc["mangaReadingLabels"] = mangaReadingLabels;
 
   // Language -- managed by LanguageSelectActivity, not in SettingsList.
   // Stored as ISO code string ("EN", "DE", ...) for stability across enum reorders.
@@ -354,6 +355,8 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   if (doc["keyboardLayouts"].is<uint16_t>()) {
     keyboardLayouts = doc["keyboardLayouts"].as<uint16_t>();
   }
+
+  mangaReadingLabels = (doc["mangaReadingLabels"] | static_cast<uint8_t>(1)) ? 1 : 0;
 
   if (!bleturner::readJson(ble, doc)) {
     needsResave = true;

@@ -153,10 +153,10 @@ def write_stubs(stub_dir: Path, fs_root: Path) -> None:
       '#include <vector>\n'
       'class JpegToBmpConverter {\n'
       ' public:\n'
-      '  static bool jpegFileTo1BitBmpStreamWithSize(HalFile&, Print& bmpOut, int maxW, int maxH, bool = true) {\n'
+      '  static bool jpegFileTo1BitBmpStreamWithSize(HalFile&, Print& bmpOut, int maxW, int maxH, bool = true, bool mangaMode = false) {\n'
       '    int w = std::min(maxW, 400), h = std::min(maxH, 600);\n'
       '    BmpStreamWriter writer;\n'
-      '    if (!writer.begin(bmpOut, w, h, true)) return false;\n'
+      '    if (!writer.begin(bmpOut, w, h, true, false, mangaMode ? BmpProcessMode::MangaSharp : BmpProcessMode::Standard)) return false;\n'
       '    std::vector<uint8_t> row(w, 255);\n'
       '    for (int y = 0; y < h; ++y) {\n'
       '      std::fill(row.begin(), row.end(), (y < 40 || y >= h - 40) ? 0 : 255);\n'
@@ -174,10 +174,10 @@ def write_stubs(stub_dir: Path, fs_root: Path) -> None:
       '#include <vector>\n'
       'class PngToBmpConverter {\n'
       ' public:\n'
-      '  static bool pngFileTo1BitBmpStreamWithSize(HalFile&, Print& bmpOut, int maxW, int maxH, bool = true) {\n'
+      '  static bool pngFileTo1BitBmpStreamWithSize(HalFile&, Print& bmpOut, int maxW, int maxH, bool = true, bool mangaMode = false) {\n'
       '    int w = std::min(maxW, 300), h = std::min(maxH, 300);\n'
       '    BmpStreamWriter writer;\n'
-      '    if (!writer.begin(bmpOut, w, h, true)) return false;\n'
+      '    if (!writer.begin(bmpOut, w, h, true, false, mangaMode ? BmpProcessMode::MangaSharp : BmpProcessMode::Standard)) return false;\n'
       '    std::vector<uint8_t> row(w, 0);\n'
       '    for (int y = 0; y < h; ++y) {\n'
       '      if (!writer.writeRow(row.data(), y)) return false;\n'
@@ -190,6 +190,7 @@ def write_stubs(stub_dir: Path, fs_root: Path) -> None:
 
 
 HARNESS_CPP = r"""
+#include <BmpStreamWriter.h>
 #include <HalStorage.h>
 #include <Xtc/XtcParser.h>
 
@@ -202,6 +203,7 @@ HARNESS_CPP = r"""
 #include "util/MangaDexClient.h"
 #include "util/MangaXtcBuilder.h"
 #include "util/MangaZoom.h"
+#include "util/NekoReadStore.h"
 
 static void testValidatorsAndPaths() {
   assert(neko::isValidUuid("a1c7c817-4e59-43b7-9365-09675a149a6f"));
@@ -379,16 +381,122 @@ static void testAtHomeSax() {
   neko::AtHomeInfo info;
   assert(neko::parseAtHomeServerJson(json, info));
   assert(info.baseUrl == "https://uploads.mangadex.org");
-  assert(info.useDataSaver());
-  assert(info.preferredPages().size() == 2);  // "../evil.jpg" was stripped!
-  assert(info.pageUrl(0) == "https://uploads.mangadex.org/data-saver/abc123def456/s1.webp");
-  assert(info.pageUrl(1) == "https://uploads.mangadex.org/data-saver/abc123def456/s2.jpg");
+  assert(info.hasFullQuality());
+  assert(!info.useDataSaver());
+  assert(info.preferredPages().size() == 2);
+  assert(info.dataSaverPages.size() == 2);  // "../evil.jpg" was stripped!
+  assert(info.pageUrl(0) == "https://uploads.mangadex.org/data/abc123def456/full1.png");
+  assert(info.pageUrl(1) == "https://uploads.mangadex.org/data/abc123def456/full2.png");
+  assert(info.fallbackPageUrl(0) == "https://uploads.mangadex.org/data-saver/abc123def456/s1.webp");
+  assert(info.fallbackPageUrl(1) == "https://uploads.mangadex.org/data-saver/abc123def456/s2.jpg");
+
+  // When only dataSaver is present, pageUrl falls back seamlessly to /data-saver/
+  const std::string dsOnly = R"({"result":"ok","baseUrl":"https://uploads.mangadex.org","chapter":{"hash":"abc123","dataSaver":["s1.jpg"]}})";
+  neko::AtHomeInfo dsInfo;
+  assert(neko::parseAtHomeServerJson(dsOnly, dsInfo));
+  assert(dsInfo.useDataSaver());
+  assert(dsInfo.pageUrl(0) == "https://uploads.mangadex.org/data-saver/abc123/s1.jpg");
+  assert(dsInfo.fallbackPageUrl(0).empty());
 
   // Reject insecure http:// baseUrl
   const std::string badHttp = R"({"result":"ok","baseUrl":"http://evil.example","chapter":{"hash":"abc","dataSaver":["1.jpg"]}})";
   neko::AtHomeInfo badInfo;
   assert(!neko::parseAtHomeServerJson(badHttp, badInfo));
-  std::printf("PASS: MangaDex at-home SAX parser (dataSaver priority + HTTPS/path guards)\n");
+  std::printf("PASS: MangaDex at-home SAX parser (full-quality priority + dataSaver fallback + HTTPS/path guards)\n");
+}
+
+static void testMangaSharpThinLinePreservationAndProbe() {
+  // 1. Verify probeImageFile distinguishes baseline vs progressive JPEG, valid vs oversized PNG, and VP8 WebP
+  {
+    const auto webpProbe = neko::probeImageFile("/tmp/p0.webp");
+    assert(webpProbe.format == neko::MangaImageFormat::WEBP);
+    assert(webpProbe.width == 64 && webpProbe.height == 64);
+    assert(webpProbe.fullResDecodable && webpProbe.decodable);
+  }
+  {
+    const auto baseJpg = neko::probeImageFile("/tmp/base.jpg");
+    assert(baseJpg.format == neko::MangaImageFormat::JPEG);
+    assert(baseJpg.width == 1200 && baseJpg.height == 1800);
+    assert(!baseJpg.progressiveJpeg && baseJpg.fullResDecodable && baseJpg.decodable);
+  }
+  {
+    const auto progJpg = neko::probeImageFile("/tmp/prog.jpg");
+    assert(progJpg.format == neko::MangaImageFormat::JPEG);
+    assert(progJpg.width == 1200 && progJpg.height == 1800);
+    assert(progJpg.progressiveJpeg && !progJpg.fullResDecodable && progJpg.decodable);
+  }
+  {
+    const auto okPng = neko::probeImageFile("/tmp/valid.png");
+    assert(okPng.format == neko::MangaImageFormat::PNG);
+    assert(okPng.width == 1200 && okPng.height == 1800);
+    assert(okPng.fullResDecodable && okPng.decodable);
+  }
+  {
+    const auto hugePng = neko::probeImageFile("/tmp/huge.png");
+    assert(hugePng.format == neko::MangaImageFormat::PNG);
+    assert(!hugePng.fullResDecodable && !hugePng.decodable);
+  }
+
+  // 2. Verify MangaSharp preserves 1px thin black lines under 3x downscaling (where Standard box+Atkinson loses them!)
+  struct VecPrint final : public Print {
+    std::vector<uint8_t> bytes;
+    size_t write(uint8_t b) override { bytes.push_back(b); return 1; }
+  };
+
+  auto renderSyntheticThinLines = [](BmpProcessMode mode, std::vector<uint8_t>& outBytes) {
+    VecPrint vp;
+    BmpStreamWriter writer;
+    assert(writer.begin(vp, 100, 100, true, false, mode));
+    GrayRowScaler scaler;
+    assert(scaler.begin(300, 300, writer, mode));
+    std::vector<uint8_t> row(300, 255);
+    for (int y = 0; y < 300; ++y) {
+      std::fill(row.begin(), row.end(), (y == 150) ? 0 : 255);  // 1px horizontal black line at y=150
+      row[150] = 0;                                             // 1px vertical black line at x=150
+      assert(scaler.writeRow(row.data(), y));
+    }
+    outBytes = std::move(vp.bytes);
+  };
+
+  std::vector<uint8_t> stdBmp, sharpBmp;
+  renderSyntheticThinLines(BmpProcessMode::Standard, stdBmp);
+  renderSyntheticThinLines(BmpProcessMode::MangaSharp, sharpBmp);
+
+  const size_t bmpOff = 62;
+  const size_t rowBytes = ((100 + 31) / 32) * 4;
+  auto countBlackOnLine = [&](const std::vector<uint8_t>& bmp, bool vertical) {
+    int blacks = 0;
+    for (int i = 10; i < 90; ++i) {
+      const int x = vertical ? 50 : i;
+      const int y = vertical ? i : 50;
+      const uint8_t bit = (bmp[bmpOff + y * rowBytes + (x >> 3)] >> (7 - (x & 7))) & 1U;
+      if (bit == 0) blacks++;
+    }
+    return blacks;
+  };
+  const int stdVert = countBlackOnLine(stdBmp, true);
+  const int stdHoriz = countBlackOnLine(stdBmp, false);
+  const int sharpVert = countBlackOnLine(sharpBmp, true);
+  const int sharpHoriz = countBlackOnLine(sharpBmp, false);
+  assert(sharpVert >= 75 && sharpHoriz >= 75);
+  assert(sharpVert > stdVert && sharpHoriz > stdHoriz);
+
+  // 3. Verify smooth bilinear upscale in MangaSharp mode (64x64 -> 128x128)
+  {
+    VecPrint vp;
+    BmpStreamWriter writer;
+    assert(writer.begin(vp, 128, 128, true, false, BmpProcessMode::MangaSharp));
+    GrayRowScaler scaler;
+    assert(scaler.begin(64, 64, writer, BmpProcessMode::MangaSharp));
+    std::vector<uint8_t> row(64, 255);
+    for (int y = 0; y < 64; ++y) {
+      std::fill(row.begin(), row.end(), y < 32 ? 0 : 255);
+      assert(scaler.writeRow(row.data(), y));
+    }
+    assert(vp.bytes.size() == 62 + (((128 + 31) / 32) * 4) * 128);
+  }
+  std::printf("PASS: MangaSharp 1px thin-line preservation (vert %d vs %d, horiz %d vs %d) & header probe\n",
+              sharpVert, stdVert, sharpHoriz, stdHoriz);
 }
 
 static void testXtcRoundTripWithRealParser() {
@@ -464,7 +572,48 @@ static void testXtcRoundTripWithRealParser() {
   assert(pxAt(264, 400) == 1);  // white center of JPEG
 
   parser.close();
-  std::printf("PASS: MangaXtcBuilder -> real XtcParser 3-page mixed WebP/PNG/JPEG round-trip\n");
+  // Verify streaming 2x high-res XTC round-trip (1056x1584 -> openPageStream + 1:1 native zoom + 4-level gray map)
+  {
+    const std::string hdXtc = "/Manga/One Piece/Ch_0002.xtc";
+    size_t hdPacked = 0;
+    assert(neko::buildChapterXtc({"/tmp/p0.webp"}, "/.crossink/neko/tmp/page.bmp", hdXtc, "One Piece - Ch. 2",
+                                 "MangaDex / Neko-Lite", 1056, 1584, nullptr, nullptr, &hdPacked));
+    assert(hdPacked == 1);
+    xtc::XtcParser hdParser;
+    assert(hdParser.open(hdXtc.c_str()) == xtc::XtcError::OK);
+    assert(hdParser.getWidth() == 1056 && hdParser.getHeight() == 1584 && hdParser.getBitDepth() == 1);
+    uint64_t dataOff = 0;
+    uint16_t sw = 0, sh = 0;
+    assert(hdParser.openPageStream(0, dataOff, sw, sh));
+    assert(sw == 1056 && sh == 1584);
+    const size_t rowBytes = (sw + 7) / 8;  // 132 bytes
+    std::vector<uint8_t> row(rowBytes);
+    // Top white margin (y=10) must be all 0xFF
+    assert(hdParser.readPageStreamAt(dataOff + 10 * rowBytes, row.data(), rowBytes) == rowBytes);
+    for (uint8_t b : row) assert(b == 0xFF);
+    // Bottom-left quadrant of centered 1056x1056 WebP (y = 264 + 750 = 1014, x = 200) must be black (0)
+    assert(hdParser.readPageStreamAt(dataOff + 1014 * rowBytes, row.data(), rowBytes) == rowBytes);
+    assert(((row[200 >> 3] >> (7 - (200 & 7))) & 1U) == 0);
+    // Top-right quadrant (y = 264 + 200 = 464, x = 800) must be white (1)
+    assert(hdParser.readPageStreamAt(dataOff + 464 * rowBytes, row.data(), rowBytes) == rowBytes);
+    assert(((row[800 >> 3] >> (7 - (800 & 7))) & 1U) == 1);
+    hdParser.closePageStream();
+    hdParser.close();
+
+    // Verify 2x->1x 4-level grayscale density mapping
+    assert(neko::mapBlackCoverageToGrayLevel(0, 4) == 3);
+    assert(neko::mapBlackCoverageToGrayLevel(1, 4) == 2);
+    assert(neko::mapBlackCoverageToGrayLevel(2, 4) == 1);
+    assert(neko::mapBlackCoverageToGrayLevel(3, 4) == 0);
+    assert(neko::mapBlackCoverageToGrayLevel(4, 4) == 0);
+
+    // Verify native 1:1 2x zoom viewport on 1056x1584 is exact 528x792
+    const auto vp0 = neko::ZoomViewport::forZone(0, 1056, 1584);
+    assert(vp0.srcW == 528 && vp0.srcH == 792 && vp0.srcX == 528 && vp0.srcY == 0);
+    const auto vp5 = neko::ZoomViewport::forZone(5, 1056, 1584);
+    assert(vp5.srcW == 528 && vp5.srcH == 792 && vp5.srcX == 0 && vp5.srcY == 792);
+  }
+  std::printf("PASS: 2x HD XTC (1056x1584) streaming + native 1:1 zoom viewport + 4-level gray mapping\n");
 }
 
 static void testMangaZoomViewport() {
@@ -556,14 +705,123 @@ static void testLatestReadableAndProbeSax() {
   std::printf("PASS: Latest readable dedup SAX & external-chapter probe SAX\n");
 }
 
+static void testReadStoreAndStorageEstimator() {
+  // 1. Key extraction and path validation
+  assert(neko::extractMangaKey("/Manga/One Piece/Ch_0001.xtc") == "One Piece/Ch_0001.xtc");
+  assert(neko::extractMangaKey("/Manga/Berserk/Ch_0012.5.xtc") == "Berserk/Ch_0012.5.xtc");
+  assert(neko::extractMangaKey("/Books/Dune.xtc").empty());
+  assert(neko::extractMangaKey("/Manga/NoSubdir.xtc").empty());
+  assert(neko::extractMangaKey("/Manga/../evil/Ch_0001.xtc").empty());
+  assert(neko::extractMangaKey("/Manga/Series/Sub/Ch_0001.xtc").empty());
+  assert(neko::makeMangaKey("One Piece", "Ch_0042.xtc") == "One Piece/Ch_0042.xtc");
+  assert(neko::makeMangaKey("../bad", "Ch_0001.xtc").empty());
+
+  // 2. Offline chapter display formatting
+  assert(neko::formatOfflineChapterTitle("Ch_0001.xtc") == "Ch. 1");
+  assert(neko::formatOfflineChapterTitle("Ch_0012.5.xtc") == "Ch. 12.5");
+  assert(neko::formatOfflineChapterTitle("Ch_0000.xtc") == "Ch. 0");
+  assert(neko::formatOfflineChapterTitle("Ch_Oneshot_abcdef12.xtc") == "Oneshot");
+  assert(neko::formatOfflineChapterTitle("CustomBonus.XTC") == "CustomBonus");
+
+  // 3. Human-readable byte size formatting
+  assert(neko::formatByteSize(512) == "512 B");
+  assert(neko::formatByteSize(2048) == "2 KB");
+  assert(neko::formatByteSize(5ULL * 1024ULL * 1024ULL) == "5.0 MB");
+  assert(neko::formatByteSize(128ULL * 1024ULL * 1024ULL) == "128 MB");
+  assert(neko::formatByteSize(2ULL * 1024ULL * 1024ULL * 1024ULL) == "2.0 GB");
+
+  // 4. Series storage estimator (2x HD X3 = 1056x1584 -> ~209 KB/page -> ~4.2 MB per 20-page ch)
+  {
+    // Plenty of space (2 GB free) -> fits 50 chapters
+    const auto fitPlan = neko::estimateSeriesStorage(1056, 1584, 20, 50, true, 2ULL * 1024ULL * 1024ULL * 1024ULL);
+    assert(fitPlan.spaceKnown);
+    assert(fitPlan.fitsEntireSeries);
+    assert(fitPlan.maxChaptersThatFit == 50);
+    assert(fitPlan.bytesPerChapter > 4000000ULL && fitPlan.bytesPerChapter < 4400000ULL);
+
+    // Limited space (100 MB free - 64 MB reserve = 36 MB usable -> ~8 chapters fit out of 100)
+    const auto tightPlan = neko::estimateSeriesStorage(1056, 1584, 20, 100, true, 100ULL * 1024ULL * 1024ULL);
+    assert(tightPlan.spaceKnown);
+    assert(!tightPlan.fitsEntireSeries);
+    assert(tightPlan.usableBytes == 36ULL * 1024ULL * 1024ULL);
+    assert(tightPlan.maxChaptersThatFit >= 8 && tightPlan.maxChaptersThatFit <= 9);
+
+    // Below 64 MB safety reserve -> 0 chapters fit
+    const auto fullPlan = neko::estimateSeriesStorage(1056, 1584, 20, 10, true, 40ULL * 1024ULL * 1024ULL);
+    assert(!fullPlan.fitsEntireSeries);
+    assert(fullPlan.usableBytes == 0);
+    assert(fullPlan.maxChaptersThatFit == 0);
+
+    // Unknown SD free space -> allows downloading without blocking
+    const auto unkPlan = neko::estimateSeriesStorage(1056, 1584, 20, 25, false, 0);
+    assert(!unkPlan.spaceKnown);
+    assert(unkPlan.fitsEntireSeries);
+    assert(unkPlan.maxChaptersThatFit == 25);
+  }
+
+  // 5. NekoReadStore SD persistence, toggle, markReadAndSave, and .bak recovery
+  {
+    Storage.remove(neko::NekoReadStore::kFilePath);
+    Storage.remove(neko::NekoReadStore::kBakPath);
+
+    neko::NekoReadStore store;
+    assert(!store.load());
+    assert(store.size() == 0);
+
+    assert(store.setReadPath("/Manga/One Piece/Ch_0001.xtc", true));
+    assert(!store.setReadPath("/Manga/One Piece/Ch_0001.xtc", true));  // Idempotent
+    assert(store.setReadPath("/Manga/One Piece/Ch_0002.xtc", true));
+    assert(!store.setReadPath("/Books/Novel.xtc", true));              // Rejects non-/Manga/
+    assert(store.isReadPath("/Manga/One Piece/Ch_0001.xtc"));
+    assert(!store.isReadPath("/Manga/One Piece/Ch_0003.xtc"));
+    assert(store.save());
+
+    // Reload from SD
+    neko::NekoReadStore reloaded;
+    assert(reloaded.load());
+    assert(reloaded.size() == 2);
+    assert(reloaded.isReadKey("One Piece/Ch_0001.xtc"));
+    assert(reloaded.isReadKey("One Piece/Ch_0002.xtc"));
+
+    // Toggle off -> save -> reload
+    assert(!reloaded.toggleReadKey("One Piece/Ch_0001.xtc"));
+    assert(reloaded.save());
+    neko::NekoReadStore afterToggle;
+    assert(afterToggle.load());
+    assert(afterToggle.size() == 1);
+    assert(!afterToggle.isReadKey("One Piece/Ch_0001.xtc"));
+    assert(afterToggle.isReadKey("One Piece/Ch_0002.xtc"));
+
+    // Convenience helper markReadAndSave()
+    assert(!neko::NekoReadStore::markReadAndSave("/Books/SomeBook.xtc"));
+    assert(neko::NekoReadStore::markReadAndSave("/Manga/Berserk/Ch_0001.xtc"));
+    assert(neko::NekoReadStore::markReadAndSave("/Manga/Berserk/Ch_0001.xtc"));  // Already read -> fast true
+    neko::NekoReadStore afterMark;
+    assert(afterMark.load());
+    assert(afterMark.isReadKey("Berserk/Ch_0001.xtc"));
+    assert(afterMark.isReadKey("One Piece/Ch_0002.xtc"));
+
+    // .bak recovery when primary read_state.txt is missing
+    assert(Storage.replaceFile(neko::NekoReadStore::kFilePath, neko::NekoReadStore::kBakPath));
+    assert(!Storage.exists(neko::NekoReadStore::kFilePath));
+    neko::NekoReadStore recovered;
+    assert(recovered.load());
+    assert(recovered.size() == 2);
+    assert(recovered.isReadKey("Berserk/Ch_0001.xtc"));
+  }
+  std::printf("PASS: NekoReadStore SD persistence (.bak recovery) & SD series storage estimator\n");
+}
+
 int main() {
   testValidatorsAndPaths();
   testMangaSearchSax();
   testLatestReadableAndProbeSax();
   testChapterFeedSax();
   testAtHomeSax();
+  testMangaSharpThinLinePreservationAndProbe();
   testXtcRoundTripWithRealParser();
   testMangaZoomViewport();
+  testReadStoreAndStorageEstimator();
   std::printf("ALL NEKO-LITE TESTS PASSED\n");
   return 0;
 }
@@ -588,6 +846,20 @@ def main() -> int:
     (fs_root / "tmp" / "p1.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16)
     (fs_root / "tmp" / "p2.jpg").write_bytes(b"\xff\xd8\xff\xe0" + b"\x00" * 16)
     (fs_root / "tmp" / "p3.bad").write_bytes(b"NOT_AN_IMAGE_FILE")
+    # Minimal baseline SOF0 JPEG (1200x1800) and progressive SOF2 JPEG (1200x1800) for header probe tests
+    (fs_root / "tmp" / "base.jpg").write_bytes(
+        b"\xff\xd8\xff\xe0\x00\x04\x00\x00\xff\xc0\x00\x0b\x08\x07\x08\x04\xb0\x01\x01\x11\x00"
+    )
+    (fs_root / "tmp" / "prog.jpg").write_bytes(
+        b"\xff\xd8\xff\xe0\x00\x04\x00\x00\xff\xc2\x00\x0b\x08\x07\x08\x04\xb0\x01\x01\x11\x00"
+    )
+    # Valid 1200x1800 grayscale PNG IHDR and oversized 3000x4000 PNG IHDR
+    (fs_root / "tmp" / "valid.png").write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x04\xb0\x00\x00\x07\x08\x08\x00\x00\x00\x00"
+    )
+    (fs_root / "tmp" / "huge.png").write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x0b\xb8\x00\x00\x0f\xa0\x08\x02\x00\x00\x00"
+    )
 
     write_stubs(stub_dir, fs_root)
     harness = tmp_dir / "harness.cpp"
@@ -615,6 +887,7 @@ def main() -> int:
         str(harness),
         str(ROOT / "src" / "util" / "MangaDexClient.cpp"),
         str(ROOT / "src" / "util" / "MangaXtcBuilder.cpp"),
+        str(ROOT / "src" / "util" / "NekoReadStore.cpp"),
         str(ROOT / "lib" / "WebpToBmpConverter" / "WebpToBmpConverter.cpp"),
         str(ROOT / "lib" / "GfxRenderer" / "BmpStreamWriter.cpp"),
         str(ROOT / "lib" / "GfxRenderer" / "BitmapHelpers.cpp"),

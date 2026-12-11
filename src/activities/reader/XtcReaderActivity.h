@@ -12,6 +12,7 @@ class XtcReaderActivity final : public ReaderActivity {
   uint32_t currentPage = 0;
   bool zoomed = false;
   uint8_t zoomZone = 0;
+  bool markedMangaRead = false;
 
   enum class StatusBarOverlayPosition { Bottom, Top };
   struct StatusBarInfo {
@@ -21,12 +22,16 @@ class XtcReaderActivity final : public ReaderActivity {
   };
 
   void renderPage();
+  bool renderHighRes1BitPage(uint16_t screenW, uint16_t screenH);
   void drawZoomMinimap() const;
+  void drawReadingButtonHints() const;
+  void drawOverlays(bool isGrayDifferentialPass) const;
   void openChapterSelection();
   void renderStatusBarOverlay(GfxRenderer& renderer, StatusBarOverlayPosition position) const;
   StatusBarInfo getStatusBarInfo() const;
   void saveProgress() const;
   void loadProgress();
+  void markMangaReadIfFinished();
 
   bool loadBook() override;
   std::string getBookTitle() const override { return xtc ? xtc->getTitle() : ""; }
@@ -34,6 +39,7 @@ class XtcReaderActivity final : public ReaderActivity {
   std::string getBookThumbBmpPath() const override { return xtc ? xtc->getThumbBmpPath() : ""; }
   bool handleFormatInput() override;
   void renderBook() override;
+  void onEndOfBookRendered() override;
   void applyInitialOrientation() override;
 
  public:

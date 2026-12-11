@@ -742,11 +742,26 @@ class AtHomeSax {
 
 }  // namespace
 
+std::string AtHomeInfo::fullPageUrl(size_t index) const {
+  if (index >= dataPages.size() || !isSafeHttpsBaseUrl(baseUrl) || !isSafeHash(hash)) return {};
+  if (!isSafePageFilename(dataPages[index])) return {};
+  return baseUrl + "/data/" + hash + "/" + dataPages[index];
+}
+
+std::string AtHomeInfo::dataSaverPageUrl(size_t index) const {
+  if (index >= dataSaverPages.size() || !isSafeHttpsBaseUrl(baseUrl) || !isSafeHash(hash)) return {};
+  if (!isSafePageFilename(dataSaverPages[index])) return {};
+  return baseUrl + "/data-saver/" + hash + "/" + dataSaverPages[index];
+}
+
 std::string AtHomeInfo::pageUrl(size_t index) const {
-  const auto& pages = preferredPages();
-  if (index >= pages.size() || !isSafeHttpsBaseUrl(baseUrl) || !isSafeHash(hash)) return {};
-  if (!isSafePageFilename(pages[index])) return {};
-  return baseUrl + (useDataSaver() ? "/data-saver/" : "/data/") + hash + "/" + pages[index];
+  if (!dataPages.empty()) return fullPageUrl(index);
+  return dataSaverPageUrl(index);
+}
+
+std::string AtHomeInfo::fallbackPageUrl(size_t index) const {
+  if (!dataPages.empty()) return dataSaverPageUrl(index);
+  return {};
 }
 
 bool isValidUuid(const std::string& id) {
@@ -1018,7 +1033,7 @@ bool fetchJsonWithRetry(freeink::SecureHttpClient& http, const std::string& url,
   for (int attempt = 0; attempt < 2; ++attempt) {
     if (attempt > 0) {
       http.end();
-      delay(350);
+      delay(lastStatus == 429 ? 3000 : 350);
       LOG_INF("NEKO", "Retrying %s (heap=%u, maxAlloc=%u)", opName, static_cast<unsigned>(ESP.getFreeHeap()),
               static_cast<unsigned>(ESP.getMaxAllocHeap()));
     }
@@ -1062,8 +1077,8 @@ bool fetchJsonWithRetry(freeink::SecureHttpClient& http, const std::string& url,
             status, http.responseComplete() ? 1 : 0, sinkError ? 1 : 0, static_cast<unsigned>(ESP.getFreeHeap()),
             static_cast<unsigned>(ESP.getMaxAllocHeap()));
 
-    // Do not retry non-transient 4xx client errors (except 408/429 handled by user)
-    if (status >= 400 && status < 500) break;
+    // Do not retry non-transient 4xx client errors (retry 408 timeout / 429 rate-limit once)
+    if (status >= 400 && status < 500 && status != 408 && status != 429) break;
     if (sinkError) break;
   }
 
@@ -1111,7 +1126,14 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
     }
     if (attempt > 0) {
       impl_->http.end();
-      delay(300);
+      const uint32_t waitMs = (lastStatus == 429) ? 2500u : 300u;
+      for (uint32_t waited = 0; waited < waitMs; waited += 50) {
+        if (cancelFlag && *cancelFlag) {
+          outError = "Download cancelled";
+          return false;
+        }
+        delay(50);
+      }
       LOG_INF("NEKO", "Retrying page download (heap=%u, maxAlloc=%u)", static_cast<unsigned>(ESP.getFreeHeap()),
               static_cast<unsigned>(ESP.getMaxAllocHeap()));
     }
@@ -1176,7 +1198,7 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
     LOG_INF("NEKO", "Page attempt %d failed: status=%d complete=%d bytes=%u heap=%u", attempt + 1, status,
             impl_->http.responseComplete() ? 1 : 0, static_cast<unsigned>(downloaded),
             static_cast<unsigned>(ESP.getFreeHeap()));
-    if (status >= 400 && status < 500) break;
+    if (status >= 400 && status < 500 && status != 408 && status != 429) break;
   }
 
   outError = httpErrorString("Page download", lastStatus);

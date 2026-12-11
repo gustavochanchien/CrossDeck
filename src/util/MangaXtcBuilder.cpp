@@ -19,11 +19,114 @@ constexpr size_t kMetadataSize = 256;       // 128 B title + 64 B author + 64 B 
 constexpr uint64_t kPageTableOffset = 0x138;
 
 uint16_t readLE16(const uint8_t* p) { return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8); }
+uint16_t readBE16(const uint8_t* p) { return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | p[1]); }
 uint32_t readLE32(const uint8_t* p) {
   return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) |
          (static_cast<uint32_t>(p[3]) << 24);
 }
+uint32_t readBE32(const uint8_t* p) {
+  return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+         (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+}
 int32_t readLE32Signed(const uint8_t* p) { return static_cast<int32_t>(readLE32(p)); }
+
+void probeJpegHeader(HalFile& file, MangaImageProbe& out) {
+  if (!file.seek(2)) return;  // Skip SOI (0xFF 0xD8)
+  const size_t fileSize = file.size();
+  size_t pos = 2;
+  int markersVisited = 0;
+  while (pos + 4 <= fileSize && markersVisited < 64) {
+    markersVisited++;
+    if (!file.seek(pos)) return;
+    uint8_t b = 0;
+    if (file.read(&b, 1) != 1) return;
+    pos++;
+    if (b != 0xFF) continue;
+    while (b == 0xFF && pos < fileSize) {
+      if (file.read(&b, 1) != 1) return;
+      pos++;
+    }
+    if (b == 0x00 || (b >= 0xD0 && b <= 0xD7) || b == 0x01) continue;  // Stuffed byte / RST / TEM
+    if (b == 0xD9 || b == 0xDA) return;                                // EOI / SOS before SOF
+
+    uint8_t lenBuf[2];
+    if (file.read(lenBuf, 2) != 2) return;
+    const uint16_t segLen = readBE16(lenBuf);
+    if (segLen < 2 || pos + segLen > fileSize) return;
+
+    const bool isSofBaseline = (b == 0xC0 || b == 0xC1);
+    const bool isSofProgressive = (b == 0xC2);
+    if (isSofBaseline || isSofProgressive) {
+      if (segLen < 7) return;
+      uint8_t sof[5];
+      if (file.read(sof, 5) != 5) return;
+      out.height = static_cast<int>(readBE16(sof + 1));
+      out.width = static_cast<int>(readBE16(sof + 3));
+      out.progressiveJpeg = isSofProgressive;
+      if (out.width > 0 && out.height > 0) {
+        if (isSofBaseline) {
+          out.fullResDecodable = (out.width <= 4096 && out.height <= 6144);
+          out.decodable = out.fullResDecodable;
+        } else {
+          out.fullResDecodable = false;
+          out.decodable = (out.width <= 2048 && out.height <= 3072);
+        }
+      }
+      return;
+    }
+
+    pos += segLen;
+  }
+}
+
+void probePngHeader(HalFile& file, MangaImageProbe& out) {
+  if (!file.seek(0)) return;
+  uint8_t hdr[29];
+  if (file.read(hdr, sizeof(hdr)) != static_cast<int>(sizeof(hdr))) return;
+  if (memcmp(hdr + 12, "IHDR", 4) != 0) return;
+
+  const uint32_t w = readBE32(hdr + 16);
+  const uint32_t h = readBE32(hdr + 20);
+  const uint8_t bitDepth = hdr[24];
+  const uint8_t colorType = hdr[25];
+  const uint8_t compression = hdr[26];
+  const uint8_t filter = hdr[27];
+  const uint8_t interlace = hdr[28];
+
+  out.width = static_cast<int>(w);
+  out.height = static_cast<int>(h);
+  if (w == 0 || h == 0 || w > 2048 || h > 3072) return;
+  if (compression != 0 || filter != 0 || interlace != 0) return;
+
+  uint32_t rawRowBytes = 0;
+  switch (colorType) {
+    case 0:  // grayscale
+      if (bitDepth != 1 && bitDepth != 2 && bitDepth != 4 && bitDepth != 8 && bitDepth != 16) return;
+      rawRowBytes = (bitDepth == 16) ? (w * 2) : (bitDepth == 8 ? w : (w * bitDepth + 7) / 8);
+      break;
+    case 2:  // RGB
+      if (bitDepth != 8 && bitDepth != 16) return;
+      rawRowBytes = w * ((bitDepth == 16) ? 6u : 3u);
+      break;
+    case 3:  // palette
+      if (bitDepth != 1 && bitDepth != 2 && bitDepth != 4 && bitDepth != 8) return;
+      rawRowBytes = (w * bitDepth + 7) / 8;
+      break;
+    case 4:  // gray+alpha
+      if (bitDepth != 8 && bitDepth != 16) return;
+      rawRowBytes = w * ((bitDepth == 16) ? 4u : 2u);
+      break;
+    case 6:  // RGBA
+      if (bitDepth != 8 && bitDepth != 16) return;
+      rawRowBytes = w * ((bitDepth == 16) ? 8u : 4u);
+      break;
+    default:
+      return;
+  }
+  if (rawRowBytes > 16384) return;
+  out.fullResDecodable = true;
+  out.decodable = true;
+}
 
 // Stream a 1-bit BMP file onto a centered white pageWidth x pageHeight XTG page inside xtcOut.
 bool appendBmpAsXtgPage(HalFile& bmpFile, HalFile& xtcOut, uint16_t pageWidth, uint16_t pageHeight,
@@ -149,6 +252,29 @@ MangaImageFormat detectImageFormat(HalFile& file) {
   return MangaImageFormat::UNKNOWN;
 }
 
+MangaImageProbe probeImageFile(const std::string& srcPath) {
+  MangaImageProbe out{};
+  HalFile file;
+  if (!Storage.openFileForRead("NEKO", srcPath, file)) return out;
+  out.format = detectImageFormat(file);
+  if (out.format == MangaImageFormat::JPEG) {
+    probeJpegHeader(file, out);
+  } else if (out.format == MangaImageFormat::PNG) {
+    probePngHeader(file, out);
+  } else if (out.format == MangaImageFormat::WEBP) {
+    int w = 0;
+    int h = 0;
+    if (WebpToBmpConverter::probeDimensions(file, w, h)) {
+      out.width = w;
+      out.height = h;
+      out.fullResDecodable = true;
+      out.decodable = true;
+    }
+  }
+  file.close();
+  return out;
+}
+
 bool convertImageTo1BitBmp(const std::string& srcPath, const std::string& bmpPath, int maxWidth, int maxHeight) {
   HalFile inFile;
   if (!Storage.openFileForRead("NEKO", srcPath, inFile)) {
@@ -174,13 +300,13 @@ bool convertImageTo1BitBmp(const std::string& srcPath, const std::string& bmpPat
   bool ok = false;
   switch (fmt) {
     case MangaImageFormat::JPEG:
-      ok = JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(inFile, bmpOut, maxWidth, maxHeight, false);
+      ok = JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(inFile, bmpOut, maxWidth, maxHeight, false, true);
       break;
     case MangaImageFormat::PNG:
-      ok = PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(inFile, bmpOut, maxWidth, maxHeight, false);
+      ok = PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(inFile, bmpOut, maxWidth, maxHeight, false, true);
       break;
     case MangaImageFormat::WEBP:
-      ok = WebpToBmpConverter::webpFileTo1BitBmpStreamWithSize(inFile, bmpOut, maxWidth, maxHeight, false);
+      ok = WebpToBmpConverter::webpFileTo1BitBmpStreamWithSize(inFile, bmpOut, maxWidth, maxHeight, false, true);
       break;
     default:
       ok = false;

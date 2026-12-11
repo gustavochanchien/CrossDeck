@@ -158,6 +158,86 @@ bool Xtc::generateCoverBmp() const {
   // Get bit depth
   const uint8_t bitDepth = parser->getBitDepth();
 
+  // Streaming fallback for high-resolution 1-bit XTC pages (e.g. 2x manga 1056x1584 = 209 KB)
+  // so sleep-screen cover generation never OOMs on ESP32-C3 and produces a crisp 2-bit cover.
+  constexpr size_t kMaxInRamPageBytes = 60000;
+  if (bitDepth == 1) {
+    const size_t fullBytes = static_cast<size_t>((pageInfo.width + 7) / 8) * pageInfo.height;
+    if (fullBytes > kMaxInRamPageBytes) {
+      uint64_t dataOffset = 0;
+      uint16_t srcW = 0;
+      uint16_t srcH = 0;
+      if (!openPageStream(0, dataOffset, srcW, srcH)) {
+        LOG_ERR("XTC", "Failed to open cover page stream");
+        return false;
+      }
+      const size_t srcRowBytes = (srcW + 7) / 8;
+      const uint16_t dstW = std::max<uint16_t>(1, static_cast<uint16_t>(srcW / 2));
+      const uint16_t dstH = std::max<uint16_t>(1, static_cast<uint16_t>(srcH / 2));
+      const uint32_t rowSize2 = ((static_cast<uint32_t>(dstW) * 2 + 31) / 32) * 4;
+      auto stripBuf = makeUniqueNoThrow<uint8_t[]>(srcRowBytes * 2 + rowSize2);
+      if (!stripBuf) {
+        closePageStream();
+        LOG_ERR("XTC", "OOM allocating streaming cover buffers");
+        return false;
+      }
+      uint8_t* row0 = stripBuf.get();
+      uint8_t* row1 = row0 + srcRowBytes;
+      uint8_t* outRow = row1 + srcRowBytes;
+
+      HalFile coverBmp;
+      if (!Storage.openFileForWrite("XTC", getCoverBmpPath(), coverBmp)) {
+        closePageStream();
+        return false;
+      }
+      // clang-format off
+      uint8_t hdr[70] = {
+          'B', 'M', 0, 0, 0, 0, 0, 0, 0, 0, 70, 0, 0, 0,
+          40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 2, 0,
+          0, 0, 0, 0, 0, 0, 0, 0, 0x13, 0x0B, 0, 0, 0x13, 0x0B, 0, 0,
+          4, 0, 0, 0, 4, 0, 0, 0,
+          0x00, 0x00, 0x00, 0x00, 0x55, 0x55, 0x55, 0x00,
+          0xAA, 0xAA, 0xAA, 0x00, 0xFF, 0xFF, 0xFF, 0x00};
+      // clang-format on
+      const uint32_t imageSize = rowSize2 * dstH;
+      const uint32_t fileSize = sizeof(hdr) + imageSize;
+      const int32_t topDownHeight = -static_cast<int32_t>(dstH);
+      memcpy(hdr + 2, &fileSize, 4);
+      memcpy(hdr + 18, &dstW, 2);
+      memcpy(hdr + 22, &topDownHeight, 4);
+      memcpy(hdr + 34, &imageSize, 4);
+      coverBmp.write(hdr, sizeof(hdr));
+
+      static constexpr uint8_t kBlackToBmp[5] = {3, 2, 1, 0, 0};
+      uint8_t rowsSinceYield = 0;
+      for (uint16_t dy = 0; dy < dstH; ++dy) {
+        const uint16_t sy0 = static_cast<uint16_t>(dy * 2);
+        const uint16_t sy1 = static_cast<uint16_t>(std::min<int>(srcH - 1, sy0 + 1));
+        if (readPageStreamAt(dataOffset + static_cast<uint64_t>(sy0) * srcRowBytes, row0, srcRowBytes) != srcRowBytes ||
+            readPageStreamAt(dataOffset + static_cast<uint64_t>(sy1) * srcRowBytes, row1, srcRowBytes) != srcRowBytes) {
+          closePageStream();
+          return false;
+        }
+        memset(outRow, 0x00, rowSize2);
+        for (uint16_t dx = 0; dx < dstW; ++dx) {
+          const uint16_t sx0 = static_cast<uint16_t>(dx * 2);
+          const uint16_t sx1 = static_cast<uint16_t>(std::min<int>(srcW - 1, sx0 + 1));
+          const uint8_t b00 = ((row0[sx0 >> 3] >> (7 - (sx0 & 7))) & 1U) == 0 ? 1 : 0;
+          const uint8_t b01 = ((row0[sx1 >> 3] >> (7 - (sx1 & 7))) & 1U) == 0 ? 1 : 0;
+          const uint8_t b10 = ((row1[sx0 >> 3] >> (7 - (sx0 & 7))) & 1U) == 0 ? 1 : 0;
+          const uint8_t b11 = ((row1[sx1 >> 3] >> (7 - (sx1 & 7))) & 1U) == 0 ? 1 : 0;
+          const uint8_t bmpVal = kBlackToBmp[b00 + b01 + b10 + b11];
+          outRow[(dx * 2) / 8] |= static_cast<uint8_t>(bmpVal << (6 - ((dx * 2) % 8)));
+        }
+        coverBmp.write(outRow, rowSize2);
+        yieldDuringThumbnail(rowsSinceYield);
+      }
+      closePageStream();
+      LOG_DBG("XTC", "Generated streamed 2-bit cover BMP (%dx%d): %s", dstW, dstH, getCoverBmpPath().c_str());
+      return true;
+    }
+  }
+
   // Allocate buffer for page data
   // XTG (1-bit): Row-major, ((width+7)/8) * height bytes
   // XTH (2-bit): Two column-major bit planes; each column occupies ceil(height/8) bytes
@@ -344,6 +424,95 @@ bool Xtc::generateThumbBmp(int height) const {
   LOG_DBG("XTC", "Generating thumb BMP: %dx%d -> %dx%d (scale: %.3f)", pageInfo.width, pageInfo.height, thumbWidth,
           thumbHeight, scale);
 
+  // Streaming fallback for high-resolution 1-bit XTC pages (avoids >60 KB heap alloc on ESP32-C3)
+  constexpr size_t kMaxInRamThumbSrcBytes = 60000;
+  if (bitDepth == 1) {
+    const size_t fullBytes = static_cast<size_t>((pageInfo.width + 7) / 8) * pageInfo.height;
+    if (fullBytes > kMaxInRamThumbSrcBytes) {
+      uint64_t dataOffset = 0;
+      uint16_t srcW = 0;
+      uint16_t srcH = 0;
+      if (!openPageStream(0, dataOffset, srcW, srcH)) {
+        LOG_ERR("XTC", "Failed to open thumb page stream");
+        return false;
+      }
+      const size_t srcRowBytes = (srcW + 7) / 8;
+      const uint32_t rowSize = (thumbWidth + 31) / 32 * 4;
+      auto stripScratch = makeUniqueNoThrow<uint8_t[]>(srcRowBytes + rowSize);
+      auto blackCounts = makeUniqueNoThrow<uint16_t[]>(thumbWidth);
+      auto sampleCounts = makeUniqueNoThrow<uint16_t[]>(thumbWidth);
+      if (!stripScratch || !blackCounts || !sampleCounts) {
+        closePageStream();
+        LOG_ERR("XTC", "OOM allocating streaming thumb buffers");
+        return false;
+      }
+      uint8_t* srcRow = stripScratch.get();
+      uint8_t* rowBuffer = stripScratch.get() + srcRowBytes;
+
+      HalFile thumbBmp;
+      if (!Storage.openFileForWrite("XTC", getThumbBmpPath(height), thumbBmp)) {
+        closePageStream();
+        return false;
+      }
+      BmpHeader bmpHeader;
+      createBmpHeader(&bmpHeader, thumbWidth, thumbHeight, BmpRowOrder::TopDown);
+      thumbBmp.write(reinterpret_cast<const uint8_t*>(&bmpHeader), sizeof(bmpHeader));
+
+      const uint32_t scaleInv_fp = static_cast<uint32_t>(65536.0f / scale);
+      uint8_t rowsSinceYield = 0;
+      for (uint16_t dstY = 0; dstY < thumbHeight; ++dstY) {
+        memset(rowBuffer, 0xFF, rowSize);
+        memset(blackCounts.get(), 0, thumbWidth * sizeof(uint16_t));
+        memset(sampleCounts.get(), 0, thumbWidth * sizeof(uint16_t));
+        uint32_t srcYStart = (static_cast<uint32_t>(dstY) * scaleInv_fp) >> 16;
+        uint32_t srcYEnd = (static_cast<uint32_t>(dstY + 1) * scaleInv_fp) >> 16;
+        if (srcYStart >= srcH) srcYStart = srcH - 1;
+        if (srcYEnd > srcH) srcYEnd = srcH;
+        if (srcYEnd <= srcYStart) srcYEnd = srcYStart + 1;
+
+        const uint32_t ySpan = srcYEnd - srcYStart;
+        const uint32_t yStep = ySpan > 4 ? (ySpan / 4) : 1;
+        uint32_t rowCount = 0;
+        for (uint32_t sy = srcYStart; sy < srcYEnd && rowCount < 4; sy += yStep, ++rowCount) {
+          if (readPageStreamAt(dataOffset + static_cast<uint64_t>(sy) * srcRowBytes, srcRow, srcRowBytes) !=
+              srcRowBytes) {
+            break;
+          }
+          for (uint16_t dstX = 0; dstX < thumbWidth; ++dstX) {
+            uint32_t srcXStart = (static_cast<uint32_t>(dstX) * scaleInv_fp) >> 16;
+            uint32_t srcXEnd = (static_cast<uint32_t>(dstX + 1) * scaleInv_fp) >> 16;
+            if (srcXStart >= srcW) srcXStart = srcW - 1;
+            if (srcXEnd > srcW) srcXEnd = srcW;
+            if (srcXEnd <= srcXStart) srcXEnd = srcXStart + 1;
+            for (uint32_t sx = srcXStart; sx < srcXEnd; ++sx) {
+              const uint8_t bit = (srcRow[sx >> 3] >> (7 - (sx & 7))) & 1U;
+              if (bit == 0) blackCounts[dstX]++;
+              sampleCounts[dstX]++;
+            }
+          }
+        }
+        for (uint16_t dstX = 0; dstX < thumbWidth; ++dstX) {
+          const uint32_t tot = sampleCounts[dstX];
+          const uint8_t avgGray =
+              tot > 0 ? static_cast<uint8_t>(((tot - blackCounts[dstX]) * 255u) / tot) : 255;
+          uint32_t hash = static_cast<uint32_t>(dstX) * 374761393u + static_cast<uint32_t>(dstY) * 668265263u;
+          hash = (hash ^ (hash >> 13)) * 1274126177u;
+          const int threshold = static_cast<int>(hash >> 24);
+          const int adjustedThreshold = 128 + ((threshold - 128) / 2);
+          if (avgGray < adjustedThreshold) {
+            rowBuffer[dstX / 8] &= static_cast<uint8_t>(~(1U << (7 - (dstX % 8))));
+          }
+        }
+        thumbBmp.write(rowBuffer, rowSize);
+        yieldDuringThumbnail(rowsSinceYield);
+      }
+      closePageStream();
+      LOG_DBG("XTC", "Generated streamed thumb BMP (%dx%d): %s", thumbWidth, thumbHeight,
+              getThumbBmpPath(height).c_str());
+      return true;
+    }
+  }
+
   // Allocate buffer for page data
   size_t bitmapSize;
   if (bitDepth == 2) {
@@ -520,6 +689,21 @@ size_t Xtc::loadPage(uint32_t pageIndex, uint8_t* buffer, size_t bufferSize) con
     return 0;
   }
   return const_cast<xtc::XtcParser*>(parser.get())->loadPage(pageIndex, buffer, bufferSize);
+}
+
+bool Xtc::openPageStream(uint32_t pageIndex, uint64_t& outPixelDataOffset, uint16_t& outWidth,
+                         uint16_t& outHeight) const {
+  if (!loaded || !parser) return false;
+  return const_cast<xtc::XtcParser*>(parser.get())->openPageStream(pageIndex, outPixelDataOffset, outWidth, outHeight);
+}
+
+size_t Xtc::readPageStreamAt(uint64_t fileOffset, uint8_t* dst, size_t len) const {
+  if (!loaded || !parser) return 0;
+  return const_cast<xtc::XtcParser*>(parser.get())->readPageStreamAt(fileOffset, dst, len);
+}
+
+void Xtc::closePageStream() const {
+  if (parser) const_cast<xtc::XtcParser*>(parser.get())->closePageStream();
 }
 
 uint8_t Xtc::calculateProgress(uint32_t currentPage) const {
