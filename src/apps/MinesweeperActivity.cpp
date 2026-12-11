@@ -311,9 +311,9 @@ void MinesweeperActivity::render(RenderLock&&) {
   renderer.drawText(SMALL_FONT_ID, safe.x + (safe.width - tw) / 2, safe.y + safe.height - metrics.buttonHintsHeight - 24,
                     tip, true);
 
-  const auto labels = mappedInput.mapLabels("Back", flagMode ? "Flag" : "Reveal", "Up", "Down");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  GUI.drawSideButtonHints(renderer, "<", ">");
+  const auto hints = mappedInput.mapDirectionalMenuHints("Back", flagMode ? "Flag" : "Reveal", "Up", "Down", "<", ">");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }
 

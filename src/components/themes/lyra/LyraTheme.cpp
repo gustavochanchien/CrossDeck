@@ -212,9 +212,16 @@ void LyraTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
 
     for (int i = 0; i < 2; i++) {
       if (labels[i] != nullptr && labels[i][0] != '\0') {
-        const int y = topHintButtonY + (i * buttonHeight) + 5;
+        const int y = topHintButtonY + i * (buttonHeight + 5);
         const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, labels[i]);
-        renderer.drawTextRotated90CW(SMALL_FONT_ID, x, y + (buttonHeight + textWidth) / 2, labels[i]);
+        const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
+        if (labels[i][1] == '\0' && textWidth <= buttonWidth - 2) {
+          const int tx = x + (buttonWidth - textWidth) / 2;
+          const int ty = y + (buttonHeight - textHeight) / 2;
+          renderer.drawText(SMALL_FONT_ID, tx, ty, labels[i]);
+        } else {
+          renderer.drawTextRotated90CW(SMALL_FONT_ID, x, y + (buttonHeight + textWidth) / 2, labels[i]);
+        }
       }
     }
   }

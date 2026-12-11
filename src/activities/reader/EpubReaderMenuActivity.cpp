@@ -9,6 +9,7 @@
 #include "KOReaderCredentialStore.h"
 #include "MappedInputManager.h"
 #include "ReaderUtils.h"
+#include "activities/settings/StatusBarSettingsActivity.h"
 #include "components/UITheme.h"
 #include "util/PluginEvents.h"
 #include "util/SlideSwitch.h"
@@ -104,6 +105,7 @@ void EpubReaderMenuActivity::buildMenuItems(std::vector<MenuItem>& items, const 
   }
   items.push_back({MenuAction::DELETE_CACHE, StrId::STR_DELETE_CACHE});
   items.push_back({MenuAction::TEXT_SETTINGS, StrId::STR_TEXT_SETTINGS});
+  items.push_back({MenuAction::STATUS_BAR, StrId::STR_STATUS_BAR});
 }
 
 void EpubReaderMenuActivity::toggleBluetooth() {
@@ -240,6 +242,9 @@ void EpubReaderMenuActivity::buildScreen(UiScreen& screen) {
       GUI.setCheckboxRow(menuRowItems[i], SETTINGS.ble.enabled);
     } else if (action == MenuAction::FRONTLIGHT) {
       GUI.setCheckboxRow(menuRowItems[i], Frontlight.isOn());
+    } else if (action == MenuAction::STATUS_BAR) {
+      menuRowItems[i].value = I18N.get(
+          StatusBarSettingsActivity::presetLabelId(SETTINGS.statusBarPresetIndex(!BaseTheme::buttonHintsHidden())));
     }
   }
 

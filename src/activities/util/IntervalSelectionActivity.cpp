@@ -134,11 +134,11 @@ void IntervalSelectionActivity::loop() {
   buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this] { adjustValue(-smallStep); });
   buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right}, [this] { adjustValue(smallStep); });
 
-  // On edge-button boards (X3, X4 Pro) the side buttons sit on the left/right edges of the screen rather
-  // than as a vertical up/down rocker (X4), so BTN_UP is physically the left button and BTN_DOWN the right
-  // one. Flip the large-step direction there so the left button decreases and the right button increases.
-  const int upDelta = gpio.hasEdgeSideButtons() ? -largeStep : largeStep;
-  const int downDelta = gpio.hasEdgeSideButtons() ? largeStep : -largeStep;
+  // Honor Menu Side Keys (which defaults to horizontal on X3/X4 Pro and vertical on X4):
+  // when side keys are horizontal, BTN_UP is Left (-largeStep) and BTN_DOWN is Right (+largeStep).
+  const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+  const int upDelta = sideHoriz ? -largeStep : largeStep;
+  const int downDelta = sideHoriz ? largeStep : -largeStep;
   buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up}, [this, upDelta] { adjustValue(upDelta); });
   buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down},
                                        [this, downDelta] { adjustValue(downDelta); });

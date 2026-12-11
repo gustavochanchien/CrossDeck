@@ -15,6 +15,7 @@
 #include <string>
 
 #include "I18n.h"
+#include "MappedInputManager.h"
 #include "RecentBooksStore.h"
 #include "clippings/SelectionGeometry.h"
 #include "components/HeaderBackTapTarget.h"
@@ -26,6 +27,7 @@
 #include "components/icons/cover.h"
 #include "components/icons/headerIcons.h"
 #include "fontIds.h"
+#include "util/StatusBarButtonHints.h"
 
 void BaseTheme::setCheckboxRow(freeink::ui::ListItem& item, const bool checked) {
   item.value = nullptr;
@@ -49,6 +51,47 @@ void drawBookmarkStatusIcon(const GfxRenderer& renderer, const int x, const int 
       renderer.drawPixel(x + col, y + row, (byte & mask) != 0);
     }
   }
+}
+
+static_assert(BaseTheme::statusBarAlignedHintsHeight == statusBarHints::kAlignedRowHeight,
+              "keep BaseTheme::statusBarAlignedHintsHeight in sync with statusBarHints::kAlignedRowHeight");
+
+void drawStatusBarButtonIcon(const GfxRenderer& renderer, const statusBarHints::ReaderButtonRole role,
+                             const int centerX, const int topY) {
+  const auto idx = static_cast<uint8_t>(role);
+  if (idx >= 4) return;
+  const int x0 = centerX - statusBarHints::kHintIconSize / 2;
+  for (int row = 0; row < statusBarHints::kHintIconSize; ++row) {
+    const uint16_t bits = statusBarHints::kIconRows[idx][row];
+    for (int col = 0; col < statusBarHints::kHintIconSize; ++col) {
+      if ((bits & (1u << (statusBarHints::kHintIconSize - 1 - col))) != 0) {
+        renderer.drawPixel(x0 + col, topY + row, true);
+      }
+    }
+  }
+}
+
+std::array<statusBarHints::ReaderButtonRole, 4> currentStatusBarButtonRoles(const GfxRenderer& renderer) {
+  const auto orientation = renderer.getOrientation();
+  const bool navSwapped = SETTINGS.frontButtonFollowOrientation &&
+                          (orientation == GfxRenderer::PortraitInverted ||
+                           orientation == GfxRenderer::LandscapeCounterClockwise);
+  const bool reverseDisplay = orientation == GfxRenderer::PortraitInverted;
+  return statusBarHints::resolveReaderButtonRoles(MappedInputManager::frontButtonsInPhysicalOrder(),
+                                                  SETTINGS.frontButtonBack, SETTINGS.frontButtonConfirm,
+                                                  SETTINGS.frontButtonLeft, SETTINGS.frontButtonRight, navSwapped,
+                                                  reverseDisplay);
+}
+
+int statusBarInkCenterY(const GfxRenderer& renderer, const int textY) {
+  const auto fontIt = renderer.getFontMap().find(SMALL_FONT_ID);
+  if (fontIt != renderer.getFontMap().end()) {
+    if (const auto glyph = fontIt->second.getGlyph('0', EpdFontFamily::REGULAR)) {
+      const int inkTop = renderer.getFontAscenderSize(SMALL_FONT_ID) - static_cast<int>(glyph->top);
+      return textY + inkTop + static_cast<int>(glyph->height) / 2;
+    }
+  }
+  return textY + 10;
 }
 
 }  // namespace
@@ -315,9 +358,15 @@ void BaseTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
         const int y = topButtonY + i * buttonHeight;
         const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, labels[i]);
         const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
-        const int textX = x + (buttonWidth - textHeight) / 2;
-        const int textY = y + (buttonHeight + textWidth) / 2;
-        renderer.drawTextRotated90CW(SMALL_FONT_ID, textX, textY, labels[i]);
+        if (labels[i][1] == '\0' && textWidth <= buttonWidth - 2) {
+          const int tx = x + (buttonWidth - textWidth) / 2;
+          const int ty = y + (buttonHeight - textHeight) / 2;
+          renderer.drawText(SMALL_FONT_ID, tx, ty, labels[i]);
+        } else {
+          const int textX = x + (buttonWidth - textHeight) / 2;
+          const int textY = y + (buttonHeight + textWidth) / 2;
+          renderer.drawTextRotated90CW(SMALL_FONT_ID, textX, textY, labels[i]);
+        }
       }
     }
   }
@@ -950,10 +999,12 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
       const int barMarginLeft = fillMargin ? 0 : orientedMarginLeft;
       const int barMarginRight = fillMargin ? 0 : orientedMarginRight;
       const int progressBarMaxWidth = renderer.getScreenWidth() - barMarginLeft - barMarginRight;
+      const bool extendIntoBottomInset = fillMargin && orientedMarginBottom > 0;
       const int progressBarY = renderer.getScreenHeight() - orientedMarginBottom - sb.progressBarHeightPx -
-                               paddingBottom + (fillMargin ? 1 : 0);
-      const int barWidth = progressBarMaxWidth * progress / 100;
-      const int barHeight = sb.progressBarHeightPx + (fillMargin ? orientedMarginBottom - 1 : 0);
+                               paddingBottom + (extendIntoBottomInset ? 1 : 0);
+      const int barWidth =
+          progressBarMaxWidth * static_cast<int>(std::min<size_t>(progress, 100)) / 100;
+      const int barHeight = sb.progressBarHeightPx + (extendIntoBottomInset ? orientedMarginBottom - 1 : 0);
       renderer.fillRect(barMarginLeft, progressBarY, barWidth, barHeight, true);
     }
   }
@@ -1004,16 +1055,62 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
     leftClusterWidth += bookmarkStatusIconWidth + bookmarkGap;
   }
 
+  // Draw Compact Inline Button Guides (squeezed onto the status text row)
+  bool inlineHintsDrawn = false;
+  if (sb.showsInlineButtonHints() && !buttonHintsHidden()) {
+    const uint8_t orient = static_cast<uint8_t>(renderer.getOrientation());
+    const auto inlineLayout = statusBarHints::computeInlineHintsLayout(
+        renderer.getScreenWidth(), orient, leftClusterX + leftClusterWidth, rightClusterX - rightClusterWidth,
+        rightClusterWidth > 0, !title.empty());
+    if (inlineLayout.visible) {
+      const auto roles = currentStatusBarButtonRoles(renderer);
+      const int iconTopY = statusBarInkCenterY(renderer, textY) - statusBarHints::kHintIconSize / 2;
+      if (inlineLayout.drawPill) {
+        constexpr int pillPadY = 3;
+        renderer.drawRoundedRect(inlineLayout.pillX, iconTopY - pillPadY, inlineLayout.pillWidth,
+                                 statusBarHints::kHintIconSize + pillPadY * 2, 1, 3, true);
+      }
+      for (int i = 0; i < 4; ++i) {
+        drawStatusBarButtonIcon(renderer, roles[i], inlineLayout.iconCenterX[i], iconTopY);
+        if (inlineLayout.drawTicks) {
+          const int tickY = iconTopY + statusBarHints::kHintIconSize + 2;
+          renderer.drawLine(inlineLayout.iconCenterX[i] - statusBarHints::kAlignedTickHalfWidth, tickY,
+                            inlineLayout.iconCenterX[i] + statusBarHints::kAlignedTickHalfWidth, tickY, true);
+        }
+      }
+      rightClusterWidth += inlineLayout.reserveRightPx;
+      inlineHintsDrawn = true;
+    }
+  }
+
+  // Draw Dedicated Bottom-Row Aligned Button Guides (directly over the 4 physical buttons)
+  if (sb.showsAlignedButtonHints() && !buttonHintsHidden()) {
+    const int progressBarAboveInset = (BoardConfig::isEegoA4() && fillMargin) ? 0 : UITheme::getProgressBarHeight();
+    const int hintsBandTop = screenHeight - orientedMarginBottom - paddingBottom - progressBarAboveInset -
+                             statusBarAlignedHintsHeight + UITheme::getStatusBarOffsetY(renderer);
+    const int iconTopY = hintsBandTop + 2;
+    const int tickY = hintsBandTop + statusBarAlignedHintsHeight - 3;
+    const auto roles = currentStatusBarButtonRoles(renderer);
+    const auto centers =
+        statusBarHints::computeAlignedHintsCenters(renderer.getScreenWidth(), static_cast<uint8_t>(renderer.getOrientation()));
+    for (int i = 0; i < 4; ++i) {
+      drawStatusBarButtonIcon(renderer, roles[i], centers[i], iconTopY);
+      renderer.drawLine(centers[i] - statusBarHints::kAlignedTickHalfWidth, tickY,
+                        centers[i] + statusBarHints::kAlignedTickHalfWidth, tickY, true);
+    }
+  }
+
   // Draw Title
   if (!title.empty()) {
     textY -= textYOffset;
     // Centered chapter title text
-    // Page width minus existing content with 30px padding on each side
+    // Page width minus existing content with padding on each side
     const int rendererableScreenWidth =
         renderer.getScreenWidth() - (metrics.statusBarHorizontalMargin * 2) - orientedMarginLeft - orientedMarginRight;
 
-    const int titleMarginLeft = leftClusterWidth + 30;
-    const int titleMarginRight = rightClusterWidth + 30;
+    const int titleSideGap = inlineHintsDrawn ? statusBarHints::kInlineTitleGap : 30;
+    const int titleMarginLeft = leftClusterWidth + titleSideGap;
+    const int titleMarginRight = rightClusterWidth + titleSideGap;
 
     // Attempt to center title on the screen, but if title is too wide then later we will center it within the
     // available space.
@@ -1027,15 +1124,17 @@ void BaseTheme::drawStatusBar(GfxRenderer& renderer, const float bookProgress, c
       availableTitleSpace = rendererableScreenWidth - titleMarginLeft - titleMarginRight;
       titleMarginLeftAdjusted = titleMarginLeft;
     }
-    if (titleWidth > availableTitleSpace) {
-      title = renderer.truncatedText(SMALL_FONT_ID, title.c_str(), availableTitleSpace);
-      titleWidth = renderer.getTextWidth(SMALL_FONT_ID, title.c_str());
-    }
+    if (availableTitleSpace > 16) {
+      if (titleWidth > availableTitleSpace) {
+        title = renderer.truncatedText(SMALL_FONT_ID, title.c_str(), availableTitleSpace);
+        titleWidth = renderer.getTextWidth(SMALL_FONT_ID, title.c_str());
+      }
 
-    renderer.drawText(SMALL_FONT_ID,
-                      titleMarginLeftAdjusted + metrics.statusBarHorizontalMargin + orientedMarginLeft +
-                          (availableTitleSpace - titleWidth) / 2,
-                      textY, title.c_str());
+      renderer.drawText(SMALL_FONT_ID,
+                        titleMarginLeftAdjusted + metrics.statusBarHorizontalMargin + orientedMarginLeft +
+                            (availableTitleSpace - titleWidth) / 2,
+                        textY, title.c_str());
+    }
   }
 }
 

@@ -57,12 +57,15 @@ struct CrossPointSettings {
   enum { PORTRAIT, LANDSCAPE_CW, INVERTED, LANDSCAPE_CCW, ORIENTATION_COUNT };
   enum { OFF };
   enum SHORT_PWRBTN { PAGE_TURN };
+  enum FRONT_BUTTON_PRESET : uint8_t { PRESET_CUSTOM = 5 };
+  static bool frontButtonsForPreset(uint8_t, uint8_t&, uint8_t&, uint8_t&, uint8_t&) { return false; }
   uint8_t orientation = PORTRAIT, longPressButtonBehavior = OFF, shortPwrBtn = 255;
   bool tiltPageTurn = false;
   enum { PREV_NEXT, NEXT_PREV, SIDE_BUTTONS_DISABLED, NEXT_NEXT, PREV_PREV };
   uint8_t frontButtonBack = 0, frontButtonConfirm = 1, frontButtonLeft = 2, frontButtonRight = 3;
   uint8_t frontButtonFollowOrientation = 0, sideButtonFollowOrientation = 0, sideButtonLayout = PREV_NEXT;
 } SETTINGS;
+uint8_t AppControlsStore::frontPresetOverride(AppControlScope) const { return AppControlOverride::INHERIT; }
 struct SavedValue {
   bool missing;
   bool isNull() const { return missing; }

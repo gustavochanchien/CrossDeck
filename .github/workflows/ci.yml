@@ -40,6 +40,7 @@ jobs:
           python3 test/scripts/test_idle_wait_deadline.py
           python3 test/scripts/test_web_settings_streaming.py
           python3 test/scripts/test_button_layout_feature.py
+          python3 test/scripts/test_status_bar_layout.py
           python3 test/scripts/test_sd_persistence_policy.py
           python3 test/test_button_remap_release.py
           python3 test/test_side_button_orientation.py

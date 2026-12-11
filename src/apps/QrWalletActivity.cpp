@@ -187,9 +187,9 @@ void QrWalletActivity::renderList() {
   renderer.drawText(SMALL_FONT_ID, safe.x + (safe.width - hw) / 2, safe.y + safe.height - metrics.buttonHintsHeight - 28,
                     help, true);
 
-  const auto labels = mappedInput.mapLabels("Back", items.empty() ? "" : "Show QR", "Up", "Down");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  GUI.drawSideButtonHints(renderer, "<", ">");
+  const auto hints = mappedInput.mapDirectionalMenuHints("Back", items.empty() ? "" : "Show QR", "Up", "Down", "<", ">");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }
 
@@ -224,9 +224,11 @@ void QrWalletActivity::renderFullQr() {
   const int pw = renderer.getTextWidth(SMALL_FONT_ID, preview.c_str());
   renderer.drawText(SMALL_FONT_ID, safe.x + (safe.width - pw) / 2, qrY + qrSize + 20, preview.c_str(), true);
 
-  const auto labels = mappedInput.mapLabels("Menu", "", items.size() > 1 ? "Prev" : "", items.size() > 1 ? "Next" : "");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  if (items.size() > 1) GUI.drawSideButtonHints(renderer, "<", ">");
+  const auto hints = mappedInput.mapMenuHints("Menu", "", items.size() > 1 ? "Prev" : "",
+                                              items.size() > 1 ? "Next" : "", items.size() > 1 ? "<" : "",
+                                              items.size() > 1 ? ">" : "");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
   // Crisp HALF_REFRESH so phone camera scans the QR immediately with zero ghosting!
   renderer.displayBuffer(HalDisplay::HALF_REFRESH);
 }

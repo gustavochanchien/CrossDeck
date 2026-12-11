@@ -34,6 +34,7 @@
 #include "reader/RemoteTurnGate.h"
 #include "settings/OpdsServerListActivity.h"
 #include "settings/SettingsListActivity.h"
+#include "util/AppControls.h"
 #include "util/BmpViewerActivity.h"
 #include "util/FrontlightPanelActivity.h"
 #include "util/FullScreenMessageActivity.h"
@@ -210,6 +211,8 @@ void ActivityManager::loop() {
       } else {
         currentActivity = std::move(stackActivities.back());
         stackActivities.pop_back();
+        mappedInput.setActiveControlScope(
+            AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
         LOG_DBG("ACT", "Popped from activity stack, new size = %zu", stackActivities.size());
         // Handle result if necessary
         if (currentActivity->resultHandler) {
@@ -254,6 +257,8 @@ void ActivityManager::loop() {
       ++screenVisit;
       pendingAction = PendingAction::None;
       currentActivity = std::move(pendingActivity);
+      mappedInput.setActiveControlScope(
+          AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
 
       lock.unlock();  // onEnter may acquire its own lock
       currentActivity->onEnter();
@@ -294,6 +299,8 @@ void ActivityManager::replaceActivity(std::unique_ptr<Activity>&& newActivity) {
   } else {
     // No current activity, safe to launch immediately
     currentActivity = std::move(newActivity);
+    mappedInput.setActiveControlScope(
+        AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
     currentActivity->onEnter();
   }
 }

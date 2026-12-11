@@ -23,6 +23,15 @@ def main() -> None:
     lyra_cpp = (REPO / "src" / "components" / "themes" / "lyra" / "LyraTheme.cpp").read_text(encoding="utf-8")
     base_cpp = (REPO / "src" / "components" / "themes" / "BaseTheme.cpp").read_text(encoding="utf-8")
     home_cpp = (REPO / "src" / "activities" / "home" / "HomeActivity.cpp").read_text(encoding="utf-8")
+    kb_cpp = (REPO / "src" / "activities" / "util" / "KeyboardEntryActivity.cpp").read_text(encoding="utf-8")
+    tab_cpp = (REPO / "src" / "activities" / "UiTabListActivity.cpp").read_text(encoding="utf-8")
+    lib_cpp = (REPO / "src" / "activities" / "library" / "LibraryListActivity.cpp").read_text(encoding="utf-8")
+    wifi_cpp = (REPO / "src" / "activities" / "network" / "WifiSelectionActivity.cpp").read_text(encoding="utf-8")
+    pct_cpp = (REPO / "src" / "activities" / "reader" / "EpubReaderPercentSelectionActivity.cpp").read_text(
+        encoding="utf-8"
+    )
+    ivl_cpp = (REPO / "src" / "activities" / "util" / "IntervalSelectionActivity.cpp").read_text(encoding="utf-8")
+    qr_exp_cpp = (REPO / "src" / "apps" / "QrExportActivity.cpp").read_text(encoding="utf-8")
 
     # 1. Static invariants: persistence, one-time migration, settings UI, web UI, upright edge arrows.
     assert 'doc["crossdeckNavVersion"] = crossdeckNavVersion;' in settings_cpp
@@ -35,7 +44,23 @@ def main() -> None:
     assert "label[1] == '\\0'" in lyra_cpp
     assert "label[1] == '\\0'" in base_cpp
     assert "mappedInput.menuButton(MappedInputManager::Button::Up)" in home_cpp
-    assert "mappedInput.usesHorizontalSideButtonsInMenus()" in home_cpp
+    assert "mappedInput.mapDirectionalMenuHints(" in home_cpp
+    assert "mappedInput.menuButton(MappedInputManager::Button::Up)" in kb_cpp
+    assert "mappedInput.mapDirectionalMenuHints(" in kb_cpp
+    assert "mappedInput.menuButton(MappedInputManager::Button::Left)" in tab_cpp
+    assert "mappedInput.menuButton(MappedInputManager::Button::Left)" in lib_cpp
+    assert "mappedInput.menuButton(MappedInputManager::Button::Up)" in wifi_cpp
+    assert "mappedInput.mapMenuHints(" in wifi_cpp
+    assert "mappedInput.usesHorizontalSideButtonsInMenus()" in pct_cpp
+    assert "mappedInput.usesHorizontalSideButtonsInMenus()" in ivl_cpp
+    assert "mappedInput.menuButton(MappedInputManager::Button::Left)" in qr_exp_cpp
+
+    # Every app and activity must route side button hints through mapMenuHints/mapDirectionalMenuHints
+    # rather than hardcoding "<" / ">" or "QR>".
+    for cpp_path in list((REPO / "src" / "apps").glob("*.cpp")) + list((REPO / "src" / "activities").rglob("*.cpp")):
+        text = cpp_path.read_text(encoding="utf-8")
+        assert 'drawSideButtonHints(renderer, "<", ">")' not in text, f"Hardcoded side hints in {cpp_path}"
+        assert 'drawSideButtonHints(renderer, "", "QR>")' not in text, f"Hardcoded side hints in {cpp_path}"
 
     # 2. Extract and compile production preset + menuButton + mapLabels methods.
     enums_block = extract_between(
@@ -45,7 +70,7 @@ def main() -> None:
     )
     helpers_block = extract_between(
         settings_h,
-        "  bool useHorizontalSideButtonsInMenus(",
+        "  static bool useHorizontalSideButtonsForAxis(",
         "  // Reader font settings",
     )
     map_labels_block = extract_between(
@@ -54,6 +79,12 @@ def main() -> None:
         "int MappedInputManager::getPressedFrontButton()",
     )
     menu_button_block = mapped_cpp[mapped_cpp.index("bool MappedInputManager::hasEdgeSideButtons()") :]
+    app_controls_cpp = (REPO / "src" / "util" / "AppControls.cpp").read_text(encoding="utf-8")
+    app_controls_core = extract_between(
+        app_controls_cpp,
+        "AppControlScope AppControlsStore::scopeForActivity(",
+        "bool AppControlsStore::loadFromFile()",
+    )
 
     hal_stub = r"""
 #pragma once
@@ -86,6 +117,11 @@ namespace BoardConfig {
 #include "MappedInputManager.h"
 #undef private
 
+static bool isValidScope(AppControlScope scope) {
+  const auto idx = static_cast<size_t>(scope);
+  return idx > 0 && idx < AppControlsStore::SCOPE_COUNT;
+}
+
 class GfxRenderer {
  public:
   enum Orientation { Portrait, LandscapeClockwise, PortraitInverted, LandscapeCounterClockwise };
@@ -107,6 +143,9 @@ struct CrossPointSettings {
         + r"""
 } SETTINGS;
 
+"""
+        + app_controls_core
+        + r"""
 bool MappedInputManager::isNavDirectionSwapped() const { return false; }
 MappedInputManager::Button MappedInputManager::mapScreenDirection(Button b) const { return b; }
 """
@@ -193,6 +232,108 @@ int main() {
   gpio.edgeSideButtons = true;
   assert(!input.usesHorizontalSideButtonsInMenus());
   assert(input.menuButton(Button::Left) == Button::Left);
+
+  // Verify shared mapMenuHints & mapDirectionalMenuHints honor both Front Button Layout and Menu Side Keys.
+  SETTINGS.applyFrontButtonPreset(CrossPointSettings::PRESET_LEFT_CONFIRM_BACK_RIGHT);
+  SETTINGS.menuNavAxis = CrossPointSettings::MENU_SIDE_AUTO;
+  gpio.edgeSideButtons = true;
+  {
+    const auto dirHints = input.mapDirectionalMenuHints("Back", "Select", "Up", "Down", "Left", "Right");
+    assert(std::strcmp(dirHints.front.btn1, "Up") == 0);
+    assert(std::strcmp(dirHints.front.btn2, "Select") == 0);
+    assert(std::strcmp(dirHints.front.btn3, "Back") == 0);
+    assert(std::strcmp(dirHints.front.btn4, "Down") == 0);
+    assert(std::strcmp(dirHints.sideTop, "<") == 0);
+    assert(std::strcmp(dirHints.sideBottom, ">") == 0);
+
+    const auto customHints = input.mapMenuHints("Back", "Toggle", "Up", "Down", "<", "QR>");
+    assert(std::strcmp(customHints.front.btn1, "Up") == 0);
+    assert(std::strcmp(customHints.front.btn4, "Down") == 0);
+    assert(std::strcmp(customHints.sideTop, "<") == 0);
+    assert(std::strcmp(customHints.sideBottom, "QR>") == 0);
+  }
+
+  // Switching Menu Side Keys to Up/Down swaps front/side hints together with menuButton().
+  SETTINGS.menuNavAxis = CrossPointSettings::MENU_SIDE_UP_DOWN;
+  {
+    const auto dirHints = input.mapDirectionalMenuHints("Back", "Select", "Up", "Down", "Left", "Right");
+    assert(std::strcmp(dirHints.front.btn1, "Left") == 0);
+    assert(std::strcmp(dirHints.front.btn2, "Select") == 0);
+    assert(std::strcmp(dirHints.front.btn3, "Back") == 0);
+    assert(std::strcmp(dirHints.front.btn4, "Right") == 0);
+    assert(std::strcmp(dirHints.sideTop, "^") == 0);
+    assert(std::strcmp(dirHints.sideBottom, "v") == 0);
+
+    const auto customHints = input.mapMenuHints("Back", "Toggle", "Up", "Down", "<", "QR>");
+    assert(std::strcmp(customHints.front.btn1, "<") == 0);
+    assert(std::strcmp(customHints.front.btn4, "QR>") == 0);
+    assert(std::strcmp(customHints.sideTop, "Up") == 0);
+    assert(std::strcmp(customHints.sideBottom, "Down") == 0);
+  }
+
+  // Classic CrossPoint front layout + horizontal side keys routes Back/Select/Up/Down to physical order.
+  SETTINGS.applyFrontButtonPreset(CrossPointSettings::PRESET_BACK_CONFIRM_LEFT_RIGHT);
+  SETTINGS.menuNavAxis = CrossPointSettings::MENU_SIDE_LEFT_RIGHT;
+  gpio.edgeSideButtons = false;
+  {
+    const auto dirHints = input.mapDirectionalMenuHints("Back", "Select", "Up", "Down", "Left", "Right");
+    assert(std::strcmp(dirHints.front.btn1, "Back") == 0);
+    assert(std::strcmp(dirHints.front.btn2, "Select") == 0);
+    assert(std::strcmp(dirHints.front.btn3, "Up") == 0);
+    assert(std::strcmp(dirHints.front.btn4, "Down") == 0);
+    assert(std::strcmp(dirHints.sideTop, "<") == 0);
+    assert(std::strcmp(dirHints.sideBottom, ">") == 0);
+  }
+
+  // Per-app control overrides: Keyboard can override global controls without affecting Home or Settings.
+  SETTINGS.applyFrontButtonPreset(CrossPointSettings::PRESET_LEFT_CONFIRM_BACK_RIGHT);
+  SETTINGS.menuNavAxis = CrossPointSettings::MENU_SIDE_AUTO;
+  gpio.edgeSideButtons = true;
+  APP_CONTROLS.resetAll();
+  assert(AppControlsStore::scopeForActivity("KeyboardEntry") == AppControlScope::Keyboard);
+  assert(AppControlsStore::scopeForActivity("Home") == AppControlScope::Home);
+  assert(AppControlsStore::scopeForActivity("NekoLite") == AppControlScope::NekoLite);
+  assert(AppControlsStore::scopeForActivity("Settings") == AppControlScope::Global);
+  assert(AppControlsStore::scopeForActivity("AppControls") == AppControlScope::Global);
+  assert(APP_CONTROLS.customScopeCount() == 0);
+
+  // Override Keyboard to Classic front layout + Up/Down side keys.
+  APP_CONTROLS.setFrontPreset(AppControlScope::Keyboard, CrossPointSettings::PRESET_BACK_CONFIRM_LEFT_RIGHT);
+  APP_CONTROLS.setMenuNavAxis(AppControlScope::Keyboard, CrossPointSettings::MENU_SIDE_UP_DOWN);
+  assert(APP_CONTROLS.customScopeCount() == 1);
+
+  input.setActiveControlScope(AppControlScope::Home);
+  assert(input.usesHorizontalSideButtonsInMenus());
+  {
+    const auto h = input.mapDirectionalMenuHints("Back", "Select", "Up", "Down", "Left", "Right");
+    assert(std::strcmp(h.front.btn1, "Up") == 0);
+    assert(std::strcmp(h.front.btn2, "Select") == 0);
+    assert(std::strcmp(h.front.btn3, "Back") == 0);
+    assert(std::strcmp(h.front.btn4, "Down") == 0);
+    assert(std::strcmp(h.sideTop, "<") == 0);
+  }
+
+  input.setActiveControlScope(AppControlScope::Keyboard);
+  assert(!input.usesHorizontalSideButtonsInMenus());
+  {
+    const auto h = input.mapDirectionalMenuHints("Back", "Select", "Up", "Down", "Left", "Right");
+    assert(std::strcmp(h.front.btn1, "Back") == 0);
+    assert(std::strcmp(h.front.btn2, "Select") == 0);
+    assert(std::strcmp(h.front.btn3, "Left") == 0);
+    assert(std::strcmp(h.front.btn4, "Right") == 0);
+    assert(std::strcmp(h.sideTop, "^") == 0);
+    assert(std::strcmp(h.sideBottom, "v") == 0);
+  }
+
+  // Resetting Keyboard restores global default automatically.
+  APP_CONTROLS.resetScope(AppControlScope::Keyboard);
+  assert(APP_CONTROLS.customScopeCount() == 0);
+  assert(input.usesHorizontalSideButtonsInMenus());
+  {
+    const auto h = input.mapDirectionalMenuHints("Back", "Select", "Up", "Down", "Left", "Right");
+    assert(std::strcmp(h.front.btn1, "Up") == 0);
+    assert(std::strcmp(h.sideTop, "<") == 0);
+  }
 
   return 0;
 }

@@ -778,12 +778,22 @@ void WifiSelectionActivity::loop() {
       return;
     }
 
-    if (mappedInput.wasPressed(MappedInputManager::Button::Right)) {
+    const bool hasHorizontalKeys = BoardConfig::hasHorizontalKeys();
+    const auto navUp = hasHorizontalKeys ? mappedInput.menuButton(MappedInputManager::Button::Up)
+                                         : MappedInputManager::Button::Up;
+    const auto navDown = hasHorizontalKeys ? mappedInput.menuButton(MappedInputManager::Button::Down)
+                                           : MappedInputManager::Button::Down;
+    const auto navLeft = hasHorizontalKeys ? mappedInput.menuButton(MappedInputManager::Button::Left)
+                                           : MappedInputManager::Button::Left;
+    const auto navRight = hasHorizontalKeys ? mappedInput.menuButton(MappedInputManager::Button::Right)
+                                            : MappedInputManager::Button::Right;
+
+    if (hasHorizontalKeys && mappedInput.wasPressed(navRight)) {
       startWifiScan();
       return;
     }
 
-    const bool leftPressed = mappedInput.wasPressed(MappedInputManager::Button::Left);
+    const bool leftPressed = hasHorizontalKeys && mappedInput.wasPressed(navLeft);
     if (leftPressed) {
       const bool hasSavedPassword = !networks.empty() && networks[selectedNetworkIndex].hasSavedPassword;
       if (hasSavedPassword) {
@@ -819,11 +829,20 @@ void WifiSelectionActivity::loop() {
       listNav.follow(static_cast<int>(networks.size()));
       requestUpdate();
     };
-    buttonNavigator.onNext(
-        [this, &moveSelection] { moveSelection(ButtonNavigator::nextIndex(selectedNetworkIndex, networks.size())); });
-    buttonNavigator.onPrevious([this, &moveSelection] {
-      moveSelection(ButtonNavigator::previousIndex(selectedNetworkIndex, networks.size()));
-    });
+    if (hasHorizontalKeys) {
+      buttonNavigator.onPressAndContinuous({navDown}, [this, &moveSelection] {
+        moveSelection(ButtonNavigator::nextIndex(selectedNetworkIndex, networks.size()));
+      });
+      buttonNavigator.onPressAndContinuous({navUp}, [this, &moveSelection] {
+        moveSelection(ButtonNavigator::previousIndex(selectedNetworkIndex, networks.size()));
+      });
+    } else {
+      buttonNavigator.onNext(
+          [this, &moveSelection] { moveSelection(ButtonNavigator::nextIndex(selectedNetworkIndex, networks.size())); });
+      buttonNavigator.onPrevious([this, &moveSelection] {
+        moveSelection(ButtonNavigator::previousIndex(selectedNetworkIndex, networks.size()));
+      });
+    }
   }
 }
 
@@ -1038,8 +1057,13 @@ void WifiSelectionActivity::renderNetworkList(const Rect* screen, const ThemeMet
   const bool hasSavedPassword = !networks.empty() && networks[selectedNetworkIndex].hasSavedPassword;
   const char* forgetLabel = hasSavedPassword ? tr(STR_FORGET_BUTTON) : "";
 
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_CONNECT), forgetLabel, tr(STR_RETRY));
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+  const auto hints = mappedInput.mapMenuHints(tr(STR_BACK), tr(STR_CONNECT), sideHoriz ? tr(STR_DIR_UP) : "^",
+                                              sideHoriz ? tr(STR_DIR_DOWN) : "v", forgetLabel, tr(STR_RETRY));
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  if (BoardConfig::hasHorizontalKeys()) {
+    GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
+  }
 }
 
 void WifiSelectionActivity::renderConnecting(const Rect* screen, const ThemeMetrics* metrics) const {

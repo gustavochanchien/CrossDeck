@@ -382,6 +382,8 @@ inline bool isHiddenOnDevice(const SettingInfo& s) {
     // power click (other touch boards) cover these shortcuts.
     case StrId::STR_LONG_PRESS_MENU:
       return BoardConfig::hasTouch();
+    case StrId::STR_STATUS_BAR_BUTTON_HINTS:
+      return BoardConfig::hasTouch() || !BoardConfig::hasHorizontalKeys();
     case StrId::STR_FAST_UI_REFRESH:
       return !CrossPointSettings::fastUiRefreshSupported();
     default:

@@ -400,9 +400,9 @@ void BattleshipActivity::render(RenderLock&&) {
                               EpdFontFamily::BOLD);
     renderer.drawCenteredText(SMALL_FONT_ID, gy + gsz + 50, "Fleet: 4, 3, 3, 2, 2 · Press Select to deploy!");
 
-    const auto labels = mappedInput.mapLabels("Menu", "Deploy", "Shuffle", "Shuffle");
-    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-    GUI.drawSideButtonHints(renderer, "<", ">");
+    const auto hints = mappedInput.mapMenuHints("Menu", "Deploy", "Shuffle", "Shuffle", "<", ">");
+    GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+    GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
     return;
   }
@@ -517,9 +517,10 @@ void BattleshipActivity::render(RenderLock&&) {
     renderer.drawText(SMALL_FONT_ID, px + 10, my + 114, "■ Hit · × Miss", true);
   }
 
-  const auto labels = mappedInput.mapLabels("Menu", winner >= 0 ? "Rematch" : "Fire", "Up", "Down");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  GUI.drawSideButtonHints(renderer, "<", ">");
+  const auto hints =
+      mappedInput.mapDirectionalMenuHints("Menu", winner >= 0 ? "Rematch" : "Fire", "Up", "Down", "<", ">");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }
 

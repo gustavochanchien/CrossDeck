@@ -7,6 +7,7 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 ## [CrossDeck v0.1.0] — Initial Distro Release (based on CrossInk v2.0.0)
 
 ### Added — Personal Hub, App Platform & Companion PWA
+- **Reader Status Bar Presets & Compact Button Guides:** Accessible directly inside a book from the Reader Menu (`Status Bar`) and `Settings > Reader > Customise Status Bar` with live preview. Adds one-tap layout presets (**Standard**, **Button Guides**, **Clean** — battery, book %, and thin bottom progress bar, **Progress Bar**, and **Hide**) plus a **Button Guides** option (`Compact` single-row pill/aligned icons or `Bottom Row` directly above the 4 physical front buttons) that automatically follows your configured front-button mapping and orientation.
 - **CrossDeck Identity & Flat Chinese Junk Boat Icon:** New vector brand kit (`assets/branding/`), 120×120 1-bit monochrome boot/sleep splash (`Logo120.h`), light/dark web portal mark, and rounded PWA home screen icon.
 - **Hub Home Screen & Controls:** 1-tap Hotspot, custom 6-button navigation, compact App List default, 2D grid wrap, and bottom-4 key order (`Up`, `Select`, `Back`, `Down`).
 - **Native Anki Flashcards:** SQLite `.apkg` import via Companion App, auto-sync `/flashcards` SD folder (`.tsv`/`.csv`/`.txt`/`.jsonl`), SM-2 spaced repetition, large Hanzi bitmap rendering, and a built-in **Beginner Chinese** starter deck.
@@ -20,6 +21,8 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 - **Efficiency Pack:** Idle e-ink panel power-off (`POF`), adaptive ADC poll backoff, ESP-IDF tickless auto light sleep (`CONFIG_PM_ENABLE`), and busy-wait CPU scaling.
 - **Speed Pack:** Inspired by Bo (*Bo Made It*)'s [InkBoy](https://github.com/kuslota/InkBoy) e-ink work ([video](https://www.youtube.com/watch?v=XiZmM6hwwAU)) — opt-in **Fast UI Refresh** in Display settings with a shortened 6-frame single-phase Turbo UI LUT (~80–95 ms), 16 MHz display SPI, partial-window UI updates, and automatic idle settle.
 - **C3 Stability:** Streaming `/api/settings` to prevent ESP32-C3 OOM crashes, light-sleep ADC stall fix, UC8253 keyboard refresh stall fix, X3 528 px XTCH thumbnail fix, and automated unit + `.apkg` + simulator-X3 E2E suites.
+- **Consistent Button Mapping, Simplified Controls & Per-App SD Overrides:** Routed the on-screen Keyboard, tabbed OS lists (`Text Settings`, `Library`), Wi-Fi Selection, Percent/Interval pickers, Reader Toolbar, Cover Grid Home, Settings lists, and all built-in apps through `MappedInputManager::menuButton()` and shared `mapMenuHints()`/`mapDirectionalMenuHints()` helpers. Flattened `Settings > Controls` so **Front Buttons (All)**, **Side Keys (All)**, **Remap Front Buttons**, and **Per-App Controls** (`/.crossink/app_controls.json` on SD with atomic replace + `.bak` recovery) sit directly at the top.
+- **Neko-Lite TLS Reliability & Hosted-Chapter Discovery:** Enabled proactive 16.7 KB wolfSSL full-record buffer reservation (`setReserveFullRecord`), SD font cache release before Wi-Fi/TLS, single-session keep-alive chapter downloads (`PageSession`), automatic transient TLS retries, RFC 3986 `%5B`/`%5D` query encoding, **Latest Readable (EN)** browse (guaranteed directly hosted English chapters), and clear notices for licensed/external-only titles on MangaDex.
 
 ---
 

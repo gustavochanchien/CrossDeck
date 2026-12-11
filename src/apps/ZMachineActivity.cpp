@@ -359,8 +359,10 @@ void ZMachineActivity::renderStoryList() const {
     renderer.drawCenteredText(SMALL_FONT_ID, tipY - 22, bannerMsg.c_str());
   }
 
-  const auto labels = mappedInput.mapLabels("Back", "Play", "Up", "Down");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+  const auto hints = mappedInput.mapMenuHints("Back", "Play", sideHoriz ? "Up" : "^", sideHoriz ? "Down" : "v");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
 }
 
 void ZMachineActivity::renderPlaying() const {
@@ -446,9 +448,9 @@ void ZMachineActivity::renderPlaying() const {
     renderer.drawText(UI_10_FONT_ID, ax + 11, cmdBarY + 11, activeLabel, false, EpdFontFamily::BOLD);
   }
 
-  const auto labels = mappedInput.mapLabels("Menu", (cmdIdx == 0) ? "Type" : "Run", "Scroll-", "Scroll+");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  GUI.drawSideButtonHints(renderer, "<", ">");
+  const auto hints = mappedInput.mapMenuHints("Menu", (cmdIdx == 0) ? "Type" : "Run", "Scroll-", "Scroll+", "<", ">");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
 }
 
 void ZMachineActivity::render(RenderLock&&) {

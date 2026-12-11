@@ -358,6 +358,9 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
       },
       "koSyncOnSleep", StrId::STR_KOREADER_SYNC));
   // --- Status Bar Settings (web-only, uses StatusBarSettingsActivity) ---
+  emit(SettingInfo::Enum(StrId::STR_STATUS_BAR_BUTTON_HINTS, &CrossPointSettings::statusBarButtonHints,
+                         {StrId::STR_STATE_OFF, StrId::STR_STATUS_BAR_HINTS_INLINE, StrId::STR_STATUS_BAR_HINTS_ALIGNED},
+                         "statusBarButtonHints", StrId::STR_CUSTOMISE_STATUS_BAR));
   emit(SettingInfo::Toggle(StrId::STR_CHAPTER_PAGE_COUNT, &CrossPointSettings::statusBarChapterPageCount,
                            "statusBarChapterPageCount", StrId::STR_CUSTOMISE_STATUS_BAR));
   emit(SettingInfo::Toggle(StrId::STR_BOOK_PROGRESS_PERCENTAGE, &CrossPointSettings::statusBarBookProgressPercentage,

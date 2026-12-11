@@ -68,6 +68,23 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     STATUS_BAR_CLOCK_MODE_COUNT
   };
 
+  enum STATUS_BAR_BUTTON_HINTS : uint8_t {
+    STATUS_BAR_HINTS_OFF = 0,
+    STATUS_BAR_HINTS_INLINE = 1,   // Compact < o ↩ > hints squeezed into the single-row status bar
+    STATUS_BAR_HINTS_ALIGNED = 2,  // Slim bottom strip aligned directly over the 4 physical front buttons
+    STATUS_BAR_BUTTON_HINTS_COUNT
+  };
+
+  enum STATUS_BAR_PRESET : uint8_t {
+    STATUS_BAR_PRESET_STANDARD = 0,       // Battery + Chapter Title + Chapter Pages + Book %
+    STATUS_BAR_PRESET_BUTTON_GUIDES = 1,  // Battery + Chapter Title + Book % + Compact Button Guides
+    STATUS_BAR_PRESET_CLEAN = 2,          // Battery + Book % + Thin Book Progress Bar
+    STATUS_BAR_PRESET_PROGRESS_ONLY = 3,  // Thin Book Progress Bar only
+    STATUS_BAR_PRESET_HIDDEN = 4,         // Everything hidden
+    STATUS_BAR_PRESET_CUSTOM = 5,         // Any custom combination of individual toggles
+    STATUS_BAR_PRESET_COUNT
+  };
+
   // Auto follows the timezone's baked DST rule; On/Off override it — the
   // escape hatch for a zone whose law changed before the firmware caught up.
   enum CLOCK_DST_MODE { CLOCK_DST_AUTO = 0, CLOCK_DST_ON = 1, CLOCK_DST_OFF = 2, CLOCK_DST_MODE_COUNT };
@@ -299,9 +316,93 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t statusBarProgressBarThickness = PROGRESS_BAR_NORMAL;
   uint8_t statusBarTitle = CHAPTER_TITLE;
   uint8_t statusBarBattery = 1;
+  uint8_t statusBarButtonHints = STATUS_BAR_HINTS_OFF;
   uint8_t xtcStatusBarMode = XTC_STATUS_BAR_HIDE;
   // Clock display in status bar (any board whose RTC probe succeeds)
   uint8_t statusBarClock = STATUS_BAR_CLOCK_HIDE;
+
+  uint8_t statusBarPresetIndex(
+      const bool hasButtonHints = !BoardConfig::hasTouch() && BoardConfig::hasHorizontalKeys()) const {
+    const uint8_t effectiveHints = hasButtonHints ? statusBarButtonHints : STATUS_BAR_HINTS_OFF;
+    if (statusBarChapterPageCount == 1 && statusBarBookProgressPercentage == 1 &&
+        statusBarProgressBar == HIDE_PROGRESS && statusBarTitle == CHAPTER_TITLE && statusBarBattery == 1 &&
+        effectiveHints == STATUS_BAR_HINTS_OFF) {
+      return STATUS_BAR_PRESET_STANDARD;
+    }
+    if (hasButtonHints && statusBarChapterPageCount == 0 && statusBarBookProgressPercentage == 1 &&
+        statusBarProgressBar == HIDE_PROGRESS && statusBarTitle == CHAPTER_TITLE && statusBarBattery == 1 &&
+        effectiveHints == STATUS_BAR_HINTS_INLINE) {
+      return STATUS_BAR_PRESET_BUTTON_GUIDES;
+    }
+    if (statusBarChapterPageCount == 0 && statusBarBookProgressPercentage == 1 &&
+        statusBarProgressBar == BOOK_PROGRESS && statusBarProgressBarThickness == PROGRESS_BAR_THIN &&
+        statusBarTitle == HIDE_TITLE && statusBarBattery == 1 && effectiveHints == STATUS_BAR_HINTS_OFF) {
+      return STATUS_BAR_PRESET_CLEAN;
+    }
+    if (statusBarChapterPageCount == 0 && statusBarBookProgressPercentage == 0 &&
+        statusBarProgressBar == BOOK_PROGRESS && statusBarProgressBarThickness == PROGRESS_BAR_THIN &&
+        statusBarTitle == HIDE_TITLE && statusBarBattery == 0 && effectiveHints == STATUS_BAR_HINTS_OFF &&
+        statusBarClock == STATUS_BAR_CLOCK_HIDE) {
+      return STATUS_BAR_PRESET_PROGRESS_ONLY;
+    }
+    if (statusBarChapterPageCount == 0 && statusBarBookProgressPercentage == 0 &&
+        statusBarProgressBar == HIDE_PROGRESS && statusBarTitle == HIDE_TITLE && statusBarBattery == 0 &&
+        effectiveHints == STATUS_BAR_HINTS_OFF && statusBarClock == STATUS_BAR_CLOCK_HIDE) {
+      return STATUS_BAR_PRESET_HIDDEN;
+    }
+    return STATUS_BAR_PRESET_CUSTOM;
+  }
+
+  void applyStatusBarPreset(const uint8_t preset) {
+    switch (preset) {
+      case STATUS_BAR_PRESET_STANDARD:
+        statusBarChapterPageCount = 1;
+        statusBarBookProgressPercentage = 1;
+        statusBarProgressBar = HIDE_PROGRESS;
+        statusBarTitle = CHAPTER_TITLE;
+        statusBarBattery = 1;
+        statusBarButtonHints = STATUS_BAR_HINTS_OFF;
+        break;
+      case STATUS_BAR_PRESET_BUTTON_GUIDES:
+        statusBarChapterPageCount = 0;
+        statusBarBookProgressPercentage = 1;
+        statusBarProgressBar = HIDE_PROGRESS;
+        statusBarTitle = CHAPTER_TITLE;
+        statusBarBattery = 1;
+        statusBarButtonHints = STATUS_BAR_HINTS_INLINE;
+        break;
+      case STATUS_BAR_PRESET_CLEAN:
+        statusBarChapterPageCount = 0;
+        statusBarBookProgressPercentage = 1;
+        statusBarProgressBar = BOOK_PROGRESS;
+        statusBarProgressBarThickness = PROGRESS_BAR_THIN;
+        statusBarTitle = HIDE_TITLE;
+        statusBarBattery = 1;
+        statusBarButtonHints = STATUS_BAR_HINTS_OFF;
+        break;
+      case STATUS_BAR_PRESET_PROGRESS_ONLY:
+        statusBarChapterPageCount = 0;
+        statusBarBookProgressPercentage = 0;
+        statusBarProgressBar = BOOK_PROGRESS;
+        statusBarProgressBarThickness = PROGRESS_BAR_THIN;
+        statusBarTitle = HIDE_TITLE;
+        statusBarBattery = 0;
+        statusBarButtonHints = STATUS_BAR_HINTS_OFF;
+        statusBarClock = STATUS_BAR_CLOCK_HIDE;
+        break;
+      case STATUS_BAR_PRESET_HIDDEN:
+        statusBarChapterPageCount = 0;
+        statusBarBookProgressPercentage = 0;
+        statusBarProgressBar = HIDE_PROGRESS;
+        statusBarTitle = HIDE_TITLE;
+        statusBarBattery = 0;
+        statusBarButtonHints = STATUS_BAR_HINTS_OFF;
+        statusBarClock = STATUS_BAR_CLOCK_HIDE;
+        break;
+      default:
+        break;
+    }
+  }
   // LEGACY, kept for migration only: quarter-hour UTC offset biased by 48
   // (48 = UTC+0). Superseded by clockTimezone; read once by
   // timezones::activeIndex() when clockTimezone is unset.
@@ -356,10 +457,52 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t frontButtonLeft = DEFAULT_FRONT_BTN_LEFT;
   uint8_t frontButtonRight = DEFAULT_FRONT_BTN_RIGHT;
 
-  bool useHorizontalSideButtonsInMenus(const bool hasEdgeSideButtons) const {
-    if (menuNavAxis == MENU_SIDE_LEFT_RIGHT) return true;
-    if (menuNavAxis == MENU_SIDE_UP_DOWN) return false;
+  static bool useHorizontalSideButtonsForAxis(const uint8_t axis, const bool hasEdgeSideButtons) {
+    if (axis == MENU_SIDE_LEFT_RIGHT) return true;
+    if (axis == MENU_SIDE_UP_DOWN) return false;
     return hasEdgeSideButtons;
+  }
+
+  bool useHorizontalSideButtonsInMenus(const bool hasEdgeSideButtons) const {
+    return useHorizontalSideButtonsForAxis(menuNavAxis, hasEdgeSideButtons);
+  }
+
+  static bool frontButtonsForPreset(const uint8_t preset, uint8_t& outBack, uint8_t& outConfirm, uint8_t& outLeft,
+                                    uint8_t& outRight) {
+    switch (preset) {
+      case PRESET_LEFT_CONFIRM_BACK_RIGHT:
+        outLeft = 0;
+        outConfirm = 1;
+        outBack = 2;
+        outRight = 3;
+        return true;
+      case PRESET_LEFT_BACK_CONFIRM_RIGHT:
+        outLeft = 0;
+        outBack = 1;
+        outConfirm = 2;
+        outRight = 3;
+        return true;
+      case PRESET_BACK_CONFIRM_LEFT_RIGHT:
+        outBack = 0;
+        outConfirm = 1;
+        outLeft = 2;
+        outRight = 3;
+        return true;
+      case PRESET_LEFT_RIGHT_BACK_CONFIRM:
+        outLeft = 0;
+        outRight = 1;
+        outBack = 2;
+        outConfirm = 3;
+        return true;
+      case PRESET_BACK_CONFIRM_RIGHT_LEFT:
+        outBack = 0;
+        outConfirm = 1;
+        outRight = 2;
+        outLeft = 3;
+        return true;
+      default:
+        return false;
+    }
   }
 
   uint8_t frontButtonPresetIndex() const {
@@ -382,40 +525,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   }
 
   void applyFrontButtonPreset(const uint8_t preset) {
-    switch (preset) {
-      case PRESET_LEFT_CONFIRM_BACK_RIGHT:
-        frontButtonLeft = 0;
-        frontButtonConfirm = 1;
-        frontButtonBack = 2;
-        frontButtonRight = 3;
-        break;
-      case PRESET_LEFT_BACK_CONFIRM_RIGHT:
-        frontButtonLeft = 0;
-        frontButtonBack = 1;
-        frontButtonConfirm = 2;
-        frontButtonRight = 3;
-        break;
-      case PRESET_BACK_CONFIRM_LEFT_RIGHT:
-        frontButtonBack = 0;
-        frontButtonConfirm = 1;
-        frontButtonLeft = 2;
-        frontButtonRight = 3;
-        break;
-      case PRESET_LEFT_RIGHT_BACK_CONFIRM:
-        frontButtonLeft = 0;
-        frontButtonRight = 1;
-        frontButtonBack = 2;
-        frontButtonConfirm = 3;
-        break;
-      case PRESET_BACK_CONFIRM_RIGHT_LEFT:
-        frontButtonBack = 0;
-        frontButtonConfirm = 1;
-        frontButtonRight = 2;
-        frontButtonLeft = 3;
-        break;
-      default:
-        break;
-    }
+    frontButtonsForPreset(preset, frontButtonBack, frontButtonConfirm, frontButtonLeft, frontButtonRight);
   }
   // Reader font settings
   uint8_t fontFamily = NOTOSANS;
@@ -601,15 +711,19 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     uint8_t progressBarMode = HIDE_PROGRESS;  // STATUS_BAR_PROGRESS_BAR
     uint8_t progressBarHeightPx = 0;          // (thickness+1)*2; 0 when the bar is hidden
     uint8_t xtcMode = XTC_STATUS_BAR_HIDE;    // XTC_STATUS_BAR_MODE
+    uint8_t buttonHintsMode = STATUS_BAR_HINTS_OFF;  // STATUS_BAR_BUTTON_HINTS
 
     bool showsProgressBar() const { return progressBarMode != HIDE_PROGRESS; }
     bool showsTitle() const { return titleMode != HIDE_TITLE; }
     bool showsClock() const { return clockMode != STATUS_BAR_CLOCK_HIDE; }
+    bool showsButtonHints() const { return buttonHintsMode != STATUS_BAR_HINTS_OFF; }
+    bool showsInlineButtonHints() const { return buttonHintsMode == STATUS_BAR_HINTS_INLINE; }
+    bool showsAlignedButtonHints() const { return buttonHintsMode == STATUS_BAR_HINTS_ALIGNED; }
     // Visibility of the text lane. Clock hardware presence is the caller's
     // concern: pass halClock.isAvailable(), or true for layout reservation.
     bool textLaneVisible(bool clockAvailable) const {
       return showChapterPageCount || showBookProgressPercent || showsTitle() || showBattery ||
-             (showsClock() && clockAvailable);
+             showsInlineButtonHints() || (showsClock() && clockAvailable);
     }
   };
   StatusBarSpec statusBarSpec() const;

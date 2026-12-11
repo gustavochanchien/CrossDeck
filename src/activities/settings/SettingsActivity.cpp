@@ -15,6 +15,7 @@
 #include <cstring>
 
 #include "AboutActivity.h"
+#include "AppControlsActivity.h"
 #include "BleSettingsActivity.h"
 #include "ButtonRemapActivity.h"
 #include "ClearCacheActivity.h"
@@ -73,31 +74,36 @@ SettingsSection sectionFor(const SettingInfo& setting) {
   return SettingsSection::End;
 }
 
-// The shared long-press setting deliberately appears in both button groups.
+// Controls layout: surface the core global settings directly on the root
+// Controls screen (Front Buttons (All), Side Keys (All), Remap, Per-App
+// Controls, Reader Side Keys), and tuck secondary toggles into Power / More.
 bool belongsToControlsGroup(const SettingInfo& setting, ControlsGroup group) {
   const auto field = setting.valuePtr;
   const bool power =
       setting.key && (std::strcmp(setting.key, "shortPwrBtn") == 0 || std::strcmp(setting.key, "doublePwrBtn") == 0);
   const bool menu = setting.key && std::strcmp(setting.key, "longPressMenuFunction") == 0;
   const bool shared = field == &CrossPointSettings::longPressButtonBehavior;
+  const bool coreFront = setting.key && std::strcmp(setting.key, "frontButtonPreset") == 0;
+  const bool coreSide = field == &CrossPointSettings::menuNavAxis || field == &CrossPointSettings::sideButtonLayout;
+  const bool advancedButton = shared || menu || field == &CrossPointSettings::frontButtonFollowOrientation ||
+                              field == &CrossPointSettings::sideButtonFollowOrientation ||
+                              field == &CrossPointSettings::backShortToFileBrowser;
   switch (group) {
     case ControlsGroup::Power:
       return power;
     case ControlsGroup::Front:
-      return shared || menu || (setting.key && std::strcmp(setting.key, "frontButtonPreset") == 0) ||
-             field == &CrossPointSettings::frontButtonFollowOrientation ||
+      return shared || menu || coreFront || field == &CrossPointSettings::frontButtonFollowOrientation ||
              field == &CrossPointSettings::backShortToFileBrowser;
     case ControlsGroup::Side:
-      return shared || field == &CrossPointSettings::menuNavAxis || field == &CrossPointSettings::sideButtonLayout ||
-             field == &CrossPointSettings::sideButtonFollowOrientation;
+      return shared || coreSide || field == &CrossPointSettings::sideButtonFollowOrientation;
+    case ControlsGroup::More:
+      return advancedButton;
     case ControlsGroup::Touch:
       return field == &CrossPointSettings::touchReaderControls || field == &CrossPointSettings::pageTurnGesture ||
              field == &CrossPointSettings::previousPageGesture || field == &CrossPointSettings::showReaderMenu;
     case ControlsGroup::Root:
-      return !belongsToControlsGroup(setting, ControlsGroup::Power) &&
-             !belongsToControlsGroup(setting, ControlsGroup::Front) &&
-             !belongsToControlsGroup(setting, ControlsGroup::Side) &&
-             !belongsToControlsGroup(setting, ControlsGroup::Touch);
+      return coreFront || coreSide ||
+             (!power && !advancedButton && !belongsToControlsGroup(setting, ControlsGroup::Touch));
   }
   return false;
 }
@@ -136,49 +142,79 @@ void SettingsActivity::rebuildSettings() {
   addAction(SettingsSection::Reader, StrId::STR_TEXT_SETTINGS, SettingAction::TextSettings);
   addAction(SettingsSection::Reader, StrId::STR_MANAGE_FONTS, SettingAction::DownloadFonts);
   const bool canRemapFront = !BoardConfig::hasTouch() && BoardConfig::hasHorizontalKeys();
+  const auto hasControlsGroup = [&](ControlsGroup group) {
+    return std::any_of(all.begin(), all.end(), [&](const SettingInfo& setting) {
+      return sectionFor(setting) == SettingsSection::Controls && showOnDevice(setting) &&
+             belongsToControlsGroup(setting, group);
+    });
+  };
+
   if (section == SettingsSection::Controls && controlsGroup == ControlsGroup::Root) {
+    // Lead with the simple global controls so users immediately see how all buttons behave.
+    auto appendByKey = [&](const char* key) {
+      for (auto& setting : all) {
+        if (!include(setting)) continue;
+        if (setting.key && std::strcmp(setting.key, key) == 0) {
+          settings.push_back(std::move(setting));
+          return;
+        }
+      }
+    };
+    appendByKey("frontButtonPreset");
+    appendByKey("menuNavAxis");
+    if (canRemapFront) {
+      addAction(section, StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons);
+    }
+    addAction(section, StrId::STR_PER_APP_CONTROLS, SettingAction::PerAppControls);
+    appendByKey("sideButtonLayout");
+
+    // Remaining board-specific root items (e.g. haptics, slide switch, tilt page turn).
+    for (auto& setting : all) {
+      if (!include(setting)) continue;
+      if (setting.key && (std::strcmp(setting.key, "frontButtonPreset") == 0 ||
+                          std::strcmp(setting.key, "menuNavAxis") == 0 ||
+                          std::strcmp(setting.key, "sideButtonLayout") == 0)) {
+        continue;
+      }
+      settings.push_back(std::move(setting));
+    }
+
     if (BoardConfig::hasHomeKey()) {
       addAction(section, StrId::STR_HOME_BUTTON, SettingAction::HomeButton);
     }
-    const auto addGroup = [&](ControlsGroup group, StrId title, SettingAction action) {
-      if (std::any_of(all.begin(), all.end(),
-                      [&](const SettingInfo& setting) {
-                        return sectionFor(setting) == section && showOnDevice(setting) &&
-                               belongsToControlsGroup(setting, group);
-                      }) ||
-          (group == ControlsGroup::Front && canRemapFront)) {
-        addAction(section, title, action);
+    if (hasControlsGroup(ControlsGroup::Touch)) {
+      addAction(section, StrId::STR_TAPS_AND_GESTURES, SettingAction::ControlsTouch);
+    }
+    if (hasControlsGroup(ControlsGroup::Power)) {
+      addAction(section, StrId::STR_POWER_BUTTON, SettingAction::ControlsPower);
+    }
+    if (hasControlsGroup(ControlsGroup::More)) {
+      addAction(section, StrId::STR_MORE_BUTTON_OPTIONS, SettingAction::ControlsMore);
+    }
+  } else {
+    bool addedRemapAction = false;
+    for (auto& setting : all) {
+      if (!include(setting)) continue;
+      if (section == SettingsSection::Controls && setting.valuePtr == &CrossPointSettings::longPressButtonBehavior) {
+        setting.nameId = StrId::STR_PAGE_TURN_LONG_PRESS;
       }
-    };
-    addGroup(ControlsGroup::Power, StrId::STR_POWER_BUTTON, SettingAction::ControlsPower);
-    if (!BoardConfig::hasTouch()) {
-      addGroup(ControlsGroup::Front, StrId::STR_FRONT_BUTTONS, SettingAction::ControlsFront);
+      const bool isUiTheme = setting.nameId == StrId::STR_UI_THEME;
+      const bool isFrontPreset = setting.key && std::strcmp(setting.key, "frontButtonPreset") == 0;
+      settings.push_back(std::move(setting));
+      if (isUiTheme) addAction(SettingsSection::Display, StrId::STR_UI_FONT, SettingAction::UiFont);
+      if (isFrontPreset && canRemapFront) {
+        addAction(SettingsSection::Controls, StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons);
+        addedRemapAction = true;
+      }
     }
-    addGroup(ControlsGroup::Side, StrId::STR_SIDE_BUTTONS, SettingAction::ControlsSide);
-    addGroup(ControlsGroup::Touch, StrId::STR_TAPS_AND_GESTURES, SettingAction::ControlsTouch);
-  }
-
-  bool addedRemapAction = false;
-  for (auto& setting : all) {
-    if (!include(setting)) continue;
-    if (section == SettingsSection::Controls && setting.valuePtr == &CrossPointSettings::longPressButtonBehavior) {
-      setting.nameId = StrId::STR_PAGE_TURN_LONG_PRESS;
-    }
-    const bool isUiTheme = setting.nameId == StrId::STR_UI_THEME;
-    const bool isFrontPreset = setting.key && std::strcmp(setting.key, "frontButtonPreset") == 0;
-    settings.push_back(std::move(setting));
-    if (isUiTheme) addAction(SettingsSection::Display, StrId::STR_UI_FONT, SettingAction::UiFont);
-    if (isFrontPreset && canRemapFront) {
+    if (section == SettingsSection::Controls && controlsGroup == ControlsGroup::Front && canRemapFront &&
+        !addedRemapAction) {
       addAction(SettingsSection::Controls, StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons);
-      addedRemapAction = true;
     }
   }
-  if (section == SettingsSection::Controls && controlsGroup == ControlsGroup::Front && canRemapFront &&
-      !addedRemapAction) {
-    addAction(SettingsSection::Controls, StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons);
-  }
 
-  if (section == SettingsSection::Controls && controlsGroup == ControlsGroup::Front) {
+  if (section == SettingsSection::Controls &&
+      (controlsGroup == ControlsGroup::Front || controlsGroup == ControlsGroup::More)) {
     for (const char* key : {"longPressButtonBehavior", "longPressMenuFunction"}) {
       const auto row = std::find_if(settings.begin(), settings.end(), [key](const SettingInfo& setting) {
         return setting.key && std::strcmp(setting.key, key) == 0;
@@ -257,6 +293,8 @@ const char* SettingsActivity::headerTitle() const {
       return tr(STR_SIDE_BUTTONS);
     case ControlsGroup::Touch:
       return tr(STR_TAPS_AND_GESTURES);
+    case ControlsGroup::More:
+      return tr(STR_MORE_BUTTON_OPTIONS);
     case ControlsGroup::Root:
       break;
   }
@@ -364,7 +402,8 @@ void SettingsActivity::toggleSelectedSetting() {
       case SettingAction::ControlsPower:
       case SettingAction::ControlsFront:
       case SettingAction::ControlsSide:
-      case SettingAction::ControlsTouch: {
+      case SettingAction::ControlsTouch:
+      case SettingAction::ControlsMore: {
         ControlsGroup group = ControlsGroup::Root;
         switch (setting.action) {
           case SettingAction::ControlsPower:
@@ -379,8 +418,11 @@ void SettingsActivity::toggleSelectedSetting() {
           case SettingAction::ControlsTouch:
             group = ControlsGroup::Touch;
             break;
+          case SettingAction::ControlsMore:
+            group = ControlsGroup::More;
+            break;
           default:
-            break;  // Only the four group actions reach this branch.
+            break;
         }
         // The activity stack owns the child until Back returns to this menu.
         auto activity = makeUniqueNoThrow<SettingsActivity>(renderer, mappedInput, SettingsSection::Controls, group);
@@ -389,6 +431,18 @@ void SettingsActivity::toggleSelectedSetting() {
           return;
         }
         startActivityForResult(std::move(activity), [this](const ActivityResult&) { requestUpdate(); });
+        return;
+      }
+      case SettingAction::PerAppControls: {
+        auto activity = makeUniqueNoThrow<AppControlsActivity>(renderer, mappedInput);
+        if (!activity) {
+          LOG_ERR("SET", "OOM: AppControlsActivity");
+          return;
+        }
+        startActivityForResult(std::move(activity), [this](const ActivityResult&) {
+          rebuildSettings();
+          requestUpdate();
+        });
         return;
       }
       case SettingAction::HomeButton: {
@@ -632,6 +686,17 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
     return name[0] == '\0' ? tr(STR_DEFAULT_VALUE) : name;
   }
   if (setting.action == SettingAction::Plugins) return SETTINGS.pluginsEnabled ? tr(STR_ENABLED) : tr(STR_DISABLED);
+  if (setting.action == SettingAction::PerAppControls) {
+    const size_t n = APP_CONTROLS.customScopeCount();
+    if (n == 0) return tr(STR_ALL_GLOBAL);
+    char buf[24];
+    snprintf(buf, sizeof(buf), "%u custom", static_cast<unsigned>(n));
+    return buf;
+  }
+  if (setting.action == SettingAction::CustomiseStatusBar) {
+    return I18N.get(
+        StatusBarSettingsActivity::presetLabelId(SETTINGS.statusBarPresetIndex(!BaseTheme::buttonHintsHidden())));
+  }
   if (setting.type == SettingType::ENUM && setting.valuePtr != nullptr) {
     // Guard like the valueGetter branch below: a corrupt/migrated settings
     // byte must not index past the enum table.
@@ -711,9 +776,11 @@ void SettingsActivity::drawFooter() {
   const bool picker =
       selected >= 0 && selected < static_cast<int>(settings.size()) &&
       (settings[selected].type == SettingType::ACTION || settings[selected].nameId == StrId::STR_TIME_TO_SLEEP);
-  const auto labels =
-      mappedInput.mapLabels(tr(STR_BACK), picker ? tr(STR_SELECT) : tr(STR_TOGGLE), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+  const auto hints = mappedInput.mapMenuHints(tr(STR_BACK), picker ? tr(STR_SELECT) : tr(STR_TOGGLE),
+                                              sideHoriz ? tr(STR_DIR_UP) : "^", sideHoriz ? tr(STR_DIR_DOWN) : "v");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
 }
 
 void SettingsActivity::render(RenderLock&& lock) {

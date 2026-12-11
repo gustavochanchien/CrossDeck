@@ -806,26 +806,71 @@ bool LibraryListActivity::handleButtons() {
 
 void LibraryListActivity::navigateButtons() {
   const int count = listCount();
-  if (mappedInput.wasPressed(MappedInputManager::Button::NavNext) ||
-      mappedInput.wasPressed(MappedInputManager::Button::NavPrevious)) {
+  if (degraded || !BoardConfig::hasHorizontalKeys()) {
+    if (mappedInput.wasPressed(MappedInputManager::Button::NavNext) ||
+        mappedInput.wasPressed(MappedInputManager::Button::NavPrevious)) {
+      navigationStartedOnTabs = tabsFocused();
+    }
+    buttonNavigator.onNextPress([this, count] {
+      if (count > 0) moveRingTo(ringPos() == count ? 1 : ringPos() + 1);
+    });
+    buttonNavigator.onPreviousPress([this, count] {
+      if ((!navigationStartedOnTabs || degraded) && count > 0) {
+        moveRingTo(ringPos() <= 1 ? count : ringPos() - 1);
+      }
+    });
+    buttonNavigator.onPreviousRelease([this] {
+      if (navigationStartedOnTabs && tabsFocused() && !degraded) openSearch();
+    });
+    buttonNavigator.onNextContinuous([this, count] {
+      if (navigationStartedOnTabs) {
+        activeNav().selected = 0;
+        stepTab(1);
+      } else if (count > 0) {
+        moveRingTo(ButtonNavigator::nextPageIndex(selectedEntry(), count, activeNav().pageRows()) + 1);
+      }
+    });
+    buttonNavigator.onPreviousContinuous([this, count] {
+      if (navigationStartedOnTabs) {
+        activeNav().selected = 0;
+        stepTab(-1);
+      } else if (count > 0) {
+        moveRingTo(ButtonNavigator::previousPageIndex(selectedEntry(), count, activeNav().pageRows()) + 1);
+      }
+    });
+    return;
+  }
+
+  const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
+  const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
+  const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
+  const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
+
+  if (mappedInput.wasPressed(navRight)) {
+    stepTab(1);
+    return;
+  }
+  if (mappedInput.wasPressed(navLeft)) {
+    stepTab(-1);
+    return;
+  }
+
+  if (mappedInput.wasPressed(navDown) || mappedInput.wasPressed(navUp)) {
     navigationStartedOnTabs = tabsFocused();
   }
-  buttonNavigator.onNextPress([this, count] {
+  buttonNavigator.onPress({navDown}, [this, count] {
     if (count > 0) moveRingTo(ringPos() == count ? 1 : ringPos() + 1);
   });
-  buttonNavigator.onPreviousPress([this, count] {
-    if ((!navigationStartedOnTabs || degraded) && count > 0) {
+  buttonNavigator.onPress({navUp}, [this, count] {
+    if (!navigationStartedOnTabs && count > 0) {
       moveRingTo(ringPos() <= 1 ? count : ringPos() - 1);
     }
   });
-  // Search is an activation: defer it so holding Previous can still step tabs.
-  buttonNavigator.onPreviousRelease([this] {
-    if (navigationStartedOnTabs && tabsFocused() && !degraded) openSearch();
+  // Search is an activation: defer it so holding navUp can still step tabs on 2-button remotes.
+  buttonNavigator.onRelease({navUp}, [this] {
+    if (navigationStartedOnTabs && tabsFocused()) openSearch();
   });
-  // A held button steps tabs while the strip has focus (the base behaviour
-  // Settings keeps) and page-jumps once the selection is down in the rows,
-  // where fast travel through a long shelf is what a hold means.
-  buttonNavigator.onNextContinuous([this, count] {
+  buttonNavigator.onContinuous({navDown}, [this, count] {
     if (navigationStartedOnTabs) {
       activeNav().selected = 0;
       stepTab(1);
@@ -833,7 +878,7 @@ void LibraryListActivity::navigateButtons() {
       moveRingTo(ButtonNavigator::nextPageIndex(selectedEntry(), count, activeNav().pageRows()) + 1);
     }
   });
-  buttonNavigator.onPreviousContinuous([this, count] {
+  buttonNavigator.onContinuous({navUp}, [this, count] {
     if (navigationStartedOnTabs) {
       activeNav().selected = 0;
       stepTab(-1);
@@ -1094,7 +1139,18 @@ void LibraryListActivity::drawFooter() {
   const char* backLabel = backGoesHome ? tr(STR_HOME) : tr(STR_BACK);
   const char* confirmLabel = groupsCollapsed ? tr(STR_SELECT) : tr(STR_OPEN);
   const bool canSearch = tabsFocused() && !degraded;
-  const auto labels = mappedInput.mapLabels(backLabel, tabsFocused() ? tr(STR_TOGGLE) : confirmLabel,
-                                            canSearch ? tr(STR_SEARCH) : tr(STR_DIR_UP), tr(STR_DIR_DOWN));
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  if (degraded || !BoardConfig::hasHorizontalKeys()) {
+    const auto labels = mappedInput.mapLabels(backLabel, tabsFocused() ? tr(STR_TOGGLE) : confirmLabel,
+                                              canSearch ? tr(STR_SEARCH) : tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    return;
+  }
+
+  const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+  const auto hints = mappedInput.mapMenuHints(backLabel, tabsFocused() ? tr(STR_TOGGLE) : confirmLabel,
+                                              canSearch ? tr(STR_SEARCH) : (sideHoriz ? tr(STR_DIR_UP) : "^"),
+                                              sideHoriz ? tr(STR_DIR_DOWN) : "v",
+                                              sideHoriz ? "<" : tr(STR_DIR_LEFT), sideHoriz ? ">" : tr(STR_DIR_RIGHT));
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
 }

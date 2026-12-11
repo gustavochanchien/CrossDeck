@@ -298,9 +298,9 @@ void MastermindActivity::render(RenderLock&&) {
       renderer.drawText(SMALL_FONT_ID, bx + (boxW - tw) / 2, sy + 60, num, !sel, EpdFontFamily::BOLD);
     }
     renderer.drawCenteredText(SMALL_FONT_ID, sy + 108, "< / > choose slot  ·  Up / Down change symbol");
-    const auto labels = mappedInput.mapLabels("Menu", "Lock Code", "Sym+", "Sym-");
-    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-    GUI.drawSideButtonHints(renderer, "<", ">");
+    const auto hints = mappedInput.mapMenuHints("Menu", "Lock Code", "Sym+", "Sym-", "<", ">");
+    GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+    GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
     return;
   }
@@ -399,10 +399,10 @@ void MastermindActivity::render(RenderLock&&) {
     renderer.drawText(SMALL_FONT_ID, listX + listW - 92, barY + 38, "Guess!", true);
   }
 
-  const auto labels = mappedInput.mapLabels(
-      "Menu", game.getStatus() == mastermind::Game::Status::Playing ? "Guess" : "Rematch", "Sym+", "Sym-");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  GUI.drawSideButtonHints(renderer, "<", ">");
+  const auto hints = mappedInput.mapMenuHints(
+      "Menu", game.getStatus() == mastermind::Game::Status::Playing ? "Guess" : "Rematch", "Sym+", "Sym-", "<", ">");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }
 

@@ -382,6 +382,10 @@ CrossPointSettings::StatusBarSpec CrossPointSettings::statusBarSpec() const {
   spec.progressBarHeightPx =
       statusBarProgressBar != HIDE_PROGRESS ? static_cast<uint8_t>((statusBarProgressBarThickness + 1) * 2) : 0;
   spec.xtcMode = xtcStatusBarMode;
+  spec.buttonHintsMode = (!BoardConfig::hasTouch() && BoardConfig::hasHorizontalKeys() &&
+                          statusBarButtonHints < STATUS_BAR_BUTTON_HINTS_COUNT)
+                             ? statusBarButtonHints
+                             : STATUS_BAR_HINTS_OFF;
   return spec;
 }
 

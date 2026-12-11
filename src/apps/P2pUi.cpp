@@ -45,8 +45,10 @@ void drawModePickerScreen(GfxRenderer& renderer, const MappedInputManager& mappe
 
   renderer.drawCenteredText(SMALL_FONT_ID, h - 86, "Tip: Open ESP-NOW P2P on two X3 devices to auto-pair!");
 
-  const auto labels = mappedInput.mapLabels("Back", "Start", "Up", "Down");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+  const auto hints = mappedInput.mapMenuHints("Back", "Start", sideHoriz ? "Up" : "^", sideHoriz ? "Down" : "v");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
 }
 
 void drawP2pLobbyScreen(GfxRenderer& renderer, const MappedInputManager& mappedInput, const char* title,

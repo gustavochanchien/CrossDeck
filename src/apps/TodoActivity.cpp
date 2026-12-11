@@ -184,9 +184,11 @@ void TodoActivity::render(RenderLock&&) {
   renderer.drawText(SMALL_FONT_ID, safe.x + (safe.width - hw) / 2, safe.y + safe.height - metrics.buttonHintsHeight - 28,
                     help, true);
 
-  const auto labels = mappedInput.mapLabels("Back", rows > 0 ? "Toggle" : "", "Up", "Down");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  GUI.drawSideButtonHints(renderer, "<", "QR>");
+  const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+  const auto hints = mappedInput.mapMenuHints("Back", rows > 0 ? "Toggle" : "", sideHoriz ? "Up" : "^",
+                                              sideHoriz ? "Down" : "v", "<", "QR>");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }
 

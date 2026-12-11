@@ -352,10 +352,11 @@ void ChessActivity::render(RenderLock&&) {
   renderer.drawText(SMALL_FONT_ID, cardX + 14, cardY + 42, lastMoveText.c_str(), true);
 
   const bool ended = (st == chess::Status::Checkmate || st == chess::Status::Stalemate);
-  const auto labels = mappedInput.mapLabels(selectedSq >= 0 ? "Cancel" : "Menu",
-                                            ended ? "Rematch" : (selectedSq >= 0 ? "Move" : "Pick"), "Up", "Down");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  GUI.drawSideButtonHints(renderer, "<", ">");
+  const auto hints = mappedInput.mapDirectionalMenuHints(
+      selectedSq >= 0 ? "Cancel" : "Menu", ended ? "Rematch" : (selectedSq >= 0 ? "Move" : "Pick"), "Up", "Down", "<",
+      ">");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }
 

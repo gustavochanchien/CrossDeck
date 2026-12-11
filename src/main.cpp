@@ -62,6 +62,7 @@
 #include "network/WeatherSync.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/SyncEngine.h"
+#include "util/AppControls.h"
 #include "util/ButtonNavigator.h"
 #include "util/IdleWaitPolicy.h"
 #include "util/MidnightSleepSchedule.h"
@@ -871,6 +872,7 @@ void setup() {
     SETTINGS.readerMenuStyle = CrossPointSettings::READER_MENU_TOOLBAR;
   }
   SETTINGS.loadFromFile();
+  APP_CONTROLS.loadFromFile();
   // Push the saved timezone's POSIX rule into the clock (migrating the legacy
   // UTC-offset setting on first boot after the update).
   timezones::applyToClock();

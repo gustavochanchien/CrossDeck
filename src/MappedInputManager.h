@@ -4,6 +4,7 @@
 
 #include <array>
 
+#include "util/AppControls.h"
 #include "util/HomeButtonInput.h"
 #include "util/PowerButtonClickInput.h"
 #include "util/PowerButtonInput.h"
@@ -42,6 +43,12 @@ class MappedInputManager {
     const char* btn2;
     const char* btn3;
     const char* btn4;
+  };
+
+  struct MenuHints {
+    Labels front;
+    const char* sideTop;
+    const char* sideBottom;
   };
 
   MappedInputManager(HalGPIO& gpio, const GfxRenderer& renderer) : gpio(gpio), renderer(renderer) {}
@@ -89,6 +96,8 @@ class MappedInputManager {
   // One-shot threshold event while the button is down; consumes its release.
   bool wasLongPressed(Button button, unsigned long thresholdMs) const;
   bool hasEdgeSideButtons() const;
+  void setActiveControlScope(AppControlScope scope) const { activeControlScope = scope; }
+  AppControlScope getActiveControlScope() const { return activeControlScope; }
   bool usesHorizontalSideButtonsInMenus() const;
   Button menuButton(Button button) const;
   void suppressNextBackRelease() const { suppressNextRelease(Button::Back); }
@@ -149,6 +158,14 @@ class MappedInputManager {
   bool wasLightPanelGesture() const;
   unsigned long getHeldTime() const;
   Labels mapLabels(const char* back, const char* confirm, const char* previous, const char* next) const;
+  // Maps logical menu/2D actions (Up/Down, Left/Right) onto both the physical
+  // front buttons (using Front Button Layout) and side buttons (using Menu Side Keys).
+  MenuHints mapMenuHints(const char* back, const char* confirm, const char* up, const char* down,
+                         const char* left = "", const char* right = "") const;
+  // Convenience for 4-way directional grids: shows readable labels on the wide
+  // front bar and compact upright arrows ("<" / ">" or "^" / "v") on side rails.
+  MenuHints mapDirectionalMenuHints(const char* back, const char* confirm, const char* upFront, const char* downFront,
+                                    const char* leftFront, const char* rightFront) const;
   // Maps four screen-direction labels onto the two physical front-button roles
   // using the same live-orientation transform as ScreenLeft/Right/Up/Down.
   Labels mapDirectionalLabels(const char* back, const char* confirm, const char* left, const char* right,
@@ -173,6 +190,7 @@ class MappedInputManager {
 
   Button mapScreenDirection(Button button) const;
   bool areSidePageButtonsSwapped() const;
+  void effectiveFrontButtons(uint8_t& back, uint8_t& confirm, uint8_t& left, uint8_t& right) const;
   Labels mapFrontLabels(const char* back, const char* confirm, const char* left, const char* right) const;
   bool mapButton(Button button, bool (HalGPIO::*fn)(uint8_t) const) const;
   // SDK edge classification (fui::edgeSwipe) + the shared decode/held-time
@@ -202,4 +220,5 @@ class MappedInputManager {
   mutable unsigned long touchHeldOverrideAt = 0;
   mutable uint16_t longPressFiredButtons = 0;
   mutable uint16_t suppressedReleaseButtons = 0;
+  mutable AppControlScope activeControlScope = AppControlScope::Global;
 };

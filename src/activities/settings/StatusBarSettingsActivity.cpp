@@ -15,11 +15,12 @@
 namespace fui = freeink::ui;
 
 namespace {
-// Menu items in their natural order. The clock position entry is appended only
-// when the RTC probe found hardware; time, zone, and format live in Settings >
-// System > Clock.
-enum MenuItem {
-  ITEM_CHAPTER_PAGE_COUNT = 0,
+// Menu items in their natural order. Button guides appear on button-driven
+// boards with 4 front keys; clock position appears when an RTC is present.
+enum MenuItem : uint8_t {
+  ITEM_PRESET = 0,
+  ITEM_BUTTON_HINTS,
+  ITEM_CHAPTER_PAGE_COUNT,
   ITEM_BOOK_PROGRESS_PERCENTAGE,
   ITEM_PROGRESS_BAR,
   ITEM_PROGRESS_BAR_THICKNESS,
@@ -30,12 +31,12 @@ enum MenuItem {
   ITEM_COUNT
 };
 
-constexpr int BASE_MENU_ITEMS = ITEM_CLOCK;  // Items shown on every device
-constexpr int FULL_MENU_ITEMS = ITEM_COUNT;  // Items shown when RTC is available
-static_assert(FULL_MENU_ITEMS == StatusBarSettingsActivity::MAX_STATUS_BAR_ITEMS,
+static_assert(ITEM_COUNT == StatusBarSettingsActivity::MAX_STATUS_BAR_ITEMS,
               "keep StatusBarSettingsActivity::MAX_STATUS_BAR_ITEMS in sync with ITEM_COUNT");
 
-const StrId menuNames[FULL_MENU_ITEMS] = {
+const StrId menuNames[ITEM_COUNT] = {
+    StrId::STR_STATUS_BAR_PRESET,
+    StrId::STR_STATUS_BAR_BUTTON_HINTS,
     StrId::STR_CHAPTER_PAGE_COUNT,
     StrId::STR_BOOK_PROGRESS_PERCENTAGE,
     StrId::STR_PROGRESS_BAR,
@@ -45,6 +46,40 @@ const StrId menuNames[FULL_MENU_ITEMS] = {
     StrId::STR_XTC_STATUS_BAR,
     StrId::STR_CLOCK,
 };
+
+constexpr int BUTTON_PRESET_COUNT = 5;
+const uint8_t buttonPresetValues[BUTTON_PRESET_COUNT] = {
+    CrossPointSettings::STATUS_BAR_PRESET_STANDARD,
+    CrossPointSettings::STATUS_BAR_PRESET_BUTTON_GUIDES,
+    CrossPointSettings::STATUS_BAR_PRESET_CLEAN,
+    CrossPointSettings::STATUS_BAR_PRESET_PROGRESS_ONLY,
+    CrossPointSettings::STATUS_BAR_PRESET_HIDDEN,
+};
+const StrId buttonPresetNames[BUTTON_PRESET_COUNT] = {
+    StrId::STR_STATUS_BAR_PRESET_STANDARD,
+    StrId::STR_STATUS_BAR_PRESET_BUTTON_GUIDES,
+    StrId::STR_STATUS_BAR_PRESET_CLEAN,
+    StrId::STR_PROGRESS_BAR,
+    StrId::STR_HIDE,
+};
+
+constexpr int TOUCH_PRESET_COUNT = 4;
+const uint8_t touchPresetValues[TOUCH_PRESET_COUNT] = {
+    CrossPointSettings::STATUS_BAR_PRESET_STANDARD,
+    CrossPointSettings::STATUS_BAR_PRESET_CLEAN,
+    CrossPointSettings::STATUS_BAR_PRESET_PROGRESS_ONLY,
+    CrossPointSettings::STATUS_BAR_PRESET_HIDDEN,
+};
+const StrId touchPresetNames[TOUCH_PRESET_COUNT] = {
+    StrId::STR_STATUS_BAR_PRESET_STANDARD,
+    StrId::STR_STATUS_BAR_PRESET_CLEAN,
+    StrId::STR_PROGRESS_BAR,
+    StrId::STR_HIDE,
+};
+
+constexpr int BUTTON_HINTS_ITEMS = CrossPointSettings::STATUS_BAR_BUTTON_HINTS_COUNT;
+const StrId buttonHintsNames[BUTTON_HINTS_ITEMS] = {
+    StrId::STR_STATE_OFF, StrId::STR_STATUS_BAR_HINTS_INLINE, StrId::STR_STATUS_BAR_HINTS_ALIGNED};
 
 constexpr int PROGRESS_BAR_ITEMS = 3;
 const StrId progressBarNames[PROGRESS_BAR_ITEMS] = {StrId::STR_BOOK, StrId::STR_CHAPTER, StrId::STR_HIDE};
@@ -65,15 +100,55 @@ const StrId statusBarClockNames[STATUS_BAR_CLOCK_ITEMS] = {StrId::STR_HIDE, StrI
 const int verticalPreviewTextPadding = 40;
 }  // namespace
 
+StrId StatusBarSettingsActivity::presetLabelId(const uint8_t preset) {
+  switch (preset) {
+    case CrossPointSettings::STATUS_BAR_PRESET_STANDARD:
+      return StrId::STR_STATUS_BAR_PRESET_STANDARD;
+    case CrossPointSettings::STATUS_BAR_PRESET_BUTTON_GUIDES:
+      return StrId::STR_STATUS_BAR_PRESET_BUTTON_GUIDES;
+    case CrossPointSettings::STATUS_BAR_PRESET_CLEAN:
+      return StrId::STR_STATUS_BAR_PRESET_CLEAN;
+    case CrossPointSettings::STATUS_BAR_PRESET_PROGRESS_ONLY:
+      return StrId::STR_PROGRESS_BAR;
+    case CrossPointSettings::STATUS_BAR_PRESET_HIDDEN:
+      return StrId::STR_HIDE;
+    default:
+      return StrId::STR_CUSTOM;
+  }
+}
+
 StatusBarSettingsActivity::StatusBarSettingsActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
     : UiListActivity("StatusBarSettings", renderer, mappedInput) {}
 
 void StatusBarSettingsActivity::onEnter() {
   UiListActivity::onEnter();
 
-  visibleItemCount = halClock.isAvailable() ? FULL_MENU_ITEMS : BASE_MENU_ITEMS;
+  visibleItemCount = 0;
+  const auto addItem = [this](const MenuItem item) {
+    if (visibleItemCount < MAX_STATUS_BAR_ITEMS) {
+      visibleItems_[visibleItemCount++] = item;
+    }
+  };
+  addItem(ITEM_PRESET);
+  if (!BaseTheme::buttonHintsHidden()) {
+    addItem(ITEM_BUTTON_HINTS);
+  }
+  addItem(ITEM_CHAPTER_PAGE_COUNT);
+  addItem(ITEM_BOOK_PROGRESS_PERCENTAGE);
+  addItem(ITEM_PROGRESS_BAR);
+  addItem(ITEM_PROGRESS_BAR_THICKNESS);
+  addItem(ITEM_TITLE);
+  addItem(ITEM_BATTERY);
+  addItem(ITEM_XTC_STATUS_BAR);
+  if (halClock.isAvailable()) {
+    addItem(ITEM_CLOCK);
+  }
 
-  // Clamp statusBarProgressBar and statusBarTitle in case of corrupt/migrated data
+  // Clamp enum fields in case of corrupt/migrated data
+  if (SETTINGS.statusBarButtonHints >= BUTTON_HINTS_ITEMS) {
+    SETTINGS.statusBarButtonHints = CrossPointSettings::STATUS_BAR_HINTS_OFF;
+  }
+
   if (SETTINGS.statusBarProgressBar >= PROGRESS_BAR_ITEMS) {
     SETTINGS.statusBarProgressBar = CrossPointSettings::STATUS_BAR_PROGRESS_BAR::HIDE_PROGRESS;
   }
@@ -97,7 +172,8 @@ void StatusBarSettingsActivity::onEnter() {
   // Labels never change (unlike the values, which track live SETTINGS
   // state), so they're set once here rather than every buildScreen() call.
   for (int i = 0; i < visibleItemCount; i++) {
-    rowItems_[i].label = I18N.get(menuNames[i]);
+    rowItems_[i] = fui::ListItem{};
+    rowItems_[i].label = I18N.get(menuNames[visibleItems_[i]]);
     rowItems_[i].actionValue = static_cast<int16_t>(i);
   }
 }
@@ -117,7 +193,35 @@ void StatusBarSettingsActivity::activateIndex(const int index) {
 }
 
 void StatusBarSettingsActivity::handleSelection() {
-  switch (nav.selected) {
+  if (nav.selected < 0 || nav.selected >= visibleItemCount) return;
+  switch (visibleItems_[nav.selected]) {
+    case ITEM_PRESET: {
+      const bool hasButtonHints = !BaseTheme::buttonHintsHidden();
+      const uint8_t* values = hasButtonHints ? buttonPresetValues : touchPresetValues;
+      const StrId* names = hasButtonHints ? buttonPresetNames : touchPresetNames;
+      const int count = hasButtonHints ? BUTTON_PRESET_COUNT : TOUCH_PRESET_COUNT;
+      const uint8_t curPreset = SETTINGS.statusBarPresetIndex(hasButtonHints);
+      int curIdx = 0;
+      for (int i = 0; i < count; ++i) {
+        if (values[i] == curPreset) {
+          curIdx = i;
+          break;
+        }
+      }
+      optionPopup.show(StrId::STR_STATUS_BAR_PRESET, names, count, curIdx, [values, count](int idx) {
+        if (idx < 0 || idx >= count) return;
+        SETTINGS.applyStatusBarPreset(values[idx]);
+        SETTINGS.saveToFile();
+      });
+      return;
+    }
+    case ITEM_BUTTON_HINTS:
+      optionPopup.show(StrId::STR_STATUS_BAR_BUTTON_HINTS, buttonHintsNames, BUTTON_HINTS_ITEMS,
+                       SETTINGS.statusBarButtonHints, [](int idx) {
+                         SETTINGS.statusBarButtonHints = static_cast<uint8_t>(idx);
+                         SETTINGS.saveToFile();
+                       });
+      return;
     case ITEM_CHAPTER_PAGE_COUNT:
       SETTINGS.statusBarChapterPageCount = (SETTINGS.statusBarChapterPageCount + 1) % 2;
       break;
@@ -126,21 +230,21 @@ void StatusBarSettingsActivity::handleSelection() {
       break;
     case ITEM_PROGRESS_BAR:
       optionPopup.show(StrId::STR_PROGRESS_BAR, progressBarNames, PROGRESS_BAR_ITEMS, SETTINGS.statusBarProgressBar,
-                       [this](int idx) {
-                         SETTINGS.statusBarProgressBar = idx;
+                       [](int idx) {
+                         SETTINGS.statusBarProgressBar = static_cast<uint8_t>(idx);
                          SETTINGS.saveToFile();
                        });
       return;
     case ITEM_PROGRESS_BAR_THICKNESS:
       optionPopup.show(StrId::STR_PROGRESS_BAR_THICKNESS, progressBarThicknessNames, PROGRESS_BAR_THICKNESS_ITEMS,
-                       SETTINGS.statusBarProgressBarThickness, [this](int idx) {
-                         SETTINGS.statusBarProgressBarThickness = idx;
+                       SETTINGS.statusBarProgressBarThickness, [](int idx) {
+                         SETTINGS.statusBarProgressBarThickness = static_cast<uint8_t>(idx);
                          SETTINGS.saveToFile();
                        });
       return;
     case ITEM_TITLE:
-      optionPopup.show(StrId::STR_TITLE, titleNames, TITLE_ITEMS, SETTINGS.statusBarTitle, [this](int idx) {
-        SETTINGS.statusBarTitle = idx;
+      optionPopup.show(StrId::STR_TITLE, titleNames, TITLE_ITEMS, SETTINGS.statusBarTitle, [](int idx) {
+        SETTINGS.statusBarTitle = static_cast<uint8_t>(idx);
         SETTINGS.saveToFile();
       });
       return;
@@ -149,8 +253,8 @@ void StatusBarSettingsActivity::handleSelection() {
       break;
     case ITEM_XTC_STATUS_BAR:
       optionPopup.show(StrId::STR_XTC_STATUS_BAR, xtcStatusBarNames, XTC_STATUS_BAR_ITEMS, SETTINGS.xtcStatusBarMode,
-                       [this](int idx) {
-                         SETTINGS.xtcStatusBarMode = idx;
+                       [](int idx) {
+                         SETTINGS.xtcStatusBarMode = static_cast<uint8_t>(idx);
                          SETTINGS.saveToFile();
                        });
       return;
@@ -164,7 +268,12 @@ void StatusBarSettingsActivity::handleSelection() {
 }
 
 std::string StatusBarSettingsActivity::rowValueText(const int index) {
-  switch (index) {
+  if (index < 0 || index >= visibleItemCount) return "";
+  switch (visibleItems_[index]) {
+    case ITEM_PRESET:
+      return I18N.get(presetLabelId(SETTINGS.statusBarPresetIndex(!BaseTheme::buttonHintsHidden())));
+    case ITEM_BUTTON_HINTS:
+      return I18N.get(buttonHintsNames[SETTINGS.statusBarButtonHints]);
     case ITEM_PROGRESS_BAR:
       return I18N.get(progressBarNames[SETTINGS.statusBarProgressBar]);
     case ITEM_PROGRESS_BAR_THICKNESS:
@@ -199,11 +308,22 @@ void StatusBarSettingsActivity::buildScreen(UiScreen& screen) {
   // items/values vector on every render.
   for (int i = 0; i < visibleItemCount; i++) {
     rowValues_[i] = rowValueText(i);
+    rowItems_[i].toggle = false;
     rowItems_[i].value = rowValues_[i].empty() ? nullptr : rowValues_[i].c_str();
+    switch (visibleItems_[i]) {
+      case ITEM_CHAPTER_PAGE_COUNT:
+        GUI.setCheckboxRow(rowItems_[i], SETTINGS.statusBarChapterPageCount);
+        break;
+      case ITEM_BOOK_PROGRESS_PERCENTAGE:
+        GUI.setCheckboxRow(rowItems_[i], SETTINGS.statusBarBookProgressPercentage);
+        break;
+      case ITEM_BATTERY:
+        GUI.setCheckboxRow(rowItems_[i], SETTINGS.statusBarBattery);
+        break;
+      default:
+        break;
+    }
   }
-  GUI.setCheckboxRow(rowItems_[ITEM_CHAPTER_PAGE_COUNT], SETTINGS.statusBarChapterPageCount);
-  GUI.setCheckboxRow(rowItems_[ITEM_BOOK_PROGRESS_PERCENTAGE], SETTINGS.statusBarBookProgressPercentage);
-  GUI.setCheckboxRow(rowItems_[ITEM_BATTERY], SETTINGS.statusBarBattery);
 
   fui::ListProps props;
   props.items = rowItems_;

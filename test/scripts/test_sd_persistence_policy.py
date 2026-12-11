@@ -95,6 +95,10 @@ def check_atomic_sd_writers() -> None:
     xtc_builder_cpp = strip_cpp_comments((REPO / "src/util/MangaXtcBuilder.cpp").read_text(encoding="utf-8"))
     assert "Storage.replaceFile(" in xtc_builder_cpp, "MangaXtcBuilder must atomically swap .xtc chapters via Storage.replaceFile()"
 
+    app_controls_cpp = strip_cpp_comments((REPO / "src/util/AppControls.cpp").read_text(encoding="utf-8"))
+    assert "Storage.replaceFile(" in app_controls_cpp, "AppControlsStore must atomically swap app_controls.json via Storage.replaceFile()"
+    assert '.bak"' in app_controls_cpp, "AppControlsStore must recover app_controls.json.bak if a write was interrupted"
+
 
 def check_docs() -> None:
     app_dev = (REPO / "docs/app-development.md").read_text(encoding="utf-8")

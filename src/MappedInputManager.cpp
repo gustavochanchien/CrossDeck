@@ -188,20 +188,25 @@ MappedInputManager::Button MappedInputManager::mapScreenDirection(const Button b
 
 bool MappedInputManager::mapButton(const Button button, bool (HalGPIO::*fn)(uint8_t) const) const {
   const auto sideLayout = SETTINGS.sideButtonLayout;
+  uint8_t frontBack = 0;
+  uint8_t frontConfirm = 0;
+  uint8_t frontLeft = 0;
+  uint8_t frontRight = 0;
+  effectiveFrontButtons(frontBack, frontConfirm, frontLeft, frontRight);
 
   switch (button) {
     case Button::Back:
-      // Logical Back maps to user-configured front button.
-      return (gpio.*fn)(SETTINGS.frontButtonBack);
+      // Logical Back maps to active global or per-app front button.
+      return (gpio.*fn)(frontBack);
     case Button::Confirm:
-      // Logical Confirm maps to user-configured front button.
-      return (gpio.*fn)(SETTINGS.frontButtonConfirm);
+      // Logical Confirm maps to active global or per-app front button.
+      return (gpio.*fn)(frontConfirm);
     case Button::Left:
-      // Logical Left maps to user-configured front button.
-      return (gpio.*fn)(SETTINGS.frontButtonLeft);
+      // Logical Left maps to active global or per-app front button.
+      return (gpio.*fn)(frontLeft);
     case Button::Right:
-      // Logical Right maps to user-configured front button.
-      return (gpio.*fn)(SETTINGS.frontButtonRight);
+      // Logical Right maps to active global or per-app front button.
+      return (gpio.*fn)(frontRight);
     case Button::Up:
       // Side buttons remain fixed for Up/Down.
       return (gpio.*fn)(HalGPIO::BTN_UP);
@@ -562,21 +567,38 @@ MappedInputManager::Labels MappedInputManager::mapDirectionalLabels(const char* 
   return mapFrontLabels(back, confirm, labelForButton(Button::Left), labelForButton(Button::Right));
 }
 
+void MappedInputManager::effectiveFrontButtons(uint8_t& back, uint8_t& confirm, uint8_t& left, uint8_t& right) const {
+  back = SETTINGS.frontButtonBack;
+  confirm = SETTINGS.frontButtonConfirm;
+  left = SETTINGS.frontButtonLeft;
+  right = SETTINGS.frontButtonRight;
+  const uint8_t preset = APP_CONTROLS.frontPresetOverride(activeControlScope);
+  if (preset < CrossPointSettings::PRESET_CUSTOM) {
+    CrossPointSettings::frontButtonsForPreset(preset, back, confirm, left, right);
+  }
+}
+
 MappedInputManager::Labels MappedInputManager::mapFrontLabels(const char* back, const char* confirm, const char* left,
                                                               const char* right) const {
+  uint8_t frontBack = 0;
+  uint8_t frontConfirm = 0;
+  uint8_t frontLeft = 0;
+  uint8_t frontRight = 0;
+  effectiveFrontButtons(frontBack, frontConfirm, frontLeft, frontRight);
+
   // Build the label order based on the configured hardware mapping.
   auto labelForHardware = [&](uint8_t hw) -> const char* {
     // Compare against configured logical roles and return the matching label.
-    if (hw == SETTINGS.frontButtonBack) {
+    if (hw == frontBack) {
       return back;
     }
-    if (hw == SETTINGS.frontButtonConfirm) {
+    if (hw == frontConfirm) {
       return confirm;
     }
-    if (hw == SETTINGS.frontButtonLeft) {
+    if (hw == frontLeft) {
       return left;
     }
-    if (hw == SETTINGS.frontButtonRight) {
+    if (hw == frontRight) {
       return right;
     }
     return "";
@@ -615,6 +637,10 @@ int MappedInputManager::getPressedFrontButton() const {
 bool MappedInputManager::hasEdgeSideButtons() const { return gpio.hasEdgeSideButtons(); }
 
 bool MappedInputManager::usesHorizontalSideButtonsInMenus() const {
+  const uint8_t axis = APP_CONTROLS.menuNavAxisOverride(activeControlScope);
+  if (axis < CrossPointSettings::MENU_NAV_AXIS_COUNT) {
+    return CrossPointSettings::useHorizontalSideButtonsForAxis(axis, gpio.hasEdgeSideButtons());
+  }
   return SETTINGS.useHorizontalSideButtonsInMenus(gpio.hasEdgeSideButtons());
 }
 
@@ -634,4 +660,23 @@ MappedInputManager::Button MappedInputManager::menuButton(const Button button) c
     default:
       return button;
   }
+}
+
+MappedInputManager::MenuHints MappedInputManager::mapMenuHints(const char* back, const char* confirm, const char* up,
+                                                               const char* down, const char* left,
+                                                               const char* right) const {
+  if (usesHorizontalSideButtonsInMenus()) {
+    return {mapLabels(back, confirm, up, down), left, right};
+  }
+  return {mapLabels(back, confirm, left, right), up, down};
+}
+
+MappedInputManager::MenuHints MappedInputManager::mapDirectionalMenuHints(const char* back, const char* confirm,
+                                                                          const char* upFront, const char* downFront,
+                                                                          const char* leftFront,
+                                                                          const char* rightFront) const {
+  if (usesHorizontalSideButtonsInMenus()) {
+    return {mapLabels(back, confirm, upFront, downFront), "<", ">"};
+  }
+  return {mapLabels(back, confirm, leftFront, rightFront), "^", "v"};
 }

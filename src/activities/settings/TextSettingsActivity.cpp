@@ -315,8 +315,12 @@ void TextSettingsActivity::drawChrome() {
 }
 
 void TextSettingsActivity::drawFooter() {
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmLabelText(), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  const auto hints = mappedInput.mapDirectionalMenuHints(tr(STR_BACK), confirmLabelText(), tr(STR_DIR_UP),
+                                                         tr(STR_DIR_DOWN), tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  if (BoardConfig::hasHorizontalKeys()) {
+    GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
+  }
 }
 
 void TextSettingsActivity::render(RenderLock&& lock) {

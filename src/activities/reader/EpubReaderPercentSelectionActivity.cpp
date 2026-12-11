@@ -1,5 +1,6 @@
 #include "EpubReaderPercentSelectionActivity.h"
 
+#include <BoardConfig.h>
 #include <GfxRenderer.h>
 #include <HalGPIO.h>
 #include <I18n.h>
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <cstdio>
 
+#include "CrossPointSettings.h"
 #include "components/UITheme.h"
 #include "components/UiSliderDialog.h"
 #include "fontIds.h"
@@ -136,10 +138,24 @@ void EpubReaderPercentSelectionActivity::loop() {
       }
       return;
     }
-    buttonNavigator.onPressAndContinuous({Button::ScreenLeft}, [this] { moveKeypadFocus(0, -1); });
-    buttonNavigator.onPressAndContinuous({Button::ScreenRight}, [this] { moveKeypadFocus(0, 1); });
-    buttonNavigator.onPressAndContinuous({Button::ScreenUp}, [this] { moveKeypadFocus(-1, 0); });
-    buttonNavigator.onPressAndContinuous({Button::ScreenDown}, [this] { moveKeypadFocus(1, 0); });
+    const bool useMenuAxes = BoardConfig::hasHorizontalKeys() &&
+                             (!SETTINGS.frontButtonFollowOrientation ||
+                              renderer.getOrientation() == GfxRenderer::Portrait);
+    if (useMenuAxes) {
+      const auto navUp = mappedInput.menuButton(Button::Up);
+      const auto navDown = mappedInput.menuButton(Button::Down);
+      const auto navLeft = mappedInput.menuButton(Button::Left);
+      const auto navRight = mappedInput.menuButton(Button::Right);
+      buttonNavigator.onPressAndContinuous({navLeft}, [this] { moveKeypadFocus(0, -1); });
+      buttonNavigator.onPressAndContinuous({navRight}, [this] { moveKeypadFocus(0, 1); });
+      buttonNavigator.onPressAndContinuous({navUp}, [this] { moveKeypadFocus(-1, 0); });
+      buttonNavigator.onPressAndContinuous({navDown}, [this] { moveKeypadFocus(1, 0); });
+    } else {
+      buttonNavigator.onPressAndContinuous({Button::ScreenLeft}, [this] { moveKeypadFocus(0, -1); });
+      buttonNavigator.onPressAndContinuous({Button::ScreenRight}, [this] { moveKeypadFocus(0, 1); });
+      buttonNavigator.onPressAndContinuous({Button::ScreenUp}, [this] { moveKeypadFocus(-1, 0); });
+      buttonNavigator.onPressAndContinuous({Button::ScreenDown}, [this] { moveKeypadFocus(1, 0); });
+    }
     return;
   }
 
@@ -170,11 +186,11 @@ void EpubReaderPercentSelectionActivity::loop() {
   buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this] { adjustPercent(-kSmallStep); });
   buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right}, [this] { adjustPercent(kSmallStep); });
 
-  // On edge-button boards (X3, X4 Pro) the side buttons sit on the left/right edges of the screen rather
-  // than as a vertical up/down rocker (X4), so BTN_UP is physically the left button and BTN_DOWN the right
-  // one. Flip the large-step direction there so the left button decreases and the right button increases.
-  const int upDelta = gpio.hasEdgeSideButtons() ? -kLargeStep : kLargeStep;
-  const int downDelta = gpio.hasEdgeSideButtons() ? kLargeStep : -kLargeStep;
+  // Honor Menu Side Keys (which defaults to horizontal on X3/X4 Pro and vertical on X4):
+  // when side keys are horizontal, BTN_UP is Left (-largeStep) and BTN_DOWN is Right (+largeStep).
+  const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+  const int upDelta = sideHoriz ? -kLargeStep : kLargeStep;
+  const int downDelta = sideHoriz ? kLargeStep : -kLargeStep;
   buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up}, [this, upDelta] { adjustPercent(upDelta); });
   buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down},
                                        [this, downDelta] { adjustPercent(downDelta); });
@@ -265,8 +281,19 @@ void EpubReaderPercentSelectionActivity::buildKeypad(UiScreen& screen) {
 
 void EpubReaderPercentSelectionActivity::render(RenderLock&&) {
   renderUi();
-  const auto labels = keypadActive ? mappedInput.mapDirectionalLabels(tr(STR_BACK), tr(STR_SELECT), "<", ">", "^", "v")
-                                   : mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), "-", "+");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  const bool useMenuAxes = BoardConfig::hasHorizontalKeys() &&
+                           (!SETTINGS.frontButtonFollowOrientation ||
+                            renderer.getOrientation() == GfxRenderer::Portrait);
+  if (keypadActive && useMenuAxes) {
+    const auto hints = mappedInput.mapDirectionalMenuHints(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP),
+                                                           tr(STR_DIR_DOWN), tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
+    GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+    GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
+  } else {
+    const auto labels = keypadActive
+                            ? mappedInput.mapDirectionalLabels(tr(STR_BACK), tr(STR_SELECT), "<", ">", "^", "v")
+                            : mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), "-", "+");
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  }
   renderer.displayBuffer();
 }

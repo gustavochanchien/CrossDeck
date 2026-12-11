@@ -1,5 +1,6 @@
 #include "UiTabListActivity.h"
 
+#include <BoardConfig.h>
 #include <GfxRenderer.h>
 
 #include <algorithm>
@@ -64,16 +65,36 @@ void UiTabListActivity::moveRingTo(const int ringIndex) {
 }
 
 void UiTabListActivity::navigateButtons() {
-  if (mappedInput.wasPressed(MappedInputManager::Button::NavNext) ||
-      mappedInput.wasPressed(MappedInputManager::Button::NavPrevious)) {
+  const bool hasHorizontalKeys = BoardConfig::hasHorizontalKeys();
+  const auto navUp = hasHorizontalKeys ? mappedInput.menuButton(MappedInputManager::Button::Up)
+                                       : MappedInputManager::Button::Up;
+  const auto navDown = hasHorizontalKeys ? mappedInput.menuButton(MappedInputManager::Button::Down)
+                                         : MappedInputManager::Button::Down;
+  const auto navLeft = hasHorizontalKeys ? mappedInput.menuButton(MappedInputManager::Button::Left)
+                                         : MappedInputManager::Button::Left;
+  const auto navRight = hasHorizontalKeys ? mappedInput.menuButton(MappedInputManager::Button::Right)
+                                          : MappedInputManager::Button::Right;
+
+  if (hasHorizontalKeys) {
+    if (mappedInput.wasPressed(navRight)) {
+      stepTab(1);
+      return;
+    }
+    if (mappedInput.wasPressed(navLeft)) {
+      stepTab(-1);
+      return;
+    }
+  }
+
+  if (mappedInput.wasPressed(navDown) || mappedInput.wasPressed(navUp)) {
     navigationStartedOnTabs = ringPos() == 0;
   }
   // Buttons walk the tab band (index 0) plus the rows (1..listCount).
   const int ringSize = listCount() + 1;
-  buttonNavigator.onNextPress([this, ringSize] { moveRingTo(ButtonNavigator::nextIndex(ringPos(), ringSize)); });
-  buttonNavigator.onPreviousPress(
-      [this, ringSize] { moveRingTo(ButtonNavigator::previousIndex(ringPos(), ringSize)); });
-  buttonNavigator.onNextContinuous([this] {
+  buttonNavigator.onPress({navDown}, [this, ringSize] { moveRingTo(ButtonNavigator::nextIndex(ringPos(), ringSize)); });
+  buttonNavigator.onPress({navUp},
+                          [this, ringSize] { moveRingTo(ButtonNavigator::previousIndex(ringPos(), ringSize)); });
+  buttonNavigator.onContinuous({navDown}, [this] {
     if (navigationStartedOnTabs) {
       activeNav().selected = 0;
     } else if (ringPos() == 0 && listCount() > 0) {
@@ -81,7 +102,7 @@ void UiTabListActivity::navigateButtons() {
     }
     stepTab(1);
   });
-  buttonNavigator.onPreviousContinuous([this] {
+  buttonNavigator.onContinuous({navUp}, [this] {
     if (navigationStartedOnTabs) {
       activeNav().selected = 0;
     } else if (ringPos() == 0 && listCount() > 0) {

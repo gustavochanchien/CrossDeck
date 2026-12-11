@@ -41,13 +41,15 @@ void QrExportActivity::loop() {
 
   const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
   const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
-  if (mappedInput.wasPressed(navDown) || mappedInput.wasPressed(MappedInputManager::Button::Right) ||
+  const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
+  const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
+  if (mappedInput.wasPressed(navDown) || mappedInput.wasPressed(navRight) ||
       mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
     pageIndex = (pageIndex + 1) % chunks.size();
     requestUpdate();
     return;
   }
-  if (mappedInput.wasPressed(navUp) || mappedInput.wasPressed(MappedInputManager::Button::Left)) {
+  if (mappedInput.wasPressed(navUp) || mappedInput.wasPressed(navLeft)) {
     pageIndex = (pageIndex + chunks.size() - 1) % chunks.size();
     requestUpdate();
     return;
@@ -108,9 +110,11 @@ void QrExportActivity::render(RenderLock&&) {
     renderer.drawCenteredText(SMALL_FONT_ID, textY, metaBuf, true);
   }
 
-  const auto labels = chunks.size() > 1 ? mappedInput.mapLabels("Back", "Next", "Prev", "Next")
-                                        : mappedInput.mapLabels("Back", "Done", "", "");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  const auto hints =
+      chunks.size() > 1 ? mappedInput.mapMenuHints("Back", "Next", "Prev", "Next", "<", ">")
+                        : mappedInput.mapMenuHints("Back", "Done", "", "");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
   renderer.displayBuffer();
 }
 

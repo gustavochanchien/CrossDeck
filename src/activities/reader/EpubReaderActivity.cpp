@@ -56,6 +56,7 @@
 #include "SdCardFontSystem.h"
 #include "SilentRestart.h"
 #include "activities/network/WifiSelectionActivity.h"
+#include "activities/settings/StatusBarSettingsActivity.h"
 #include "activities/settings/TextSettingsActivity.h"
 #include "clippings/ClippingText.h"
 #include "clippings/ClippingsManager.h"
@@ -1348,6 +1349,34 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
                              });
       break;
     }
+    case EpubReaderMenuActivity::MenuAction::STATUS_BAR: {
+      const int prevStatusBarHeight = UITheme::getReaderStatusBarHeight();
+      const bool prevTextLaneVisible = SETTINGS.statusBarSpec().textLaneVisible(true);
+      auto activity = makeUniqueNoThrow<StatusBarSettingsActivity>(renderer, mappedInput);
+      if (!activity) {
+        LOG_ERR("ERS", "OOM: StatusBarSettingsActivity");
+        break;
+      }
+      startActivityForResult(std::move(activity),
+                             [this, prevStatusBarHeight, prevTextLaneVisible](const ActivityResult&) {
+                               SETTINGS.saveToFile();
+                               const int newStatusBarHeight = UITheme::getReaderStatusBarHeight();
+                               const bool newTextLaneVisible = SETTINGS.statusBarSpec().textLaneVisible(true);
+                               if (newStatusBarHeight != prevStatusBarHeight ||
+                                   newTextLaneVisible != prevTextLaneVisible) {
+                                 RenderLock lock;
+                                 if (section) {
+                                   rememberCurrentContentOffset();
+                                   cachedSpineIndex = currentSpineIndex;
+                                   cachedChapterTotalPageCount = section->pageCount;
+                                   nextPageNumber = section->currentPage;
+                                 }
+                                 section.reset();
+                               }
+                               requestUpdate();
+                             });
+      break;
+    }
     case EpubReaderMenuActivity::MenuAction::BLUETOOTH:
     case EpubReaderMenuActivity::MenuAction::NIGHT_MODE:
       // Handled in-place by EpubReaderMenuActivity so its On/Off value updates
@@ -1560,8 +1589,7 @@ void EpubReaderActivity::toggleAutoPageTurn(const uint8_t selectedPageTurnOption
   pageTurnDuration = (1UL * 60 * 1000) / PAGE_TURN_RATES[selectedPageTurnOption];
   automaticPageTurnActive = true;
 
-  const uint8_t statusBarHeight = UITheme::getInstance().getStatusBarHeight();
-  if (statusBarHeight == 0 || statusBarHeight == UITheme::getInstance().getProgressBarHeight()) {
+  if (!SETTINGS.statusBarSpec().textLaneVisible(true)) {
     RenderLock lock;
     if (section) {
       rememberCurrentContentOffset();
@@ -1796,8 +1824,7 @@ void EpubReaderActivity::renderBook() {
 
   const uint8_t statusBarHeight = UITheme::getReaderStatusBarHeight();
 
-  if (automaticPageTurnActive &&
-      (statusBarHeight == 0 || statusBarHeight == UITheme::getInstance().getProgressBarHeight())) {
+  if (automaticPageTurnActive && !SETTINGS.statusBarSpec().textLaneVisible(true)) {
     orientedMarginBottom +=
         SETTINGS.screenMargin + statusBarHeight + UITheme::getInstance().getMetrics().statusBarVerticalMargin;
   } else {
@@ -2668,8 +2695,7 @@ void EpubReaderActivity::renderStatusBar() const {
     title = note == bleturner::LinkNote::Connecting ? tr(STR_BT_CONNECTING) : tr(STR_BT_FAILED);
   } else if (automaticPageTurnActive) {
     title = tr(STR_AUTO_TURN_ENABLED) + std::to_string(60 * 1000 / pageTurnDuration);
-    const uint8_t statusBarHeight = UITheme::getInstance().getStatusBarHeight();
-    if (statusBarHeight == 0 || statusBarHeight == UITheme::getInstance().getProgressBarHeight()) {
+    if (!sb.textLaneVisible(true)) {
       textYOffset += UITheme::getInstance().getMetrics().statusBarVerticalMargin;
     }
   } else if (sb.titleMode == CrossPointSettings::STATUS_BAR_TITLE::CHAPTER_TITLE) {
@@ -3071,17 +3097,27 @@ void EpubReaderActivity::handleOverlayInput() {
     }
     if (routed.routed) return;  // a touch frame the chrome consumed (or dead space)
 
+    const bool hasHorizontalKeys = BoardConfig::hasHorizontalKeys();
+    const auto navUp = hasHorizontalKeys ? mappedInput.menuButton(MappedInputManager::Button::Up)
+                                         : MappedInputManager::Button::Up;
+    const auto navDown = hasHorizontalKeys ? mappedInput.menuButton(MappedInputManager::Button::Down)
+                                           : MappedInputManager::Button::Down;
+    const auto navLeft = hasHorizontalKeys ? mappedInput.menuButton(MappedInputManager::Button::Left)
+                                           : MappedInputManager::Button::Left;
+    const auto navRight = hasHorizontalKeys ? mappedInput.menuButton(MappedInputManager::Button::Right)
+                                            : MappedInputManager::Button::Right;
+
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       closeOverlayToPage();
       return;
     }
-    if (mappedInput.wasReleased(MappedInputManager::Button::Left)) {
+    if (mappedInput.wasReleased(navLeft)) {
       focusedTool = (focusedTool + 2) % 3;
       panelCursorShown = true;
       fastRedraw();
       return;
     }
-    if (mappedInput.wasReleased(MappedInputManager::Button::Right)) {
+    if (mappedInput.wasReleased(navRight)) {
       focusedTool = (focusedTool + 1) % 3;
       panelCursorShown = true;
       fastRedraw();
@@ -3091,8 +3127,8 @@ void EpubReaderActivity::handleOverlayInput() {
       openOverlay(toolOverlay(focusedTool));
       return;
     }
-    const bool prev = mappedInput.wasReleased(MappedInputManager::Button::Up);
-    const bool next = mappedInput.wasReleased(MappedInputManager::Button::Down);
+    const bool prev = mappedInput.wasReleased(navUp);
+    const bool next = mappedInput.wasReleased(navDown);
     if (prev || next) {
       gotoSpine(currentSpineIndex + (next ? 1 : -1));
     }
@@ -3336,6 +3372,9 @@ std::string EpubReaderActivity::moreRowValue(int row) const {
       return (autoTurnOption == 0 || autoTurnOption >= static_cast<int>(std::size(PAGE_TURN_RATES)))
                  ? std::string(tr(STR_STATE_OFF))
                  : std::to_string(PAGE_TURN_RATES[autoTurnOption]);
+    case MA::STATUS_BAR:
+      return I18N.get(
+          StatusBarSettingsActivity::presetLabelId(SETTINGS.statusBarPresetIndex(!BaseTheme::buttonHintsHidden())));
     default:
       return "";
   }

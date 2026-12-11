@@ -647,15 +647,17 @@ void HomeActivity::loop() {
       selectorIndex = base + idx;
       requestUpdate();
     };
-    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Up},
-                                         [&cycleBand, bookCount] { cycleBand(0, bookCount, -1); });
-    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Down},
-                                         [&cycleBand, bookCount] { cycleBand(0, bookCount, +1); });
-    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Left}, [this, &cycleBand] {
+    const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
+    const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
+    const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
+    const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
+    buttonNavigator.onPressAndContinuous({navUp}, [&cycleBand, bookCount] { cycleBand(0, bookCount, -1); });
+    buttonNavigator.onPressAndContinuous({navDown}, [&cycleBand, bookCount] { cycleBand(0, bookCount, +1); });
+    buttonNavigator.onPressAndContinuous({navLeft}, [this, &cycleBand] {
       const int bookCount = static_cast<int>(recentBooks.size());
       cycleBand(bookCount, getMenuItemCount() - bookCount, -1);
     });
-    buttonNavigator.onPressAndContinuous({MappedInputManager::Button::Right}, [this, &cycleBand] {
+    buttonNavigator.onPressAndContinuous({navRight}, [this, &cycleBand] {
       const int bookCount = static_cast<int>(recentBooks.size());
       cycleBand(bookCount, getMenuItemCount() - bookCount, +1);
     });
@@ -746,11 +748,10 @@ void HomeActivity::render(RenderLock&&) {
     st.sdUsedBytes = hubSdUsedBytes;
 
     hubHomeUi->render(st);
-    const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
-    const auto labels = mappedInput.mapLabels(recentBooks.empty() ? "" : tr(STR_RESUME), tr(STR_SELECT),
-                                              sideHoriz ? tr(STR_DIR_UP) : tr(STR_DIR_LEFT),
-                                              sideHoriz ? tr(STR_DIR_DOWN) : tr(STR_DIR_RIGHT));
-    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    const auto hints = mappedInput.mapDirectionalMenuHints(recentBooks.empty() ? "" : tr(STR_RESUME), tr(STR_SELECT),
+                                                           tr(STR_DIR_UP), tr(STR_DIR_DOWN), tr(STR_DIR_LEFT),
+                                                           tr(STR_DIR_RIGHT));
+    GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
     renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH
                                                                    : HalDisplay::FAST_REFRESH);
     firstRenderDone = true;
@@ -763,9 +764,10 @@ void HomeActivity::render(RenderLock&&) {
       UITheme::getInstance().drawCoverGridHome(*coverGridUi);
       // Front Left/Right walk the tabs, so their hints read Left/Right; the
       // side page buttons (unhinted) walk the covers.
-      const auto labels = mappedInput.mapLabels(hasContinueReading ? tr(STR_RESUME) : "", tr(STR_SELECT),
-                                                tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
-      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+      const auto hints = mappedInput.mapDirectionalMenuHints(hasContinueReading ? tr(STR_RESUME) : "", tr(STR_SELECT),
+                                                             tr(STR_DIR_UP), tr(STR_DIR_DOWN), tr(STR_DIR_LEFT),
+                                                             tr(STR_DIR_RIGHT));
+      GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
     };
     drawGrid();
     // Slot heights are recorded during the draw above; a change (first layout
