@@ -54,10 +54,12 @@
 #include "WifiCredentialStore.h"
 #include "activities/Activity.h"
 #include "activities/ActivityManager.h"
+#include "activities/boot_sleep/SleepActivity.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/CrossPointWebServer.h"
+#include "network/WeatherSync.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/SyncEngine.h"
 #include "util/ButtonNavigator.h"
@@ -86,6 +88,47 @@ FontDecompressor fontDecompressor;
 SdCardFontSystem sdFontSystem;
 FontCacheManager fontCacheManager(renderer.getFontMap(), renderer.getSdCardFonts(), renderer.getTtfFonts());
 static unsigned long allowSleepAt = 0;
+
+RTC_NOINIT_ATTR MidnightSleepSchedule::WakeToken midnightWakeToken;
+
+static uint8_t activeUtcOffsetQ() {
+  if (SETTINGS.clockTimezone != 255) {
+    const size_t idx = timezones::activeIndex();
+    if (idx < timezones::count()) {
+      const int biased = 48 + static_cast<int>(timezones::table()[idx].stdOffsetQ);
+      return static_cast<uint8_t>(std::clamp(biased, 0, 104));
+    }
+  }
+  return MidnightSleepSchedule::clampUtcOffsetQ(SETTINGS.clockUtcOffsetQ);
+}
+
+static uint32_t armMidnightDashboardTimer(const bool isDashboardSleep) {
+  if (!isDashboardSleep || !halClock.isAvailable()) {
+    midnightWakeToken.clear();
+    return 0;
+  }
+  const uint16_t batt = powerManager.getBatteryPercentage();
+  if (batt > 0 && batt < MidnightSleepSchedule::kMinBatteryPctForMidnightWake && !gpio.isUsbConnected()) {
+    midnightWakeToken.clear();
+    return 0;
+  }
+  time_t utcNow = 0;
+  if (!halClock.utcNow(utcNow) || utcNow < static_cast<time_t>(MidnightSleepSchedule::kMinValidUtcEpoch)) {
+    midnightWakeToken.clear();
+    return 0;
+  }
+  const uint8_t offsetQ = activeUtcOffsetQ();
+  const uint32_t nowU32 = static_cast<uint32_t>(utcNow);
+  const uint32_t targetUtc = MidnightSleepSchedule::nextLocalMidnightTargetUtc(nowU32, offsetQ);
+  const uint32_t waitSec = MidnightSleepSchedule::secondsUntilTarget(nowU32, targetUtc);
+  if (waitSec == 0) {
+    midnightWakeToken.clear();
+    return 0;
+  }
+  midnightWakeToken.arm(targetUtc, offsetQ, 0, true);
+  LOG_INF("SLP", "Armed midnight dashboard refresh in %lu s", static_cast<unsigned long>(waitSec));
+  return waitSec;
+}
 
 // Debug hook: CMD:WIFI:<ssid>:<password> over serial joins WiFi and starts
 // the web server directly, bypassing on-device button navigation. Useful for
@@ -653,12 +696,15 @@ void enterDeepSleep(bool fromTimeout = false) {
   const bool wakeOnHeldButton = false;
 #endif
 
+  const uint32_t midnightWakeSec =
+      armMidnightDashboardTimer(SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP);
+
   halTiltSensor.deepSleep();
   display.deepSleep();
   Storage.prepareForDeepSleep();
   LOG_DBG("MAIN", "Entering deep sleep");
 
-  powerManager.startDeepSleep(gpio, wakeOnHeldButton);
+  powerManager.startDeepSleep(gpio, wakeOnHeldButton, midnightWakeSec);
 }
 
 void setupDisplayAndFonts(bool seamless = false) {
@@ -747,6 +793,12 @@ void setup() {
   }
 
   const auto wakeupReason = gpio.getWakeupReason();
+  const bool isDeepSleepReset = (esp_reset_reason() == ESP_RST_DEEPSLEEP);
+  const bool isMidnightRefresh = isDeepSleepReset && (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) &&
+                                 midnightWakeToken.isValid(true);
+  if (!isMidnightRefresh) {
+    midnightWakeToken.clear();
+  }
   // Sample the wake hold now — a click wake is released within milliseconds of
   // boot — but defer the sleep-or-boot decision until SETTINGS is loaded below:
   // click-to-wake is a setting, and an X4 battery power-off cuts all power, so
@@ -784,6 +836,12 @@ void setup() {
   // SD Card Initialization
   // We need 6 open files concurrently when parsing a new chapter
   if (!Storage.begin()) {
+    if (isMidnightRefresh) {
+      midnightWakeToken.clear();
+      halTiltSensor.deepSleep();
+      powerManager.startDeepSleep(gpio);
+      return;
+    }
     LOG_ERR("MAIN", "SD card initialization failed");
     setupDisplayAndFonts(isSilentReboot);
     activityManager.goToFullScreenMessage("SD card error", EpdFontFamily::BOLD);
@@ -836,6 +894,28 @@ void setup() {
   // Restore the monotonic clock floor before anything reads time() (event
   // timestamps, loan-expiry checks).
   trustedtime::init();
+
+  if (isMidnightRefresh) {
+    HalPowerManager::Lock powerLock;
+    const bool isDashboard = SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP;
+    if (isDashboard) {
+      // Pull fresh weather & NTP before display/font setup so C3 keeps max TLS heap.
+      weather::tryDailyHomeWifiSync(false);
+      trustedtime::note();
+      setupDisplayAndFonts(false);
+      {
+        RenderLock lock;
+        SleepActivity::renderMidnightDashboard(renderer);
+      }
+      display.deepSleep();
+    }
+    const uint32_t nextSec = armMidnightDashboardTimer(isDashboard);
+    Storage.prepareForDeepSleep();
+    halTiltSensor.deepSleep();
+    powerManager.startDeepSleep(gpio, false, nextSec);
+    return;
+  }
+
   bleturner::begin(pageturner::host, SETTINGS.ble);
 
   switch (wakeupReason) {

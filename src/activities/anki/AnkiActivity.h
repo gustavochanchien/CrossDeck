@@ -1,0 +1,47 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "activities/Activity.h"
+#include "components/themes/BaseTheme.h"
+#include "util/AnkiStore.h"
+
+class AnkiActivity final : public Activity {
+ public:
+  explicit AnkiActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
+      : Activity("Anki", renderer, mappedInput) {}
+
+  void onEnter() override;
+  void loop() override;
+  void render(RenderLock&&) override;
+
+ private:
+  enum class Mode : uint8_t {
+    DeckList = 0,
+    Study = 1,
+    SessionDone = 2,
+  };
+
+  Mode mode = Mode::DeckList;
+  std::vector<anki::DeckInfo> decks;
+  anki::Stats stats;
+  int selectedDeck = 0;
+
+  // Active study session
+  anki::DeckInfo activeDeck;
+  std::vector<anki::Card> queue;
+  size_t currentIndex = 0;
+  bool answerRevealed = false;
+  uint16_t sessionReviewed = 0;
+  bool partialFlipPending = false;
+  Rect lastCardAndHintsRect{0, 0, 0, 0};
+
+  void reloadDecks();
+  void startDeck(int index);
+  void applyRating(anki::Rating rating);
+  void renderDeckList();
+  void renderStudyCard();
+  void renderSessionDone();
+  void drawWrappedCenteredText(const std::string& text, int fontId, int x, int y, int w, int maxH, bool bold = false);
+};

@@ -43,6 +43,13 @@ class HalClock {
   // Returns false if RTC is not available.
   bool localTime(struct tm& out) const;
 
+  // UTC calendar components from the RTC (returns false if RTC unavailable or uninitialized).
+  bool getDateTime(uint16_t& year, uint8_t& month, uint8_t& day, uint8_t& hour, uint8_t& minute,
+                   uint8_t* second = nullptr) const;
+
+  // Set UTC epoch on both system clock and hardware RTC (if present).
+  bool setUtcEpoch(time_t utc);
+
   // Format the local time into a caller-provided buffer.
   // 24h mode produces "HH:MM" (needs >=6 bytes); 12h mode produces "H:MM AM"/"HH:MM PM" (needs >=9 bytes).
   // Returns false if RTC is not available.
@@ -55,4 +62,7 @@ class HalClock {
   // Debouncing (skip if already synced once) is enforced by the caller, not here,
   // so the HAL stays free of any app-layer settings dependency.
   bool syncFromNTP();
+
+  // Sync system clock (and hardware RTC if present) from NTP without requiring an RTC chip.
+  bool syncSystemTimeFromNTP();
 };

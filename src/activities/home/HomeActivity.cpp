@@ -26,7 +26,9 @@
 #include "RecentBooksStore.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/WeatherSync.h"
 #include "util/BookProgress.h"
+#include "util/TodoStore.h"
 
 int HomeActivity::getMenuItemCount() const {
   int count = 4;  // File Browser, Library, File transfer, Settings
@@ -275,13 +277,50 @@ void HomeActivity::onEnter() {
   hasPlugins = SETTINGS.pluginsEnabled != 0;
 
   const auto& metrics = UITheme::getInstance().getMetrics();
-  if (UITheme::getInstance().hasCoverGridHome()) {
+  if (UITheme::hasHubHome()) {
+    hubHomeUi = makeUniqueNoThrow<HubHomeUi>(renderer);
+    if (!hubHomeUi) LOG_ERR("HOME", "OOM: hub home UI; using standard home");
+  } else if (UITheme::getInstance().hasCoverGridHome()) {
     // Screen-lifetime interaction tables and component properties exceed the stack budget.
     coverGridUi = makeUniqueNoThrow<CoverGridHomeUi>(renderer);
     if (!coverGridUi) LOG_ERR("HOME", "OOM: cover grid UI; using standard home");
   }
-  loadRecentBooks(coverGridUi ? CoverGridHomeUi::MAX_BOOKS : metrics.homeRecentBooksCount);
+  loadRecentBooks(hubHomeUi ? 3 : (coverGridUi ? CoverGridHomeUi::MAX_BOOKS : metrics.homeRecentBooksCount));
   hasContinueReading = !recentBooks.empty();
+  if (hubHomeUi) {
+    hubBookIndex = 0;
+    hubLastCol = 0;
+    hubAnkiSummary = anki::loadSummary();
+    hubOpenTodoCount = 0;
+    {
+      std::vector<todo::TodoItem> todos;
+      todo::loadItems(todos);
+      for (const auto& t : todos) {
+        if (!t.done) ++hubOpenTodoCount;
+      }
+    }
+    weather::WeatherData wd;
+    if (weather::load(wd)) {
+      weather::resolve(wd, hubWeather);
+    } else {
+      hubWeather = {};
+    }
+    hubSdTotalBytes = Storage.sdTotalBytes();
+    hubSdUsedBytes = 0;
+    Storage.sdUsedBytes(hubSdUsedBytes);
+    if (hasContinueReading) {
+      continueReadingProgress = loadBookProgress(recentBooks.front().path);
+    }
+    selectorIndex = 0;
+    if (initialMenuItem == HomeMenuItem::LIBRARY) selectorIndex = 1;
+    else if (initialMenuItem == HomeMenuItem::APPS) selectorIndex = 2;
+    else if (initialMenuItem == HomeMenuItem::FILE_TRANSFER) selectorIndex = 3;
+    else if (initialMenuItem == HomeMenuItem::FILE_BROWSER) selectorIndex = 4;
+    else if (initialMenuItem == HomeMenuItem::ANKI) selectorIndex = 5;
+    else if (initialMenuItem == HomeMenuItem::SETTINGS_MENU) selectorIndex = 6;
+    requestUpdate();
+    return;
+  }
   if (coverGridUi) {
     fillCoverGridFromLibrary();
     resolveGridCoverPaths();
@@ -307,6 +346,7 @@ void HomeActivity::onExit() {
   Activity::onExit();
 
   coverGridUi.reset();
+  hubHomeUi.reset();
 
   // Free the stored cover buffer if any
   freeCoverBuffer();
@@ -350,6 +390,128 @@ void HomeActivity::freeCoverBuffer() {
 }
 
 void HomeActivity::loop() {
+  if (hubHomeUi) {
+    if (!hubWifiSyncTried && firstRenderDone) {
+      hubWifiSyncTried = true;
+      if (weather::tryDailyHomeWifiSync(false)) {
+        weather::WeatherData wd;
+        if (weather::load(wd)) {
+          weather::resolve(wd, hubWeather);
+          requestUpdate();
+        }
+      }
+    }
+
+    auto activateHubSelection = [this] {
+      if (selectorIndex == 0) {
+        if (!recentBooks.empty()) {
+          const int idx = std::clamp(hubBookIndex, 0, static_cast<int>(recentBooks.size()) - 1);
+          onRecentBookSelected(recentBooks[idx].path);
+        } else {
+          onFileBrowserOpen();
+        }
+        return;
+      }
+      switch (hubHomeUi->tileActionAt(selectorIndex - 1)) {
+        case HubHomeUi::TileAction::Library:
+          onLibraryOpen();
+          break;
+        case HubHomeUi::TileAction::Apps:
+          activityManager.goToAppDrawer();
+          break;
+        case HubHomeUi::TileAction::Hotspot:
+          activityManager.goToHotspot();
+          break;
+        case HubHomeUi::TileAction::Files:
+          onFileBrowserOpen();
+          break;
+        case HubHomeUi::TileAction::Anki:
+          activityManager.goToAnki();
+          break;
+        case HubHomeUi::TileAction::Settings:
+          onSettingsOpen();
+          break;
+      }
+    };
+
+    if (mappedInput.wasTap()) {
+      const int hit = hubHomeUi->hitTest(mappedInput.getTouchX(), mappedInput.getTouchY());
+      if (hit >= 0 && hit < HubHomeUi::TOTAL_ITEMS) {
+        selectorIndex = hit;
+        haptic_feedback::touchAction();
+        activateHubSelection();
+        return;
+      }
+    }
+
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back) && !recentBooks.empty()) {
+      onRecentBookSelected(recentBooks[0].path);
+      return;
+    }
+
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      activateHubSelection();
+      return;
+    }
+
+    if (mappedInput.wasPressed(MappedInputManager::Button::Up)) {
+      if (selectorIndex == 0) {
+        selectorIndex = 4 + hubLastCol;
+      } else if (selectorIndex <= 3) {
+        hubLastCol = selectorIndex - 1;
+        selectorIndex = 0;
+      } else {
+        hubLastCol = selectorIndex - 4;
+        selectorIndex -= 3;
+      }
+      requestUpdate();
+      return;
+    }
+
+    if (mappedInput.wasPressed(MappedInputManager::Button::Down)) {
+      if (selectorIndex == 0) {
+        selectorIndex = 1 + hubLastCol;
+      } else if (selectorIndex <= 3) {
+        hubLastCol = selectorIndex - 1;
+        selectorIndex += 3;
+      } else {
+        hubLastCol = selectorIndex - 4;
+        selectorIndex = 0;
+      }
+      requestUpdate();
+      return;
+    }
+
+    if (mappedInput.wasPressed(MappedInputManager::Button::Left)) {
+      if (selectorIndex == 0 && recentBooks.size() > 1) {
+        hubBookIndex = (hubBookIndex + static_cast<int>(recentBooks.size()) - 1) % static_cast<int>(recentBooks.size());
+        continueReadingProgress = loadBookProgress(recentBooks[hubBookIndex].path);
+      } else if (selectorIndex > 0) {
+        const int rowBase = (selectorIndex <= 3) ? 1 : 4;
+        const int col = (selectorIndex - rowBase + 2) % 3;
+        selectorIndex = rowBase + col;
+        hubLastCol = col;
+      }
+      requestUpdate();
+      return;
+    }
+
+    if (mappedInput.wasPressed(MappedInputManager::Button::Right)) {
+      if (selectorIndex == 0 && recentBooks.size() > 1) {
+        hubBookIndex = (hubBookIndex + 1) % static_cast<int>(recentBooks.size());
+        continueReadingProgress = loadBookProgress(recentBooks[hubBookIndex].path);
+      } else if (selectorIndex > 0) {
+        const int rowBase = (selectorIndex <= 3) ? 1 : 4;
+        const int col = (selectorIndex - rowBase + 1) % 3;
+        selectorIndex = rowBase + col;
+        hubLastCol = col;
+      }
+      requestUpdate();
+      return;
+    }
+    return;
+  }
+
   const int menuCount = getMenuItemCount();
   const auto& metrics = UITheme::getInstance().getMetrics();
 
@@ -523,6 +685,32 @@ void HomeActivity::render(RenderLock&&) {
   const Rect content = UITheme::getInstance().getContentArea(renderer);
 
   renderer.clearScreen();
+  if (hubHomeUi) {
+    HubHomeUi::State st;
+    st.recentBooks = &recentBooks;
+    st.bookIndex = hubBookIndex;
+    st.selectorIndex = selectorIndex;
+    st.bookProgressPercent = continueReadingProgress >= 0 ? static_cast<float>(continueReadingProgress) : -1.0f;
+    st.ankiSummary = hubAnkiSummary;
+    st.enabledAppCount = hubEnabledAppCount;
+    st.openTodoCount = hubOpenTodoCount;
+    st.weather = hubWeather;
+    st.sdTotalBytes = hubSdTotalBytes;
+    st.sdUsedBytes = hubSdUsedBytes;
+
+    hubHomeUi->render(st);
+    const auto labels = mappedInput.mapLabels(recentBooks.empty() ? "" : tr(STR_RESUME), tr(STR_SELECT),
+                                              tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH
+                                                                   : HalDisplay::FAST_REFRESH);
+    firstRenderDone = true;
+    if (!recentsLoaded && !recentsLoading && !recentBooks.empty()) {
+      recentsLoading = true;
+      loadRecentCovers(hubHomeUi->heroCoverHeight());
+    }
+    return;
+  }
   if (coverGridUi) {
     const auto drawGrid = [&] {
       renderer.clearScreen();

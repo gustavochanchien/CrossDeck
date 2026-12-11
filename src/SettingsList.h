@@ -280,11 +280,44 @@ inline SettingInfo buildDoublePowerButtonSetting() {
       "doublePwrBtn", StrId::STR_CAT_CONTROLS);
 }
 
-inline std::vector<StrId> homeThemeValues() {
-  static constexpr StrId VALUES[] = {StrId::STR_THEME_CLASSIC, StrId::STR_THEME_LYRA, StrId::STR_THEME_LYRA_EXTENDED,
-                                     StrId::STR_THEME_ROUNDEDRAFF, StrId::STR_THEME_COVER_GRID};
-  const size_t count = UITheme::supportsCoverGrid() ? std::size(VALUES) : std::size(VALUES) - 1;
-  return {VALUES, VALUES + count};
+struct HomeThemeOption {
+  StrId label;
+  uint8_t value;
+};
+
+inline std::vector<HomeThemeOption> homeThemeOptions() {
+  std::vector<HomeThemeOption> options = {
+      {StrId::STR_HUB_THEME, CrossPointSettings::HUB},
+      {StrId::STR_THEME_CLASSIC, CrossPointSettings::CLASSIC},
+      {StrId::STR_THEME_LYRA, CrossPointSettings::LYRA},
+      {StrId::STR_THEME_LYRA_EXTENDED, CrossPointSettings::LYRA_3_COVERS},
+      {StrId::STR_THEME_ROUNDEDRAFF, CrossPointSettings::ROUNDEDRAFF},
+  };
+  if (UITheme::supportsCoverGrid()) {
+    options.push_back({StrId::STR_THEME_COVER_GRID, CrossPointSettings::COVER_GRID});
+  }
+  return options;
+}
+
+inline SettingInfo buildHomeThemeSetting() {
+  std::vector<StrId> labels;
+  const auto options = homeThemeOptions();
+  labels.reserve(options.size());
+  for (const auto& opt : options) labels.push_back(opt.label);
+  return SettingInfo::DynamicEnum(
+      StrId::STR_UI_THEME, std::move(labels),
+      []() -> uint8_t {
+        const auto opts = homeThemeOptions();
+        for (size_t i = 0; i < opts.size(); ++i) {
+          if (opts[i].value == SETTINGS.uiTheme) return static_cast<uint8_t>(i);
+        }
+        return 0;
+      },
+      [](uint8_t value) {
+        const auto opts = homeThemeOptions();
+        SETTINGS.uiTheme = value < opts.size() ? opts[value].value : CrossPointSettings::HUB;
+      },
+      "uiTheme", StrId::STR_CAT_DISPLAY);
 }
 
 using SettingVisitor = void (*)(void* context, SettingInfo& info);

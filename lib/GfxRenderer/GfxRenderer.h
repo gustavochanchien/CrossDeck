@@ -242,6 +242,10 @@ class GfxRenderer {
   int getScreenHeight() const;
   void tapToLogical(float nx, float ny, int& outX, int& outY) const;
   void displayBuffer(HalDisplay::RefreshMode refreshMode = HalDisplay::FAST_REFRESH) const;
+  // Compatibility wrapper for apps requesting a regional update; delegates to full-frame refresh.
+  void displayRegion(int, int, int, int, HalDisplay::RefreshMode refreshMode = HalDisplay::FAST_REFRESH) const {
+    displayBuffer(refreshMode);
+  }
   // One-shot: the next displayBuffer(), displayBufferAsync(), or
   // displayGrayscaleBase() call uses `mode`
   // instead of what its caller asked for, then the override clears itself.

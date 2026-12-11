@@ -3,6 +3,7 @@
 #include <Logging.h>
 #include <WiFi.h>
 #include <esp_sntp.h>
+#include <sys/time.h>
 #include <time.h>
 
 HalClock halClock;  // Singleton instance
@@ -69,6 +70,48 @@ bool HalClock::localTime(struct tm& out) const {
   return true;
 }
 
+bool HalClock::getDateTime(uint16_t& year, uint8_t& month, uint8_t& day, uint8_t& hour, uint8_t& minute,
+                           uint8_t* second) const {
+  time_t utc = 0;
+  if (!utcNow(utc)) return false;
+  struct tm tmUtc = {};
+  if (!gmtime_r(&utc, &tmUtc)) return false;
+  year = static_cast<uint16_t>(tmUtc.tm_year + 1900);
+  month = static_cast<uint8_t>(tmUtc.tm_mon + 1);
+  day = static_cast<uint8_t>(tmUtc.tm_mday);
+  hour = static_cast<uint8_t>(tmUtc.tm_hour);
+  minute = static_cast<uint8_t>(tmUtc.tm_min);
+  if (second) *second = static_cast<uint8_t>(tmUtc.tm_sec);
+  return year >= 2024;
+}
+
+bool HalClock::setUtcEpoch(const time_t utc) {
+  if (utc < 1704067200) return false;
+  struct timeval tv = {};
+  tv.tv_sec = utc;
+  settimeofday(&tv, nullptr);
+
+  if (!_available) return true;
+  struct tm tmUtc = {};
+  if (!gmtime_r(&utc, &tmUtc)) return false;
+  Rtc::DateTime dt;
+  dt.year = static_cast<uint16_t>(tmUtc.tm_year + 1900);
+  dt.month = static_cast<uint8_t>(tmUtc.tm_mon + 1);
+  dt.day = static_cast<uint8_t>(tmUtc.tm_mday);
+  dt.hour = static_cast<uint8_t>(tmUtc.tm_hour);
+  dt.minute = static_cast<uint8_t>(tmUtc.tm_min);
+  dt.second = static_cast<uint8_t>(tmUtc.tm_sec);
+  dt.weekday = static_cast<uint8_t>(tmUtc.tm_wday);
+  const bool ok = _sdkRtc.set(dt);
+  if (ok) {
+    _cachedUtc = utc;
+    _hasCachedTime = true;
+    _lastReadMs = millis();
+    _lastPollMs = 0;
+  }
+  return ok;
+}
+
 bool HalClock::formatTime(char* buf, size_t bufSize, bool use12Hour) const {
   if (bufSize < (use12Hour ? 9u : 6u)) return false;
   struct tm local;
@@ -133,6 +176,26 @@ bool HalClock::syncFromNTP() {
   }
 
   LOG_ERR("CLK", "NTP sync timed out");
+  setTimezone(savedTz);
+  return false;
+}
+
+bool HalClock::syncSystemTimeFromNTP() {
+  if (_available) return syncFromNTP();
+  if (WiFi.status() != WL_CONNECTED) return false;
+
+  const char* tzBefore = getenv("TZ");
+  char savedTz[64] = {0};
+  if (tzBefore) snprintf(savedTz, sizeof(savedTz), "%s", tzBefore);
+  configTzTime("UTC0", "pool.ntp.org", "time.nist.gov");
+
+  for (int i = 0; i < 50; i++) {
+    if (sntp_get_sync_status() == SNTP_SYNC_STATUS_COMPLETED) {
+      setTimezone(savedTz);
+      return time(nullptr) >= 1704067200;
+    }
+    delay(100);
+  }
   setTimezone(savedTz);
   return false;
 }
