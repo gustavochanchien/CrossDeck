@@ -1358,10 +1358,14 @@ bool ZMachine::saveSnapshot(const std::string& pathArg) const {
   const std::string& path = pathArg.empty() ? defaultSavePath : pathArg;
   if (path.empty() || dynRam.empty()) return false;
   Storage.ensureDirectoryExists("/.crossink");
-  Storage.ensureDirectoryExists("/.crossink/games");
+  const size_t slash = path.find_last_of('/');
+  if (slash != std::string::npos && slash > 0) {
+    Storage.ensureDirectoryExists(path.substr(0, slash).c_str());
+  }
 
+  const std::string tmpPath = path + ".tmp";
   HalFile f;
-  if (!Storage.openFileForWrite("ZVM", path, f)) return false;
+  if (!Storage.openFileForWrite("ZVM", tmpPath, f)) return false;
 
   auto writeVal = [&](const auto& v) -> bool {
     return f.write(reinterpret_cast<const uint8_t*>(&v), sizeof(v)) == sizeof(v);
@@ -1377,13 +1381,22 @@ bool ZMachine::saveSnapshot(const std::string& pathArg) const {
     const size_t frameBytes = static_cast<size_t>(fp + 1) * sizeof(CallFrame);
     ok = f.write(reinterpret_cast<const uint8_t*>(frames), frameBytes) == frameBytes;
   }
-  f.close();
-  return ok;
+  f.flush();
+  const bool closed = f.close();
+  if (!ok || !closed || !Storage.replaceFile(tmpPath.c_str(), path.c_str())) {
+    Storage.remove(tmpPath.c_str());
+    return false;
+  }
+  return true;
 }
 
 bool ZMachine::restoreSnapshot(const std::string& pathArg) {
   const std::string& path = pathArg.empty() ? defaultSavePath : pathArg;
   if (path.empty() || dynRam.empty()) return false;
+  const std::string bakPath = path + ".bak";
+  if (!Storage.exists(path.c_str()) && Storage.exists(bakPath.c_str())) {
+    Storage.rename(bakPath.c_str(), path.c_str());
+  }
   HalFile f;
   if (!Storage.openFileForRead("ZVM", path, f)) return false;
 

@@ -210,6 +210,10 @@ bool scanInstalledWasmApps(std::vector<WasmAppManifest>& out) {
     if (duplicateId) continue;
     // Preserve actual directory name on disk in case of mixed case.
     manifest.wasmPath = std::string(APPS_DIR) + "/" + nameBuf + "/" + manifest.entry;
+    const std::string wasmBak = manifest.wasmPath + ".bak";
+    if (!Storage.exists(manifest.wasmPath.c_str()) && Storage.exists(wasmBak.c_str())) {
+      Storage.rename(wasmBak.c_str(), manifest.wasmPath.c_str());
+    }
     if (!Storage.exists(manifest.wasmPath.c_str())) continue;
 
     HalFile wf = Storage.open(manifest.wasmPath.c_str(), O_RDONLY);
@@ -255,23 +259,28 @@ bool installWasmApp(const std::string& rawId, const std::string& manifestJson, c
   const std::string appDir = wasmAppDir(cleanId);
   Storage.ensureDirectoryExists(appDir.c_str());
 
-  const std::string manifestPath = appDir + "/app.json";
-  if (!Storage.writeFile(manifestPath.c_str(), String(manifestJson.c_str()))) {
-    LOG_ERR("APPS", "Failed to write %s", manifestPath.c_str());
-    return false;
-  }
-
-  HalFile wf = Storage.open(manifest.wasmPath.c_str(), O_RDWR | O_CREAT | O_TRUNC);
+  // Stage and atomically replace the .wasm binary first so a failed update never
+  // clobbers a working binary or leaves app.json pointing at a missing file.
+  // Existing per-app KV data under /.crossink/apps/<id>/data/ is preserved intact.
+  const std::string tmpWasmPath = manifest.wasmPath + ".tmp";
+  HalFile wf = Storage.open(tmpWasmPath.c_str(), O_RDWR | O_CREAT | O_TRUNC);
   if (!wf) {
-    LOG_ERR("APPS", "Failed to open %s for writing", manifest.wasmPath.c_str());
+    LOG_ERR("APPS", "Failed to open %s for writing", tmpWasmPath.c_str());
     return false;
   }
   const size_t written = wf.write(wasmBytes, wasmLen);
-  wf.close();
-  if (written != wasmLen) {
-    LOG_ERR("APPS", "Short write for %s (%u/%u)", manifest.wasmPath.c_str(), static_cast<unsigned>(written),
+  wf.flush();
+  const bool closed = wf.close();
+  if (written != wasmLen || !closed || !Storage.replaceFile(tmpWasmPath.c_str(), manifest.wasmPath.c_str())) {
+    LOG_ERR("APPS", "Atomic write failed for %s (%u/%u)", manifest.wasmPath.c_str(), static_cast<unsigned>(written),
             static_cast<unsigned>(wasmLen));
-    Storage.remove(manifest.wasmPath.c_str());
+    Storage.remove(tmpWasmPath.c_str());
+    return false;
+  }
+
+  const std::string manifestPath = appDir + "/app.json";
+  if (!Storage.writeFile(manifestPath.c_str(), String(manifestJson.c_str()))) {
+    LOG_ERR("APPS", "Failed to write %s", manifestPath.c_str());
     return false;
   }
 

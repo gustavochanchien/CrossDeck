@@ -27,7 +27,7 @@
     <a href="#features">Features</a> &bull;
     <a href="#supported-devices">Devices</a> &bull;
     <a href="#quick-start">Quick Start</a> &bull;
-    <a href="#wasm-app-platform">WASM SDK</a> &bull;
+    <a href="#building-apps-wasm--native">Build Apps</a> &bull;
     <a href="#companion-pwa">Companion PWA</a> &bull;
     <a href="#upstream-lineage--credits">Credits</a>
   </p>
@@ -159,27 +159,36 @@ To stage or deploy the standalone HTTPS PWA on Firebase Hosting, see [firebase/R
 
 ## SD Card Directory Layout
 
+All CrossDeck settings, reading progress, credentials, flashcards, and installed app data live on the SD card so everything survives firmware updates and reflashes:
+
 ```text
 /
 ├── Books/                   # EPUB, XTC/XTCH, TXT books
 ├── flashcards/              # Auto-synced Anki decks (.tsv, .csv, .txt, .jsonl)
 ├── quotes/                  # Daily Dashboard quotes & vocab lists
 ├── sleep/                   # Custom sleep screen BMPs
-├── .crosspoint/             # Shared reading caches & settings (CrossPoint compatible)
+├── .crosspoint/             # Core OS settings, state, Wi-Fi, recents, bookmarks, caches & plugins
 └── .crossink/
+    ├── apps.json            # App Manager pinned/hidden preferences
+    ├── anki/                # Anki decks, SM-2 progress & review logs
+    ├── todos.json           # To-Do List tasks
+    ├── weather.json         # Cached 14-day weather forecast
+    ├── qr_wallet.json       # Saved QR Wallet items
+    ├── zmachine_saves/      # Interactive Fiction save snapshots
     ├── app/                 # On-device Companion PWA assets
     └── apps/<app-id>/       # Installed WASM apps (app.json + app.wasm + data/)
 ```
 
 ---
 
-## WASM App Platform
+## Building Apps (WASM & Native)
 
-Write apps in **C, Rust, Zig, TinyGo, or AssemblyScript** targeting `wasm32-unknown-unknown` and run them directly off the SD card:
+Write sandboxed apps in **C, Rust, Zig, TinyGo, or AssemblyScript** targeting `wasm32-unknown-unknown` (no firmware rebuild required), or contribute native C++ apps under `src/apps/`:
 
-1. Read the complete Host ABI specification in **[docs/WASM_APP_SDK.md](./docs/WASM_APP_SDK.md)**.
-2. Explore the starter app in **[examples/wasm-hello-counter/](./examples/wasm-hello-counter)**.
-3. Upload the folder via the Companion App's **Apps** tab or copy it to `/.crossink/apps/<your-app>/`.
+1. Read the **[App Development & SD Persistence Guide](./docs/app-development.md)** (architecture, button layouts, and mandatory crash-safe SD-card storage rules).
+2. Read the complete WASM Host ABI specification in **[docs/WASM_APP_SDK.md](./docs/WASM_APP_SDK.md)**.
+3. Explore the starter app in **[examples/wasm-hello-counter/](./examples/wasm-hello-counter)**.
+4. Upload the folder via the Companion App's **Apps** tab or copy it to `/.crossink/apps/<your-app>/`.
 
 ---
 

@@ -275,6 +275,10 @@ struct WasmHostBridge {
     if (!mem || dstPtr > memSize || dstCap > memSize - dstPtr) m3ApiReturn(-1);
 
     const std::string path = wasmAppDataDir(st->owner->manifest.id) + "/" + sanitizeKvKey(rawKey);
+    const std::string bakPath = path + ".bak";
+    if (!Storage.exists(path.c_str()) && Storage.exists(bakPath.c_str())) {
+      Storage.rename(bakPath.c_str(), path.c_str());
+    }
     HalFile f = Storage.open(path.c_str(), O_RDONLY);
     if (!f || f.isDirectory()) {
       if (f) f.close();
@@ -308,11 +312,16 @@ struct WasmHostBridge {
     const std::string dataDir = wasmAppDataDir(st->owner->manifest.id);
     Storage.ensureDirectoryExists(dataDir.c_str());
     const std::string path = dataDir + "/" + sanitizeKvKey(rawKey);
-    HalFile f = Storage.open(path.c_str(), O_RDWR | O_CREAT | O_TRUNC);
+    const std::string tmpPath = path + ".tmp";
+    HalFile f = Storage.open(tmpPath.c_str(), O_RDWR | O_CREAT | O_TRUNC);
     if (!f) m3ApiReturn(-1);
     const size_t written = (srcLen > 0) ? f.write(mem + srcPtr, srcLen) : 0;
-    f.close();
-    if (written != srcLen) m3ApiReturn(-1);
+    f.flush();
+    const bool closed = f.close();
+    if (written != srcLen || !closed || !Storage.replaceFile(tmpPath.c_str(), path.c_str())) {
+      Storage.remove(tmpPath.c_str());
+      m3ApiReturn(-1);
+    }
     m3ApiReturn(static_cast<int32_t>(written));
   }
 

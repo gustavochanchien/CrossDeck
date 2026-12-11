@@ -35,11 +35,12 @@ jobs:
       - name: Run FreeInk SDK UC8253 host power & async tests
         run: python3 freeink-sdk/libs/display/FreeInkDisplay/test/host/run_uc8253_power.py
 
-      - name: Run deadline idle, button layout & streaming settings guards
+      - name: Run deadline idle, button layout, SD persistence & streaming settings guards
         run: |
           python3 test/scripts/test_idle_wait_deadline.py
           python3 test/scripts/test_web_settings_streaming.py
           python3 test/scripts/test_button_layout_feature.py
+          python3 test/scripts/test_sd_persistence_policy.py
           python3 test/test_button_remap_release.py
           python3 test/test_side_button_orientation.py
 

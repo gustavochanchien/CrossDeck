@@ -229,9 +229,17 @@ void saveSdImports(const std::map<std::string, SdImportRecord>& recs) {
   Storage.writeFile(SD_IMPORTS_FILE, encoded);
 }
 
+void recoverBackupIfNeeded(const std::string& path) {
+  const std::string bak = path + ".bak";
+  if (!Storage.exists(path.c_str()) && Storage.exists(bak.c_str())) {
+    Storage.rename(bak.c_str(), path.c_str());
+  }
+}
+
 void loadExistingProgressByFront(const std::string& deckId, std::map<std::string, Card>& out) {
   out.clear();
   const std::string path = deckFilePath(deckId);
+  recoverBackupIfNeeded(path);
   HalFile file;
   if (!Storage.openFileForRead("ANKI", path, file)) return;
   std::string line;
@@ -243,6 +251,14 @@ void loadExistingProgressByFront(const std::string& deckId, std::map<std::string
     }
   }
   file.close();
+}
+
+bool publishAtomicFile(const std::string& tmpPath, const std::string& dstPath) {
+  if (!Storage.replaceFile(tmpPath.c_str(), dstPath.c_str())) {
+    Storage.remove(tmpPath.c_str());
+    return false;
+  }
+  return true;
 }
 
 bool importTextDeckFile(const std::string& srcPath, const std::string& deckId, const std::string& deckName,
@@ -317,16 +333,15 @@ bool importTextDeckFile(const std::string& srcPath, const std::string& deckId, c
   }
 
   in.close();
-  out.close();
+  out.flush();
+  const bool closed = out.close();
 
-  if (cardCount == 0) {
+  if (!closed || cardCount == 0) {
     Storage.remove(tmpPath.c_str());
     return false;
   }
 
-  Storage.remove(dstPath.c_str());
-  if (!Storage.rename(tmpPath.c_str(), dstPath.c_str())) {
-    Storage.remove(tmpPath.c_str());
+  if (!publishAtomicFile(tmpPath, dstPath)) {
     return false;
   }
   return recountDeck(deckId, deckName, nullptr);
@@ -580,6 +595,7 @@ Summary loadSummary() {
 bool recountDeck(const std::string& rawId, const std::string& deckNameHint, DeckInfo* outInfo) {
   const std::string id = sanitizeDeckId(rawId);
   const std::string path = deckFilePath(id);
+  recoverBackupIfNeeded(path);
   HalFile file;
   if (!Storage.openFileForRead("ANKI", path, file)) {
     return false;
@@ -638,14 +654,13 @@ bool saveUploadedDeck(const std::string& rawId, const std::string& name, const s
     return false;
   }
   const size_t written = out.write(reinterpret_cast<const uint8_t*>(jsonlBody.data()), jsonlBody.size());
-  out.close();
-  if (written != jsonlBody.size()) {
+  out.flush();
+  const bool closed = out.close();
+  if (written != jsonlBody.size() || !closed) {
     Storage.remove(tmpPath.c_str());
     return false;
   }
-  Storage.remove(path.c_str());
-  if (!Storage.rename(tmpPath.c_str(), path.c_str())) {
-    Storage.remove(tmpPath.c_str());
+  if (!publishAtomicFile(tmpPath, path)) {
     return false;
   }
   return recountDeck(id, name.empty() ? id : name, outInfo);
@@ -678,6 +693,7 @@ bool loadSessionQueue(const std::string& deckId, std::vector<Card>& outQueue, co
                       const uint16_t maxNew) {
   outQueue.clear();
   const std::string path = deckFilePath(deckId);
+  recoverBackupIfNeeded(path);
   HalFile file;
   if (!Storage.openFileForRead("ANKI", path, file)) {
     return false;
@@ -719,6 +735,7 @@ bool recordReview(const std::string& rawId, const std::string& deckName, const C
   const std::string id = sanitizeDeckId(rawId);
   const std::string path = deckFilePath(id);
   const std::string tmpPath = path + ".tmp";
+  recoverBackupIfNeeded(path);
 
   HalFile in;
   if (!Storage.openFileForRead("ANKI", path, in)) {
@@ -738,6 +755,7 @@ bool recordReview(const std::string& rawId, const std::string& deckName, const C
   std::string line;
   Card cur;
   bool replaced = false;
+  bool writeOk = true;
   while (readLine(in, line)) {
     if (line.empty()) continue;
     if (parseCardLine(line, cur)) {
@@ -752,15 +770,18 @@ bool recordReview(const std::string& rawId, const std::string& deckName, const C
       }
 
       const std::string serialized = serializeCardLine(toWrite);
-      out.write(reinterpret_cast<const uint8_t*>(serialized.data()), serialized.size());
-      out.write('\n');
+      if (out.write(reinterpret_cast<const uint8_t*>(serialized.data()), serialized.size()) != serialized.size() ||
+          out.write('\n') != 1) {
+        writeOk = false;
+        break;
+      }
     }
   }
   in.close();
-  out.close();
+  out.flush();
+  const bool closed = out.close();
 
-  Storage.remove(path.c_str());
-  if (!Storage.rename(tmpPath.c_str(), path.c_str())) {
+  if (!writeOk || !closed || !publishAtomicFile(tmpPath, path)) {
     Storage.remove(tmpPath.c_str());
     return false;
   }

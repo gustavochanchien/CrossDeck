@@ -91,6 +91,7 @@ class HalFile {
     return out;
   }
 
+  void flush() {}
   bool close() {
     openFlag = false;
     return true;
@@ -113,6 +114,18 @@ class HalStorage {
   }
 
   bool remove(const char* p) { return fake_storage::files.erase(fake_storage::norm(p ? p : "")) > 0; }
+
+  bool rename(const char* oldPath, const char* newPath) {
+    const std::string o = fake_storage::norm(oldPath ? oldPath : "");
+    const std::string n = fake_storage::norm(newPath ? newPath : "");
+    auto it = fake_storage::files.find(o);
+    if (it == fake_storage::files.end()) return false;
+    fake_storage::files[n] = std::move(it->second);
+    fake_storage::files.erase(it);
+    return true;
+  }
+
+  bool replaceFile(const char* tmpPath, const char* path) { return rename(tmpPath, path); }
 
   bool removeDir(const char* p) {
     if (!p || !p[0]) return false;

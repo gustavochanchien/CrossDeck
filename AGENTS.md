@@ -22,7 +22,7 @@ SDK.
 | UI and input | `src/components/UITheme.{h,cpp}`, `src/MappedInputManager.{h,cpp}`, `src/QuickActions.{h,cpp}` | App theme policy, logical buttons/gestures, shortcuts, and app-specific touch components. |
 | Hardware boundary | `lib/hal/` then `freeink-sdk/` | CrossPoint HAL wrappers; display, storage, input, power, and board drivers live in `freeink-sdk`. |
 | Network and transfers | `src/activities/network/`, `src/network/CrossPointWebServer.{h,cpp}` | Wi-Fi flow, web/WebDAV/WebSocket transfer, OTA, Calibre, Nearby, and USB Drive activities. |
-| Persistence | `lib/Serialization/`, `src/*Store.*`, `src/clippings/`, `docs/data-cache.md` | Settings/session data plus per-feature SD stores; EPUB cache is a separate layout/cache concern. |
+| Persistence | `lib/Serialization/`, `src/*Store.*`, `src/clippings/`, `docs/app-development.md` | Settings/session data plus per-feature SD stores (all update-persistent state lives on SD, never NVS/LittleFS); EPUB cache is a separate layout/cache concern. |
 
 ### Runtime Boundaries
 
@@ -106,9 +106,15 @@ SDK.
 ## HAL And Platform Rules
 
 - Use HAL classes, not SDK classes, in app code.
-- File I/O uses `FsFile`, not Arduino `File`.
-- Always close files explicitly.
-- Use `MappedInputManager::Button::*` enums for button logic.
+- File I/O uses `HalFile` / `Storage` (`HalStorage`), not raw SdFat or Arduino `File`.
+- Always close files explicitly before renaming, removing, or reopening the same path.
+- Use `MappedInputManager::Button::*` enums (and `menuButton()` for 2D/tabbed app UIs) for button logic.
+
+## Persistent Storage Policy (SD Card Only)
+
+- **All user-facing and app state that must survive a firmware update, factory flash, or SD card move MUST live on the SD card** (`/.crosspoint/` for core OS/reader stores via `PersistableStore`, `/.crossink/` for Hub/native apps, `/.crossink/apps/<id>/data/` for WASM apps).
+- **Never store user or app data in internal flash** (`Preferences`, `nvs_*`, `LittleFS`, `SPIFFS`, `EEPROM`, or `RTC_DATA_ATTR`). Internal flash is reserved strictly for the CI-allowlisted hardware-local/security/mmap-cache primitives (`HalGPIO`, `DeviceSecret`, `TrustedTime`, `FlashBlobCache`). Enforced by `test/scripts/test_sd_persistence_policy.py`.
+- **Use crash-safe atomic writes:** `Storage.writeFile()` for JSON/text, or write `<path>.tmp` + `flush()` + `close()` + `Storage.replaceFile(tmp, dst)` (with `.bak` recovery on read) for binary/streamed files. See `docs/app-development.md`.
 
 ## C++ / Embedded Gotchas
 

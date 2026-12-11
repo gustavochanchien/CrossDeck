@@ -68,7 +68,14 @@ the glass still shows newer overlay content. Check [GfxRenderer.h](../../lib/Gfx
 while loaned. Claim exclusive scratch through `lib/Memory/BuildScratch.h`,
 release it before restoration, and redraw afterward.
 
-### Storage modes
+### Storage modes and SD-only persistence
+
+All state that must survive firmware updates, Web Flasher reflashes, or SD card
+swaps MUST be stored on the SD card through `Storage` (`HalStorage`), using
+`PersistableStore` / `Storage.writeFile()` or temp-file + `Storage.replaceFile()`
+atomic swaps (see [app-development.md](../../docs/app-development.md)). Do not
+use NVS (`Preferences`, `nvs_*`), `LittleFS`, `SPIFFS`, or `EEPROM` for user or
+app data — enforced in CI by `test/scripts/test_sd_persistence_policy.py`.
 
 USB Drive gives the host exclusive raw SD ownership. Stop filesystem users and
 pending navigation; follow `UsbDriveActivity` and `ActivityManager::loop()`.
