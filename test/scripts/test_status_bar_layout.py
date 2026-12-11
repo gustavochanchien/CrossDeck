@@ -101,7 +101,20 @@ int main() {
   using namespace statusBarHints;
 
   // --- Preset detection and application ---
+  // Fresh defaults enable the aligned bottom-row button guides on button boards
+  // while keeping touch boards on Standard (effectiveHints = OFF).
   CrossPointSettings s;
+  assert(s.statusBarButtonHints == CrossPointSettings::STATUS_BAR_HINTS_ALIGNED);
+  assert(s.statusBarPresetIndex(true) == CrossPointSettings::STATUS_BAR_PRESET_BUTTON_GUIDES);
+  assert(s.statusBarPresetIndex(false) == CrossPointSettings::STATUS_BAR_PRESET_STANDARD);
+
+  // Standard preset: full status bar without button guides.
+  s.applyStatusBarPreset(CrossPointSettings::STATUS_BAR_PRESET_STANDARD);
+  assert(s.statusBarBattery == 1);
+  assert(s.statusBarTitle == CrossPointSettings::CHAPTER_TITLE);
+  assert(s.statusBarChapterPageCount == 1);
+  assert(s.statusBarBookProgressPercentage == 1);
+  assert(s.statusBarButtonHints == CrossPointSettings::STATUS_BAR_HINTS_OFF);
   assert(s.statusBarPresetIndex(true) == CrossPointSettings::STATUS_BAR_PRESET_STANDARD);
   assert(s.statusBarPresetIndex(false) == CrossPointSettings::STATUS_BAR_PRESET_STANDARD);
 
@@ -117,16 +130,16 @@ int main() {
   assert(s.statusBarPresetIndex(true) == CrossPointSettings::STATUS_BAR_PRESET_CLEAN);
   assert(s.statusBarPresetIndex(false) == CrossPointSettings::STATUS_BAR_PRESET_CLEAN);
 
-  // Button Guides preset: battery + chapter title + book % + compact inline hints.
+  // Button Guides preset: full status bar (battery + chapter title + pages + book %) + aligned bottom row.
   s.applyStatusBarPreset(CrossPointSettings::STATUS_BAR_PRESET_BUTTON_GUIDES);
   assert(s.statusBarBattery == 1);
   assert(s.statusBarTitle == CrossPointSettings::CHAPTER_TITLE);
   assert(s.statusBarBookProgressPercentage == 1);
-  assert(s.statusBarChapterPageCount == 0);
-  assert(s.statusBarButtonHints == CrossPointSettings::STATUS_BAR_HINTS_INLINE);
+  assert(s.statusBarChapterPageCount == 1);
+  assert(s.statusBarButtonHints == CrossPointSettings::STATUS_BAR_HINTS_ALIGNED);
   assert(s.statusBarPresetIndex(true) == CrossPointSettings::STATUS_BAR_PRESET_BUTTON_GUIDES);
-  // Touch board ignores button hints so this does not masquerade as Button Guides.
-  assert(s.statusBarPresetIndex(false) == CrossPointSettings::STATUS_BAR_PRESET_CUSTOM);
+  // Touch board masks button hints off so the same underlying fields resolve cleanly to Standard.
+  assert(s.statusBarPresetIndex(false) == CrossPointSettings::STATUS_BAR_PRESET_STANDARD);
 
   // Progress-bar-only preset: thin book progress bar, zero text/clock.
   s.statusBarClock = CrossPointSettings::STATUS_BAR_CLOCK_LEFT;
@@ -145,8 +158,11 @@ int main() {
   assert(s.statusBarProgressBar == CrossPointSettings::HIDE_PROGRESS);
   assert(s.statusBarPresetIndex(true) == CrossPointSettings::STATUS_BAR_PRESET_HIDDEN);
 
-  // Customizing a single toggle transitions to Custom.
+  // Customizing a single toggle (e.g. inline hints on Hidden, or inline hints on Button Guides) transitions to Custom.
   s.statusBarButtonHints = CrossPointSettings::STATUS_BAR_HINTS_ALIGNED;
+  assert(s.statusBarPresetIndex(true) == CrossPointSettings::STATUS_BAR_PRESET_CUSTOM);
+  s.applyStatusBarPreset(CrossPointSettings::STATUS_BAR_PRESET_BUTTON_GUIDES);
+  s.statusBarButtonHints = CrossPointSettings::STATUS_BAR_HINTS_INLINE;
   assert(s.statusBarPresetIndex(true) == CrossPointSettings::STATUS_BAR_PRESET_CUSTOM);
 
   // StatusBarSpec textLaneVisible reflects inline hints without breaking aligned-only mode.
@@ -255,6 +271,16 @@ int main() {
     }
     assert(mirroredPrev == kIconRows[1][r]);
   }
+  // Menu icon (≡): three distinct horizontal bars separated by blank rows.
+  int menuBarRows = 0;
+  for (int r = 0; r < kHintIconSize; ++r) {
+    if (kIconRows[2][r] != 0) {
+      ++menuBarRows;
+      assert(r == 0 || kIconRows[2][r - 1] == 0);
+    }
+    assert(kIconRows[2][r] == kIconRows[2][kHintIconSize - 1 - r]);
+  }
+  assert(menuBarRows == 3);
 
   std::cout << "StatusBarLayoutRegression PASSED\n";
   return 0;

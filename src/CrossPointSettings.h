@@ -70,14 +70,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
 
   enum STATUS_BAR_BUTTON_HINTS : uint8_t {
     STATUS_BAR_HINTS_OFF = 0,
-    STATUS_BAR_HINTS_INLINE = 1,   // Compact < o ↩ > hints squeezed into the single-row status bar
+    STATUS_BAR_HINTS_INLINE = 1,   // Compact < ≡ ↩ > hints squeezed into the single-row status bar
     STATUS_BAR_HINTS_ALIGNED = 2,  // Slim bottom strip aligned directly over the 4 physical front buttons
     STATUS_BAR_BUTTON_HINTS_COUNT
   };
 
   enum STATUS_BAR_PRESET : uint8_t {
-    STATUS_BAR_PRESET_STANDARD = 0,       // Battery + Chapter Title + Chapter Pages + Book %
-    STATUS_BAR_PRESET_BUTTON_GUIDES = 1,  // Battery + Chapter Title + Book % + Compact Button Guides
+    STATUS_BAR_PRESET_STANDARD = 0,       // Battery + Chapter Title + Chapter Pages + Book % (guides off)
+    STATUS_BAR_PRESET_BUTTON_GUIDES = 1,  // Battery + Chapter Title + Chapter Pages + Book % + Aligned Button Guides
     STATUS_BAR_PRESET_CLEAN = 2,          // Battery + Book % + Thin Book Progress Bar
     STATUS_BAR_PRESET_PROGRESS_ONLY = 3,  // Thin Book Progress Bar only
     STATUS_BAR_PRESET_HIDDEN = 4,         // Everything hidden
@@ -324,7 +324,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t statusBarProgressBarThickness = PROGRESS_BAR_NORMAL;
   uint8_t statusBarTitle = CHAPTER_TITLE;
   uint8_t statusBarBattery = 1;
-  uint8_t statusBarButtonHints = STATUS_BAR_HINTS_OFF;
+  uint8_t statusBarButtonHints = STATUS_BAR_HINTS_ALIGNED;
   uint8_t xtcStatusBarMode = XTC_STATUS_BAR_HIDE;
   // Clock display in status bar (any board whose RTC probe succeeds)
   uint8_t statusBarClock = STATUS_BAR_CLOCK_HIDE;
@@ -338,9 +338,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
         effectiveHints == STATUS_BAR_HINTS_OFF) {
       return STATUS_BAR_PRESET_STANDARD;
     }
-    if (hasButtonHints && statusBarChapterPageCount == 0 && statusBarBookProgressPercentage == 1 &&
+    if (hasButtonHints && statusBarChapterPageCount == 1 && statusBarBookProgressPercentage == 1 &&
         statusBarProgressBar == HIDE_PROGRESS && statusBarTitle == CHAPTER_TITLE && statusBarBattery == 1 &&
-        effectiveHints == STATUS_BAR_HINTS_INLINE) {
+        effectiveHints == STATUS_BAR_HINTS_ALIGNED) {
       return STATUS_BAR_PRESET_BUTTON_GUIDES;
     }
     if (statusBarChapterPageCount == 0 && statusBarBookProgressPercentage == 1 &&
@@ -373,12 +373,12 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
         statusBarButtonHints = STATUS_BAR_HINTS_OFF;
         break;
       case STATUS_BAR_PRESET_BUTTON_GUIDES:
-        statusBarChapterPageCount = 0;
+        statusBarChapterPageCount = 1;
         statusBarBookProgressPercentage = 1;
         statusBarProgressBar = HIDE_PROGRESS;
         statusBarTitle = CHAPTER_TITLE;
         statusBarBattery = 1;
-        statusBarButtonHints = STATUS_BAR_HINTS_INLINE;
+        statusBarButtonHints = STATUS_BAR_HINTS_ALIGNED;
         break;
       case STATUS_BAR_PRESET_CLEAN:
         statusBarChapterPageCount = 0;

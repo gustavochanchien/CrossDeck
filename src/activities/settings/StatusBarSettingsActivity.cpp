@@ -49,15 +49,15 @@ const StrId menuNames[ITEM_COUNT] = {
 
 constexpr int BUTTON_PRESET_COUNT = 5;
 const uint8_t buttonPresetValues[BUTTON_PRESET_COUNT] = {
-    CrossPointSettings::STATUS_BAR_PRESET_STANDARD,
     CrossPointSettings::STATUS_BAR_PRESET_BUTTON_GUIDES,
+    CrossPointSettings::STATUS_BAR_PRESET_STANDARD,
     CrossPointSettings::STATUS_BAR_PRESET_CLEAN,
     CrossPointSettings::STATUS_BAR_PRESET_PROGRESS_ONLY,
     CrossPointSettings::STATUS_BAR_PRESET_HIDDEN,
 };
 const StrId buttonPresetNames[BUTTON_PRESET_COUNT] = {
-    StrId::STR_STATUS_BAR_PRESET_STANDARD,
     StrId::STR_STATUS_BAR_PRESET_BUTTON_GUIDES,
+    StrId::STR_STATUS_BAR_PRESET_STANDARD,
     StrId::STR_STATUS_BAR_PRESET_CLEAN,
     StrId::STR_PROGRESS_BAR,
     StrId::STR_HIDE,
@@ -146,7 +146,7 @@ void StatusBarSettingsActivity::onEnter() {
 
   // Clamp enum fields in case of corrupt/migrated data
   if (SETTINGS.statusBarButtonHints >= BUTTON_HINTS_ITEMS) {
-    SETTINGS.statusBarButtonHints = CrossPointSettings::STATUS_BAR_HINTS_OFF;
+    SETTINGS.statusBarButtonHints = CrossPointSettings::STATUS_BAR_HINTS_ALIGNED;
   }
 
   if (SETTINGS.statusBarProgressBar >= PROGRESS_BAR_ITEMS) {
