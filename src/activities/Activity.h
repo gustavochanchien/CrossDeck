@@ -44,6 +44,9 @@ class Activity {
   virtual void requestUpdateAndWait();
 
   virtual bool skipLoopDelay() { return false; }
+  // Activities that manage their own Ultra/Fast waveform toggle override this
+  // so main.cpp does not overwrite display.setFastUiMode() every tick.
+  virtual bool controlsFastUiMode() const { return false; }
   virtual bool preventAutoSleep() { return false; }
   // Exclusive storage activities suspend global controls and normal activity
   // transitions so no filesystem code races a raw SD-card owner.

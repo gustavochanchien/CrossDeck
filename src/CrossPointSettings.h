@@ -31,6 +31,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     QUICK_RESUME = 6,
     TRANSPARENT_CUSTOM = 7,
     COVER_TRANSPARENT = 8,
+    DASHBOARD_SLEEP = 9,
     SLEEP_SCREEN_MODE_COUNT
   };
   enum SLEEP_SCREEN_COVER_MODE { FIT = 0, CROP = 1, SLEEP_SCREEN_COVER_MODE_COUNT };
@@ -179,6 +180,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     PWR_SYNC = 8,
     PWR_READER_MENU = 9,
     PWR_FRONTLIGHT = 10,
+    PWR_BACK_HOME = 11,
     SHORT_PWRBTN_COUNT
   };
 
@@ -301,8 +303,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t characterSpacing = CHARACTER_SPACING_OFFSET;
   int8_t getCharacterSpacing() const { return static_cast<int8_t>(characterSpacing - CHARACTER_SPACING_OFFSET); }
   uint8_t textAntiAliasing = 1;
+  // Default short power-button click: Back / Home on button-driven X3/X4 boards.
+  static uint8_t defaultShortPwrBtn() { return BoardConfig::hasTouch() ? IGNORE : PWR_BACK_HOME; }
   // Short power button click behaviour
-  uint8_t shortPwrBtn = IGNORE;
+  uint8_t shortPwrBtn = defaultShortPwrBtn();
   // Power double click (see hasPowerDoubleClick()); Ignore disables the
   // single-click delay.
   uint8_t doublePwrBtn = defaultDoublePwrBtn();
@@ -367,6 +371,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     return board == BoardConfig::Board::XteinkX4 || board == BoardConfig::Board::XteinkX3 ||
            board == BoardConfig::Board::XteinkX3Uc8279;
   }
+  // Opt-in Fast UI Refresh (shortened single-phase Turbo UI LUT + idle settle on X3).
+  uint8_t fastUiRefresh = 0;
+  static bool fastUiRefreshSupported() { return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3; }
   // Use book's embedded CSS styles for EPUB rendering (1 = enabled, 0 = disabled)
   uint8_t embeddedStyle = 1;
   // Book-embedded @font-face fonts (PublisherFonts); PSRAM boards only.

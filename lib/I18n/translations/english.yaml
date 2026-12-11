@@ -688,3 +688,11 @@ STR_TAPS_AND_GESTURES: "Taps and gestures"
 STR_PAGE_TURN_LONG_PRESS: "Page turn long press"
 
 STR_POWER_DOUBLE_CLICK: "Double click"
+
+STR_FAST_UI_REFRESH: "Fast UI Refresh"
+STR_BACK_HOME: "Back / Home"
+STR_DASHBOARD_SLEEP: "Daily Dashboard"
+STR_HUB_THEME: "Hub"
+STR_HUB_HOTSPOT: "Hotspot"
+STR_READ: "Read"
+STR_ANKI: "Anki"

@@ -8,6 +8,10 @@
 
 #include <cassert>
 
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+#include <esp_pm.h>
+#endif
+
 #include "HalGPIO.h"
 
 class HalPowerManager;
@@ -20,9 +24,17 @@ class HalPowerManager {
   mutable int _batteryCachedPercent = 0;         // Last read battery percentage (0-100)
   mutable unsigned long _batteryLastPollMs = 0;  // Timestamp of last battery read in milliseconds
 
-  enum LockMode { None, NormalSpeed };
-  LockMode currentLockMode = None;
-  SemaphoreHandle_t modeMutex = nullptr;  // Protect access to currentLockMode
+  uint32_t lockCount = 0;                 // Overlapping jobs keep full speed until the last lock ends.
+  bool inBusyWait = false;                // True while panel BUSY wait allows lower CPU clock.
+  SemaphoreHandle_t modeMutex = nullptr;  // Protect access to lockCount and CPU mode
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+  bool pmConfigured = false;
+  esp_pm_lock_handle_t activeCpuLock = nullptr;
+  esp_pm_lock_handle_t noLightSleepLock = nullptr;
+  bool pmCpuLockHeld = false;
+  bool pmNoSleepLockHeld = false;
+  void updatePmLocksLocked();
+#endif
 
  public:
 #if BOARD_HAS_PSRAM
@@ -38,12 +50,16 @@ class HalPowerManager {
   // Control CPU frequency for power saving
   void setPowerSaving(bool enabled);
 
-  // Setup wake up GPIO and enter deep sleep
-  // Should be called inside main loop() to handle the currentLockMode
+  // Drop CPU clock while waiting on long e-ink panel BUSY intervals (>20 ms)
+  void enterBusyWaitIdle();
+  void exitBusyWaitIdle();
+
+  // Setup wake up GPIO (and optional deep-sleep RTC timer in seconds) and enter deep sleep
+  // Should be called inside main loop() to handle the current lock count
   // wakeOnHeldButton: arm the wake without waiting for the power button's
   // release, so a press that is still down wakes the device straight back up
   // through the normal power-button wake path.
-  void startDeepSleep(HalGPIO& gpio, bool wakeOnHeldButton = false) const;
+  void startDeepSleep(HalGPIO& gpio, bool wakeOnHeldButton = false, uint32_t timerWakeSeconds = 0) const;
 
 #if FREEINK_DEVICE_PICCO
   // While USB powers the device, light-sleep instead of deep sleep (deep sleep

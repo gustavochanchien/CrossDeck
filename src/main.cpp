@@ -61,6 +61,8 @@
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/SyncEngine.h"
 #include "util/ButtonNavigator.h"
+#include "util/IdleWaitPolicy.h"
+#include "util/MidnightSleepSchedule.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenshotUtil.h"
 #include "util/SlideSwitch.h"
@@ -167,13 +169,21 @@ enum class BootResume : uint8_t {
 static bool deepSleepInProgress = false;
 static unsigned long lastInputTime = 0;
 
+static void runDisplayMaintenanceWhileAwake() {
+  if (!display.hasPendingMaintenance()) return;
+  RenderLock lock(RenderLock::Mode::Try);
+  if (lock.ownsLock()) display.runMaintenance();
+}
+
 // Screens that block auto-sleep can hold one static image for as long as they
 // run. Once input stops, power the panel down as sleep does; the next paint wakes it.
-// The EEGO A4 does this on every screen, as its stock firmware does: its panel
-// fuzzes and shows earlier screens when left powered. Its driver times the
-// power-off itself, 500 ms after the last refresh, whatever the input does.
+// The EEGO A4 and Xteink X3 (UC8253) do this on every screen: parking the panel
+// charge pump after idle cuts static draw to ~0 mA without slowing rapid page turns.
 static void idleDisplayWhileAwake() {
-  if (!BoardConfig::isEegoA4() && (!activityManager.preventAutoSleep() || millis() - lastInputTime < 30000)) return;
+  if (!BoardConfig::isEegoA4() && !BoardConfig::isX3() &&
+      (!activityManager.preventAutoSleep() || millis() - lastInputTime < 30000)) {
+    return;
+  }
   RenderLock lock(RenderLock::Mode::Try);
   if (lock.ownsLock()) display.controllerIdle();
 }
@@ -1208,6 +1218,10 @@ void loop() {
   const bool userInput = gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity() ||
                          halTiltSensor.hadActivity() || remoteActed;
   if (userInput) lastInputTime = millis();
+  if (!activityManager.controlsFastUiMode()) {
+    display.setFastUiMode(SETTINGS.fastUiRefresh != 0 && CrossPointSettings::fastUiRefreshSupported());
+  }
+  runDisplayMaintenanceWhileAwake();
   idleDisplayWhileAwake();
   if (userInput || activityManager.preventAutoSleep() || debugWifiConnecting ||
       (debugWebServer && debugWebServer->isRunning())) {
@@ -1360,15 +1374,25 @@ void loop() {
     powerManager.setPowerSaving(false);  // Make sure we're at full performance when skipLoopDelay is requested
     yield();                             // Give FreeRTOS a chance to run tasks, but return immediately
   } else {
-    if (millis() - lastActivityTime >= HalPowerManager::IDLE_POWER_SAVING_MS && !pageturner::holdsCpu.load()) {
-      // If we've been inactive for a while, increase the delay to save power
-      powerManager.setPowerSaving(true);  // Lower CPU frequency after extended inactivity
-      // Sleep in short slices and wake the poll as soon as a button contact closes.
-      // InputManager commits a press only when two consecutive polls agree, so a
-      // press shorter than one 50 ms sleep could land in a single sample and be lost.
+    const unsigned long idleElapsedMs = millis() - lastActivityTime;
+    if (idleElapsedMs >= HalPowerManager::IDLE_POWER_SAVING_MS && !pageturner::holdsCpu.load()) {
+      // Lower CPU clocks and sleep up to the next real deadline (auto-sleep /
+      // idle POF / backstop) while polling raw input in adaptive slices so button
+      // contacts still wake immediately without fixed 50 ms main-loop wakeups.
+      powerManager.setPowerSaving(true);
+      idlepolicy::IdleWaitInput idleIn;
+      idleIn.idleElapsedMs = static_cast<uint32_t>(idleElapsedMs);
+      idleIn.sleepTimeoutMs = static_cast<uint32_t>(sleepTimeoutMs);
+      idleIn.minPollDelayMs = 10;
+      idleIn.hasPolledTouch = BoardConfig::hasTouch();
+      const uint32_t waitMs = idlepolicy::computeIdleWaitMs(idleIn);
+      // Adaptive ADC poll backoff: 10 ms early idle, 25 ms once settled idle.
+      const uint32_t sliceMs = (idleElapsedMs >= HalPowerManager::IDLE_POWER_SAVING_MS + 2500) ? 25u : 10u;
       const unsigned long idleStart = millis();
-      while (millis() - idleStart < 50) {
-        delay(10);
+      while (millis() - idleStart < waitMs) {
+        const unsigned long elapsed = millis() - idleStart;
+        const unsigned long remaining = waitMs - elapsed;
+        delay(remaining < sliceMs ? remaining : sliceMs);
         if (gpio.rawInputActive()) break;
       }
     } else {

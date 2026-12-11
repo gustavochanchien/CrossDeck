@@ -81,6 +81,10 @@ class HalDisplay {
   void deepSleep();
   // Power the panel down between frames, keeping its image; the next paint wakes it.
   void controllerIdle();
+  // Opt-in Turbo UI LUT and deferred idle ghost-scrub maintenance (X3 UC8253).
+  void setFastUiMode(bool enabled);
+  bool hasPendingMaintenance() const;
+  void runMaintenance();
 
   // Access to frame buffer
   uint8_t* getFrameBuffer() const;

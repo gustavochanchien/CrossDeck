@@ -20,6 +20,7 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
     values[CrossPointSettings::QUICK_RESUME] = StrId::STR_QUICK_RESUME;
     values[CrossPointSettings::TRANSPARENT_CUSTOM] = StrId::STR_TRANSPARENT;
     values[CrossPointSettings::COVER_TRANSPARENT] = StrId::STR_COVER_TRANSPARENT;
+    values[CrossPointSettings::DASHBOARD_SLEEP] = StrId::STR_DASHBOARD_SLEEP;
     return values;
   }();
   static constexpr auto STATUS_BAR_CLOCK_VALUES = [] {
@@ -57,6 +58,11 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
     // Keep it persisted, but do not offer it where the renderer ignores it.
     if (!CrossPointSettings::fadingFixSupported()) fadingFix.withWebHidden();
     emit(fadingFix);
+
+    auto fastUi = SettingInfo::Toggle(StrId::STR_FAST_UI_REFRESH, &CrossPointSettings::fastUiRefresh, "fastUiRefresh",
+                                      StrId::STR_CAT_DISPLAY);
+    if (!CrossPointSettings::fastUiRefreshSupported()) fastUi.withWebHidden();
+    emit(fastUi);
   }
 #if FREEINK_CAP_FRONTLIGHT
   emit(SettingInfo::Toggle(StrId::STR_RESTORE_LIGHT_ON_WAKE, &CrossPointSettings::frontlightRestoreOnWake,

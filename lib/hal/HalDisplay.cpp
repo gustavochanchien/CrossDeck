@@ -1,5 +1,6 @@
 #include <HalDisplay.h>
 #include <HalGPIO.h>
+#include <HalPowerManager.h>
 
 // Global HalDisplay instance
 HalDisplay display;
@@ -17,6 +18,7 @@ void HalDisplay::begin(bool seamless) {
   if (gpio.deviceIsX3()) {
     einkDisplay.setDisplayX3();
   }
+  einkDisplay.setBusyWaitHooks([] { powerManager.enterBusyWaitIdle(); }, [] { powerManager.exitBusyWaitIdle(); });
 
   einkDisplay.begin();
 
@@ -85,6 +87,12 @@ bool HalDisplay::isInverted() const { return einkDisplay.isInverted(); }
 void HalDisplay::deepSleep() { einkDisplay.deepSleep(); }
 
 void HalDisplay::controllerIdle() { einkDisplay.controllerIdle(); }
+
+void HalDisplay::setFastUiMode(bool enabled) { einkDisplay.setFastUiMode(enabled); }
+
+bool HalDisplay::hasPendingMaintenance() const { return einkDisplay.hasPendingMaintenance(); }
+
+void HalDisplay::runMaintenance() { einkDisplay.runMaintenance(); }
 
 uint8_t* HalDisplay::getFrameBuffer() const { return einkDisplay.getFrameBuffer(); }
 

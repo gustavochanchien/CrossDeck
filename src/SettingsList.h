@@ -217,6 +217,7 @@ inline std::vector<ShortPowerButtonOption> shortPowerButtonOptions() {
   if (BoardConfig::hasTouch()) {
     options.push_back({StrId::STR_CONFIRM, CrossPointSettings::PWR_CONFIRM});
   } else {
+    options.push_back({StrId::STR_BACK_HOME, CrossPointSettings::PWR_BACK_HOME});
     options.push_back({StrId::STR_SAVE_CLIPPING, CrossPointSettings::CREATE_CLIPPING});
   }
   // Touch boards without a home key have no button for these shortcuts; the
@@ -335,6 +336,8 @@ inline bool isHiddenOnDevice(const SettingInfo& s) {
     // power click (other touch boards) cover these shortcuts.
     case StrId::STR_LONG_PRESS_MENU:
       return BoardConfig::hasTouch();
+    case StrId::STR_FAST_UI_REFRESH:
+      return !CrossPointSettings::fastUiRefreshSupported();
     default:
       return false;
   }

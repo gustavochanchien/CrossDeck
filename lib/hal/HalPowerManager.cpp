@@ -7,6 +7,7 @@
 #include <esp_sleep.h>
 #include <soc/soc_caps.h>
 
+#include <algorithm>
 #include <cassert>
 
 #include "HalGPIO.h"
@@ -40,10 +41,64 @@ void HalPowerManager::begin() {
   normalFreq = getCpuFrequencyMhz();
   modeMutex = xSemaphoreCreateMutex();
   assert(modeMutex != nullptr);
+
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+  // Keep automatic light sleep disabled on ESP32-C3: light sleep gates the SAR
+  // ADC and USB-Serial-JTAG domains, which breaks XteinkAdcLadder button reads
+  // after IDLE_POWER_SAVING_MS. Dynamic frequency scaling (DFS) still lowers
+  // idle/busy-wait clocks safely without disturbing ADC or USB.
+  const int minFreqMhz = std::min(normalFreq, 20);
+  esp_pm_config_t pmCfg = {};
+  pmCfg.max_freq_mhz = normalFreq;
+  pmCfg.min_freq_mhz = minFreqMhz;
+  pmCfg.light_sleep_enable = false;
+  if (esp_pm_configure(&pmCfg) == ESP_OK) {
+    pmConfigured = true;
+  } else {
+    pmCfg.min_freq_mhz = std::min(normalFreq, 40);
+    pmConfigured = (esp_pm_configure(&pmCfg) == ESP_OK);
+  }
+  if (pmConfigured) {
+    if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "crossdeck-cpu", &activeCpuLock) == ESP_OK) {
+      pmCpuLockHeld = (esp_pm_lock_acquire(activeCpuLock) == ESP_OK);
+    }
+    if (esp_pm_lock_create(ESP_PM_NO_LIGHT_SLEEP, 0, "crossdeck-nosleep", &noLightSleepLock) == ESP_OK) {
+      pmNoSleepLockHeld = (esp_pm_lock_acquire(noLightSleepLock) == ESP_OK);
+    }
+    LOG_INF("PWR", "ESP-IDF DFS enabled (%d-%d MHz, light_sleep=0)", pmCfg.min_freq_mhz, normalFreq);
+  } else {
+    LOG_ERR("PWR", "esp_pm_configure failed; falling back to static clocks");
+  }
+#endif
 }
 
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+void HalPowerManager::updatePmLocksLocked() {
+  if (!pmConfigured) return;
+  const bool wifiActive = WiFi.getMode() != WIFI_MODE_NULL;
+  const bool usbConnected = gpio.isUsbConnected();
+  const bool wantFullCpu = (!isLowPower || lockCount > 0 || wifiActive) && (!inBusyWait || wifiActive);
+  const bool wantNoLightSleep = !isLowPower || lockCount > 0 || wifiActive || inBusyWait || usbConnected;
+
+  if (activeCpuLock != nullptr && wantFullCpu != pmCpuLockHeld) {
+    if (wantFullCpu) {
+      pmCpuLockHeld = (esp_pm_lock_acquire(activeCpuLock) == ESP_OK);
+    } else if (esp_pm_lock_release(activeCpuLock) == ESP_OK) {
+      pmCpuLockHeld = false;
+    }
+  }
+  if (noLightSleepLock != nullptr && wantNoLightSleep != pmNoSleepLockHeld) {
+    if (wantNoLightSleep) {
+      pmNoSleepLockHeld = (esp_pm_lock_acquire(noLightSleepLock) == ESP_OK);
+    } else if (esp_pm_lock_release(noLightSleepLock) == ESP_OK) {
+      pmNoSleepLockHeld = false;
+    }
+  }
+}
+#endif
+
 void HalPowerManager::setPowerSaving(bool enabled) {
-  if (normalFreq <= 0) {
+  if (normalFreq <= 0 || modeMutex == nullptr) {
     return;  // invalid state
   }
 
@@ -56,9 +111,22 @@ void HalPowerManager::setPowerSaving(bool enabled) {
   // Held across the check and the switch: a Lock taken in between would find full speed, do
   // nothing, and then run at LOW_POWER_FREQ until the next key press.
   xSemaphoreTake(modeMutex, portMAX_DELAY);
-  const LockMode mode = currentLockMode;
+  const bool locked = lockCount > 0;
 
-  if (mode == None && enabled && !isLowPower) {
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+  if (pmConfigured) {
+    const bool nextLowPower = !locked && enabled;
+    if (nextLowPower != isLowPower) {
+      LOG_DBG("PWR", nextLowPower ? "Entering PM idle (DFS)" : "Exiting PM idle");
+      isLowPower = nextLowPower;
+    }
+    updatePmLocksLocked();
+    xSemaphoreGive(modeMutex);
+    return;
+  }
+#endif
+
+  if (!locked && enabled && !isLowPower) {
     LOG_DBG("PWR", "Going to low-power mode");
     if (!setCpuFrequencyMhz(LOW_POWER_FREQ)) {
       LOG_DBG("PWR", "Failed to set CPU frequency = %d MHz", LOW_POWER_FREQ);
@@ -67,7 +135,7 @@ void HalPowerManager::setPowerSaving(bool enabled) {
     }
     isLowPower = true;
 
-  } else if ((!enabled || mode != None) && isLowPower) {
+  } else if ((!enabled || locked) && isLowPower) {
     LOG_DBG("PWR", "Restoring normal CPU frequency");
     if (!setCpuFrequencyMhz(normalFreq)) {
       LOG_DBG("PWR", "Failed to set CPU frequency = %d MHz", normalFreq);
@@ -81,7 +149,43 @@ void HalPowerManager::setPowerSaving(bool enabled) {
   xSemaphoreGive(modeMutex);
 }
 
-void HalPowerManager::startDeepSleep(HalGPIO& gpio, const bool wakeOnHeldButton) const {
+void HalPowerManager::enterBusyWaitIdle() {
+  if (normalFreq <= 0 || modeMutex == nullptr) return;
+  xSemaphoreTake(modeMutex, portMAX_DELAY);
+  inBusyWait = true;
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+  if (pmConfigured) {
+    updatePmLocksLocked();
+    xSemaphoreGive(modeMutex);
+    return;
+  }
+#endif
+  if (!isLowPower && WiFi.getMode() == WIFI_MODE_NULL) {
+    setCpuFrequencyMhz(LOW_POWER_FREQ);
+  }
+  xSemaphoreGive(modeMutex);
+}
+
+void HalPowerManager::exitBusyWaitIdle() {
+  if (normalFreq <= 0 || modeMutex == nullptr) return;
+  xSemaphoreTake(modeMutex, portMAX_DELAY);
+  const bool wasBusyWait = inBusyWait;
+  inBusyWait = false;
+#if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
+  if (pmConfigured) {
+    updatePmLocksLocked();
+    xSemaphoreGive(modeMutex);
+    return;
+  }
+#endif
+  if (wasBusyWait && !isLowPower) {
+    setCpuFrequencyMhz(normalFreq);
+  }
+  xSemaphoreGive(modeMutex);
+}
+
+void HalPowerManager::startDeepSleep(HalGPIO& gpio, const bool wakeOnHeldButton,
+                                     const uint32_t timerWakeSeconds) const {
 #if FREEINK_DEVICE_EEGO_A4 || FREEINK_DEVICE_PICCO
   // The frontlight driver and touch share I2C; turn the light off before touch
   // releases the bus. On Picco this also puts the TMA525C to sleep.
@@ -153,6 +257,12 @@ void HalPowerManager::startDeepSleep(HalGPIO& gpio, const bool wakeOnHeldButton)
   // power instead; the button cold-boots it. Returns only on USB power.
   freeink::metalio::powerOff();
 #endif
+
+  if (timerWakeSeconds > 0) {
+    esp_sleep_enable_timer_wakeup(static_cast<uint64_t>(timerWakeSeconds) * 1000000ULL);
+  } else {
+    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+  }
 
   if (wakeOnHeldButton) {
     freeink::PowerManager::armPowerButtonWakeup();
@@ -232,26 +342,20 @@ uint16_t HalPowerManager::getBatteryPercentage() const {
 }
 
 HalPowerManager::Lock::Lock() {
+  if (powerManager.modeMutex == nullptr) return;
   xSemaphoreTake(powerManager.modeMutex, portMAX_DELAY);
-  // Current limitation: only one lock at a time
-  if (powerManager.currentLockMode != None) {
-    LOG_ERR("PWR", "Lock already held, ignore");
-    valid = false;
-  } else {
-    powerManager.currentLockMode = NormalSpeed;
-    valid = true;
-  }
+  powerManager.lockCount++;
+  valid = true;
   xSemaphoreGive(powerManager.modeMutex);
-  if (valid) {
-    // Immediately restore normal CPU frequency if currently in low-power mode
-    powerManager.setPowerSaving(false);
-  }
+  // Immediately restore normal CPU frequency if currently in low-power mode
+  powerManager.setPowerSaving(false);
 }
 
 HalPowerManager::Lock::~Lock() {
+  if (!valid || powerManager.modeMutex == nullptr) return;
   xSemaphoreTake(powerManager.modeMutex, portMAX_DELAY);
-  if (valid) {
-    powerManager.currentLockMode = None;
+  if (powerManager.lockCount > 0) {
+    powerManager.lockCount--;
   }
   xSemaphoreGive(powerManager.modeMutex);
 }

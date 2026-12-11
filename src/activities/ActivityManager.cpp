@@ -134,6 +134,13 @@ void ActivityManager::loop() {
       if (currentActivity->handleHomeGesture()) {
         return;
       }
+      if (!stackActivities.empty()) {
+        ActivityResult result;
+        result.isCancelled = true;
+        currentActivity->setResult(std::move(result));
+        popActivity();
+        return;
+      }
       goHome();
       return;
     }
@@ -474,6 +481,8 @@ bool ActivityManager::remoteTurn(const bool forward, const bool chapter) {
 bool ActivityManager::handleForcedRefresh() { return currentActivity && currentActivity->handleForcedRefresh(); }
 
 bool ActivityManager::skipLoopDelay() const { return currentActivity && currentActivity->skipLoopDelay(); }
+
+bool ActivityManager::controlsFastUiMode() const { return currentActivity && currentActivity->controlsFastUiMode(); }
 
 ScreenshotInfo ActivityManager::getScreenshotInfo() const {
   if (currentActivity) {
