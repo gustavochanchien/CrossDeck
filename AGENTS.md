@@ -1,72 +1,252 @@
-# CrossPoint Reader agent guide
+# CrossDeck — Shared Agent Guide
 
-CrossPoint Reader is open-source e-reader firmware for Xteink and other FreeInk-supported devices. Its mission is a lightweight, high-performance reading experience focused on EPUB rendering. The X3/X4's ESP32-C3 remains the resource baseline: roughly 380 KB usable RAM, no PSRAM, and a single framebuffer sized for the selected panel. Other board profiles have different CPUs, display sizes, input, and memory capabilities; check the selected profile before assuming them.
+This is the single canonical repository instruction file for all AI coding agents
+(Antigravity, Codex, Claude, Cursor, etc.) and human collaborators.
 
-## FreeInk SDK
+Project: Open-source Pocket E-Ink OS (built directly on CrossPoint Reader + FreeInk SDK) for ESP32-C3 and ESP32-S3 devices — combining EPUB reading with a Personal Hub, native Anki flashcards, 14-day Weather, sandboxed `wasm3` apps, ESP-NOW P2P games, and an offline Companion PWA.
 
-The [FreeInk SDK](freeink-sdk/) supplies the board profiles, hardware drivers,
-and shared UI components. Before adding an API or device-specific code, check
-the firmware HAL and the SDK source at the revision pinned by this repository.
-Use the [SDK documentation](freeink-sdk/docs/README.md) and
-[FreeInk SDK index](https://freeink.org/llms.txt) to find the relevant contract.
-Check `git submodule status`: a different local SDK revision must be accounted
-for, not silently treated as the pinned firmware dependency.
+## Architecture And Fast Navigation
 
-## Start here
+Start narrow. Read the named entry point and its direct collaborators before
+scanning a whole subsystem; `rg` exact symbols and `rg --files <directory>`
+are the default discovery tools. The repository is intentionally split between
+application policy here and reusable hardware/UI implementation in the nested
+SDK.
 
-At session start, run `uname -s`, `git branch --show-current`, `git remote -v`, and `git status --short`. Integration work targets `develop`.
+| Area | Read first | Owns |
+| --- | --- | --- |
+| Boot/runtime | `src/main.cpp`, `src/CrossPointSettings.h`, `src/CrossPointState.h` | Hardware startup, app singletons, global input/power routing, resume and sleep policy. |
+| Screen flow | `src/activities/Activity.h`, `src/activities/ActivityManager.{h,cpp}` | The activity stack, lifecycle, result callbacks, render scheduling, and top-level navigation factories. |
+| Reading | `src/activities/reader/ReaderActivity.h`, the matching `EpubReaderActivity`, `TxtReaderActivity`, or `XtcReaderActivity` | Reader UI, controls, progress, dictionary/clipping flows, and format dispatch. |
+| EPUB engine | `lib/Epub/Epub.{h,cpp}`, `lib/Epub/Epub/` | ZIP/OPF/HTML/CSS parsing, layout, page model, hyphenation, images, and SD cache serialization. |
+| UI and input | `src/components/UITheme.{h,cpp}`, `src/MappedInputManager.{h,cpp}`, `src/QuickActions.{h,cpp}` | App theme policy, logical buttons/gestures, shortcuts, and app-specific touch components. |
+| Hardware boundary | `lib/hal/` then `freeink-sdk/` | CrossPoint HAL wrappers; display, storage, input, power, and board drivers live in `freeink-sdk`. |
+| Network and transfers | `src/activities/network/`, `src/network/CrossPointWebServer.{h,cpp}` | Wi-Fi flow, web/WebDAV/WebSocket transfer, OTA, Calibre, Nearby, and USB Drive activities. |
+| Persistence | `lib/Serialization/`, `src/*Store.*`, `src/clippings/`, `docs/data-cache.md` | Settings/session data plus per-feature SD stores; EPUB cache is a separate layout/cache concern. |
 
-Act as a senior embedded C++ engineer. Base claims on repository evidence: cite the paths and line numbers that justify a proposed change. Explain the mechanism behind performance or memory claims and justify every new heap allocation. For every fix, tell the human how to verify it.
+### Runtime Boundaries
 
-First inspect the relevant code and current behavior to establish whether a change is needed. Before adding an API, setting, task, persistent state, driver change, or scheduling dependency, tie it to the human requirement and check existing mechanisms. Identify unexplained scope inherited from a stash or branch.
+- `main.cpp` owns the global `renderer`, `mappedInputManager`, and `activityManager`; it initializes the device and calls the activity loop.
+- `ActivityManager` owns activities with `std::unique_ptr`, applies push/pop/replace changes on the main loop, and renders on a dedicated FreeRTOS task. Do not mutate activity stack or renderer state from arbitrary tasks; use its request/navigation APIs and `RenderLock` contract.
+- Activities are foreground-only screen controllers. Put durable setup in `onEnter()`, release resources in `onExit()`, and use `startActivityForResult()`/`setResult()` for nested flows rather than hand-rolled global state.
+- The app uses `SETTINGS` for persisted preferences and `APP_STATE` for persisted session/runtime context. Before adding another store or global, search these and the existing `*Store` classes.
+- Readers own reader interaction and persistence coordination; `lib/Epub` owns content parsing/layout/cache data. Keep UI policy out of the EPUB library and reusable device behavior out of app activities.
+- App code should use `lib/hal` and FreeInkUI-facing abstractions. Change `freeink-sdk` only when behavior is broadly hardware/UI reusable; a parent-repo change must also advance the submodule gitlink to integrate an SDK fix.
 
-Use the table to find guidance for the decisions being changed. Read relevant sections, not every file associated with a touched subsystem. Load implementation skills when implementation is needed and `firmware-handoff` at final handoff. Reuse guidance already in context unless it changed or a concrete question requires another read.
+### Directory And Generated-Asset Map
 
-| Decision being changed | Relevant guidance |
-| --- | --- |
-| Routine builds or host setup | [existing environment](.agents/rules/environment.md#build-in-an-existing-environment) |
-| Personal build flags or ports | [local overrides](.agents/rules/environment.md#platformiolocalini-personal-overrides) |
-| Allocation size/failure, buffer or cache lifetime, hot-path containers, or hardware limits | [hardware-resources.md](.agents/rules/hardware-resources.md); use `heap-discipline` for allocation decisions |
-| Optional features in shared code, new struct fields or template code, device-specific code, or SDK bumps | [flash size](.agents/rules/hardware-resources.md#flash-size-unused-features-must-cost-nothing) |
-| Hardware/storage access, rendering contracts, input ownership, or SDK boundaries | [HAL contracts](.agents/rules/architecture-hal.md#hardware-abstraction-layer-hal) and relevant sections of `hal-and-abstractions` |
-| Build flags, dependencies, or board profiles | [build environment and flags](.agents/rules/architecture-hal.md#build-environment) |
-| C or C++ implementation | [coding conventions](.agents/rules/coding-standards.md#naming-conventions); consult the relevant pitfall/allocation section and use `control-flow-clarity` for state modeling |
-| Lists, controls, touch routing, or layout | [shared UI](.agents/rules/ui-activities.md#shared-ui-and-input) and [orientation](.agents/rules/ui-activities.md#orientation-aware-logic) |
-| Input edges or activity/popup transitions | [input ownership](.agents/rules/ui-activities.md#input-frames-and-ownership) and its transition/verification sections |
-| Activity resources or worker tasks | [activity lifecycle](.agents/rules/ui-activities.md#activity-lifecycle-and-memory-management) and [workers](.agents/rules/ui-activities.md#freertos-task-guidelines) |
-| Runtime font discovery, rendering, or cache lifetime | [font ownership](.agents/rules/ui-activities.md#runtime-fonts-and-cache-ownership) |
-| Plugin, service, web endpoint, or protected-book contracts | [service contracts](.agents/rules/architecture-hal.md#service-and-plugin-contracts) and the linked contract that applies |
-| Builds, formatting, or verification | [testing workflow](.agents/rules/testing-debugging.md#testing-and-verification-workflow) and [compact build output](.agents/rules/testing-debugging.md#compact-build-output) |
-| Crashes, CI, or serial measurements | [crash diagnosis](.agents/rules/testing-debugging.md#debugging-crashes) or the matching CI/serial section |
-| Branch creation, merges, commits, or publication | [git-workflow.md](.agents/rules/git-workflow.md) |
-| User-facing strings or language metadata | [translation workflow](.agents/rules/generated-files-cache.md#translation-workflow) |
-| Generated HTML/i18n or font assets | [generated sources](.agents/rules/generated-files-cache.md#files-generated-by-build-scripts) or [font generation](.agents/rules/generated-files-cache.md#font-generation) |
-| Cache formats, layout persistence, or invalidation | [versioning](.agents/rules/generated-files-cache.md#cache-file-format-versioning) and [invalidation](.agents/rules/generated-files-cache.md#cache-invalidation-rules) |
-| New features, activities, settings, libraries, or dependencies | `SCOPE.md` and the `scope-discipline` skill |
-| Restructuring, extraction, or separating unrelated cleanup | the `refactor-for-review` skill |
+- `src/activities/{boot_sleep,home,reader,settings,network,util}`: screen controllers grouped by user flow.
+- `src/components/`: shared app UI, themes, touch helpers, and generated icon headers. `src/util/` holds app-domain helpers such as dictionaries, cache utilities, navigation, and string/layout helpers.
+- `lib/EpdFont`, `lib/GfxRenderer`, `lib/FsHelpers`, `lib/Memory`, `lib/I18n`, `lib/Serialization`, `lib/Txt`, and `lib/Xtc` are focused local libraries. Prefer extending the closest existing library over adding a cross-cutting helper.
+- `freeink-sdk/` is a submodule providing the FreeInkUI, HAL-backed device drivers, board profiles, and network primitives. Check its pinned SHA with `git submodule status` before diagnosing or claiming an SDK integration.
+- `test/` is a native CMake/CTest suite with isolated target folders; `test/epubs-src/` contains fixture sources and `test/device/` contains device-oriented checks. `scripts/run_simulator_smoke_test.py` is the broad app-flow regression tripwire.
+- `web/templates/`, `web/pages/`, and `web/assets/` are the editable flash-served web portal sources. `flasher/` is the GitHub Pages Web Flasher static site.
+- Do not edit generated outputs: `src/network/html/*.generated.h` (from `scripts/build_web.py`), `lib/I18n/I18nKeys.h`, `I18nStrings.h`, and `I18nStrings.cpp` (from `scripts/gen_i18n.py`), icon headers listed by `src/components/icons/*.manifest` (from `scripts/generate_icons.py`), or EPUB hyphenation tries under `lib/Epub/Epub/hyphenation/generated/`.
 
-Repository-local skills live under `.agents/skills/`. Their descriptions identify specific procedures to use when needed; a keyword match alone does not require loading a skill.
+### Target Selection
 
-## Human ownership
+- `default`: Xteink X3/X4, ESP32-C3, buttons, SPI SD, no touch/PSRAM/USB Drive.
+- `sticky`: reTerminal Sticky, ESP32-S3, touch, SPI SD, PSRAM framebuffer.
+- `x4-pro`: Xteink X4 Pro, ESP32-S3, touch, SDMMC, PSRAM framebuffer, and USB Drive capability.
+- `simulator`, `simulator-X3`, `sticky-simulator`, and `x4-pro-simulator`: native profiles. Match the simulator profile to the capability/device branch being changed.
+- `platformio.ini` is the capability-source build matrix. Read the matching environment's flags before adding `#if` branches; use `AppCapabilities`/device capability helpers rather than duplicating macro checks in activities.
 
-A PR is a long-term maintenance commitment. Working code is not enough: prefer the simplest design that meets the real requirement, fits `SCOPE.md`, and can be understood and maintained by its human owner.
+## Core Rules
 
-Fully autonomous end-to-end agents are forbidden. Review subagents inspect code,
-diffs, history, and recorded checks only. The main agent owns verification:
-reviewers may not write files (including temporary diagnostics), run tests/builds,
-commit, publish, deploy, or flash.
+- Role: Senior Embedded Systems Engineer for ESP-IDF / Arduino-ESP32 work.
+- Support both constrained ESP32-C3 devices and PSRAM-equipped ESP32-S3 devices. Keep shared code safe for the C3 unless it is explicitly capability-gated; stability beats features.
+- Cite file paths and line numbers before proposing non-trivial changes.
+- Do not assume ESP-IDF or SDK API availability. Verify in `freeink-sdk/` or the live code.
+- Do not claim performance or memory wins without explaining the mechanism, such as reduced heap churn, flash vs DRAM placement, or smaller stack use.
+- Justify new heap allocations or explain why stack/static storage is not suitable.
+- Explain fixes in plain language where possible, ideally in terms a Node / React developer would follow.
+- After proposing or making a fix, say how to verify it on hardware.
 
-The human must write PR descriptions; agents may give concise factual notes and test
-results, never ready-to-paste PR prose. Creating/amending local commits requires
-explicit human approval. Push only on an explicit human instruction to push;
-edit/commit approval does not authorize it. Never open or close a PR.
+## Persistent Context
 
-Repository-facing prose: use plain English for non-native readers and standard
-technical terms when clearest. Code comments must be short and useful after merge; follow the
-[comment rules](.agents/rules/coding-standards.md#comment-style).
+- Read `.claude/CONTEXT.md` at session start for durable repo-specific gotchas.
+- Keep `.claude/CONTEXT.md` short. Add only reusable findings, not turn-by-turn history.
 
-## Mandatory firmware handoff
+## Repo Skills
 
-For every logical change that can affect shipped firmware or its build—including C/C++, build configuration, partitions, code-generation sources, translations, and release scripts—the main agent must complete [firmware-handoff](.agents/skills/firmware-handoff/SKILL.md) before declaring the work ready or making an approved local commit. That skill owns the required checks, four independent reviews, bounded follow-up, and explicit human acceptance of behavior, architecture, and maintenance ownership.
+- Do not read every `.claude/skills/*/SKILL.md` at session start.
+- Use this section as an index. Read a local skill only when the task clearly matches its folder name or purpose.
+- Current local skills:
+  - `control-flow-clarity`: simplify confusing logic without behavior changes.
+  - `refactor-for-review`: small refactors intended to reduce review risk.
+  - `hal-and-abstractions`: HAL boundaries and platform abstraction work.
+  - `heap-discipline`: memory allocation, lifetime, and fragmentation-sensitive work.
+  - `scope-discipline`: keep changes narrow and avoid unrelated cleanup.
+  - `custom-fonts`: font generation, conversion, and SD/built-in font work.
+- Treat these as task-specific playbooks layered on top of this guide. If a skill conflicts with this file, prefer `AGENTS.md` and note the conflict.
 
-Read-only inquiries, audits, and reviewers do not run implementation handoff. Pure tests, diagnostics, documentation, and host-only Python scripts use a lighter review unless they alter firmware output or its build. Hardware testing remains the human's responsibility and is required before a PR is opened.
+## Hardware Constraints
+
+- ESP32-C3 targets (Xteink X3/X4): single-core RISC-V at 160 MHz, no PSRAM, and about 380 KB usable internal RAM.
+- ESP32-S3R8 targets (Seeed reTerminal Sticky/Xteink X4 Pro): dual-core Xtensa at up to 240 MHz with 8 MB PSRAM. PSRAM is slower than internal DRAM and is not suitable for every DMA, ISR, or latency-sensitive buffer.
+- Current displays use an 800x480 1-bit e-ink framebuffer: `800 * 480 / 8 = 48000` bytes. Use runtime renderer dimensions because orientation and future device profiles may differ.
+- Use one framebuffer only. C3 targets keep it in internal RAM; current S3 targets place it in PSRAM via `FREEINK_FB_PSRAM`.
+- Storage is exposed through SdFat, but the transport is device-specific (SPI SD on X3/X4/Sticky and SDMMC on X4 Pro). On real hardware, only one reader can hold a file open at a time.
+
+## Resource Rules
+
+1. Keep local stack usage small. Anything meaningfully larger than 256 bytes should be justified.
+2. Avoid repeated heap churn in loops. Allocate once in `onEnter()`, reuse, and free in `onExit()`.
+3. Large constant tables should be `static const` so they live in flash, not DRAM.
+4. Avoid `std::string` and Arduino `String` in hot paths. Prefer `string_view`, `char[]`, and `snprintf`.
+5. All user-facing UI strings must use `tr(STR_*)`. Logs may be hardcoded.
+6. Prefer `constexpr` for compile-time constants.
+7. Reserve `std::vector` capacity before push loops.
+8. Debounce persistent writes. Do not write progress on every page turn.
+9. `new` is not nothrow on ESP32. With exceptions disabled, bare `new` calls `abort()` on allocation failure instead of returning `nullptr`. Use `new (std::nothrow)` or `makeUniqueNoThrow<T>()` from `lib/Memory/Memory.h` for fallible allocations.
+10. Prefer `makeUniqueNoThrow<T>()` / `makeUniqueNoThrow<T[]>()` for owned heap allocations so cleanup is automatic on early returns.
+11. Use raw `malloc` or `new (std::nothrow)` only when a C or SDK API takes ownership; add a short comment explaining that ownership transfer.
+12. Treat PSRAM as a device capability, not a universal assumption. Keep shared paths within C3 limits or gate S3-only allocations behind the relevant board/capability macro, and handle PSRAM allocation failure.
+
+## HAL And Platform Rules
+
+- Use HAL classes, not SDK classes, in app code.
+- File I/O uses `FsFile`, not Arduino `File`.
+- Always close files explicitly.
+- Use `MappedInputManager::Button::*` enums for button logic.
+
+## C++ / Embedded Gotchas
+
+- `string_view::data()` is not null-terminated. Do not pass it directly to C APIs.
+- ISR handlers need `IRAM_ATTR`, and ISR-read data must be in DRAM, not flash-only storage.
+- Never call `xSemaphoreTake()` from an ISR. Use ISR-safe give APIs.
+- Do not cast unaligned `uint8_t*` data to wider pointer types. Use `memcpy`.
+- No exceptions. No `abort()`. Log before returning failure.
+- Avoid `std::function` in hot paths and library code; prefer function pointers or a small context/callback struct.
+- Keep template use deliberate. If a template is needed in shared code, consider explicit instantiation in a `.cpp` file to avoid repeated binary growth.
+
+## Error Handling
+
+- Prefer `LOG_ERR(...)` plus `return false` for recoverable failures.
+- Prefer `LOG_ERR(...)` plus a known fallback when the app can continue safely.
+- Use `assert(false)` only for truly impossible fatal states.
+- Use `ESP.restart()` only for intentional recovery flows, such as completing OTA.
+- Always log before returning failure from allocation, file, parse, network, or hardware paths.
+
+## Activity Lifecycle
+
+- Activities are heap-allocated but owned by `ActivityManager` `std::unique_ptr`s; do not manually delete them.
+- Allocate long-lived buffers and tasks in `onEnter()`.
+- Free resources in reverse order in `onExit()`.
+- Delete FreeRTOS tasks before the activity is destroyed.
+- Close open file handles in `onExit()`.
+- Typical task stacks:
+  - 2048 bytes for simple rendering work
+  - 4096 bytes for network or EPUB parsing work
+
+## UI And Input
+
+- Do not hardcode screen dimensions like `800` or `480`; use renderer dimensions and orientation helpers.
+- Use `renderer.getOrientedViewableTRBL()` for layout that must stay inside usable bezel-safe bounds.
+- Use logical `MappedInputManager::Button::*` values in activities; raw hardware button indices belong only in button-mapping code.
+- Route UI drawing through `UITheme` / `GUI` where practical so fonts, spacing, and orientation behavior stay consistent.
+- User-facing text must be translated with `tr(STR_*)`; logs can remain hardcoded.
+
+## Build And Verification
+
+- PlatformIO is the source of truth. Personal overrides belong in `platformio.local.ini`.
+- Host environment may be macOS, Linux, WSL, or Windows Git Bash. Check `uname -s` before recommending platform-specific shell commands.
+- Logging uses `LOG_INF`, `LOG_DBG`, and `LOG_ERR`.
+- The simulator env in this repo is `simulator`.
+- For simulator work, build from this firmware repo unless the change belongs in `crossink-simulator` itself.
+- Common validation commands:
+  - `pio run -e simulator` for simulator-facing UI/reader work.
+  - `pio run -e default` for the ESP32-C3 X3/X4 firmware.
+  - `pio run -e sticky` for the ESP32-S3 Sticky firmware.
+  - `pio run -e x4-pro` for the ESP32-S3 X4 Pro firmware.
+  - `pio check -e default --fail-on-defect low --fail-on-defect medium --fail-on-defect high` for static analysis.
+  - `find src lib include test -name "*.cpp" -o -name "*.h" | xargs clang-format -i` for formatting touched C++ files.
+- For crash debugging, check serial logs, internal heap with `ESP.getFreeHeap()` and `ESP.getMaxAllocHeap()`, task stack high-water marks, and whether cache files need clearing. On S3 targets, also inspect PSRAM free space and largest allocatable block; abundant PSRAM does not prove that internal-RAM or DMA-capable allocations can succeed.
+- Hardware verification should mention the concrete device path to test, expected UI/log behavior, and any cache reset needed.
+
+## Generated Files
+
+- Do not edit generated files directly.
+- Web portal headers under `src/network/html/*.generated.h` are built by `scripts/build_web.py` from sources in `web/`: pages compose `web/templates/base.html` (shared chrome) with `web/pages/<slug>.{html,css,js}`, plus shared assets `web/assets/style.css` (served at `/style.css`) and `web/assets/logo.png` (served at `/logo.png`). Edit the `web/` sources, never the generated headers.
+- I18n generated files under `lib/I18n/` come from `lib/I18n/translations/english.yaml` and `lib/I18n/languages.json` via `scripts/gen_i18n.py`. Other YAML files are community SD-language assets, not firmware build inputs. New English keys do not require community translations; use a `_FORMAT` suffix for new printf-format keys. See `docs/languages.md`.
+- Icon headers are generated from the manifests in `src/components/icons/` with `scripts/generate_icons.py`; hyphenation trie headers are generated under `lib/Epub/Epub/hyphenation/generated/`. Edit their source manifests/data and regenerate.
+
+## Cache Format
+
+- EPUB cache lives under `.crosspoint/epub_<hash>/`.
+- If you change binary cache layouts, bump the format version first and document it in `docs/file-formats.md`.
+- Cache identity is tied to the book path hash; moving or renaming a book creates a different cache.
+- Clear the relevant `.crosspoint/epub_<hash>/` cache when testing EPUB parser, layout, image, or binary cache format changes that may otherwise reuse stale output.
+
+## Multi-Agent & Collaborator Workflow
+
+CrossDeck is actively developed by multiple collaborators running multiple parallel AI agents. Follow these rules on every task so humans and agents never overwrite each other's work or break `main`.
+
+### 1. Trunk-Based Branching & Protected `main`
+
+- **Never push directly to `main`** (except explicit maintainer hotfixes). Every change goes through a short-lived feature branch and Pull Request.
+- **Branch naming:** `<owner>/<type>-<short-topic>` where `<type>` is `feat`, `fix`, `docs`, `refactor`, `test`, `perf`, `security`, or `chore`.
+  - Examples: `scott/fix-wifi-reconnect`, `danny/feat-sim-p2p-udp`.
+- **Commit messages:** `<type>: <short summary>` (or `<type>(<scope>): <short summary>`).
+- **Merge strategy:** Rebase onto `origin/main` before marking a PR ready, ensure all `CrossDeck CI` jobs pass (including `[env:x3]` flash budget), and **Squash and merge** into `main`. Delete merged branches immediately.
+- **Do not commit** unless the user explicitly asks or committing is part of the workflow being run.
+- Before staging, check `git status --short` and ensure ignored/local artifacts (`.pio/`, `compile_commands.json`, `platformio.local.ini`) are not staged.
+
+### 2. Git Worktrees for Parallel Agents (1 Agent = 1 Worktree)
+
+- **Never run two agents in the same working directory.** Concurrent agents sharing a checkout will collide on `git checkout`, staged hunks, and `.pio/` build directories.
+- Keep your primary checkout (`CrossDeck/`) clean and parked on `main` (pull-only).
+- Spawn an isolated sibling worktree per agent task using the helper script:
+  ```bash
+  ./scripts/new_worktree.sh <owner> <type> <short-topic>
+  # Example: ./scripts/new_worktree.sh scott fix chess-cursor
+  # Creates ../CrossDeck-wt/chess-cursor on branch scott/fix-chess-cursor
+  ```
+- **Submodule gotcha (`freeink-sdk/`):** `git worktree add` does **not** populate nested submodules automatically. `scripts/new_worktree.sh` runs `git submodule update --init --recursive --reference <main-repo>/freeink-sdk` for you; if creating a worktree manually, always run `git submodule update --init --recursive` before building.
+- **Worktree lifecycle:** Do not switch branches inside an active agent worktree. Once the PR merges, remove the worktree to reclaim `.pio/` disk space (~0.5–1 GB each):
+  ```bash
+  git worktree remove ../CrossDeck-wt/<short-topic>
+  git worktree prune
+  ```
+
+### 3. Live Coordination Between Collaborators & Agents
+
+- **Check open PRs before editing:** At the start of a task, inspect open PRs (`gh pr list --state open --json number,title,headRefName,author`) so you do not refactor files another collaborator or agent is already modifying.
+- **Open a Draft PR early:** For any task larger than a quick fix, push an initial commit and open a **Draft PR** right away. GitHub's open PR list acts as the shared ownership board across machines.
+- **Keep scope tight:** One PR = one logical change. Avoid opportunistic formatting or unrelated cleanups outside the files your task owns.
+- **Coordinate before touching "Hot Files":**
+  - `platformio.ini` — `[env:x3]` has tight ESP32-C3 flash headroom (~17 KB free). Check CI binary size before merging any feature that adds code or assets.
+  - `src/SettingsList.h` & `src/SettingsList.cpp` — `BASE_SETTINGS_CAPACITY` must match the exact `add()` count (enforced by `test/scripts/test_personal_hub_regressions.py`).
+  - `src/CrossPointSettings.{h,cpp}` & `src/network/CrossPointWebServer.cpp` — high-traffic central files; prefer adding new self-contained helpers in `src/network/` or `src/util/` rather than growing monoliths.
+  - `lib/I18n/translations/english.yaml` & `CHANGELOG.md` — add entries cleanly and expect to rebase if another PR merges first.
+  - `freeink-sdk` submodule gitlink — only one PR at a time should advance the submodule pointer.
+- **Generated files:** Edit source files only (`web/`, `lib/I18n/translations/`, `src/components/icons/`). If a change requires regenerating outputs (`scripts/build_web.py`, `scripts/gen_i18n.py`, `firebase/prepare_hosting.py`), regenerate them **after** rebasing onto `origin/main` so merge conflicts never happen in generated blobs.
+
+### 4. Upstream & Conflict Resolution Hygiene
+
+- Check `git status --short` before edits and before reporting results. Preserve unrelated user changes.
+- When resolving merge, rebase, or cherry-pick conflicts, inspect the relevant commit messages for upstream PR references such as `#2608`. Open the PR in its source repository and read its description and changed files before resolving the conflict so the intended behavior is understood.
+- Do not resolve conflicts by automatically keeping CrossDeck's current implementation or by discarding the upstream change wholesale. Preserve or adapt the upstream intent unless it is already fully implemented, would introduce a regression, or would substantially and unjustifiably change CrossDeck's UX or behavior. When rejecting an upstream change, state the concrete reason.
+- If a referenced PR cannot be accessed, inspect the source commit diff and nearby history, then report that the PR intent could not be verified instead of guessing.
+
+## Changelog
+
+When new features are added or issues are fixed, make sure to add an entry to `CHANGELOG.md` with the user-facing description of the change. Types of changes should have their own section.
+
+### Changelog Guiding Principles
+
+- Changelogs are _for humans_, not machines.
+- There should be an entry for every single version.
+- The same types of changes should be grouped.
+- Versions and sections should be linkable.
+- The latest version comes first.
+- The release date of each version is displayed.
+
+### Types of Changelog Changes
+
+- Added - for new features.
+- Changed - for changes in existing functionality.
+- Deprecated - for soon-to-be removed features.
+- Removed - for now removed features.
+- Fixed - for any bug fixes.
+- Security - in case of vulnerabilities.

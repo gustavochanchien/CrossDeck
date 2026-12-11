@@ -1,303 +1,216 @@
-# CrossPoint Reader
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/branding/crossdeck-banner-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="./assets/branding/crossdeck-banner-light.svg" />
+    <img alt="CrossDeck — Open-Source Pocket E-Ink OS" src="./assets/branding/crossdeck-banner-light.svg" width="680" />
+  </picture>
 
-[![Fund contributors](https://img.shields.io/badge/%F0%9F%91%91_Fund_contributors-royalty.dev-BB953A?style=for-the-badge&labelColor=1a1a1a)](https://app.royalty.dev/crosspoint-reader/crosspoint-reader)
+  <br /><br />
 
-CrossPoint is open-source e-reader firmware - community-built, fully hackable, free forever. It's maintained by a growing community of developers and readers who believe your device should do what you want - not what a manufacturer decided for you.
+  <p>
+    <a href="https://gustavochanchien.github.io/CrossDeck/"><img src="https://img.shields.io/badge/Web%20Flasher-Install%20via%20USB-4E7A64.svg?style=flat-square" alt="CrossDeck Web Flasher" /></a>
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-4E7A64.svg?style=flat-square" alt="License: MIT" /></a>
+    <a href="https://github.com/gustavochanchien/CrossDeck/actions/workflows/ci.yml"><img src="https://github.com/gustavochanchien/CrossDeck/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <img src="https://img.shields.io/badge/Hardware-ESP32--C3%20%7C%20ESP32--S3-111317.svg?style=flat-square" alt="Hardware: ESP32-C3 & ESP32-S3" />
+    <a href="./docs/WASM_APP_SDK.md"><img src="https://img.shields.io/badge/App%20Runtime-WebAssembly%20(wasm3)-4E7A64.svg?style=flat-square" alt="WebAssembly App Runtime" /></a>
+    <img src="https://img.shields.io/badge/Lineage-CrossPoint%20%2B%20FreeInk%20SDK-525866.svg?style=flat-square" alt="Built on CrossPoint Reader & FreeInk SDK" />
+  </p>
 
-### Now running on:
+  <p>
+    <strong>An open-source pocket E-Ink OS for Xteink &amp; ESP32 e-readers.</strong><br />
+    Flagship EPUB reading, native Anki flashcards, a 14-day daily weather dashboard, sandboxed WebAssembly apps,<br />
+    zero-router ESP-NOW multiplayer, and an offline-first Companion PWA — engineered to run inside <strong>400 KB SRAM</strong>.
+  </p>
 
-- **ESP32C3-based** Xteink X4 and X3.
-- **ESP32S3-based** Xteink X4Pro and X4Classic, Seeed reTerminal Sticky, M5PaperMono, Metalio E-Ink 4, EEGOREAD A4, Boox Picco and the Waveshare ESP32-S3-ePaper-3.97 dev board.
-- **ESP32C61-based** OnePage Reader
-
-Check [our Devices page](https://crosspointreader.com/devices) for the full list.
-
-![CrossPoint Reader running on Xteink device](./docs/images/cover.jpg)
-
-> If you're planning to buy an Xteink device, consider purchasing an **X3/X4 Developer Edition** through https://crosspointreader.com. CrossPoint receives a small share of each sale, helping fund development costs.
-
-## What can CrossPoint do?
-
-- **Reader engine**: EPUB 2/3 rendering with embedded-style option, image handling, hyphenation, kerning, adaptive table layouts, native CJK ruby annotations, chapter navigation, footnotes, bookmarks, dictionary lookups ([StarDict](docs/dictionary.md)), go-to-percent, auto page turn, orientation control, focus reading, KOReader progress sync and more.
-
-- **Various formats**: native handling for `.epub`, `.xtc/.xtch`, `.txt`, and `.bmp`.
-
-- **Touch reading**: follow EPUB links and look up words in the dictionary on touch-enabled devices.
-
-- **Highlights and clippings**: highlight text in EPUBs and save excerpts as clippings. Use the reader menu on button devices, or hold a word and drag the selection handles on touch devices. Look up selected words or phrases in the dictionary. Enable Sync Clippings to sync saved excerpts through a compatible CrossPoint Sync server. See [Clippings and Highlights](USER_GUIDE.md#53-clippings-and-highlights).
-
-- **Screenshots.**
-
-- **Custom fonts**: install your favorite fonts on the SD card.
-
-- **Tilt page turn (X3 and Sticky)**.
-
-- **Bluetooth page turners**: pair a remote under Settings → Connectivity → Bluetooth Page Turner. Map short and long presses to page turns, chapter navigation, the reader menu, or clipping selection.
-
-- **USB Drive mode (X4Pro)**: access the SD card as USB mass storage.
-
-- **Library workflow**: indexed title/author search, recently-added and alphabetical views, multilingual grouping, folder browser, recent books, and SD-cache management.
-
-- **Wireless workflows**:
-  
-  - File transfer web UI
-  - EPUB Optimizer
-  - Web settings UI/API (edit many device settings from browser)
-  - WebSocket fast uploads
-  - WebDAV handler
-  - AP mode (hotspot) and STA mode (join existing Wi-Fi), both with QR helpers
-  - Calibre wireless connect flow
-  - OPDS browser with saved servers (up to 8), search, pagination, and direct download; hold Back for one second and release in a catalog to return to the main menu
-  - OTA update checks and installs from GitHub releases
-
-- **Customization**: night mode, multiple themes (Classic, Lyra, Lyra Extended, RoundedRaff), sleep screen modes including transparent overlays, front/side button remapping, status bar controls, power-button behavior, refresh cadence, and more.
-
-- **Localization**: 34 UI languages and counting, including CJK font fallback and RTL support.
-
-- **SD card plugins**: install plugins for book catalogs, downloads, and tools in the device's web interface. Enable Plugins under Settings → Connectivity to show them on Home. On-device plugins use existing firmware screens and operations. JavaScript runs in a browser on your phone or computer, and its page must stay open while it works. Plugins follow [CrossPoint's reading-focused scope](SCOPE.md#out-of-scope). See the [plugin guide](docs/sd-plugins.md).
-
-### Coming soon:
-
-- More themes.
-
-- Much more! stay tuned.
+  <p>
+    <a href="https://gustavochanchien.github.io/CrossDeck/"><strong>⚡ Web Flasher</strong></a> &bull;
+    <a href="#features">Features</a> &bull;
+    <a href="#supported-devices">Devices</a> &bull;
+    <a href="#quick-start">Quick Start</a> &bull;
+    <a href="#wasm-app-platform">WASM SDK</a> &bull;
+    <a href="#companion-pwa">Companion PWA</a> &bull;
+    <a href="#upstream-lineage--credits">Credits</a>
+  </p>
+</div>
 
 ---
 
-## USB-locked devices (Xteink Unlocker)
+## Why CrossDeck?
 
-Some Xteink units purchased from third-party stores (e.g. AliExpress) ship with USB flashing locked from the factory.
-If your device is locked, you will need to use the **Xteink Unlocker** tool available at
-https://crosspointreader.com/#unlock-tool before you can flash CrossPoint.
+[CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader) and the [FreeInk SDK](https://github.com/Free-Ink/freeink-sdk) deliver best-in-class typography, display drivers, and reading ergonomics on pocket e-paper hardware, while intentionally staying strictly *reader-only*.
 
-**You do not need this tool if you bought your device directly from xteink.com.** Those units are not locked.
-
-**Not sure if your device is locked?** Power it on, connect the USB-C cable, and try flashing via the web flasher first (see
-[Install firmware](#install-firmware) below). If the browser's serial device picker does not show your device, try a different
-USB port or browser before assuming the device is locked. Only reach for the unlocker if the device still doesn't appear.
-
-> ### ⚠️ WARNING: READ THIS BEFORE USING THE UNLOCKER ⚠️
-> 
-> **The only officially supported firmwares in the unlock tool are CrossPoint and CrossInk.**
-> 
-> Flashing any other firmware on a USB-locked device may **permanently brick the device** or leave it **permanently
-> stuck on that firmware with no recovery path**. Once USB flashing is re-locked, your only way back is via OTA, and if
-> the firmware you flashed doesn't support OTA, **there is no way out**.
-
-## Install firmware
-
-### Web installer (recommended)
-
-1. Connect your device to your computer via USB-C and wake/unlock the device
-2. Go to https://crosspointreader.com/#flash-tools, select your device (X3, X4, Xteink X4Pro, Seeed reTerminal Sticky, or M5PaperMono), and choose an official CrossPoint release.
-
-### Web installer (specific version)
-
-1. Connect your device to your computer via USB-C and wake/unlock the device
-2. Download the firmware file for your device from [Releases](https://github.com/crosspoint-reader/crosspoint-reader/releases), or compile yourself.
-3. Go to https://crosspointreader.com/#flash-tools, select your device, click "Custom .bin" and upload the firmware file.
-
-### Revert to Official Firmware
-
-To revert to the official firmware, you can also flash the latest official firmware using https://crosspointreader.com/#flash-tools.
-
-### Command line
-
-1. Install [`esptool`](https://github.com/espressif/esptool):
-
-```bash
-pip install esptool
-```
-
-2. Download the firmware file for your device from the [releases page](https://github.com/crosspoint-reader/crosspoint-reader/releases).
-3. Connect your device via USB-C.
-4. Find the device port. On Linux, run `dmesg` after connecting. On macOS:
-
-```bash
-log stream --predicate 'subsystem == "com.apple.iokit"' --info
-```
-
-5. Flash an X3 or X4:
-
-```bash
-esptool.py --chip esp32c3 --port /dev/ttyACM0 --baud 921600 write_flash 0x10000 /path/to/firmware.bin
-```
-
-   Flash an Xteink X4Pro, Seeed reTerminal Sticky, or M5PaperMono:
-
-```bash
-esptool.py --chip esp32s3 --port /dev/ttyACM0 --baud 921600 write_flash 0x10000 /path/to/firmware.bin
-```
-
-### Manual
-
-See [Development quick start](#development-quick-start) below.
+**CrossDeck** builds directly on **CrossPoint Reader** and **FreeInk SDK**, keeping the entire calm reading engine intact and turning the device into a **distraction-free pocket e-ink hub** — with a sandboxed WebAssembly app runtime, native spaced-repetition flashcards, an offline daily dashboard, peer-to-peer multiplayer games, and deep ESP32-C3 power & refresh optimizations.
 
 ---
 
-## Custom SD-card fonts
+## Features
 
-On devices with external RAM enabled in CrossPoint, copy `.ttf`, `.otf`, or `.ttc` files to the SD card and select them as reader fonts. Put one file in `/fonts/` or `/.fonts/`, or put one family's files in a subfolder. See the [SD card font guide](./docs/sd-card-fonts.md) for the folder layout and styles.
+### 📖 Core Reading Engine *(CrossPoint Reader Heritage)*
+- **Crisp E-Ink Typography:** Packed built-in **Noto Sans** UI/reader fonts (`share_builtin_tables.py`) plus SD-card `.cpfont` packs (and runtime FreeType `.ttf`/`.otf` fonts on PSRAM devices).
+- **Formats & Layout:** EPUB 2/3 (including LCP DRM), XTC/XTCH, TXT, BMP, bookmarks, clippings, footnotes, tables, StarDict offline dictionaries, and customizable status bars.
+- **Sync & Peripherals:** OPDS catalogs, KOReader progress sync, Calibre Wireless, WebDAV, and Bluetooth LE page-turner support.
 
-On other devices, convert the font to `.cpfont` first. `.cpfont` files also work on devices with external RAM enabled and have better performance. No firmware reflash is needed to add fonts.
+### 🧭 Personal Hub & Daily Dashboard
+- **Hub Home Screen:** Clean 6-button navigation, compact app launcher, and **1-tap Hotspot** for instant wireless companion pairing.
+- **14-Day Offline Weather:** Cached Open-Meteo forecasts including **AQI, UV Index, and Pollen**, with automatic IP geolocation + timezone fallback on home Wi-Fi or instant handoff from the Companion PWA.
+- **Daily Dashboard Sleep Screen:** Wake-ready standby screen combining weather, Anki/to-do glance info, and daily quotes/vocabulary pulled from `/quotes` on your SD card (with automatic midnight RTC timer refresh).
 
-To make `.cpfont` files:
+### 🧠 Native Anki Flashcards
+- **Zero-Toolchain Study:** Drop `.apkg` SQLite decks (via Companion App) or plain `.tsv` / `.csv` / `.txt` / `.jsonl` files into `/flashcards` on your SD card — auto-synced on device.
+- **Built-In Starter Deck:** Ships with a **Beginner Chinese** deck featuring large, legible Hanzi bitmap rendering.
+- **SM-2 Spaced Repetition:** Full offline review scheduling with JSONL review export.
 
-1. Go to https://crosspointreader.com/fonts and open the "SD-card font builder" form.
-2. Upload up to four styles (regular, bold, italic, bold-italic), set the family name, point sizes, and Unicode range.
-3. Download the generated `.cpfont` files.
-4. Copy them to your SD card under `/fonts/YourFont/` (or `/.fonts/YourFont/` to hide the folder).
-5. Select the font on the device from the font settings.
+### 🧩 Sandboxed WebAssembly (`wasm3`) App Platform
+- **No Reflashing Required:** Drop compiled `.wasm` apps + `app.json` into `/.crossink/apps/<id>/` on your SD card and launch them from the **App Drawer** or manage them in the **App Manager**.
+- **Hardened for 400 KB SRAM:** 64 KB binary limit, 64 KB linear memory sandbox, 4 KB stack, per-app KV storage, hardware RNG, lazy IMU accelerometer access, and an un-overrideable **hold `Back` for 1.2 s** emergency exit.
+- **Zero-Wi-Fi QR Export:** Any native or WASM app can export payloads to your phone by auto-chunking data into scannable `CIQR:1/N` QR pages.
+- See the full **[WASM App SDK Reference](./docs/WASM_APP_SDK.md)** and starter project in **[examples/wasm-hello-counter](./examples/wasm-hello-counter)**.
 
-Conversion runs the firmware repo's `lib/EpdFont/scripts/fontconvert_sdcard.py` script unmodified, so output matches a local host build.
+### 🛠️ Built-In Utilities & Offline Games
+- **Daily Tools:** Scientific **Calculator**, **To-Do List**, **QR Wallet** (with Companion `jsQR` cleaner for crisp scannable tickets/passes), and `/quotes` daily reader.
+- **Solo Games & Toys:** **Minesweeper**, **Z-Machine Interactive Fiction** (`.z3`/`.z5` text adventures), **400p Fixed-Point IMU Fluid Lab** (tilt-driven particle physics on e-ink!), and **Magic 8-Ball**.
+- **ESP-NOW P2P Multiplayer *(Zero Router / Zero Internet)*:** Direct device-to-device wireless play between two CrossDeck handhelds for **Chess**, **Battleship**, **Mastermind**, and **Tic-Tac-Toe**.
+
+### ⚡ Hardware Efficiency & Speed Packs *(Inspired by Bo's InkBoy)*
+- **Speed Pack (E-Ink Waveform & Bus Optimizations):** Inspired by **Bo (*Bo Made It*)**'s high-refresh e-ink research on [**InkBoy**](https://github.com/kuslota/InkBoy) ([video breakdown](https://www.youtube.com/watch?v=XiZmM6hwwAU)):
+  - **Shortened 6-Frame Single-Phase Turbo UI LUT (`_ultra`):** Pure HOLD on unchanged pixels with direct single-phase BW/WB drive (**~80–95 ms** vs. ~260 ms standard fast refresh) when opt-in **Fast UI Refresh** is enabled in Display settings (also powering the tilt-driven IMU Fluid Lab).
+  - **Automatic Idle Settle:** Runs a clean half-refresh settle pass ~1.2 s after turbo updates so rapid menu navigation stays razor-sharp without constant full-screen flashes.
+  - **16 MHz Display SPI & Partial-Window (`PTL`) Updates:** Cuts frame transfer latency across menus and interactive apps.
+- **Efficiency Pack (ESP32-C3 / X3):** Idle e-ink panel power-off (`POF`) to park the high-voltage booster while the screen is static, ISR-driven async UC8253 display waits, adaptive ADC button-poll backoff, deadline-driven idle wait, busy-wait CPU frequency scaling, and streaming `/api/settings` to eliminate C3 OOM crashes.
+- *(Standalone low-level efficiency, speed, and safety fixes are also maintained on clean branches so they can be shared upstream with CrossPoint Reader and FreeInk SDK.)*
 
 ---
 
-## Documentation
+## Supported Devices
 
-- [User Guide](./USER_GUIDE.md)
-- [Web server usage](./docs/webserver.md)
-- [Web server endpoints](./docs/webserver-endpoints.md)
-- [Project scope](./SCOPE.md)
-- [Contributing docs](./docs/contributing/README.md)
-- [Touch and UI development](./docs/contributing/touch-and-ui.md) - how to build new screens on the FreeInkUI activity bases (UiListActivity and friends), plus build envs for the non-Xteink touch devices
+| Device | MCU & RAM | PlatformIO Env | Status |
+| :--- | :--- | :--- | :--- |
+| **Xteink X3** | ESP32-C3 · 400 KB SRAM · 528×792 + IMU | `default` *(unified X3/X4)* | Primary Flagship (WASM + Hub + P2P) |
+| **Xteink X4** | ESP32-C3 · 400 KB SRAM · 480×800 | `default` *(unified X3/X4)* | Supported |
+| **Xteink X4 Classic** | ESP32-S3R8 · 8 MB PSRAM · 800×480 | `x4c` | Supported (inherited from CrossPoint) |
+| **Xteink X4 Pro** | ESP32-S3R8 · 8 MB PSRAM · Touch + Frontlight | `x4pro` | Supported (inherited from CrossPoint) |
+| **Seeed Studio Sticky** | ESP32-S3R8 · 8 MB PSRAM · Touch | `sticky` | Supported (inherited from CrossPoint) |
+| **EEGO Reader A4** | ESP32-S3 · Touch + Frontlight | `eego_a4` | Supported (inherited from CrossPoint) |
+| **BOOX Picco** | ESP32-S3 · Touch + Slide Switch | `picco` | Supported (inherited from CrossPoint) |
 
 ---
 
-## Development quick start
+## Quick Start
 
-### Prerequisites
+### Option A — 1-Click Browser Web Flasher *(Recommended)*
 
-- [pioarduino PlatformIO Core](https://github.com/pioarduino/platformio-core) or [VS Code + pioarduino IDE](https://github.com/pioarduino/pioarduino-vscode-ide)
-- Python 3.8+
-- `clang-format` 21
-- USB-C cable supporting data transfer
+Flash CrossDeck directly over USB-C in **Google Chrome** or **Microsoft Edge** (supports safe dual-slot OTA flashing, chip/board-tag verification, 1-click slot switching back to stock, and full flash backup):
 
-### Setup
+👉 **[Open the CrossDeck Web Flasher](https://gustavochanchien.github.io/CrossDeck/)**
+
+*(The flasher source lives in [`flasher/`](./flasher) and automatically mirrors published GitHub Release binaries via GitHub Pages.)*
+
+### Option B — Build & Flash from Source (PlatformIO)
+
+#### 1. Clone with Submodules
 
 ```bash
-git clone --recursive https://github.com/crosspoint-reader/crosspoint-reader
-cd crosspoint-reader
+git clone --recursive https://github.com/gustavochanchien/CrossDeck.git
+cd CrossDeck
+```
 
-# if cloned without --recursive:
+If you already cloned without `--recursive`:
+
+```bash
 git submodule update --init --recursive
 ```
 
-### Nix/NixOS
+#### 2. Build & Flash Firmware
 
-Nix/NixOS users can enter the development shell with either `nix develop` (flakes) or `nix-shell`:
-
-```bash
-nix develop -f nix
-# or
-nix-shell nix
-```
-
-To flash a connected ESP32-C3 device, enable PlatformIO's udev rules in your NixOS configuration:
-
-```nix
-services.udev.packages = with pkgs; [ platformio-core.udev ];
-```
-
-After rebuilding the system configuration, reconnect the device or reload udev rules.
-
-### Build / flash / monitor
+CrossDeck uses [PlatformIO](https://platformio.org/). Connect your reader via USB and flash the matching environment:
 
 ```bash
-pio run --target upload
+# Unified Xteink X3 / X4 flagship build (auto-detects X3 vs X4 at boot)
+pio run -e default --target upload
+
+# ESP32-S3 targets
+pio run -e x4pro --target upload
+pio run -e x4c --target upload
 ```
 
-### Contributor pre-PR checks
+#### 3. Run the Desktop Simulator (SDL2)
+
+Develop and test UI, Hub apps, and WASM modules without hardware:
 
 ```bash
-./bin/clang-format-fix
-pio check -e default
-pio run -e default
+pio run -e simulator-X3 -t run_simulator
 ```
 
-### Debugging
-
-After flashing the new features, it’s recommended to capture detailed logs from the serial port.
-
-First, make sure all required Python packages are installed:
-
-```python
-python3 -m pip install pyserial colorama matplotlib
-```
-
-After that run the script:
-
-```sh
-# For Linux
-# This was tested on Debian and should work on most Linux systems.
-python3 scripts/debugging_monitor.py
-
-# For macOS
-python3 scripts/debugging_monitor.py /dev/cu.usbmodem2101
-```
-
-Minor adjustments may be required for Windows.
+See [docs/simulator.md](./docs/simulator.md) and [docs/development/getting-started.md](./docs/development/getting-started.md) for prerequisites and debugging tools.
 
 ---
 
-## Internals
+## Companion PWA
 
-CrossPoint Reader is pretty aggressive about caching data down to the SD card to minimise RAM usage. The ESP32-C3 only has ~380KB of usable RAM, so we have to be careful. A lot of the decisions made in the design of the firmware were based on this constraint.
+The **[companion-app/](./companion-app)** directory ships an **offline-first Progressive Web App** (with Service Worker precaching) that works both directly from your device's local Hotspot (`http://192.168.4.1/`) and hosted over HTTPS via **[firebase/](./firebase)**:
 
-### Data caching
+- **Convert & Send:** Convert PDFs, CBZ/ZIP manga, and photos to crisp dithered XTCH / BMP / optimized EPUB right on your phone before fast WebSocket upload.
+- **Anki & Weather Sync:** Parse `.apkg` SQLite decks in-browser (`sql.js`), push flashcards, and hand off cached 14-day weather + local clock to your X3 over Hotspot.
+- **WASM App Installer & Hub Tools:** Install `.wasm` apps, clean QR codes into the QR Wallet (`jsQR`), and manage To-Do items.
 
-The first time chapters of a book are loaded, they are cached to the SD card. Subsequent loads are served from the
-cache. This cache directory exists at `.crosspoint` on the SD card. The structure is as follows:
+To stage or deploy the standalone HTTPS PWA on Firebase Hosting, see [firebase/README.md](./firebase/README.md).
+
+---
+
+## SD Card Directory Layout
 
 ```text
-.crosspoint/
-├── epub_<hash>_<size>_<mtime>/ # one directory per book path and source identity
-│   ├── progress.bin     # reading position (chapter, page, etc.)
-│   ├── cover.bmp        # generated cover image
-│   ├── book.bin         # metadata: title, author, spine, TOC
-│   ├── css_rules.cache  # parsed CSS rule cache
-│   ├── img_*            # rendered image cache files
-│   └── sections/        # per-chapter layout cache
-│       ├── 0.bin
-│       ├── 1.bin
-│       └── ...
-├── settings.json        # device settings
-├── state.json           # resume/runtime state
-└── recent.json          # recent books list
+/
+├── Books/                   # EPUB, XTC/XTCH, TXT books
+├── flashcards/              # Auto-synced Anki decks (.tsv, .csv, .txt, .jsonl)
+├── quotes/                  # Daily Dashboard quotes & vocab lists
+├── sleep/                   # Custom sleep screen BMPs
+├── .crosspoint/             # Shared reading caches & settings (CrossPoint compatible)
+└── .crossink/
+    ├── app/                 # On-device Companion PWA assets
+    └── apps/<app-id>/       # Installed WASM apps (app.json + app.wasm + data/)
 ```
 
-CrossPoint 2.0.0 stores bookmarks and clippings outside the book cache, so they stay available after an upgrade. CrossPoint cannot tell which file created an older `epub_<hash>` cache. It rebuilds the cache without restoring the old reading position. Replacing a book outside CrossPoint selects a new cache when the file size or modification time changes.
+---
 
-To remove old caches, use **Clear Reading Cache** in reader settings. This clears all saved reading positions, but keeps bookmarks and clippings. Do not delete `/.crosspoint` to clear the cache. That folder also holds bookmarks, clippings, and device settings.
+## WASM App Platform
 
-For more details on the internal file structures, see the [file formats document](./docs/file-formats.md).
+Write apps in **C, Rust, Zig, TinyGo, or AssemblyScript** targeting `wasm32-unknown-unknown` and run them directly off the SD card:
+
+1. Read the complete Host ABI specification in **[docs/WASM_APP_SDK.md](./docs/WASM_APP_SDK.md)**.
+2. Explore the starter app in **[examples/wasm-hello-counter/](./examples/wasm-hello-counter)**.
+3. Upload the folder via the Companion App's **Apps** tab or copy it to `/.crossink/apps/<your-app>/`.
 
 ---
 
-## Contributing
+## Repository Structure
 
-Contributions are welcome. If you're new to the codebase, start with the [contributing docs](./docs/contributing/README.md). For things to work on, check the [ideas discussion board](https://github.com/crosspoint-reader/crosspoint-reader/discussions/categories/ideas) — leave a comment before starting so we don't duplicate effort.
-
-Everyone here is a volunteer, so please be respectful and patient. For governance and community expectations, see [GOVERNANCE.md](./GOVERNANCE.md).
-
----
-
-## Community forks
-
-One of the best things about open source is that anyone can take the code in a different direction. If you need something outside CrossPoint's [scope](./SCOPE.md), check out the community forks:
-
-- [CrossInk](https://github.com/uxjulia/CrossInk) — UX focused with minimal reading stats and broader customizations for the reading experience.
-
-- [papyrix-reader](https://github.com/bigbag/papyrix-reader) — Adds FB2 and MD format support. Actively maintained with Arabic script support. Custom themes.
-
-- [inx](https://github.com/obijuankenobiii/inx) — Completely reimagines the user interface with tabbed navigation.
-
-- [Witch(hunt) Reader](https://github.com/jpirnay/witchhunt-reader) — More faithful CSS styling and background work for slightly snappier interaction. Weather information panel. Markdown support.
-
-**Note:** Many of these features will make their way into CrossPoint over time. Each project chooses its own priorities and tradeoffs.
-
-Want to build your own device? Be sure to check out the [Silkscreen](https://silkscreenreader.com) project or [OnePage Reader](https://github.com/MoveCall/onepage-reader).
+| Path | Description |
+| :--- | :--- |
+| [`src/`](./src) | Firmware entry point, Activities, Hub, Anki, Weather, Games, P2P, and `wasm3` App Platform |
+| [`lib/`](./lib) | Core libraries (`Epub`, `GfxRenderer`, `EpdFont`, `I18n`, `Xtc`, `Txt`, `Serialization`) |
+| [`freeink-sdk/`](./freeink-sdk) | Hardware abstraction & e-ink panel driver submodule (includes X3 Speed & Efficiency patches) |
+| [`flasher/`](./flasher) | Browser WebSerial Flasher webpage (deployed to GitHub Pages with safe dual-slot OTA & full flash backup) |
+| [`companion-app/`](./companion-app) | Offline-first Companion PWA (PDF/CBZ/EPUB/Anki/Weather/Apps/QR) |
+| [`firebase/`](./firebase) | Firebase Hosting staging & deploy scripts for HTTPS PWA distribution |
+| [`web/`](./web) | Built-in flash-served fallback web portal sources (`scripts/build_web.py`) |
+| [`docs/`](./docs) | User guides, hardware references, and the [WASM App SDK](./docs/WASM_APP_SDK.md) |
+| [`examples/`](./examples) | Starter WebAssembly app examples |
+| [`test/`](./test) | Native CMake/CTest suites, Companion Node tests, and Simulator E2E tests |
 
 ---
 
-CrossPoint Reader is **not affiliated with Xteink or any device manufacturer**.
+## Upstream Lineage & Credits
+
+CrossDeck stands on the shoulders of an extraordinary open-source e-ink community:
+
+- **[CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader)** by Dave Allie and the CrossPoint Reader organization — the foundational ESP32 e-reader firmware that CrossDeck builds directly on top of.
+- **[FreeInk SDK](https://github.com/Free-Ink/freeink-sdk)** — shared hardware, display, and UI abstractions.
+- **[InkBoy](https://github.com/kuslota/InkBoy)** by **Bo (*Bo Made It*)** ([30 FPS E-Paper YouTube breakdown](https://www.youtube.com/watch?v=XiZmM6hwwAU)) — inspiration for CrossDeck's shortened single-phase differential Turbo UI waveform (`_ultra`), idle panel power-off (`POF`), and fast e-ink refresh techniques.
+- **[wasm3](https://github.com/wasm3/wasm3)** — the ultra-compact WebAssembly interpreter powering CrossDeck's sandboxed SD-card apps on ESP32-C3.
+
+See [SCOPE.md](./SCOPE.md) for CrossDeck's mission and [CONTRIBUTING.md](./CONTRIBUTING.md) if you'd like to contribute apps, fixes, or hardware support.
+
+## License
+
+Released under the **[MIT License](./LICENSE)**.

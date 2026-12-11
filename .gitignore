@@ -36,3 +36,8 @@ lib/EpdFont/scripts/output/
 sdkconfig.sticky
 sdkconfig.x4pro
 flake.*
+
+# CrossDeck generated/staged artifacts
+firebase/public/
+_site/
+CrossDeck-wt/
