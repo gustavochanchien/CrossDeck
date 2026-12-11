@@ -429,9 +429,11 @@ void AppDrawerActivity::render(RenderLock&&) {
     }
   }
 
-  const auto labels = mappedInput.mapLabels("Back", "Open", "Up", "Down");
+  const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+  const auto labels = mappedInput.mapLabels("Back", "Open", sideHoriz ? "Up" : "<", sideHoriz ? "Down" : ">");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  GUI.drawSideButtonHints(renderer, "<", ">");
+  GUI.drawSideButtonHints(renderer, sideHoriz ? "<" : (mappedInput.hasEdgeSideButtons() ? "^" : ">"),
+                          sideHoriz ? ">" : (mappedInput.hasEdgeSideButtons() ? "v" : "<"));
   renderer.displayBuffer();
 }
 

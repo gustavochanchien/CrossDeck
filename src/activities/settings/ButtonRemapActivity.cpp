@@ -74,10 +74,10 @@ void ButtonRemapActivity::loop() {
         SETTINGS.saveToFile();
         break;
       case ExitAction::Reset:
-        SETTINGS.frontButtonBack = CrossPointSettings::FRONT_HW_BACK;
-        SETTINGS.frontButtonConfirm = CrossPointSettings::FRONT_HW_CONFIRM;
-        SETTINGS.frontButtonLeft = CrossPointSettings::FRONT_HW_LEFT;
-        SETTINGS.frontButtonRight = CrossPointSettings::FRONT_HW_RIGHT;
+        SETTINGS.frontButtonBack = CrossPointSettings::DEFAULT_FRONT_BTN_BACK;
+        SETTINGS.frontButtonConfirm = CrossPointSettings::DEFAULT_FRONT_BTN_CONFIRM;
+        SETTINGS.frontButtonLeft = CrossPointSettings::DEFAULT_FRONT_BTN_LEFT;
+        SETTINGS.frontButtonRight = CrossPointSettings::DEFAULT_FRONT_BTN_RIGHT;
         SETTINGS.saveToFile();
         break;
       case ExitAction::Cancel:

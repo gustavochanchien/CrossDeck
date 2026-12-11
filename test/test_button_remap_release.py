@@ -33,6 +33,10 @@ unsigned long millis() { return now; }
 constexpr uint8_t kRoleCount = 4;
 struct Settings {
   enum { FRONT_HW_BACK, FRONT_HW_CONFIRM, FRONT_HW_LEFT, FRONT_HW_RIGHT };
+  static constexpr uint8_t DEFAULT_FRONT_BTN_LEFT = FRONT_HW_BACK;
+  static constexpr uint8_t DEFAULT_FRONT_BTN_BACK = FRONT_HW_CONFIRM;
+  static constexpr uint8_t DEFAULT_FRONT_BTN_CONFIRM = FRONT_HW_LEFT;
+  static constexpr uint8_t DEFAULT_FRONT_BTN_RIGHT = FRONT_HW_RIGHT;
   int frontButtonBack = 1, frontButtonConfirm = 0, frontButtonLeft = 3, frontButtonRight = 2;
   int saves = 0;
   void saveToFile() { ++saves; }
@@ -87,9 +91,9 @@ int main() {
     wizard.loop();
     assert(wizard.finishes == 1);
     assert(SETTINGS.saves == (side == Button::Up ? 1 : 0));
-    assert(SETTINGS.frontButtonBack == (side == Button::Up ? 0 : 1));
-    assert(SETTINGS.frontButtonConfirm == (side == Button::Up ? 1 : 0));
-    assert(SETTINGS.frontButtonLeft == (side == Button::Up ? 2 : 3));
+    assert(SETTINGS.frontButtonBack == (side == Button::Up ? 1 : 1));
+    assert(SETTINGS.frontButtonConfirm == (side == Button::Up ? 2 : 0));
+    assert(SETTINGS.frontButtonLeft == (side == Button::Up ? 0 : 3));
     assert(SETTINGS.frontButtonRight == (side == Button::Up ? 3 : 2));
   }
   // The final raw assignment may currently have any logical role.
@@ -160,7 +164,7 @@ int main() {
           wizard.loop();
           assert(wizard.finishes == 1);
           assert(SETTINGS.saves == (side == Button::Up ? 1 : 0));
-          if (side == Button::Up) expectMapping(0, 1, 2, 3);
+          if (side == Button::Up) expectMapping(1, 2, 0, 3);
           else expectMapping(1, 0, 3, 2);
         }
       }

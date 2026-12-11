@@ -84,10 +84,11 @@ bool belongsToControlsGroup(const SettingInfo& setting, ControlsGroup group) {
     case ControlsGroup::Power:
       return power;
     case ControlsGroup::Front:
-      return shared || menu || field == &CrossPointSettings::frontButtonFollowOrientation ||
+      return shared || menu || (setting.key && std::strcmp(setting.key, "frontButtonPreset") == 0) ||
+             field == &CrossPointSettings::frontButtonFollowOrientation ||
              field == &CrossPointSettings::backShortToFileBrowser;
     case ControlsGroup::Side:
-      return shared || field == &CrossPointSettings::sideButtonLayout ||
+      return shared || field == &CrossPointSettings::menuNavAxis || field == &CrossPointSettings::sideButtonLayout ||
              field == &CrossPointSettings::sideButtonFollowOrientation;
     case ControlsGroup::Touch:
       return field == &CrossPointSettings::touchReaderControls || field == &CrossPointSettings::pageTurnGesture ||
@@ -134,42 +135,47 @@ void SettingsActivity::rebuildSettings() {
   addAction(SettingsSection::General, StrId::STR_KEYBOARD_LAYOUTS, SettingAction::KeyboardLayouts);
   addAction(SettingsSection::Reader, StrId::STR_TEXT_SETTINGS, SettingAction::TextSettings);
   addAction(SettingsSection::Reader, StrId::STR_MANAGE_FONTS, SettingAction::DownloadFonts);
-  if (section == SettingsSection::Controls) {
-    // Remapping assigns four roles to four distinct physical front keys.
-    const bool canRemapFront = !BoardConfig::hasTouch() && BoardConfig::hasHorizontalKeys();
-    if (controlsGroup == ControlsGroup::Root) {
-      if (BoardConfig::hasHomeKey()) {
-        addAction(section, StrId::STR_HOME_BUTTON, SettingAction::HomeButton);
-      }
-      const auto addGroup = [&](ControlsGroup group, StrId title, SettingAction action) {
-        if (std::any_of(all.begin(), all.end(),
-                        [&](const SettingInfo& setting) {
-                          return sectionFor(setting) == section && showOnDevice(setting) &&
-                                 belongsToControlsGroup(setting, group);
-                        }) ||
-            (group == ControlsGroup::Front && canRemapFront)) {
-          addAction(section, title, action);
-        }
-      };
-      addGroup(ControlsGroup::Power, StrId::STR_POWER_BUTTON, SettingAction::ControlsPower);
-      if (!BoardConfig::hasTouch()) {
-        addGroup(ControlsGroup::Front, StrId::STR_FRONT_BUTTONS, SettingAction::ControlsFront);
-      }
-      addGroup(ControlsGroup::Side, StrId::STR_SIDE_BUTTONS, SettingAction::ControlsSide);
-      addGroup(ControlsGroup::Touch, StrId::STR_TAPS_AND_GESTURES, SettingAction::ControlsTouch);
-    } else if (controlsGroup == ControlsGroup::Front && canRemapFront) {
-      addAction(section, StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons);
+  const bool canRemapFront = !BoardConfig::hasTouch() && BoardConfig::hasHorizontalKeys();
+  if (section == SettingsSection::Controls && controlsGroup == ControlsGroup::Root) {
+    if (BoardConfig::hasHomeKey()) {
+      addAction(section, StrId::STR_HOME_BUTTON, SettingAction::HomeButton);
     }
+    const auto addGroup = [&](ControlsGroup group, StrId title, SettingAction action) {
+      if (std::any_of(all.begin(), all.end(),
+                      [&](const SettingInfo& setting) {
+                        return sectionFor(setting) == section && showOnDevice(setting) &&
+                               belongsToControlsGroup(setting, group);
+                      }) ||
+          (group == ControlsGroup::Front && canRemapFront)) {
+        addAction(section, title, action);
+      }
+    };
+    addGroup(ControlsGroup::Power, StrId::STR_POWER_BUTTON, SettingAction::ControlsPower);
+    if (!BoardConfig::hasTouch()) {
+      addGroup(ControlsGroup::Front, StrId::STR_FRONT_BUTTONS, SettingAction::ControlsFront);
+    }
+    addGroup(ControlsGroup::Side, StrId::STR_SIDE_BUTTONS, SettingAction::ControlsSide);
+    addGroup(ControlsGroup::Touch, StrId::STR_TAPS_AND_GESTURES, SettingAction::ControlsTouch);
   }
 
+  bool addedRemapAction = false;
   for (auto& setting : all) {
     if (!include(setting)) continue;
     if (section == SettingsSection::Controls && setting.valuePtr == &CrossPointSettings::longPressButtonBehavior) {
       setting.nameId = StrId::STR_PAGE_TURN_LONG_PRESS;
     }
     const bool isUiTheme = setting.nameId == StrId::STR_UI_THEME;
+    const bool isFrontPreset = setting.key && std::strcmp(setting.key, "frontButtonPreset") == 0;
     settings.push_back(std::move(setting));
     if (isUiTheme) addAction(SettingsSection::Display, StrId::STR_UI_FONT, SettingAction::UiFont);
+    if (isFrontPreset && canRemapFront) {
+      addAction(SettingsSection::Controls, StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons);
+      addedRemapAction = true;
+    }
+  }
+  if (section == SettingsSection::Controls && controlsGroup == ControlsGroup::Front && canRemapFront &&
+      !addedRemapAction) {
+    addAction(SettingsSection::Controls, StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons);
   }
 
   if (section == SettingsSection::Controls && controlsGroup == ControlsGroup::Front) {
@@ -396,7 +402,11 @@ void SettingsActivity::toggleSelectedSetting() {
         return;
       }
       case SettingAction::RemapFrontButtons:
-        startActivityForResult(std::make_unique<ButtonRemapActivity>(renderer, mappedInput), resultHandler);
+        startActivityForResult(std::make_unique<ButtonRemapActivity>(renderer, mappedInput),
+                               [this](const ActivityResult&) {
+                                 SETTINGS.saveToFile();
+                                 rebuildSettings();
+                               });
         break;
       case SettingAction::CustomiseStatusBar:
         startActivityForResult(std::make_unique<StatusBarSettingsActivity>(renderer, mappedInput), resultHandler);

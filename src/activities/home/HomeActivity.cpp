@@ -435,6 +435,7 @@ void HomeActivity::loop() {
       const int hit = hubHomeUi->hitTest(tapX, tapY);
       if (hit >= 0 && hit < HubHomeUi::TOTAL_ITEMS) {
         selectorIndex = hit;
+        if (hit >= 1) hubLastCol = (hit - 1) % 3;
         haptic_feedback::touchAction();
         activateHubSelection();
         return;
@@ -451,7 +452,12 @@ void HomeActivity::loop() {
       return;
     }
 
-    if (mappedInput.wasPressed(MappedInputManager::Button::Up)) {
+    const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
+    const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
+    const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
+    const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
+
+    if (mappedInput.wasPressed(navUp)) {
       if (selectorIndex == 0) {
         selectorIndex = 4 + hubLastCol;
       } else if (selectorIndex <= 3) {
@@ -465,7 +471,7 @@ void HomeActivity::loop() {
       return;
     }
 
-    if (mappedInput.wasPressed(MappedInputManager::Button::Down)) {
+    if (mappedInput.wasPressed(navDown)) {
       if (selectorIndex == 0) {
         selectorIndex = 1 + hubLastCol;
       } else if (selectorIndex <= 3) {
@@ -479,29 +485,41 @@ void HomeActivity::loop() {
       return;
     }
 
-    if (mappedInput.wasPressed(MappedInputManager::Button::Left)) {
-      if (selectorIndex == 0 && hubBookIndex > 0) {
-        --hubBookIndex;
-        continueReadingProgress = loadBookProgress(recentBooks[hubBookIndex].path);
-      } else {
-        selectorIndex = (selectorIndex + HubHomeUi::TOTAL_ITEMS - 1) % HubHomeUi::TOTAL_ITEMS;
-        if (selectorIndex > 0) {
-          hubLastCol = (selectorIndex - 1) % 3;
+    if (mappedInput.wasPressed(navLeft)) {
+      if (selectorIndex == 0) {
+        if (recentBooks.size() > 1) {
+          hubBookIndex = (hubBookIndex + static_cast<int>(recentBooks.size()) - 1) % static_cast<int>(recentBooks.size());
+          continueReadingProgress = loadBookProgress(recentBooks[hubBookIndex].path);
+        } else {
+          selectorIndex = 6;
+          hubLastCol = 2;
         }
+      } else {
+        const int tileIdx = selectorIndex - 1;
+        const int row = tileIdx / 3;
+        const int col = (tileIdx % 3 + 2) % 3;
+        hubLastCol = col;
+        selectorIndex = 1 + row * 3 + col;
       }
       requestUpdate();
       return;
     }
 
-    if (mappedInput.wasPressed(MappedInputManager::Button::Right)) {
-      if (selectorIndex == 0 && hubBookIndex + 1 < static_cast<int>(recentBooks.size())) {
-        ++hubBookIndex;
-        continueReadingProgress = loadBookProgress(recentBooks[hubBookIndex].path);
-      } else {
-        selectorIndex = (selectorIndex + 1) % HubHomeUi::TOTAL_ITEMS;
-        if (selectorIndex > 0) {
-          hubLastCol = (selectorIndex - 1) % 3;
+    if (mappedInput.wasPressed(navRight)) {
+      if (selectorIndex == 0) {
+        if (recentBooks.size() > 1) {
+          hubBookIndex = (hubBookIndex + 1) % static_cast<int>(recentBooks.size());
+          continueReadingProgress = loadBookProgress(recentBooks[hubBookIndex].path);
+        } else {
+          selectorIndex = 1;
+          hubLastCol = 0;
         }
+      } else {
+        const int tileIdx = selectorIndex - 1;
+        const int row = tileIdx / 3;
+        const int col = (tileIdx % 3 + 1) % 3;
+        hubLastCol = col;
+        selectorIndex = 1 + row * 3 + col;
       }
       requestUpdate();
       return;
@@ -701,8 +719,10 @@ void HomeActivity::render(RenderLock&&) {
     st.sdUsedBytes = hubSdUsedBytes;
 
     hubHomeUi->render(st);
+    const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
     const auto labels = mappedInput.mapLabels(recentBooks.empty() ? "" : tr(STR_RESUME), tr(STR_SELECT),
-                                              tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
+                                              sideHoriz ? tr(STR_DIR_UP) : tr(STR_DIR_LEFT),
+                                              sideHoriz ? tr(STR_DIR_DOWN) : tr(STR_DIR_RIGHT));
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH
                                                                    : HalDisplay::FAST_REFRESH);

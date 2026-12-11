@@ -100,6 +100,32 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     FRONT_BUTTON_HARDWARE_COUNT
   };
 
+  // CrossDeck default bottom-4 layout (left to right): Left (0), Back (1), Select (2), Right (3).
+  static constexpr uint8_t DEFAULT_FRONT_BTN_LEFT = FRONT_HW_BACK;
+  static constexpr uint8_t DEFAULT_FRONT_BTN_BACK = FRONT_HW_CONFIRM;
+  static constexpr uint8_t DEFAULT_FRONT_BTN_CONFIRM = FRONT_HW_LEFT;
+  static constexpr uint8_t DEFAULT_FRONT_BTN_RIGHT = FRONT_HW_RIGHT;
+
+  // Named front-button presets selectable in Settings -> Controls -> Front buttons.
+  enum FRONT_BUTTON_PRESET : uint8_t {
+    PRESET_LEFT_BACK_CONFIRM_RIGHT = 0,  // CrossDeck default: Left / Back / Select / Right
+    PRESET_BACK_CONFIRM_LEFT_RIGHT = 1,  // CrossPoint classic: Back / Select / Left / Right
+    PRESET_LEFT_CONFIRM_BACK_RIGHT = 2,  // Left / Select / Back / Right
+    PRESET_LEFT_RIGHT_BACK_CONFIRM = 3,  // Left / Right / Back / Select
+    PRESET_BACK_CONFIRM_RIGHT_LEFT = 4,  // Back / Select / Right / Left
+    PRESET_CUSTOM = 5,                   // Any other custom permutation from Remap Front Buttons
+    FRONT_BUTTON_PRESET_COUNT
+  };
+
+  // Menu navigation axis for side buttons (saved to SD card).
+  // Auto uses Left/Right on opposite-edge boards (X3) and Up/Down on stacked-side boards (X4).
+  enum MENU_NAV_AXIS : uint8_t {
+    MENU_SIDE_AUTO = 0,
+    MENU_SIDE_LEFT_RIGHT = 1,
+    MENU_SIDE_UP_DOWN = 2,
+    MENU_NAV_AXIS_COUNT
+  };
+
   // Side button layout options
   // Default: Up = Previous, Down = Next. NEXT_NEXT / PREV_PREV assign both
   // buttons to the same direction for one-handed reading.
@@ -317,16 +343,80 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // 0 = portrait (default), 1 = landscape clockwise, 2 = inverted, 3 = landscape counter-clockwise
   uint8_t orientation = PORTRAIT;
   // Button layouts (front layout retained for migration only)
-  uint8_t frontButtonLayout = BACK_CONFIRM_LEFT_RIGHT;
+  uint8_t frontButtonLayout = LEFT_BACK_CONFIRM_RIGHT;
   uint8_t sideButtonLayout = PREV_NEXT;
+  uint8_t menuNavAxis = MENU_SIDE_AUTO;
+  uint8_t crossdeckNavVersion = 1;
   uint8_t frontButtonFollowOrientation = 0;
   uint8_t sideButtonFollowOrientation = 0;
   // Front button remap (logical -> hardware)
   // Used by MappedInputManager to translate logical buttons into physical front buttons.
-  uint8_t frontButtonBack = FRONT_HW_BACK;
-  uint8_t frontButtonConfirm = FRONT_HW_CONFIRM;
-  uint8_t frontButtonLeft = FRONT_HW_LEFT;
-  uint8_t frontButtonRight = FRONT_HW_RIGHT;
+  uint8_t frontButtonBack = DEFAULT_FRONT_BTN_BACK;
+  uint8_t frontButtonConfirm = DEFAULT_FRONT_BTN_CONFIRM;
+  uint8_t frontButtonLeft = DEFAULT_FRONT_BTN_LEFT;
+  uint8_t frontButtonRight = DEFAULT_FRONT_BTN_RIGHT;
+
+  bool useHorizontalSideButtonsInMenus(const bool hasEdgeSideButtons) const {
+    if (menuNavAxis == MENU_SIDE_LEFT_RIGHT) return true;
+    if (menuNavAxis == MENU_SIDE_UP_DOWN) return false;
+    return hasEdgeSideButtons;
+  }
+
+  uint8_t frontButtonPresetIndex() const {
+    if (frontButtonLeft == 0 && frontButtonBack == 1 && frontButtonConfirm == 2 && frontButtonRight == 3) {
+      return PRESET_LEFT_BACK_CONFIRM_RIGHT;
+    }
+    if (frontButtonBack == 0 && frontButtonConfirm == 1 && frontButtonLeft == 2 && frontButtonRight == 3) {
+      return PRESET_BACK_CONFIRM_LEFT_RIGHT;
+    }
+    if (frontButtonLeft == 0 && frontButtonConfirm == 1 && frontButtonBack == 2 && frontButtonRight == 3) {
+      return PRESET_LEFT_CONFIRM_BACK_RIGHT;
+    }
+    if (frontButtonLeft == 0 && frontButtonRight == 1 && frontButtonBack == 2 && frontButtonConfirm == 3) {
+      return PRESET_LEFT_RIGHT_BACK_CONFIRM;
+    }
+    if (frontButtonBack == 0 && frontButtonConfirm == 1 && frontButtonRight == 2 && frontButtonLeft == 3) {
+      return PRESET_BACK_CONFIRM_RIGHT_LEFT;
+    }
+    return PRESET_CUSTOM;
+  }
+
+  void applyFrontButtonPreset(const uint8_t preset) {
+    switch (preset) {
+      case PRESET_LEFT_BACK_CONFIRM_RIGHT:
+        frontButtonLeft = 0;
+        frontButtonBack = 1;
+        frontButtonConfirm = 2;
+        frontButtonRight = 3;
+        break;
+      case PRESET_BACK_CONFIRM_LEFT_RIGHT:
+        frontButtonBack = 0;
+        frontButtonConfirm = 1;
+        frontButtonLeft = 2;
+        frontButtonRight = 3;
+        break;
+      case PRESET_LEFT_CONFIRM_BACK_RIGHT:
+        frontButtonLeft = 0;
+        frontButtonConfirm = 1;
+        frontButtonBack = 2;
+        frontButtonRight = 3;
+        break;
+      case PRESET_LEFT_RIGHT_BACK_CONFIRM:
+        frontButtonLeft = 0;
+        frontButtonRight = 1;
+        frontButtonBack = 2;
+        frontButtonConfirm = 3;
+        break;
+      case PRESET_BACK_CONFIRM_RIGHT_LEFT:
+        frontButtonBack = 0;
+        frontButtonConfirm = 1;
+        frontButtonRight = 2;
+        frontButtonLeft = 3;
+        break;
+      default:
+        break;
+    }
+  }
   // Reader font settings
   uint8_t fontFamily = NOTOSANS;
   // Point size of the reader font. Only sizes the active family actually ships

@@ -299,6 +299,19 @@ inline std::vector<HomeThemeOption> homeThemeOptions() {
   return options;
 }
 
+inline SettingInfo buildFrontButtonPresetSetting() {
+  std::vector<StrId> labels = {
+      StrId::STR_FRONT_LAYOUT_LBCR, StrId::STR_FRONT_LAYOUT_BCLR, StrId::STR_FRONT_LAYOUT_LCBR,
+      StrId::STR_FRONT_LAYOUT_LRBC, StrId::STR_FRONT_LAYOUT_BCRL,
+  };
+  if (SETTINGS.frontButtonPresetIndex() == CrossPointSettings::PRESET_CUSTOM) {
+    labels.push_back(StrId::STR_FRONT_LAYOUT_CUSTOM);
+  }
+  return SettingInfo::DynamicEnum(
+      StrId::STR_FRONT_BTN_LAYOUT, std::move(labels), []() -> uint8_t { return SETTINGS.frontButtonPresetIndex(); },
+      [](uint8_t value) { SETTINGS.applyFrontButtonPreset(value); }, "frontButtonPreset", StrId::STR_CAT_CONTROLS);
+}
+
 inline SettingInfo buildHomeThemeSetting() {
   std::vector<StrId> labels;
   const auto options = homeThemeOptions();

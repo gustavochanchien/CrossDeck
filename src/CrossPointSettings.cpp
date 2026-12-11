@@ -50,10 +50,17 @@ void CrossPointSettings::validateFrontButtonMapping(CrossPointSettings& settings
     }
   }
   if (!valid) {
-    settings.frontButtonBack = FRONT_HW_BACK;
-    settings.frontButtonConfirm = FRONT_HW_CONFIRM;
-    settings.frontButtonLeft = FRONT_HW_LEFT;
-    settings.frontButtonRight = FRONT_HW_RIGHT;
+    if (BoardConfig::hasHorizontalKeys()) {
+      settings.frontButtonBack = DEFAULT_FRONT_BTN_BACK;
+      settings.frontButtonConfirm = DEFAULT_FRONT_BTN_CONFIRM;
+      settings.frontButtonLeft = DEFAULT_FRONT_BTN_LEFT;
+      settings.frontButtonRight = DEFAULT_FRONT_BTN_RIGHT;
+    } else {
+      settings.frontButtonBack = FRONT_HW_BACK;
+      settings.frontButtonConfirm = FRONT_HW_CONFIRM;
+      settings.frontButtonLeft = FRONT_HW_LEFT;
+      settings.frontButtonRight = FRONT_HW_RIGHT;
+    }
   }
 }
 
@@ -96,11 +103,13 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   };
   forEachBaseSetting(visit);
 
-  // Front button remap — managed by RemapFrontButtons sub-activity, not in SettingsList.
+  // Front button remap — persisted alongside CrossDeck nav profile version so
+  // user-chosen layouts survive reboots on the SD card.
   doc["frontButtonBack"] = frontButtonBack;
   doc["frontButtonConfirm"] = frontButtonConfirm;
   doc["frontButtonLeft"] = frontButtonLeft;
   doc["frontButtonRight"] = frontButtonRight;
+  doc["crossdeckNavVersion"] = crossdeckNavVersion;
   // Font family and size — both use dynamic getter/setters in SettingsList (the
   // option lists depend on the SD font registry), so the generic loop skips them.
   doc["fontFamily"] = STORED_NOTOSANS;
@@ -251,13 +260,30 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     lineSpacing = legacyValue + 1 < LINE_COMPRESSION_COUNT ? static_cast<uint8_t>(legacyValue + 1) : LINE_SPACING_120;
     needsResave = true;
   }
-  // Front button remap — managed by RemapFrontButtons sub-activity, not in SettingsList.
-  frontButtonBack = clamp(doc["frontButtonBack"] | (uint8_t)FRONT_HW_BACK, FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_BACK);
-  frontButtonConfirm =
-      clamp(doc["frontButtonConfirm"] | (uint8_t)FRONT_HW_CONFIRM, FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_CONFIRM);
-  frontButtonLeft = clamp(doc["frontButtonLeft"] | (uint8_t)FRONT_HW_LEFT, FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_LEFT);
-  frontButtonRight =
-      clamp(doc["frontButtonRight"] | (uint8_t)FRONT_HW_RIGHT, FRONT_BUTTON_HARDWARE_COUNT, FRONT_HW_RIGHT);
+  // Front button remap — default to CrossDeck's Left/Back/Select/Right layout.
+  const uint8_t defBack = BoardConfig::hasHorizontalKeys() ? DEFAULT_FRONT_BTN_BACK : (uint8_t)FRONT_HW_BACK;
+  const uint8_t defConfirm = BoardConfig::hasHorizontalKeys() ? DEFAULT_FRONT_BTN_CONFIRM : (uint8_t)FRONT_HW_CONFIRM;
+  const uint8_t defLeft = BoardConfig::hasHorizontalKeys() ? DEFAULT_FRONT_BTN_LEFT : (uint8_t)FRONT_HW_LEFT;
+  const uint8_t defRight = BoardConfig::hasHorizontalKeys() ? DEFAULT_FRONT_BTN_RIGHT : (uint8_t)FRONT_HW_RIGHT;
+  frontButtonBack = clamp(doc["frontButtonBack"] | defBack, FRONT_BUTTON_HARDWARE_COUNT, defBack);
+  frontButtonConfirm = clamp(doc["frontButtonConfirm"] | defConfirm, FRONT_BUTTON_HARDWARE_COUNT, defConfirm);
+  frontButtonLeft = clamp(doc["frontButtonLeft"] | defLeft, FRONT_BUTTON_HARDWARE_COUNT, defLeft);
+  frontButtonRight = clamp(doc["frontButtonRight"] | defRight, FRONT_BUTTON_HARDWARE_COUNT, defRight);
+  const uint8_t savedNavVer = doc["crossdeckNavVersion"] | (uint8_t)0;
+  if (savedNavVer == 0) {
+    // One-time upgrade for untouched upstream CrossPoint SD cards: switch the
+    // legacy (Back, Confirm, Left, Right) default to CrossDeck's default
+    // (Left, Back, Select, Right). Subsequent user choices are always preserved.
+    if (BoardConfig::hasHorizontalKeys() && frontButtonBack == FRONT_HW_BACK &&
+        frontButtonConfirm == FRONT_HW_CONFIRM && frontButtonLeft == FRONT_HW_LEFT &&
+        frontButtonRight == FRONT_HW_RIGHT) {
+      applyFrontButtonPreset(PRESET_LEFT_BACK_CONFIRM_RIGHT);
+    }
+    crossdeckNavVersion = 1;
+    needsResave = true;
+  } else {
+    crossdeckNavVersion = savedNavVer;
+  }
   validateFrontButtonMapping(s);
 
   // Reader font size — an actual point size since 1.5. Files written by 1.4 and

@@ -153,6 +153,10 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                          StrId::STR_CAT_CONTROLS));
 #endif
   emit(SettingInfo::Enum(
+      StrId::STR_MENU_SIDE_KEYS, &CrossPointSettings::menuNavAxis,
+      {StrId::STR_MENU_SIDE_AUTO, StrId::STR_MENU_SIDE_LR, StrId::STR_MENU_SIDE_UD}, "menuNavAxis",
+      StrId::STR_CAT_CONTROLS));
+  emit(SettingInfo::Enum(
       StrId::STR_SIDE_BTN_LAYOUT, &CrossPointSettings::sideButtonLayout,
       {StrId::STR_PREV_NEXT, StrId::STR_NEXT_PREV, StrId::STR_DISABLED, StrId::STR_NEXT_NEXT, StrId::STR_PREV_PREV},
       "sideButtonLayout", StrId::STR_CAT_CONTROLS));
@@ -185,9 +189,11 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
     emit(SettingInfo::Enum(StrId::STR_SHOW_READER_MENU, &CrossPointSettings::showReaderMenu,
                            {StrId::STR_STATE_OFF, StrId::STR_STATE_TAP, StrId::STR_STATE_SWIPE_UP}, "tapForReaderMenu",
                            StrId::STR_CAT_CONTROLS));
-  if (!BoardConfig::hasTouch())
+  if (!BoardConfig::hasTouch()) {
+    if (BoardConfig::hasHorizontalKeys()) emit(buildFrontButtonPresetSetting());
     emit(SettingInfo::Toggle(StrId::STR_FRONT_BTN_FOLLOW_ORIENTATION, &CrossPointSettings::frontButtonFollowOrientation,
                              "frontButtonFollowOrientation", StrId::STR_CAT_CONTROLS));
+  }
   emit(SettingInfo::Toggle(StrId::STR_SIDE_BTN_FOLLOW_ORIENTATION, &CrossPointSettings::sideButtonFollowOrientation,
                            "sideButtonFollowOrientation", StrId::STR_CAT_CONTROLS));
   emit(SettingInfo::Enum(StrId::STR_LONG_PRESS_BEHAVIOR, &CrossPointSettings::longPressButtonBehavior,

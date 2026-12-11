@@ -607,3 +607,27 @@ int MappedInputManager::getPressedFrontButton() const {
   }
   return -1;
 }
+
+bool MappedInputManager::hasEdgeSideButtons() const { return gpio.hasEdgeSideButtons(); }
+
+bool MappedInputManager::usesHorizontalSideButtonsInMenus() const {
+  return SETTINGS.useHorizontalSideButtonsInMenus(gpio.hasEdgeSideButtons());
+}
+
+MappedInputManager::Button MappedInputManager::menuButton(const Button button) const {
+  if (!usesHorizontalSideButtonsInMenus()) {
+    return button;
+  }
+  switch (button) {
+    case Button::Left:
+      return Button::Up;
+    case Button::Right:
+      return Button::Down;
+    case Button::Up:
+      return Button::Left;
+    case Button::Down:
+      return Button::Right;
+    default:
+      return button;
+  }
+}
