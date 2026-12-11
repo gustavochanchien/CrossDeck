@@ -595,7 +595,7 @@ bool XtcParser::openPageStream(uint32_t pageIndex, uint64_t& outPixelDataOffset,
 
 size_t XtcParser::readPageStreamAt(uint64_t fileOffset, uint8_t* dst, size_t len) {
   if (!m_isOpen || !dst || len == 0 || !ensureFileOpen()) return 0;
-  if (m_file.position() != fileOffset && !m_file.seek64(fileOffset)) return 0;
+  if (!m_file.seek64(fileOffset)) return 0;
   return static_cast<size_t>(m_file.read(dst, len));
 }
 

@@ -12,6 +12,7 @@ class HalFile {
 
  public:
   uint64_t fileSize64() const { return data ? data->size() : 0; }
+  size_t position() const { return pos; }
   bool seek(uint64_t offset) { return seek64(offset); }
   bool seek64(uint64_t offset) {
     if (!data || offset > data->size()) return false;

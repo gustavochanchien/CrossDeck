@@ -212,11 +212,13 @@ void NekoLiteActivity::refreshSdFreeSpace() {
   }
 }
 
-void NekoLiteActivity::scanDownloadedSeries() {
+void NekoLiteActivity::scanDownloadedSeries(const bool refreshFreeSpace) {
   downloadedSeries.clear();
   totalDownloadedChapters = 0;
   totalMangaBytes = 0;
-  refreshSdFreeSpace();
+  if (refreshFreeSpace) {
+    refreshSdFreeSpace();
+  }
 
   if (!Storage.exists(kMangaRootDir)) {
     downloadedSeriesSelected = 0;
@@ -348,7 +350,7 @@ int NekoLiteActivity::deleteReadChaptersInSeries(const std::string& seriesDir) {
     const std::string dirPath = std::string(kMangaRootDir) + "/" + seriesDir;
     Storage.rmdir(dirPath.c_str());
   }
-  scanDownloadedSeries();
+  scanDownloadedSeries(true);
   return deleted;
 }
 
@@ -1610,7 +1612,7 @@ void NekoLiteActivity::loop() {
                        opt.maxChapters > 0 ? "Starting chapter batch download..." : "Starting full series download...");
       } else if (opt.kind == SeriesOptionKind::OPEN_DOWNLOADS) {
         readStore.load();
-        scanDownloadedSeries();
+        scanDownloadedSeries(true);
         {
           RenderLock lock(*this);
           state = State::DOWNLOADED_SERIES;
@@ -1670,7 +1672,7 @@ void NekoLiteActivity::loop() {
         requestUpdate();
       } else if (homeSelected == 3) {
         readStore.load();
-        scanDownloadedSeries();
+        scanDownloadedSeries(true);
         {
           RenderLock lock(*this);
           state = State::DOWNLOADED_SERIES;
@@ -1928,7 +1930,7 @@ void NekoLiteActivity::loop() {
       }
       // Delete entire series folder from SD
       Storage.removeDir(dirPath.c_str());
-      scanDownloadedSeries();
+      scanDownloadedSeries(true);
       {
         RenderLock lock(*this);
         state = State::DOWNLOADED_SERIES;
@@ -2066,7 +2068,7 @@ void NekoLiteActivity::loop() {
         if (activeSeriesChapters.empty()) {
           const std::string dirPath = std::string(kMangaRootDir) + "/" + series;
           Storage.rmdir(dirPath.c_str());
-          scanDownloadedSeries();
+          scanDownloadedSeries(true);
           {
             RenderLock lock(*this);
             state = State::DOWNLOADED_SERIES;
@@ -2859,7 +2861,7 @@ void NekoLiteActivity::render(RenderLock&&) {
                          activeSeriesChapters[static_cast<size_t>(downloadedChapterSelected)].isRead;
     drawMenuButtonHints("Back", activeSeriesChapters.empty() ? "" : "Read",
                         activeSeriesChapters.empty() ? "" : "Options",
-                        activeSeriesChapters.empty() ? "" : (selRead ? "Unread" : "Mark Read"));
+                        activeSeriesChapters.empty() ? "" : (selRead ? "Unread" : "Done"));
     renderer.displayBuffer();
     return;
   }

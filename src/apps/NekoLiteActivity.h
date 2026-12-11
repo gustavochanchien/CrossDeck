@@ -176,7 +176,7 @@ class NekoLiteActivity final : public Activity {
   bool isSavedSeries(const std::string& id) const;
   void toggleSavedSeries(const std::string& id, const std::string& title);
   void refreshSdFreeSpace();
-  void scanDownloadedSeries();
+  void scanDownloadedSeries(bool refreshFreeSpace = false);
   void scanChaptersForSeries(const std::string& seriesDir);
   int deleteReadChaptersInSeries(const std::string& seriesDir);
   void markAllChaptersInSeries(const std::string& seriesDir, bool read);
