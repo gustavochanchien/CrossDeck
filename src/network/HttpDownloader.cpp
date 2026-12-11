@@ -127,6 +127,9 @@ bool HttpDownloader::fetchUrl(const std::string& url, const DataCallback& onData
       break;
     }
     applyCommonClientSetup(http);
+    // Reserve the 16.7 KB TLS record buffer up front while heap is contiguous so
+    // servers sending full TLS 1.3 records don't fail mid-body with MEMORY_E.
+    http.setReserveFullRecord(true);
     // Credentials belong to the starting origin only: a redirect to another
     // origin (a CDN) must not receive them.
     if (freeink::fetchOrigin(current) == startOrigin) {

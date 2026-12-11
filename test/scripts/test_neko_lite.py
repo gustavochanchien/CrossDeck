@@ -239,11 +239,28 @@ static void testValidatorsAndPaths() {
   assert(neko::buildChapterXtcPath("One Piece", "42", "11111111-1111-1111-1111-111111111111") ==
          "/Manga/One Piece/Ch_0042.xtc");
 
-  const std::string searchUrl = neko::buildSearchUrl("Chainsaw Man", 12, 0);
+  const std::string searchUrl = neko::buildSearchUrl("Chainsaw Man", 8, 0);
   assert(searchUrl.find("https://api.mangadex.org/manga?") == 0);
   assert(searchUrl.find("title=Chainsaw%20Man") != std::string::npos);
+  assert(searchUrl.find("hasAvailableChapters=true") != std::string::npos);
+  assert(searchUrl.find('[') == std::string::npos && searchUrl.find(']') == std::string::npos);
+
+  const std::string latestUrl = neko::buildLatestReadableUrl(14, 0);
+  assert(latestUrl.find("https://api.mangadex.org/chapter?") == 0);
+  assert(latestUrl.find("includeExternalUrl=0") != std::string::npos);
+  assert(latestUrl.find("includes%5B%5D=manga") != std::string::npos);
+  assert(latestUrl.find('[') == std::string::npos && latestUrl.find(']') == std::string::npos);
+
+  const std::string feedUrl = neko::buildChapterFeedUrl("a1c7c817-4e59-43b7-9365-09675a149a6f", 20, 0);
+  assert(feedUrl.find("translatedLanguage%5B%5D=en") != std::string::npos);
+  assert(feedUrl.find('[') == std::string::npos && feedUrl.find(']') == std::string::npos);
+
+  const std::string probeEn = neko::buildChapterProbeUrl("a1c7c817-4e59-43b7-9365-09675a149a6f", true);
+  assert(probeEn.find("translatedLanguage%5B%5D=en&limit=1") != std::string::npos);
+  assert(probeEn.find("includeExternalUrl") == std::string::npos);
 
   assert(neko::buildChapterFeedUrl("not-a-uuid").empty());
+  assert(neko::buildChapterProbeUrl("not-a-uuid").empty());
   assert(neko::buildAtHomeUrl("not-a-uuid").empty());
   std::printf("PASS: validators, URL builders, and FAT32 path sanitization\n");
 }
@@ -475,9 +492,74 @@ static void testMangaZoomViewport() {
   std::printf("PASS: MangaZoom 6-zone RTL viewport bounds & stepping\n");
 }
 
+static void testLatestReadableAndProbeSax() {
+  // Include a 2600-char description (> TOKEN_BUF_SIZE=2048) to ensure onStringPrefix safely clears pendingKey
+  std::string longDesc(2600, 'A');
+  const std::string json = std::string(R"({
+    "result": "ok",
+    "total": 999,
+    "data": [
+      {
+        "id": "11111111-1111-1111-1111-111111111111",
+        "type": "chapter",
+        "attributes": {"chapter": "12", "pages": 18},
+        "relationships": [
+          {"id": "00000000-0000-0000-0000-000000000099", "type": "scanlation_group"},
+          {
+            "id": "a1c7c817-4e59-43b7-9365-09675a149a6f",
+            "type": "manga",
+            "attributes": {
+              "description": {"en": ")") + longDesc + R"("},
+              "title": {"en": "The Ancient Magus' Bride"},
+              "status": "ongoing",
+              "year": 2013
+            }
+          }
+        ]
+      },
+      {
+        "id": "22222222-2222-2222-2222-222222222222",
+        "type": "chapter",
+        "relationships": [
+          {
+            "id": "a1c7c817-4e59-43b7-9365-09675a149a6f",
+            "type": "manga",
+            "attributes": {"title": {"en": "The Ancient Magus' Bride"}, "status": "ongoing", "year": 2013}
+          }
+        ]
+      },
+      {
+        "id": "33333333-3333-3333-3333-333333333333",
+        "type": "chapter",
+        "relationships": [
+          {
+            "id": "b2d8d928-5f60-54c8-a476-1a786b25ab70",
+            "type": "manga",
+            "attributes": {"title": {"ja": "日本語"}, "altTitles": [{"en": "Fool for the City"}], "status": "completed", "year": 2024}
+          }
+        ]
+      }
+    ]
+  })";
+
+  std::vector<neko::MangaSummary> list;
+  int total = 0;
+  assert(neko::parseLatestReadableJson(json, list, total));
+  assert(total == 999);
+  assert(list.size() == 2);  // Deduplicated second chapter of same manga
+  assert(list[0].title == "The Ancient Magus' Bride" && list[0].year == 2013);
+  assert(list[1].title == "Fool for the City" && list[1].status == "completed");
+
+  int probeTotal = 0;
+  assert(neko::parseTotalOnlyJson(R"({"result":"ok","data":[{"id":"1"}],"total":24})", probeTotal));
+  assert(probeTotal == 24);
+  std::printf("PASS: Latest readable dedup SAX & external-chapter probe SAX\n");
+}
+
 int main() {
   testValidatorsAndPaths();
   testMangaSearchSax();
+  testLatestReadableAndProbeSax();
   testChapterFeedSax();
   testAtHomeSax();
   testXtcRoundTripWithRealParser();

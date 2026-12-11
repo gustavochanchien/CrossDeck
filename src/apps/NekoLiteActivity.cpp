@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <BlePageTurner.h>
+#include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <Logging.h>
@@ -37,7 +38,8 @@ constexpr const char* kLibraryBakPath = "/.crossink/neko/library.json.bak";
 constexpr const char* kMangaRootDir = "/Manga";
 
 constexpr int kOuterX = 28;
-constexpr int kMangaPageSize = 12;
+constexpr int kMangaPageSize = 8;
+constexpr int kLatestBrowseBatch = 14;
 constexpr int kChapterPageSize = 20;
 constexpr size_t kMaxSavedSeries = 48;
 constexpr size_t kMaxLibraryBytes = 8192;
@@ -272,6 +274,12 @@ void NekoLiteActivity::setError(const std::string& msg, State backTarget) {
 }
 
 void NekoLiteActivity::ensureWifiThen(PendingAction action, const char* loadingTitle, const char* loadingDetail) {
+  // Release cached SD font glyph slabs before bringing up Wi-Fi/wolfSSL so TLS
+  // always has maximum contiguous heap headroom on ESP32-C3.
+  if (auto* fc = renderer.getFontCacheManager()) {
+    fc->releaseSdFontCaches();
+  }
+
   if (isWifiConnected()) {
     wifiUsed = true;
     {
@@ -360,17 +368,29 @@ void NekoLiteActivity::runPendingAction() {
 }
 
 void NekoLiteActivity::doFetchMangaList() {
+  // Reclaim stale list memory before opening a TLS session.
+  chapterList.clear();
+  chapterList.shrink_to_fit();
+  streamAtHome = neko::AtHomeInfo{};
+
   std::vector<neko::MangaSummary> results;
   int total = 0;
   std::string err;
-  const std::string q = (listMode == ListMode::SEARCH) ? searchQuery : "";
 
-  if (!neko::fetchMangaList(q, kMangaPageSize, mangaOffset, results, total, err)) {
-    setError(err.empty() ? "MangaDex search failed" : err, State::HOME);
+  bool ok = false;
+  if (listMode == ListMode::SEARCH) {
+    ok = neko::fetchMangaList(searchQuery, kMangaPageSize, mangaOffset, results, total, err);
+  } else {
+    ok = neko::fetchLatestReadable(kLatestBrowseBatch, mangaOffset, results, total, err);
+  }
+
+  if (!ok) {
+    setError(err.empty() ? "MangaDex request failed" : err, State::HOME);
     return;
   }
   if (results.empty()) {
-    setError(listMode == ListMode::SEARCH ? ("No manga found for \"" + searchQuery + "\"") : "No manga returned",
+    setError(listMode == ListMode::SEARCH ? ("No manga found for \"" + searchQuery + "\"")
+                                          : "No readable English manga returned",
              State::HOME);
     return;
   }
@@ -386,15 +406,29 @@ void NekoLiteActivity::doFetchMangaList() {
 }
 
 void NekoLiteActivity::doFetchChapters() {
+  chapterList.clear();
+  chapterList.shrink_to_fit();
+  streamAtHome = neko::AtHomeInfo{};
+
   std::vector<neko::MangaChapter> results;
   int total = 0;
   std::string err;
-  if (!neko::fetchChapterList(selectedManga.id, kChapterPageSize, chapterOffset, results, total, err)) {
+  const auto status = neko::fetchChapterList(selectedManga.id, kChapterPageSize, chapterOffset, results, total, err);
+  if (status == neko::ChapterFeedStatus::NETWORK_ERROR) {
     setError(err.empty() ? "Failed to fetch chapter list" : err, State::MANGA_LIST);
     return;
   }
+  if (status == neko::ChapterFeedStatus::EXTERNAL_ONLY_EN) {
+    setError("Licensed / external-only on MangaDex (no hosted EN pages). Try a spin-off or Latest Readable.",
+             State::MANGA_LIST);
+    return;
+  }
+  if (status == neko::ChapterFeedStatus::OTHER_LANGUAGES_ONLY) {
+    setError("No English chapters hosted on MangaDex (other languages only).", State::MANGA_LIST);
+    return;
+  }
   if (results.empty()) {
-    setError("No downloadable English chapters found", State::MANGA_LIST);
+    setError("No downloadable English chapters found for this title.", State::MANGA_LIST);
     return;
   }
 
@@ -518,6 +552,7 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
   std::vector<std::string> downloadedFiles;
   downloadedFiles.reserve(pages.size());
   bool cancelled = false;
+  neko::PageSession pageSession;
 
   for (size_t i = 0; i < pages.size(); ++i) {
     mappedInput.update();
@@ -545,19 +580,15 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
     char tmpPath[80];
     snprintf(tmpPath, sizeof(tmpPath), "%s/p%04u.img", kNekoTmpDir, static_cast<unsigned>(i));
 
-    if (!neko::downloadPageToFile(pageUrl, tmpPath, &cancelled, err)) {
+    if (!pageSession.downloadToFile(pageUrl, tmpPath, &cancelled, err)) {
       if (cancelled) break;
-      LOG_INF("NEKO", "Retrying page %u after error: %s", static_cast<unsigned>(i + 1), err.c_str());
-      delay(250);
-      if (!neko::downloadPageToFile(pageUrl, tmpPath, &cancelled, err)) {
-        if (cancelled) break;
-        LOG_ERR("NEKO", "Skipping page %u: %s", static_cast<unsigned>(i + 1), err.c_str());
-        Storage.remove(tmpPath);
-        continue;
-      }
+      LOG_ERR("NEKO", "Skipping page %u: %s", static_cast<unsigned>(i + 1), err.c_str());
+      Storage.remove(tmpPath);
+      continue;
     }
     downloadedFiles.emplace_back(tmpPath);
   }
+  pageSession.close();
 
   if (cancelled || downloadedFiles.empty()) {
     cleanupTempDir();
@@ -845,8 +876,9 @@ void NekoLiteActivity::loop() {
       return;
     }
     if (mappedInput.wasPressed(navRight)) {
-      if (listMode != ListMode::SAVED && mangaOffset + kMangaPageSize < mangaTotal) {
-        mangaOffset += kMangaPageSize;
+      const int pageStep = (listMode == ListMode::SEARCH) ? kMangaPageSize : kLatestBrowseBatch;
+      if (listMode != ListMode::SAVED && mangaOffset + pageStep < mangaTotal) {
+        mangaOffset += pageStep;
         ensureWifiThen(PendingAction::FETCH_MANGA_LIST);
       } else {
         const auto& m = mangaList[static_cast<size_t>(mangaSelected)];
@@ -861,8 +893,9 @@ void NekoLiteActivity::loop() {
       return;
     }
     if (mappedInput.wasPressed(navLeft)) {
-      if (listMode != ListMode::SAVED && mangaOffset >= kMangaPageSize) {
-        mangaOffset -= kMangaPageSize;
+      const int pageStep = (listMode == ListMode::SEARCH) ? kMangaPageSize : kLatestBrowseBatch;
+      if (listMode != ListMode::SAVED && mangaOffset >= pageStep) {
+        mangaOffset -= pageStep;
         ensureWifiThen(PendingAction::FETCH_MANGA_LIST);
       } else {
         const auto& m = mangaList[static_cast<size_t>(mangaSelected)];
@@ -1110,13 +1143,10 @@ void NekoLiteActivity::drawHeader(const Rect& safe, const char* title, const std
 void NekoLiteActivity::drawMenuButtonHints(const char* backLabel, const char* confirmLabel, const char* auxLeft,
                                            const char* auxRight) const {
   const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
-  const auto labels = mappedInput.mapLabels(backLabel, confirmLabel, sideHoriz ? "Up" : auxLeft,
-                                            sideHoriz ? "Down" : auxRight);
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
-  if (auxLeft[0] || auxRight[0]) {
-    GUI.drawSideButtonHints(renderer, sideHoriz ? auxLeft : (mappedInput.hasEdgeSideButtons() ? "^" : auxRight),
-                            sideHoriz ? auxRight : (mappedInput.hasEdgeSideButtons() ? "v" : auxLeft));
-  }
+  const auto hints = mappedInput.mapMenuHints(backLabel, confirmLabel, sideHoriz ? "Up" : "^", sideHoriz ? "Down" : "v",
+                                              auxLeft, auxRight);
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
 }
 
 void NekoLiteActivity::render(RenderLock&&) {
@@ -1151,7 +1181,7 @@ void NekoLiteActivity::render(RenderLock&&) {
 
     const HomeRow rows[4] = {
         {"Search MangaDex...", searchQuery.empty() ? "Find any manga by title (Wi-Fi)" : ("Last: " + searchQuery)},
-        {"Popular Manga", "Top English-translated series (Wi-Fi)"},
+        {"Latest Readable (EN)", "Directly hosted English chapters (Wi-Fi)"},
         {"Starred Books", savedSub},
         {"Downloads", dlSub},
     };
@@ -1179,7 +1209,7 @@ void NekoLiteActivity::render(RenderLock&&) {
 
   if (state == State::MANGA_LIST) {
     const char* title = (listMode == ListMode::SEARCH)    ? "Search Results"
-                        : (listMode == ListMode::POPULAR) ? "Popular Manga"
+                        : (listMode == ListMode::POPULAR) ? "Latest Readable"
                                                           : "Starred Books";
     char badge[32];
     snprintf(badge, sizeof(badge), "%d-%d / %d", mangaList.empty() ? 0 : mangaOffset + 1,
@@ -1401,12 +1431,43 @@ void NekoLiteActivity::render(RenderLock&&) {
     return;
   }
 
-  // State::ERROR
+  // State::ERROR (word-wrap up to 4 lines so full explanations stay readable)
   drawHeader(safe, "Neko-Lite", "Notice");
-  const int midY = bodyTop + (bodyBottom - bodyTop) / 3;
+  const int midY = bodyTop + (bodyBottom - bodyTop) / 4;
   renderer.drawCenteredText(UI_12_FONT_ID, midY, "Could not complete request", true, EpdFontFamily::BOLD);
-  const std::string errLine = renderer.truncatedText(SMALL_FONT_ID, errorMsg.c_str(), contentW);
-  renderer.drawCenteredText(SMALL_FONT_ID, midY + 46, errLine.c_str(), true);
+  const int lineH = renderer.getLineHeight(SMALL_FONT_ID) + 6;
+  std::string rem = errorMsg;
+  int lineY = midY + 46;
+  for (int lineIdx = 0; lineIdx < 4 && !rem.empty(); ++lineIdx) {
+    if (renderer.getTextWidth(SMALL_FONT_ID, rem.c_str()) <= contentW || lineIdx == 3) {
+      const std::string line = renderer.truncatedText(SMALL_FONT_ID, rem.c_str(), contentW);
+      renderer.drawCenteredText(SMALL_FONT_ID, lineY, line.c_str(), true);
+      break;
+    }
+    size_t bestCut = 0;
+    for (size_t pos = 0; pos < rem.size();) {
+      const size_t nextSpace = rem.find(' ', pos);
+      const size_t end = (nextSpace == std::string::npos) ? rem.size() : nextSpace;
+      const std::string cand = rem.substr(0, end);
+      if (renderer.getTextWidth(SMALL_FONT_ID, cand.c_str()) <= contentW) {
+        bestCut = end;
+        if (nextSpace == std::string::npos) break;
+        pos = nextSpace + 1;
+      } else {
+        break;
+      }
+    }
+    if (bestCut == 0) {
+      const std::string line = renderer.truncatedText(SMALL_FONT_ID, rem.c_str(), contentW);
+      renderer.drawCenteredText(SMALL_FONT_ID, lineY, line.c_str(), true);
+      break;
+    }
+    const std::string line = rem.substr(0, bestCut);
+    renderer.drawCenteredText(SMALL_FONT_ID, lineY, line.c_str(), true);
+    rem.erase(0, bestCut);
+    while (!rem.empty() && rem.front() == ' ') rem.erase(rem.begin());
+    lineY += lineH;
+  }
   drawMenuButtonHints("Back", "OK");
   renderer.displayBuffer();
 }

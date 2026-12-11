@@ -47,21 +47,53 @@ std::string formatChapterFilename(const std::string& chapterNum, const std::stri
 std::string buildChapterXtcPath(const std::string& mangaTitle, const std::string& chapterNum,
                                 const std::string& chapterId);
 
-std::string buildSearchUrl(const std::string& query, int limit = 12, int offset = 0);
+std::string buildSearchUrl(const std::string& query, int limit = 8, int offset = 0);
+std::string buildLatestReadableUrl(int limit = 16, int offset = 0);
 std::string buildChapterFeedUrl(const std::string& mangaId, int limit = 20, int offset = 0);
+std::string buildChapterProbeUrl(const std::string& mangaId, bool englishOnly = true);
 std::string buildAtHomeUrl(const std::string& chapterId);
 
 // Streaming SAX parsers for MangaDex API v5 responses (can be fed chunk-by-chunk or whole string)
 bool parseMangaSearchJson(const std::string& json, std::vector<MangaSummary>& outManga, int& outTotal);
+bool parseLatestReadableJson(const std::string& json, std::vector<MangaSummary>& outManga, int& outTotal);
 bool parseChapterFeedJson(const std::string& json, std::vector<MangaChapter>& outChapters, int& outTotal);
+bool parseTotalOnlyJson(const std::string& json, int& outTotal);
 bool parseAtHomeServerJson(const std::string& json, AtHomeInfo& outInfo);
 
 #ifndef NEKO_HOST_TEST
+enum class ChapterFeedStatus : uint8_t {
+  OK = 0,
+  NETWORK_ERROR,
+  EXTERNAL_ONLY_EN,    // MangaDex has EN chapters, but all are external publisher links (DMCA/licensed)
+  OTHER_LANGUAGES_ONLY, // No hosted EN chapters, only non-English hosted chapters exist
+  NONE_FOUND,
+};
+
+// Reusable keep-alive HTTPS page downloader: downloads all pages of a chapter
+// over a single wolfSSL TLS session instead of a fresh handshake per page.
+class PageSession {
+ public:
+  PageSession();
+  ~PageSession();
+  PageSession(const PageSession&) = delete;
+  PageSession& operator=(const PageSession&) = delete;
+
+  bool downloadToFile(const std::string& url, const std::string& destPath, const bool* cancelFlag,
+                      std::string& outError);
+  void close();
+
+ private:
+  struct Impl;
+  Impl* impl_ = nullptr;
+};
+
 // Live network operations over HTTPS (streamed directly into SAX parsers or SD files)
 bool fetchMangaList(const std::string& query, int limit, int offset, std::vector<MangaSummary>& outManga, int& outTotal,
                     std::string& outError);
-bool fetchChapterList(const std::string& mangaId, int limit, int offset, std::vector<MangaChapter>& outChapters,
-                      int& outTotal, std::string& outError);
+bool fetchLatestReadable(int limit, int offset, std::vector<MangaSummary>& outManga, int& outTotal,
+                         std::string& outError);
+ChapterFeedStatus fetchChapterList(const std::string& mangaId, int limit, int offset,
+                                   std::vector<MangaChapter>& outChapters, int& outTotal, std::string& outError);
 bool fetchAtHomeServer(const std::string& chapterId, AtHomeInfo& outInfo, std::string& outError);
 bool downloadPageToFile(const std::string& url, const std::string& destPath, const bool* cancelFlag,
                         std::string& outError);
