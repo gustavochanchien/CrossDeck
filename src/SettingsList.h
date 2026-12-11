@@ -301,7 +301,7 @@ inline std::vector<HomeThemeOption> homeThemeOptions() {
 
 inline SettingInfo buildFrontButtonPresetSetting() {
   std::vector<StrId> labels = {
-      StrId::STR_FRONT_LAYOUT_LBCR, StrId::STR_FRONT_LAYOUT_BCLR, StrId::STR_FRONT_LAYOUT_LCBR,
+      StrId::STR_FRONT_LAYOUT_LCBR, StrId::STR_FRONT_LAYOUT_LBCR, StrId::STR_FRONT_LAYOUT_BCLR,
       StrId::STR_FRONT_LAYOUT_LRBC, StrId::STR_FRONT_LAYOUT_BCRL,
   };
   if (SETTINGS.frontButtonPresetIndex() == CrossPointSettings::PRESET_CUSTOM) {

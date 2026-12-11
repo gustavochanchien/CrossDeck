@@ -260,7 +260,7 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     lineSpacing = legacyValue + 1 < LINE_COMPRESSION_COUNT ? static_cast<uint8_t>(legacyValue + 1) : LINE_SPACING_120;
     needsResave = true;
   }
-  // Front button remap — default to CrossDeck's Left/Back/Select/Right layout.
+  // Front button remap — default to CrossDeck's Left/Select/Back/Right layout.
   const uint8_t defBack = BoardConfig::hasHorizontalKeys() ? DEFAULT_FRONT_BTN_BACK : (uint8_t)FRONT_HW_BACK;
   const uint8_t defConfirm = BoardConfig::hasHorizontalKeys() ? DEFAULT_FRONT_BTN_CONFIRM : (uint8_t)FRONT_HW_CONFIRM;
   const uint8_t defLeft = BoardConfig::hasHorizontalKeys() ? DEFAULT_FRONT_BTN_LEFT : (uint8_t)FRONT_HW_LEFT;
@@ -270,16 +270,19 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   frontButtonLeft = clamp(doc["frontButtonLeft"] | defLeft, FRONT_BUTTON_HARDWARE_COUNT, defLeft);
   frontButtonRight = clamp(doc["frontButtonRight"] | defRight, FRONT_BUTTON_HARDWARE_COUNT, defRight);
   const uint8_t savedNavVer = doc["crossdeckNavVersion"] | (uint8_t)0;
-  if (savedNavVer == 0) {
-    // One-time upgrade for untouched upstream CrossPoint SD cards: switch the
-    // legacy (Back, Confirm, Left, Right) default to CrossDeck's default
-    // (Left, Back, Select, Right). Subsequent user choices are always preserved.
-    if (BoardConfig::hasHorizontalKeys() && frontButtonBack == FRONT_HW_BACK &&
-        frontButtonConfirm == FRONT_HW_CONFIRM && frontButtonLeft == FRONT_HW_LEFT &&
-        frontButtonRight == FRONT_HW_RIGHT) {
-      applyFrontButtonPreset(PRESET_LEFT_BACK_CONFIRM_RIGHT);
+  if (savedNavVer < 2) {
+    // One-time upgrade for untouched upstream CrossPoint SD cards (0,1,2,3) or
+    // untouched CrossDeck nav v1 default (Left, Back, Select, Right) to
+    // CrossDeck's default (Left, Select, Back, Right). User choices stay preserved.
+    const bool untouchedUpstream = (savedNavVer == 0 && frontButtonBack == FRONT_HW_BACK &&
+                                    frontButtonConfirm == FRONT_HW_CONFIRM && frontButtonLeft == FRONT_HW_LEFT &&
+                                    frontButtonRight == FRONT_HW_RIGHT);
+    const bool untouchedV1 = (savedNavVer == 1 && frontButtonLeft == 0 && frontButtonBack == 1 &&
+                              frontButtonConfirm == 2 && frontButtonRight == 3);
+    if (BoardConfig::hasHorizontalKeys() && (untouchedUpstream || untouchedV1)) {
+      applyFrontButtonPreset(PRESET_LEFT_CONFIRM_BACK_RIGHT);
     }
-    crossdeckNavVersion = 1;
+    crossdeckNavVersion = 2;
     needsResave = true;
   } else {
     crossdeckNavVersion = savedNavVer;

@@ -100,17 +100,17 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     FRONT_BUTTON_HARDWARE_COUNT
   };
 
-  // CrossDeck default bottom-4 layout (left to right): Left (0), Back (1), Select (2), Right (3).
+  // CrossDeck default bottom-4 layout (left to right): Left (0), Select (1), Back (2), Right (3).
   static constexpr uint8_t DEFAULT_FRONT_BTN_LEFT = FRONT_HW_BACK;
-  static constexpr uint8_t DEFAULT_FRONT_BTN_BACK = FRONT_HW_CONFIRM;
-  static constexpr uint8_t DEFAULT_FRONT_BTN_CONFIRM = FRONT_HW_LEFT;
+  static constexpr uint8_t DEFAULT_FRONT_BTN_CONFIRM = FRONT_HW_CONFIRM;
+  static constexpr uint8_t DEFAULT_FRONT_BTN_BACK = FRONT_HW_LEFT;
   static constexpr uint8_t DEFAULT_FRONT_BTN_RIGHT = FRONT_HW_RIGHT;
 
   // Named front-button presets selectable in Settings -> Controls -> Front buttons.
   enum FRONT_BUTTON_PRESET : uint8_t {
-    PRESET_LEFT_BACK_CONFIRM_RIGHT = 0,  // CrossDeck default: Left / Back / Select / Right
-    PRESET_BACK_CONFIRM_LEFT_RIGHT = 1,  // CrossPoint classic: Back / Select / Left / Right
-    PRESET_LEFT_CONFIRM_BACK_RIGHT = 2,  // Left / Select / Back / Right
+    PRESET_LEFT_CONFIRM_BACK_RIGHT = 0,  // CrossDeck default: Left / Select / Back / Right
+    PRESET_LEFT_BACK_CONFIRM_RIGHT = 1,  // Left / Back / Select / Right
+    PRESET_BACK_CONFIRM_LEFT_RIGHT = 2,  // CrossPoint classic: Back / Select / Left / Right
     PRESET_LEFT_RIGHT_BACK_CONFIRM = 3,  // Left / Right / Back / Select
     PRESET_BACK_CONFIRM_RIGHT_LEFT = 4,  // Back / Select / Right / Left
     PRESET_CUSTOM = 5,                   // Any other custom permutation from Remap Front Buttons
@@ -346,7 +346,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t frontButtonLayout = LEFT_BACK_CONFIRM_RIGHT;
   uint8_t sideButtonLayout = PREV_NEXT;
   uint8_t menuNavAxis = MENU_SIDE_AUTO;
-  uint8_t crossdeckNavVersion = 1;
+  uint8_t crossdeckNavVersion = 2;
   uint8_t frontButtonFollowOrientation = 0;
   uint8_t sideButtonFollowOrientation = 0;
   // Front button remap (logical -> hardware)
@@ -363,14 +363,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   }
 
   uint8_t frontButtonPresetIndex() const {
+    if (frontButtonLeft == 0 && frontButtonConfirm == 1 && frontButtonBack == 2 && frontButtonRight == 3) {
+      return PRESET_LEFT_CONFIRM_BACK_RIGHT;
+    }
     if (frontButtonLeft == 0 && frontButtonBack == 1 && frontButtonConfirm == 2 && frontButtonRight == 3) {
       return PRESET_LEFT_BACK_CONFIRM_RIGHT;
     }
     if (frontButtonBack == 0 && frontButtonConfirm == 1 && frontButtonLeft == 2 && frontButtonRight == 3) {
       return PRESET_BACK_CONFIRM_LEFT_RIGHT;
-    }
-    if (frontButtonLeft == 0 && frontButtonConfirm == 1 && frontButtonBack == 2 && frontButtonRight == 3) {
-      return PRESET_LEFT_CONFIRM_BACK_RIGHT;
     }
     if (frontButtonLeft == 0 && frontButtonRight == 1 && frontButtonBack == 2 && frontButtonConfirm == 3) {
       return PRESET_LEFT_RIGHT_BACK_CONFIRM;
@@ -383,6 +383,12 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
 
   void applyFrontButtonPreset(const uint8_t preset) {
     switch (preset) {
+      case PRESET_LEFT_CONFIRM_BACK_RIGHT:
+        frontButtonLeft = 0;
+        frontButtonConfirm = 1;
+        frontButtonBack = 2;
+        frontButtonRight = 3;
+        break;
       case PRESET_LEFT_BACK_CONFIRM_RIGHT:
         frontButtonLeft = 0;
         frontButtonBack = 1;
@@ -393,12 +399,6 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
         frontButtonBack = 0;
         frontButtonConfirm = 1;
         frontButtonLeft = 2;
-        frontButtonRight = 3;
-        break;
-      case PRESET_LEFT_CONFIRM_BACK_RIGHT:
-        frontButtonLeft = 0;
-        frontButtonConfirm = 1;
-        frontButtonBack = 2;
         frontButtonRight = 3;
         break;
       case PRESET_LEFT_RIGHT_BACK_CONFIRM:

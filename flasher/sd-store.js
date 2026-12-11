@@ -31,9 +31,9 @@ export const BUILTIN_APP_IDS = new Set(BUILTIN_APPS.map((a) => a.id));
 
 // Matches CrossPointSettings::FRONT_BUTTON_PRESET in src/CrossPointSettings.h
 export const FRONT_BUTTON_PRESETS = [
-  { id: 0, label: "Left / Back / Sel / Right (CrossDeck Default)", left: 0, back: 1, confirm: 2, right: 3 },
-  { id: 1, label: "Back / Sel / Left / Right (CrossPoint Classic)", back: 0, confirm: 1, left: 2, right: 3 },
-  { id: 2, label: "Left / Sel / Back / Right", left: 0, confirm: 1, back: 2, right: 3 },
+  { id: 0, label: "Left / Sel / Back / Right (CrossDeck Default)", left: 0, confirm: 1, back: 2, right: 3 },
+  { id: 1, label: "Left / Back / Sel / Right", left: 0, back: 1, confirm: 2, right: 3 },
+  { id: 2, label: "Back / Sel / Left / Right (CrossPoint Classic)", back: 0, confirm: 1, left: 2, right: 3 },
   { id: 3, label: "Left / Right / Back / Sel", left: 0, right: 1, back: 2, confirm: 3 },
   { id: 4, label: "Back / Sel / Right / Left", back: 0, confirm: 1, right: 2, left: 3 },
 ];
@@ -214,8 +214,8 @@ export function validateWasmBinary(bytes) {
 
 export function detectFrontButtonPreset(settings) {
   const left = settings?.frontButtonLeft ?? 0;
-  const back = settings?.frontButtonBack ?? 1;
-  const confirm = settings?.frontButtonConfirm ?? 2;
+  const confirm = settings?.frontButtonConfirm ?? 1;
+  const back = settings?.frontButtonBack ?? 2;
   const right = settings?.frontButtonRight ?? 3;
   const found = FRONT_BUTTON_PRESETS.find(
     (p) => p.left === left && p.back === back && p.confirm === confirm && p.right === right
@@ -232,7 +232,7 @@ export function applyFrontButtonPreset(settings, presetId) {
     next.frontButtonConfirm = preset.confirm;
     next.frontButtonRight = preset.right;
   }
-  next.crossdeckNavVersion = 1;
+  next.crossdeckNavVersion = 2;
   return next;
 }
 
@@ -514,11 +514,11 @@ export class CrossDeckSdStore {
     const exists = raw !== null && typeof raw === "object" && !Array.isArray(raw);
     const defaults = {
       frontButtonLeft: 0,
-      frontButtonBack: 1,
-      frontButtonConfirm: 2,
+      frontButtonConfirm: 1,
+      frontButtonBack: 2,
       frontButtonRight: 3,
       menuNavAxis: 0,
-      crossdeckNavVersion: 1,
+      crossdeckNavVersion: 2,
       uiTheme: 5,
       fastUiRefresh: 0,
       screenInverted: 0,
@@ -927,11 +927,11 @@ export async function createDemoSdStore() {
 
   await store.saveSettings({
     frontButtonLeft: 0,
-    frontButtonBack: 1,
-    frontButtonConfirm: 2,
+    frontButtonConfirm: 1,
+    frontButtonBack: 2,
     frontButtonRight: 3,
     menuNavAxis: 0,
-    crossdeckNavVersion: 1,
+    crossdeckNavVersion: 2,
     uiTheme: 5,
     fastUiRefresh: 0,
     screenInverted: 0,

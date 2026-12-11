@@ -815,7 +815,7 @@ function initEvents() {
       if (presetVal >= 0 && presetVal <= 4) {
         next = applyFrontButtonPreset(next, presetVal);
       } else {
-        next.crossdeckNavVersion = 1;
+        next.crossdeckNavVersion = 2;
       }
       next.menuNavAxis = Number($("setMenuSideKeys").value);
       next.uiTheme = Number($("setUiTheme").value);

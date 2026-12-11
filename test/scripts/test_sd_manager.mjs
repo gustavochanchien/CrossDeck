@@ -49,21 +49,21 @@ await store.writeJson("/.crosspoint/settings.json", {
 });
 let loadedSettings = await store.loadSettings();
 assert.equal(loadedSettings.exists, true);
-assert.equal(detectFrontButtonPreset(loadedSettings.data), 1); // CrossPoint Classic
+assert.equal(detectFrontButtonPreset(loadedSettings.data), 2); // CrossPoint Classic
 
 for (const preset of FRONT_BUTTON_PRESETS) {
   const updated = applyFrontButtonPreset(loadedSettings.data, preset.id);
   assert.equal(detectFrontButtonPreset(updated), preset.id);
-  assert.equal(updated.crossdeckNavVersion, 1);
+  assert.equal(updated.crossdeckNavVersion, 2);
 }
 
 const savedSettings = await store.saveSettings(applyFrontButtonPreset(loadedSettings.data, 0));
 assert.equal(savedSettings.frontButtonLeft, 0);
-assert.equal(savedSettings.frontButtonBack, 1);
-assert.equal(savedSettings.frontButtonConfirm, 2);
+assert.equal(savedSettings.frontButtonConfirm, 1);
+assert.equal(savedSettings.frontButtonBack, 2);
 assert.equal(savedSettings.frontButtonRight, 3);
 assert.equal(savedSettings.customUnknownKey, "preserve-me");
-assert.equal(savedSettings.crossdeckNavVersion, 1);
+assert.equal(savedSettings.crossdeckNavVersion, 2);
 console.log("PASS: Settings & Front Button Layout preset persistence");
 
 // 4. WASM app install, KV storage, upgrade preserving data/, and reserved built-in ID check

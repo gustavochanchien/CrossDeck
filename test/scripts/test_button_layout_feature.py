@@ -27,7 +27,7 @@ def main() -> None:
     # 1. Static invariants: persistence, one-time migration, settings UI, web UI, upright edge arrows.
     assert 'doc["crossdeckNavVersion"] = crossdeckNavVersion;' in settings_cpp
     assert 'doc["crossdeckNavVersion"] | (uint8_t)0' in settings_cpp
-    assert "applyFrontButtonPreset(PRESET_LEFT_BACK_CONFIRM_RIGHT);" in settings_cpp
+    assert "applyFrontButtonPreset(PRESET_LEFT_CONFIRM_BACK_RIGHT);" in settings_cpp
     assert '"frontButtonPreset"' in settings_act
     assert "&CrossPointSettings::menuNavAxis" in settings_act
     assert "'frontButtonPreset'" in settings_html
@@ -121,18 +121,18 @@ int main() {
   GfxRenderer renderer;
   MappedInputManager input(gpio, renderer);
 
-  // Default CrossDeck layout: Left (0), Back (1), Select (2), Right (3).
+  // Default CrossDeck layout: Left (0), Select (1), Back (2), Right (3).
   assert(SETTINGS.frontButtonLeft == 0);
-  assert(SETTINGS.frontButtonBack == 1);
-  assert(SETTINGS.frontButtonConfirm == 2);
+  assert(SETTINGS.frontButtonConfirm == 1);
+  assert(SETTINGS.frontButtonBack == 2);
   assert(SETTINGS.frontButtonRight == 3);
-  assert(SETTINGS.frontButtonPresetIndex() == CrossPointSettings::PRESET_LEFT_BACK_CONFIRM_RIGHT);
+  assert(SETTINGS.frontButtonPresetIndex() == CrossPointSettings::PRESET_LEFT_CONFIRM_BACK_RIGHT);
 
-  // Bottom hints on X3 render left-to-right as [Up] [Resume] [Select] [Down].
+  // Bottom hints on X3 render left-to-right as [Up] [Select] [Resume] [Down].
   const auto defLabels = input.mapLabels("Resume", "Select", "Up", "Down");
   assert(std::strcmp(defLabels.btn1, "Up") == 0);
-  assert(std::strcmp(defLabels.btn2, "Resume") == 0);
-  assert(std::strcmp(defLabels.btn3, "Select") == 0);
+  assert(std::strcmp(defLabels.btn2, "Select") == 0);
+  assert(std::strcmp(defLabels.btn3, "Resume") == 0);
   assert(std::strcmp(defLabels.btn4, "Down") == 0);
 
   // All 5 named presets round-trip and produce distinct physical orders.

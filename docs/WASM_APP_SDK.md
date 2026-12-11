@@ -80,8 +80,8 @@ Host button IDs automatically follow the user's **Settings → Controls → Fron
 | `1` | Down | Bottom #4 (`Down` / `Right`) |
 | `2` | Left | Left side edge (`<`) |
 | `3` | Right | Right side edge (`>`) |
-| `4` | Confirm / Select | Bottom #3 (`Select`) |
-| `5` | Back | Bottom #2 (`Back`) |
+| `4` | Confirm / Select | Bottom #2 (`Select`) |
+| `5` | Back | Bottom #3 (`Back`) |
 
 ---
 
