@@ -110,6 +110,7 @@ const el = {
   releaseSelect: document.getElementById("releaseSelect"),
   downloadBinBtn: document.getElementById("downloadBinBtn"),
   releaseEmptyNotice: document.getElementById("releaseEmptyNotice"),
+  switchLocalQuickBtn: document.getElementById("switchLocalQuickBtn"),
   releaseNotesBox: document.getElementById("releaseNotesBox"),
   binDropzone: document.getElementById("binDropzone"),
   binFileInput: document.getElementById("binFileInput"),
@@ -171,12 +172,13 @@ function escapeHtml(value) {
 
 function showStatus(kind, htmlMessage) {
   if (!htmlMessage) {
-    el.statusBanner.className = "callout hidden";
+    el.statusBanner.className = "notice hidden";
     el.statusBanner.innerHTML = "";
     return;
   }
-  el.statusBanner.className = `callout ${kind}`;
-  el.statusBanner.innerHTML = `<div>${htmlMessage}</div>`;
+  el.statusBanner.className = `notice ${kind}`;
+  el.statusBanner.innerHTML = `<div>${htmlMessage}</div><button class="notice-close" type="button" aria-label="Dismiss">&times;</button>`;
+  el.statusBanner.querySelector(".notice-close")?.addEventListener("click", () => showStatus(null, ""));
 }
 
 function setProgress(label, pct) {
@@ -232,9 +234,9 @@ function renderDevices() {
     btn.innerHTML = `
       <div class="device-name">
         <span>${dev.name}</span>
-        ${dev.badge ? `<span class="device-badge">${dev.badge}</span>` : ""}
+        ${state.selectedDevice.id === dev.id ? `<span class="device-badge" aria-hidden="true"></span>` : ""}
       </div>
-      <div class="device-meta">${dev.chip} &bull; ${dev.screen}</div>
+      <div class="device-meta">${dev.chip}</div>
     `;
     btn.addEventListener("click", () => {
       state.selectedDevice = dev;
@@ -446,21 +448,21 @@ function refreshValidationAndControls() {
       state.selectedDevice
     );
     if (!check.ok) {
-      el.validationAlert.className = "callout error";
+      el.validationAlert.className = "notice error";
       el.validationAlert.innerHTML = `<div><strong>Cannot flash this binary:</strong><br/>${check.errors.map(escapeHtml).join("<br/>")}</div>`;
       el.flashBtn.disabled = true;
       return;
     }
     if (check.warnings.length > 0) {
-      el.validationAlert.className = "callout warn";
+      el.validationAlert.className = "notice warn";
       el.validationAlert.innerHTML = `<div><strong>Heads up:</strong> ${check.warnings.map(escapeHtml).join(" ")}</div>`;
     } else {
-      el.validationAlert.className = "callout hidden";
+      el.validationAlert.className = "notice hidden";
       el.validationAlert.innerHTML = "";
     }
     el.flashBtn.disabled = !canOperate || !state.firmwareBytes;
   } else {
-    el.validationAlert.className = "callout hidden";
+    el.validationAlert.className = "notice hidden";
     el.validationAlert.innerHTML = "";
     el.flashBtn.disabled = true;
   }
@@ -490,23 +492,21 @@ function renderPartitionSummary() {
   const inactivePart = inactiveIdx === 0 ? p.app0 : p.app1;
 
   el.partitionSummary.innerHTML = `
-    <div class="inspect-grid">
-      <div class="inspect-item">
-        <label>Active Boot Slot</label>
-        <div class="val mono">${escapeHtml(activeName)} (seq ${ota ? ota.activeSeq : 0})</div>
-      </div>
-      <div class="inspect-item">
-        <label>app0 (ota_0)</label>
-        <div class="val mono">${formatHexOffset(p.app0.offset)} · ${formatBytes(p.app0.size)}</div>
-      </div>
-      <div class="inspect-item">
-        <label>app1 (ota_1)</label>
-        <div class="val mono">${p.app1 ? `${formatHexOffset(p.app1.offset)} · ${formatBytes(p.app1.size)}` : "—"}</div>
-      </div>
-      <div class="inspect-item">
-        <label>otadata</label>
-        <div class="val mono">${p.otadata ? formatHexOffset(p.otadata.offset) : formatHexOffset(DEFAULT_OTADATA_OFFSET)}</div>
-      </div>
+    <div class="meta-cell">
+      <span>Active Slot</span>
+      <strong class="mono">${escapeHtml(activeName)} (seq ${ota ? ota.activeSeq : 0})</strong>
+    </div>
+    <div class="meta-cell">
+      <span>app0 (ota_0)</span>
+      <strong class="mono">${formatHexOffset(p.app0.offset)} · ${formatBytes(p.app0.size)}</strong>
+    </div>
+    <div class="meta-cell">
+      <span>app1 (ota_1)</span>
+      <strong class="mono">${p.app1 ? `${formatHexOffset(p.app1.offset)} · ${formatBytes(p.app1.size)}` : "—"}</strong>
+    </div>
+    <div class="meta-cell">
+      <span>otadata</span>
+      <strong class="mono">${p.otadata ? formatHexOffset(p.otadata.offset) : formatHexOffset(DEFAULT_OTADATA_OFFSET)}</strong>
     </div>
   `;
 
@@ -908,6 +908,7 @@ async function handleLocalFile(file) {
 
 el.tabOfficial.addEventListener("click", () => switchSourceTab("official"));
 el.tabLocal.addEventListener("click", () => switchSourceTab("local"));
+el.switchLocalQuickBtn?.addEventListener("click", () => switchSourceTab("local"));
 el.releaseSelect.addEventListener("change", () => {
   state.selectedReleaseTag = el.releaseSelect.value;
   syncSelectedReleaseAsset();

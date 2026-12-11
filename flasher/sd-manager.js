@@ -21,9 +21,11 @@ import {
   validateWasmBinary,
 } from "./sd-store.js";
 
+const MANAGER_TABS = ["apps", "install", "drawer", "settings", "hub", "study", "files", "system"];
+
 const state = {
   mode: "flasher", // "flasher" | "manager"
-  subTab: "apps", // "apps" | "settings" | "hub" | "files"
+  subTab: "apps",
   store: null,
   busy: false,
   selectedKvAppId: null,
@@ -50,15 +52,16 @@ function showSdBanner(message, tone = "ok") {
   const box = $("sdBanner");
   if (!box) return;
   if (!message) {
-    box.className = "callout hidden";
-    box.textContent = "";
+    box.className = "notice hidden";
+    box.innerHTML = "";
     return;
   }
-  box.className = `callout ${tone}`;
-  box.innerHTML = `<div>${escapeHtml(message)}</div>`;
+  box.className = `notice ${tone}`;
+  box.innerHTML = `<div>${escapeHtml(message)}</div><button class="notice-close" type="button" aria-label="Dismiss">&times;</button>`;
+  box.querySelector(".notice-close")?.addEventListener("click", () => showSdBanner(""));
 }
 
-// --- Top-Level Workspace Switcher (Flasher vs Apps & SD Manager) ---
+// --- Top-Level Workspace Switcher (Flasher vs SD Manager) ---
 
 function setWorkspaceMode(mode, updateHash = true) {
   state.mode = mode === "manager" ? "manager" : "flasher";
@@ -69,8 +72,6 @@ function setWorkspaceMode(mode, updateHash = true) {
   $("modeBtnManager")?.classList.toggle("active", isMgr);
   $("modeBtnFlasher")?.setAttribute("aria-selected", String(!isMgr));
   $("modeBtnManager")?.setAttribute("aria-selected", String(isMgr));
-  $("navLinkFlasher")?.classList.toggle("active", !isMgr);
-  $("navLinkManager")?.classList.toggle("active", isMgr);
   if (updateHash) {
     const targetHash = isMgr ? "#manager" : "#flasher";
     if (window.location.hash !== targetHash) {
@@ -80,12 +81,13 @@ function setWorkspaceMode(mode, updateHash = true) {
 }
 
 function setManagerSubTab(tab) {
-  state.subTab = tab;
-  const tabs = ["apps", "settings", "hub", "files"];
-  for (const t of tabs) {
-    const active = t === tab;
-    $(`sdTabBtn_${t}`)?.classList.toggle("active", active);
-    $(`sdTabBtn_${t}`)?.setAttribute("aria-selected", String(active));
+  state.subTab = MANAGER_TABS.includes(tab) ? tab : "apps";
+  for (const t of MANAGER_TABS) {
+    const active = t === state.subTab;
+    const btn = $(`sdTabBtn_${t}`);
+    btn?.classList.toggle("active", active);
+    if (active) btn?.setAttribute("aria-current", "page");
+    else btn?.removeAttribute("aria-current");
     $(`sdPanel_${t}`)?.classList.toggle("hidden", !active);
   }
 }
@@ -114,22 +116,23 @@ function renderStarterCatalog() {
   const wrap = $("starterAppsList");
   if (!wrap) return;
   if (state.starterCatalog.length === 0) {
-    wrap.innerHTML = `<div class="muted-note">Starter WASM bundles are staged automatically when built with <code>scripts/build_flasher_pages.py</code> (or drop any <code>.wasm</code> file above).</div>`;
+    wrap.innerHTML = `<div class="empty-row">Starter WASM apps are bundled automatically by <code>scripts/build_flasher_pages.py</code>. You can install any custom <code>.wasm</code> binary below.</div>`;
     return;
   }
   wrap.innerHTML = state.starterCatalog
     .map(
       (app) => `
-      <div class="item-row">
-        <div class="item-main">
-          <strong>${escapeHtml(app.name)}</strong>
-          <span class="badge">${escapeHtml(app.category || "wasm")}</span>
-          <span class="mono muted-inline">${escapeHtml(app.id)} · ${formatBytes(app.wasmBytes || 0)}</span>
-          <div class="item-sub">${escapeHtml(app.subtitle || "")}</div>
+      <div class="list-row">
+        <div class="row-main">
+          <div class="row-title">
+            <strong>${escapeHtml(app.name)}</strong>
+            <span class="tag">${escapeHtml(app.category || "wasm")}</span>
+          </div>
+          <div class="row-meta">${escapeHtml(app.subtitle || "")} &middot; <span class="mono">${escapeHtml(app.id)} (${formatBytes(app.wasmBytes || 0)})</span></div>
         </div>
-        <div class="item-actions">
+        <div class="row-actions">
           <button class="btn btn-sm btn-primary" type="button" data-starter-install="${escapeHtml(app.id)}" ${state.store ? "" : "disabled"}>
-            1-Click Install to SD
+            Install
           </button>
         </div>
       </div>`
@@ -137,18 +140,18 @@ function renderStarterCatalog() {
     .join("");
 }
 
-// --- Open / Demo / Disconnect SD Card ---
+// --- Open / Demo / Close SD Card ---
 
 async function openRealSdCard() {
   if (!("showDirectoryPicker" in window)) {
-    showSdBanner("This browser does not support the File System Access API. Use Chrome, Edge, or Brave — or click Try Demo SD.", "warn");
+    showSdBanner("Direct SD access requires Chrome, Edge, or Brave on desktop — or try Demo SD.", "warn");
     return;
   }
   try {
     const handle = await window.showDirectoryPicker({ id: "crossdeck-sd", mode: "readwrite" });
     state.store = new CrossDeckSdStore(new BrowserFsAdapter(handle));
     state.selectedKvAppId = null;
-    showSdBanner(`Opened SD card folder "${handle.name}". All changes write directly to the SD card.`, "ok");
+    showSdBanner(`Opened "${handle.name}". Changes write directly to your SD card.`, "ok");
     await refreshAll();
   } catch (err) {
     if (err?.name !== "AbortError") {
@@ -159,8 +162,8 @@ async function openRealSdCard() {
 
 async function openDemoSd() {
   state.store = await createDemoSdStore();
-  state.selectedKvAppId = "hello_counter";
-  showSdBanner("Demo SD Card loaded in memory — explore apps, KV data, button layouts, todos, QR wallet, and backups safely.", "ok");
+  state.selectedKvAppId = null;
+  showSdBanner("Demo SD loaded in memory — explore apps, settings, Hub data, and backups safely.", "ok");
   await refreshAll();
 }
 
@@ -174,27 +177,23 @@ function closeSd() {
 
 function renderConnectionState(summary) {
   const connected = Boolean(state.store);
-  const dot = $("sdConnDot");
-  if (dot) dot.className = connected ? "dot connected" : "dot";
-  if ($("sdConnHeadline")) {
-    $("sdConnHeadline").textContent = connected
-      ? summary?.isDemo
-        ? `Demo SD Active (${summary.name})`
-        : `SD Card Connected: ${summary?.name || "SD"}`
-      : "No SD card folder opened";
-  }
-  if ($("sdConnDetail")) {
-    $("sdConnDetail").innerHTML = connected
-      ? summary?.isDemo
-        ? "In-memory preview — plug in your CrossDeck microSD card and click <strong>Open SD Card Folder</strong> to edit real files."
-        : "Reading and writing directly to <code>/.crosspoint/</code>, <code>/.crossink/</code>, and user folders on your SD card."
-      : "Insert your CrossDeck microSD card (or enable USB Drive on X4 Pro), then click <strong>Open SD Card Folder</strong>.";
-  }
-
-  $("sdRefreshBtn")?.classList.toggle("hidden", !connected);
-  $("sdCloseBtn")?.classList.toggle("hidden", !connected);
   $("sdWorkspaceBody")?.classList.toggle("hidden", !connected);
   $("sdEmptyPrompt")?.classList.toggle("hidden", connected);
+
+  if (connected) {
+    const isDemo = Boolean(summary?.isDemo);
+    if ($("sdConnHeadline")) {
+      $("sdConnHeadline").textContent = isDemo ? "Demo CrossDeck SD" : summary?.name || "CrossDeck SD";
+    }
+    $("sdDemoBadge")?.classList.toggle("hidden", !isDemo);
+    if ($("sdConnDetail")) {
+      $("sdConnDetail").textContent = isDemo ? "In-memory preview" : "Direct SD read/write";
+    }
+    if ($("sdOpenBtn")) {
+      $("sdOpenBtn").textContent = isDemo ? "Open Real SD" : "Switch Folder";
+    }
+  }
+
   renderStarterCatalog();
 }
 
@@ -207,37 +206,33 @@ async function refreshAll() {
   }
   const summary = await state.store.summarize();
   renderConnectionState(summary);
-  renderSummaryStrip(summary);
+  renderSidebarCounts(summary);
   await Promise.all([renderAppsTab(), renderSettingsTab(), renderHubTab(), renderFilesTab()]);
 }
 
-function renderSummaryStrip(s) {
+function renderSidebarCounts(s) {
   const setText = (id, val) => {
     const el = $(id);
-    if (el) el.textContent = val;
+    if (el) el.textContent = String(val);
   };
-  setText("statWasmApps", `${s.wasmAppCount} installed`);
-  setText("statButtonLayout", s.buttonLayoutLabel);
-  setText(
-    "statAnkiDecks",
-    `${s.ankiDeckCount} ${s.ankiDeckCount === 1 ? "deck" : "decks"}${s.flashcardDropCount ? ` (+${s.flashcardDropCount} queued)` : ""}`
-  );
-  setText("statTodos", `${s.openTodos} open / ${s.totalTodos} total`);
-  setText("statQrItems", `${s.qrCount} saved`);
-  setText("statBooks", `${s.bookCount} in /Books`);
+  setText("navCountApps", s.wasmAppCount);
+  setText("navCountHub", s.openTodos + s.qrCount);
+  setText("navCountStudy", s.ankiDeckCount + s.flashcardDropCount);
+  setText("navCountBooks", s.bookCount);
+
   const compEl = $("statCompanion");
   if (compEl) {
     compEl.textContent = s.hasCompanion ? "Installed on SD" : "Not installed";
-    compEl.className = s.hasCompanion ? "stat-val ok-text" : "stat-val";
+    compEl.className = s.hasCompanion ? "ok-text" : "";
   }
   const compBtn = $("installCompanionBtn");
   if (compBtn) {
-    compBtn.textContent = s.hasCompanion ? "Update Companion PWA on SD" : "Install Companion PWA to SD";
+    compBtn.textContent = s.hasCompanion ? "Update Companion PWA" : "Install Companion PWA";
     compBtn.disabled = state.companionFiles.length === 0;
   }
 }
 
-// --- Sub-Tab 1: Apps & KV Data ---
+// --- Panel 1 & 3: Installed WASM Apps, KV Data & Hub Drawer ---
 
 async function renderAppsTab() {
   if (!state.store) return;
@@ -251,7 +246,7 @@ async function renderAppsTab() {
   const wasmList = $("installedWasmList");
   if (wasmList) {
     if (wasmApps.length === 0) {
-      wasmList.innerHTML = `<div class="muted-note">No WASM apps installed under <code>/.crossink/apps/</code> yet. Drop a <code>.wasm</code> file below or install a starter app.</div>`;
+      wasmList.innerHTML = `<div class="empty-row">No WASM apps installed yet. Click <strong>+ Install App</strong> to add a starter or custom <code>.wasm</code> app.</div>`;
     } else {
       wasmList.innerHTML = wasmApps
         .map((app) => {
@@ -259,20 +254,21 @@ async function renderAppsTab() {
           const isDisabled = disabledSet.has(app.id);
           const isInspecting = state.selectedKvAppId === app.id;
           return `
-          <div class="item-row ${isInspecting ? "selected-row" : ""}">
-            <div class="item-main">
-              <strong>${escapeHtml(app.name)}</strong>
-              <span class="badge">${escapeHtml(app.category)}</span>
-              ${isPinned ? `<span class="badge accent">Pinned</span>` : ""}
-              ${isDisabled ? `<span class="badge warn">Hidden</span>` : ""}
-              <span class="mono muted-inline">${escapeHtml(app.id)} · v${escapeHtml(app.version)} · ${formatBytes(app.wasmBytes)} · ${app.kvCount} KV keys</span>
-              <div class="item-sub">${escapeHtml(app.subtitle)}</div>
+          <div class="list-row ${isInspecting ? "selected-row" : ""}">
+            <div class="row-main">
+              <div class="row-title">
+                <strong>${escapeHtml(app.name)}</strong>
+                <span class="tag">${escapeHtml(app.category)}</span>
+                ${isPinned ? `<span class="tag accent">Pinned</span>` : ""}
+                ${isDisabled ? `<span class="tag warn">Hidden</span>` : ""}
+              </div>
+              <div class="row-meta">${escapeHtml(app.subtitle)} &middot; <span class="mono">v${escapeHtml(app.version)} &middot; ${formatBytes(app.wasmBytes)} &middot; ${app.kvCount} ${app.kvCount === 1 ? "key" : "keys"}</span></div>
             </div>
-            <div class="item-actions">
-              <button class="btn btn-sm" type="button" data-toggle-pin="${escapeHtml(app.id)}">${isPinned ? "Unpin" : "Pin"}</button>
-              <button class="btn btn-sm" type="button" data-toggle-hide="${escapeHtml(app.id)}">${isDisabled ? "Show" : "Hide"}</button>
-              <button class="btn btn-sm btn-primary" type="button" data-inspect-kv="${escapeHtml(app.id)}">${isInspecting ? "Close Data" : "KV Data"}</button>
-              <button class="btn btn-sm btn-danger" type="button" data-uninstall-app="${escapeHtml(app.id)}">Uninstall</button>
+            <div class="row-actions">
+              <button class="btn btn-sm ${isInspecting ? "btn-primary" : ""}" type="button" data-inspect-kv="${escapeHtml(app.id)}">${isInspecting ? "Close KV" : "KV Data"}</button>
+              <button class="btn btn-sm btn-ghost" type="button" data-toggle-pin="${escapeHtml(app.id)}">${isPinned ? "Unpin" : "Pin"}</button>
+              <button class="btn btn-sm btn-ghost" type="button" data-toggle-hide="${escapeHtml(app.id)}">${isDisabled ? "Show" : "Hide"}</button>
+              <button class="btn btn-sm btn-danger-ghost" type="button" data-uninstall-app="${escapeHtml(app.id)}">Remove</button>
             </div>
           </div>`;
         })
@@ -288,14 +284,14 @@ async function renderAppsTab() {
       const isPinned = pinnedSet.has(app.id);
       const isDisabled = disabledSet.has(app.id);
       return `
-        <div class="compact-app-chip ${isDisabled ? "is-hidden" : ""}">
-          <div class="chip-info">
+        <div class="drawer-app-row ${isDisabled ? "is-hidden" : ""}">
+          <div class="drawer-app-info">
             <strong>${escapeHtml(app.name)}</strong>
             <span>${escapeHtml(app.subtitle)}</span>
           </div>
-          <div class="chip-actions">
-            <button class="mini-btn ${isPinned ? "active" : ""}" type="button" data-toggle-pin="${escapeHtml(app.id)}" title="Pin to top">${isPinned ? "★ Pinned" : "☆ Pin"}</button>
-            <button class="mini-btn ${isDisabled ? "warn" : ""}" type="button" data-toggle-hide="${escapeHtml(app.id)}" title="Show or hide in App Drawer">${isDisabled ? "Hidden" : "Shown"}</button>
+          <div class="row-actions">
+            <button class="mini-btn ${isPinned ? "active" : ""}" type="button" data-toggle-pin="${escapeHtml(app.id)}">${isPinned ? "★ Pinned" : "Pin"}</button>
+            <button class="mini-btn ${isDisabled ? "warn" : ""}" type="button" data-toggle-hide="${escapeHtml(app.id)}">${isDisabled ? "Hidden" : "Shown"}</button>
           </div>
         </div>`;
     }).join("");
@@ -311,12 +307,12 @@ async function renderKvInspector() {
   }
   const appId = state.selectedKvAppId;
   card.classList.remove("hidden");
-  $("kvInspectorTitle").textContent = `SD KV Storage: /.crossink/apps/${appId}/data/`;
+  $("kvInspectorTitle").textContent = `KV Data · ${appId}`;
 
   const keys = await state.store.listAppKv(appId);
   const tbody = $("kvKeysList");
   if (keys.length === 0) {
-    tbody.innerHTML = `<div class="muted-note">No saved keys yet. Add a key below or run this app on your CrossDeck device.</div>`;
+    tbody.innerHTML = `<div class="empty-row">No saved keys yet. Click <strong>+ Add Key</strong> or run this app on your CrossDeck device.</div>`;
     return;
   }
   const rows = [];
@@ -327,23 +323,52 @@ async function renderKvInspector() {
         ? detail.text.slice(0, 120)
         : `[binary ${detail?.size || 0} bytes]`;
     rows.push(`
-      <div class="item-row">
-        <div class="item-main">
-          <code class="kv-key-name">${escapeHtml(item.key)}</code>
-          <span class="mono muted-inline">${formatBytes(item.size)} / ${formatBytes(WASM_MAX_KV_BYTES)}</span>
-          <div class="item-sub mono">${escapeHtml(preview)}</div>
+      <div class="list-row">
+        <div class="row-main">
+          <div class="row-title">
+            <code style="font-weight: 700;">${escapeHtml(item.key)}</code>
+            <span class="tag mono">${formatBytes(item.size)}</span>
+          </div>
+          <div class="row-meta mono">${escapeHtml(preview)}</div>
         </div>
-        <div class="item-actions">
-          <button class="btn btn-sm" type="button" data-kv-edit="${escapeHtml(item.key)}">Edit</button>
-          <button class="btn btn-sm" type="button" data-kv-download="${escapeHtml(item.key)}">Export</button>
-          <button class="btn btn-sm btn-danger" type="button" data-kv-delete="${escapeHtml(item.key)}">Delete</button>
+        <div class="row-actions">
+          <button class="btn btn-sm btn-ghost" type="button" data-kv-edit="${escapeHtml(item.key)}">Edit</button>
+          <button class="btn btn-sm btn-ghost" type="button" data-kv-download="${escapeHtml(item.key)}">Export</button>
+          <button class="btn btn-sm btn-danger-ghost" type="button" data-kv-delete="${escapeHtml(item.key)}">Delete</button>
         </div>
       </div>`);
   }
   tbody.innerHTML = rows.join("");
 }
 
-// --- Sub-Tab 2: Settings & Controls ---
+// --- Panel 4: Controls & Settings ---
+
+function renderButtonPreview() {
+  const presetVal = Number($("setFrontLayout")?.value ?? 0);
+  const sideAxis = Number($("setMenuSideKeys")?.value ?? 0);
+  const sideIsLR = sideAxis === 0 || sideAxis === 1;
+  const preset = FRONT_BUTTON_PRESETS.find((p) => p.id === presetVal) || FRONT_BUTTON_PRESETS[0];
+
+  const slotLabels = ["", "", "", ""];
+  slotLabels[preset.left] = sideIsLR ? "Up" : "Left";
+  slotLabels[preset.confirm] = "Select";
+  slotLabels[preset.back] = "Back";
+  slotLabels[preset.right] = sideIsLR ? "Down" : "Right";
+
+  for (let i = 0; i < 4; i++) {
+    const cap = $(`prevKey${i}`);
+    if (!cap) continue;
+    cap.textContent = slotLabels[i];
+    cap.classList.toggle("primary", i === preset.confirm);
+  }
+
+  const sideEl = $("prevSideKeys");
+  if (sideEl) {
+    if (sideAxis === 0) sideEl.textContent = "Side keys: < / > on X3 · Up / Down on X4";
+    else if (sideAxis === 1) sideEl.textContent = "Side keys: < / > (Left / Right)";
+    else sideEl.textContent = "Side keys: Up / Down";
+  }
+}
 
 async function renderSettingsTab() {
   if (!state.store) return;
@@ -374,15 +399,16 @@ async function renderSettingsTab() {
   if ($("setPluginsEnabled")) $("setPluginsEnabled").checked = Boolean(data.pluginsEnabled);
   if ($("settingsFileNote")) {
     $("settingsFileNote").textContent = exists
-      ? "Loaded from /.crosspoint/settings.json on SD card. Unknown keys are preserved when saving."
-      : "No /.crosspoint/settings.json found yet — saving will create one with CrossDeck defaults.";
+      ? "Loaded from /.crosspoint/settings.json. Unknown keys are preserved."
+      : "Saving will create /.crosspoint/settings.json with CrossDeck defaults.";
   }
   if ($("rawSettingsJson")) {
     $("rawSettingsJson").value = JSON.stringify(data, null, 2);
   }
+  renderButtonPreview();
 }
 
-// --- Sub-Tab 3: Hub Data (To-Do, QR Wallet, Anki & Quotes) ---
+// --- Panel 5 & 6: To-Do, QR Wallet, Flashcards & Quotes ---
 
 async function renderHubTab() {
   if (!state.store) return;
@@ -396,18 +422,20 @@ async function renderHubTab() {
   const todoWrap = $("todoItemsList");
   if (todoWrap) {
     if (todos.items.length === 0) {
-      todoWrap.innerHTML = `<div class="muted-note">No tasks in <code>/.crossink/todos.json</code> yet.</div>`;
+      todoWrap.innerHTML = `<div class="empty-row">No tasks yet — add one above to sync with your device.</div>`;
     } else {
       todoWrap.innerHTML = todos.items
         .map(
           (t) => `
-          <div class="item-row ${t.done ? "is-done" : ""}">
-            <label class="todo-check-label">
+          <div class="list-row ${t.done ? "is-done" : ""}">
+            <label class="todo-check-label row-main">
               <input type="checkbox" data-todo-toggle="${escapeHtml(t.id)}" ${t.done ? "checked" : ""} />
               <span>${escapeHtml(t.text)}</span>
-              ${t.priority ? `<span class="badge warn">High</span>` : ""}
+              ${t.priority ? `<span class="tag warn">High</span>` : ""}
             </label>
-            <button class="btn btn-sm btn-danger" type="button" data-todo-delete="${escapeHtml(t.id)}">Delete</button>
+            <div class="row-actions">
+              <button class="btn btn-sm btn-danger-ghost" type="button" data-todo-delete="${escapeHtml(t.id)}">Delete</button>
+            </div>
           </div>`
         )
         .join("");
@@ -417,21 +445,23 @@ async function renderHubTab() {
   const qrWrap = $("qrItemsList");
   if (qrWrap) {
     if (qrItems.length === 0) {
-      qrWrap.innerHTML = `<div class="muted-note">No QR Wallet passes in <code>/.crossink/qr_wallet.json</code> yet.</div>`;
+      qrWrap.innerHTML = `<div class="empty-row">No saved passes yet. Click <strong>+ Add Pass</strong> for Wi-Fi networks, URLs, or tickets.</div>`;
     } else {
       qrWrap.innerHTML = qrItems
         .map(
           (q) => `
-          <div class="item-row">
-            <div class="item-main">
-              <strong>${escapeHtml(q.label)}</strong>
-              <span class="badge">${escapeHtml(q.category)}</span>
-              ${q.pinned ? `<span class="badge accent">Pinned</span>` : ""}
-              <div class="item-sub mono">${escapeHtml(q.payload.slice(0, 96))}</div>
+          <div class="list-row">
+            <div class="row-main">
+              <div class="row-title">
+                <strong>${escapeHtml(q.label)}</strong>
+                <span class="tag">${escapeHtml(q.category)}</span>
+                ${q.pinned ? `<span class="tag accent">Pinned</span>` : ""}
+              </div>
+              <div class="row-meta mono">${escapeHtml(q.payload.slice(0, 96))}</div>
             </div>
-            <div class="item-actions">
-              <button class="btn btn-sm" type="button" data-qr-pin="${escapeHtml(q.id)}">${q.pinned ? "Unpin" : "Pin"}</button>
-              <button class="btn btn-sm btn-danger" type="button" data-qr-delete="${escapeHtml(q.id)}">Delete</button>
+            <div class="row-actions">
+              <button class="btn btn-sm btn-ghost" type="button" data-qr-pin="${escapeHtml(q.id)}">${q.pinned ? "Unpin" : "Pin"}</button>
+              <button class="btn btn-sm btn-danger-ghost" type="button" data-qr-delete="${escapeHtml(q.id)}">Delete</button>
             </div>
           </div>`
         )
@@ -444,28 +474,35 @@ async function renderHubTab() {
     const parts = [];
     for (const d of ankiInfo.decks) {
       parts.push(`
-        <div class="item-row">
-          <div class="item-main">
-            <strong>${escapeHtml(d.name || d.id)}</strong>
-            <span class="mono muted-inline">${Number(d.total || 0)} cards · ${Number(d.due || 0)} due · ${Number(d.newCount || 0)} new</span>
+        <div class="list-row">
+          <div class="row-main">
+            <div class="row-title">
+              <strong>${escapeHtml(d.name || d.id)}</strong>
+              <span class="tag accent">Synced</span>
+            </div>
+            <div class="row-meta mono">${Number(d.total || 0)} cards &middot; ${Number(d.due || 0)} due &middot; ${Number(d.newCount || 0)} new</div>
           </div>
-          <span class="badge accent">Synced Deck</span>
         </div>`);
     }
     for (const f of ankiInfo.sdDropFiles) {
       parts.push(`
-        <div class="item-row">
-          <div class="item-main">
-            <code>/flashcards/${escapeHtml(f.name)}</code>
-            <span class="mono muted-inline">${formatBytes(f.size)}</span>
+        <div class="list-row">
+          <div class="row-main">
+            <div class="row-title">
+              <code>${escapeHtml(f.name)}</code>
+              <span class="tag">Queued</span>
+            </div>
+            <div class="row-meta mono">${formatBytes(f.size)}</div>
           </div>
-          <button class="btn btn-sm btn-danger" type="button" data-delete-path="${escapeHtml(f.path)}">Delete</button>
+          <div class="row-actions">
+            <button class="btn btn-sm btn-danger-ghost" type="button" data-delete-path="${escapeHtml(f.path)}">Delete</button>
+          </div>
         </div>`);
     }
     ankiWrap.innerHTML =
       parts.length > 0
         ? parts.join("")
-        : `<div class="muted-note">No decks yet. Drop <code>.tsv</code>, <code>.csv</code>, <code>.txt</code>, or <code>.jsonl</code> files above — CrossDeck auto-imports <code>/flashcards/</code>.</div>`;
+        : `<div class="empty-row">No decks yet. Click <strong>+ Add Decks</strong> to import <code>.tsv</code>, <code>.csv</code>, <code>.txt</code>, or <code>.jsonl</code> cards.</div>`;
   }
 
   const quotesWrap = $("quoteFilesList");
@@ -475,27 +512,29 @@ async function renderHubTab() {
         ? quoteFiles
             .map(
               (f) => `
-              <div class="item-row">
-                <div class="item-main">
-                  <code>/quotes/${escapeHtml(f.name)}</code>
-                  <span class="mono muted-inline">${formatBytes(f.size)}</span>
+              <div class="list-row">
+                <div class="row-main">
+                  <code>${escapeHtml(f.name)}</code>
+                  <div class="row-meta mono">${formatBytes(f.size)}</div>
                 </div>
-                <button class="btn btn-sm btn-danger" type="button" data-delete-path="${escapeHtml(f.path)}">Delete</button>
+                <div class="row-actions">
+                  <button class="btn btn-sm btn-danger-ghost" type="button" data-delete-path="${escapeHtml(f.path)}">Delete</button>
+                </div>
               </div>`
             )
             .join("")
-        : `<div class="muted-note">No custom files in <code>/quotes/</code> yet (CrossDeck seeds starter quotes on first boot).</div>`;
+        : `<div class="empty-row">No custom files in <code>/quotes/</code> (CrossDeck seeds starter quotes on first boot).</div>`;
   }
 }
 
-// --- Sub-Tab 4: Books, Files & Backup ---
+// --- Panel 7: Books & Media ---
 
 async function renderFilesTab() {
   if (!state.store) return;
   const folders = [
-    { path: "/Books", elId: "booksFilesList", empty: "No books in /Books/ yet. Drop EPUB, XTC, XTCH, or TXT files above." },
-    { path: "/sleep", elId: "sleepFilesList", empty: "No custom sleep BMPs in /sleep/ yet." },
-    { path: "/games", elId: "gamesFilesList", empty: "No .z3 / .z5 Z-Machine stories in /games/ yet." },
+    { path: "/Books", elId: "booksFilesList", empty: "No books in /Books/ yet. Click + Add Books to copy EPUB, XTC, or TXT files." },
+    { path: "/sleep", elId: "sleepFilesList", empty: "No custom BMP sleep covers in /sleep/ yet." },
+    { path: "/games", elId: "gamesFilesList", empty: "No Z-Machine story files (.z3 / .z5) in /games/ yet." },
   ];
   for (const f of folders) {
     const list = await state.store.listFolderFiles(f.path);
@@ -506,16 +545,18 @@ async function renderFilesTab() {
         ? list
             .map(
               (item) => `
-              <div class="item-row">
-                <div class="item-main">
+              <div class="list-row">
+                <div class="row-main">
                   <code>${escapeHtml(item.name)}</code>
-                  <span class="mono muted-inline">${formatBytes(item.size)}</span>
+                  <div class="row-meta mono">${formatBytes(item.size)}</div>
                 </div>
-                <button class="btn btn-sm btn-danger" type="button" data-delete-path="${escapeHtml(item.path)}">Delete</button>
+                <div class="row-actions">
+                  <button class="btn btn-sm btn-danger-ghost" type="button" data-delete-path="${escapeHtml(item.path)}">Delete</button>
+                </div>
               </div>`
             )
             .join("")
-        : `<div class="muted-note">${escapeHtml(f.empty)}</div>`;
+        : `<div class="empty-row">${escapeHtml(f.empty)}</div>`;
   }
 }
 
@@ -529,7 +570,7 @@ async function handleToggleAppPin(appId) {
   else cfg.pinned.push(appId);
   await state.store.saveAppConfig(cfg);
   await renderAppsTab();
-  showSdBanner(`Updated pinned apps in /.crossink/apps.json.`, "ok");
+  showSdBanner("Updated pinned apps.", "ok");
 }
 
 async function handleToggleAppHide(appId) {
@@ -540,7 +581,7 @@ async function handleToggleAppHide(appId) {
   else cfg.disabled.push(appId);
   await state.store.saveAppConfig(cfg);
   await renderAppsTab();
-  showSdBanner(`Updated visible apps in /.crossink/apps.json.`, "ok");
+  showSdBanner("Updated app visibility.", "ok");
 }
 
 async function handleInstallStarterApp(appId) {
@@ -557,8 +598,9 @@ async function handleInstallStarterApp(appId) {
     const wasmBytes = new Uint8Array(await wRes.arrayBuffer());
     const installed = await state.store.installWasmApp({ id: entry.id, manifest, wasmBytes });
     state.selectedKvAppId = installed.id;
-    showSdBanner(`Installed "${installed.name}" (${formatBytes(installed.wasmBytes)}) to ${installed.dirPath}.`, "ok");
+    showSdBanner(`Installed "${installed.name}" (${formatBytes(installed.wasmBytes)}) to SD.`, "ok");
     await refreshAll();
+    setManagerSubTab("apps");
   } catch (err) {
     showSdBanner(`Starter app install failed: ${err?.message || err}`, "error");
   }
@@ -577,7 +619,7 @@ async function handleInstallCompanionPwa() {
       await state.store.fs.writeBytes(`/.crossink/app/${relPath}`, bytes);
       copied++;
     }
-    showSdBanner(`Installed CrossDeck Companion PWA (${copied} files) to /.crossink/app/ on your SD card.`, "ok");
+    showSdBanner(`Installed CrossDeck Companion PWA (${copied} files) to /.crossink/app/.`, "ok");
     await refreshAll();
   } catch (err) {
     showSdBanner(`Companion PWA install failed: ${err?.message || err}`, "error");
@@ -595,7 +637,7 @@ async function handleUploadFilesToFolder(folderPath, fileList) {
       await state.store.uploadFileToFolder(folderPath, file.name, bytes);
       count++;
     }
-    showSdBanner(`Copied ${count} file${count === 1 ? "" : "s"} to ${folderPath} on SD card.`, "ok");
+    showSdBanner(`Added ${count} file${count === 1 ? "" : "s"} to ${folderPath}.`, "ok");
     await refreshAll();
   } catch (err) {
     showSdBanner(`Upload to ${folderPath} failed: ${err?.message || err}`, "error");
@@ -618,31 +660,58 @@ function downloadBlob(blob, filename) {
 function initEvents() {
   $("modeBtnFlasher")?.addEventListener("click", () => setWorkspaceMode("flasher"));
   $("modeBtnManager")?.addEventListener("click", () => setWorkspaceMode("manager"));
-  $("navLinkFlasher")?.addEventListener("click", (e) => {
-    e.preventDefault();
-    setWorkspaceMode("flasher");
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  });
-  $("navLinkManager")?.addEventListener("click", (e) => {
-    e.preventDefault();
-    setWorkspaceMode("manager");
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  });
 
-  for (const t of ["apps", "settings", "hub", "files"]) {
+  for (const t of MANAGER_TABS) {
     $(`sdTabBtn_${t}`)?.addEventListener("click", () => setManagerSubTab(t));
   }
 
+  $("jumpInstallBtn")?.addEventListener("click", () => setManagerSubTab("install"));
   $("sdOpenBtn")?.addEventListener("click", openRealSdCard);
   $("sdOpenHeroBtn")?.addEventListener("click", openRealSdCard);
-  $("sdDemoBtn")?.addEventListener("click", openDemoSd);
   $("sdDemoHeroBtn")?.addEventListener("click", openDemoSd);
   $("sdRefreshBtn")?.addEventListener("click", async () => {
     await refreshAll();
-    showSdBanner("Refreshed SD card contents.", "ok");
+    showSdBanner("Refreshed SD contents.", "ok");
   });
   $("sdCloseBtn")?.addEventListener("click", closeSd);
   $("installCompanionBtn")?.addEventListener("click", handleInstallCompanionPwa);
+
+  // KV Inspector editor toggle
+  $("toggleKvAddBtn")?.addEventListener("click", () => {
+    const wrap = $("kvEditorWrap");
+    if (!wrap) return;
+    wrap.classList.toggle("hidden");
+    if (!wrap.classList.contains("hidden")) {
+      $("kvKeyInput")?.focus();
+    }
+  });
+  $("kvCancelBtn")?.addEventListener("click", () => {
+    $("kvEditorWrap")?.classList.add("hidden");
+    if ($("kvKeyInput")) $("kvKeyInput").value = "";
+    if ($("kvValueInput")) $("kvValueInput").value = "";
+  });
+  $("closeKvBtn")?.addEventListener("click", async () => {
+    state.selectedKvAppId = null;
+    $("kvEditorWrap")?.classList.add("hidden");
+    await renderAppsTab();
+  });
+
+  // QR Wallet collapsible form
+  $("toggleQrFormBtn")?.addEventListener("click", () => {
+    const form = $("addQrForm");
+    if (!form) return;
+    form.classList.toggle("hidden");
+    if (!form.classList.contains("hidden")) {
+      $("qrLabelInput")?.focus();
+    }
+  });
+  $("cancelQrFormBtn")?.addEventListener("click", () => {
+    $("addQrForm")?.classList.add("hidden");
+  });
+
+  // Live button layout preview
+  $("setFrontLayout")?.addEventListener("change", renderButtonPreview);
+  $("setMenuSideKeys")?.addEventListener("change", renderButtonPreview);
 
   // Compact Drawer toggle
   $("compactDrawerToggle")?.addEventListener("change", async (e) => {
@@ -650,7 +719,7 @@ function initEvents() {
     const cfg = await state.store.loadAppConfig();
     cfg.compactDrawer = e.target.checked;
     await state.store.saveAppConfig(cfg);
-    showSdBanner(`Compact App Drawer ${cfg.compactDrawer ? "enabled" : "disabled"} in /.crossink/apps.json.`, "ok");
+    showSdBanner(`Compact App Drawer ${cfg.compactDrawer ? "enabled" : "disabled"}.`, "ok");
   });
 
   // WASM App Installer inputs
@@ -707,6 +776,7 @@ function initEvents() {
       state.selectedKvAppId = installed.id;
       showSdBanner(`Installed "${installed.name}" to ${installed.dirPath} (existing data/ preserved).`, "ok");
       await refreshAll();
+      setManagerSubTab("apps");
     } catch (err) {
       showSdBanner(`Install failed: ${err?.message || err}`, "error");
     }
@@ -725,7 +795,8 @@ function initEvents() {
       const saved = await state.store.writeAppKv(state.selectedKvAppId, key, val);
       $("kvKeyInput").value = "";
       $("kvValueInput").value = "";
-      showSdBanner(`Saved key "${saved.key}" (${formatBytes(saved.size)}) to SD card.`, "ok");
+      $("kvEditorWrap")?.classList.add("hidden");
+      showSdBanner(`Saved key "${saved.key}" (${formatBytes(saved.size)}).`, "ok");
       await refreshAll();
     } catch (err) {
       showSdBanner(`Could not save KV key: ${err?.message || err}`, "error");
@@ -745,17 +816,19 @@ function initEvents() {
       await handleToggleAppHide(btn.dataset.toggleHide);
     } else if (btn.dataset.inspectKv) {
       state.selectedKvAppId = state.selectedKvAppId === btn.dataset.inspectKv ? null : btn.dataset.inspectKv;
+      $("kvEditorWrap")?.classList.add("hidden");
       await renderAppsTab();
     } else if (btn.dataset.uninstallApp) {
       const appId = btn.dataset.uninstallApp;
       if (!confirm(`Uninstall "${appId}" and delete /.crossink/apps/${appId}/ (including its data/)?`)) return;
       await state.store.uninstallWasmApp(appId);
       if (state.selectedKvAppId === appId) state.selectedKvAppId = null;
-      showSdBanner(`Uninstalled "${appId}" from SD card.`, "ok");
+      showSdBanner(`Removed "${appId}" from SD card.`, "ok");
       await refreshAll();
     } else if (btn.dataset.kvEdit && state.selectedKvAppId) {
       const detail = await state.store.readAppKv(state.selectedKvAppId, btn.dataset.kvEdit);
       if (detail) {
+        $("kvEditorWrap")?.classList.remove("hidden");
         $("kvKeyInput").value = detail.key;
         $("kvValueInput").value = detail.text ?? "";
         $("kvValueInput").focus();
@@ -825,7 +898,7 @@ function initEvents() {
       next.screenInverted = $("setNightMode").checked ? 1 : 0;
       next.pluginsEnabled = $("setPluginsEnabled").checked ? 1 : 0;
       await state.store.saveSettings(next);
-      showSdBanner("Saved settings to /.crosspoint/settings.json on SD card.", "ok");
+      showSdBanner("Saved settings to /.crosspoint/settings.json.", "ok");
       await refreshAll();
     } catch (err) {
       showSdBanner(`Failed to save settings: ${err?.message || err}`, "error");
@@ -888,6 +961,8 @@ function initEvents() {
     $("qrPayloadInput").value = "";
     $("qrWifiSsidInput").value = "";
     $("qrWifiPassInput").value = "";
+    $("addQrForm")?.classList.add("hidden");
+    showSdBanner(`Saved "${label}" to QR Wallet.`, "ok");
     await refreshAll();
   });
 
@@ -909,7 +984,7 @@ function initEvents() {
       const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
       downloadBlob(blob, `crossdeck-sd-backup-${stamp}.json`);
       showSdBanner(
-        `Exported backup (${info.fileCount} config/data files, ${info.wasmAppCount} WASM apps, ${info.kvCount} KV keys).`,
+        `Exported backup (${info.fileCount} files, ${info.wasmAppCount} WASM apps, ${info.kvCount} KV keys).`,
         "ok"
       );
     } catch (err) {
@@ -926,7 +1001,7 @@ function initEvents() {
       state.pendingBackupObj = parsed;
       $("restorePreviewBox").classList.remove("hidden");
       $("restorePreviewText").textContent =
-        `Backup from ${info.exportedAt}: ${info.fileCount} config/data files, ${info.wasmAppCount} WASM apps, ${info.kvCount} KV keys` +
+        `Backup from ${info.exportedAt}: ${info.fileCount} files, ${info.wasmAppCount} WASM apps, ${info.kvCount} KV keys` +
         (info.includesCredentials ? " (includes Wi-Fi/account credentials)." : " (credentials excluded).");
     } catch (err) {
       state.pendingBackupObj = null;
@@ -942,7 +1017,7 @@ function initEvents() {
       state.pendingBackupObj = null;
       $("restorePreviewBox").classList.add("hidden");
       showSdBanner(
-        `Restored ${res.restoredFiles} config/data files, ${res.restoredApps} WASM apps, and ${res.restoredKv} KV keys to SD card.`,
+        `Restored ${res.restoredFiles} files, ${res.restoredApps} WASM apps, and ${res.restoredKv} KV keys to SD.`,
         "ok"
       );
       await refreshAll();
@@ -956,7 +1031,7 @@ function init() {
   const fsSupported = "showDirectoryPicker" in window;
   const pill = $("fsSupportPill");
   if (pill) {
-    pill.textContent = fsSupported ? "SD File Access Ready" : "SD Access Needs Chrome/Edge";
+    pill.textContent = fsSupported ? "Direct SD Access Ready" : "SD Access Needs Chrome / Edge";
     pill.classList.add(fsSupported ? "ok" : "warn");
   }
   if (!fsSupported) {
