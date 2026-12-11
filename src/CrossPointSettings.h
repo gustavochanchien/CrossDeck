@@ -331,7 +331,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
 
   uint8_t statusBarPresetIndex(
       const bool hasButtonHints = !BoardConfig::hasTouch() && BoardConfig::hasHorizontalKeys()) const {
-    const uint8_t effectiveHints = hasButtonHints ? statusBarButtonHints : STATUS_BAR_HINTS_OFF;
+    const uint8_t effectiveHints =
+        hasButtonHints ? statusBarButtonHints : static_cast<uint8_t>(STATUS_BAR_HINTS_OFF);
     if (statusBarChapterPageCount == 1 && statusBarBookProgressPercentage == 1 &&
         statusBarProgressBar == HIDE_PROGRESS && statusBarTitle == CHAPTER_TITLE && statusBarBattery == 1 &&
         effectiveHints == STATUS_BAR_HINTS_OFF) {
