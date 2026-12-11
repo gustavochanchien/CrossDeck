@@ -201,6 +201,7 @@ HARNESS_CPP = r"""
 
 #include "util/MangaDexClient.h"
 #include "util/MangaXtcBuilder.h"
+#include "util/MangaZoom.h"
 
 static void testValidatorsAndPaths() {
   assert(neko::isValidUuid("a1c7c817-4e59-43b7-9365-09675a149a6f"));
@@ -449,12 +450,38 @@ static void testXtcRoundTripWithRealParser() {
   std::printf("PASS: MangaXtcBuilder -> real XtcParser 3-page mixed WebP/PNG/JPEG round-trip\n");
 }
 
+static void testMangaZoomViewport() {
+  // Verify 6 overlapping 2x RTL manga zones on X3 (528x792) and X4 (480x800)
+  for (auto [w, h] : std::vector<std::pair<uint16_t, uint16_t>>{{528, 792}, {480, 800}, {137, 211}}) {
+    uint8_t z = 0;
+    for (int step = 0; step < 6; ++step) {
+      const auto vp = neko::ZoomViewport::forZone(z, w, h);
+      assert(vp.srcX + vp.srcW <= w);
+      assert(vp.srcY + vp.srcH <= h);
+      if (step == 0) assert(vp.col == 1 && vp.row == 0);  // Top-Right first (RTL manga)
+      if (step == 1) assert(vp.col == 0 && vp.row == 0);  // Top-Left second
+      if (step == 2) assert(vp.col == 1 && vp.row == 1);  // Mid-Right (50% vertical overlap)
+      if (step == 5) assert(vp.col == 0 && vp.row == 2);  // Bottom-Left last
+      const bool turned = neko::ZoomViewport::stepForward(z);
+      assert(turned == (step == 5));
+    }
+    assert(z == 0);
+    // Stepping backward from 0 requests previous page and lands on zone 5 (Bottom-Left)
+    assert(neko::ZoomViewport::stepBack(z) == true);
+    assert(z == 5);
+    assert(neko::ZoomViewport::stepBack(z) == false);
+    assert(z == 4);
+  }
+  std::printf("PASS: MangaZoom 6-zone RTL viewport bounds & stepping\n");
+}
+
 int main() {
   testValidatorsAndPaths();
   testMangaSearchSax();
   testChapterFeedSax();
   testAtHomeSax();
   testXtcRoundTripWithRealParser();
+  testMangaZoomViewport();
   std::printf("ALL NEKO-LITE TESTS PASSED\n");
   return 0;
 }

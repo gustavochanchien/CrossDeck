@@ -20,6 +20,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/MangaXtcBuilder.h"
+#include "util/MangaZoom.h"
 
 namespace apps {
 
@@ -28,6 +29,8 @@ namespace {
 constexpr const char* kNekoDir = "/.crossink/neko";
 constexpr const char* kNekoTmpDir = "/.crossink/neko/tmp";
 constexpr const char* kNekoTmpBmp = "/.crossink/neko/tmp/page.bmp";
+constexpr const char* kNekoStreamImg = "/.crossink/neko/tmp/stream.img";
+constexpr const char* kNekoStreamBmp = "/.crossink/neko/tmp/stream.bmp";
 constexpr const char* kLibraryPath = "/.crossink/neko/library.json";
 constexpr const char* kLibraryTmpPath = "/.crossink/neko/library.json.tmp";
 constexpr const char* kLibraryBakPath = "/.crossink/neko/library.json.bak";
@@ -38,6 +41,13 @@ constexpr int kMangaPageSize = 12;
 constexpr int kChapterPageSize = 20;
 constexpr size_t kMaxSavedSeries = 48;
 constexpr size_t kMaxLibraryBytes = 8192;
+
+uint16_t readLE16(const uint8_t* p) { return static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8); }
+uint32_t readLE32(const uint8_t* p) {
+  return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16) |
+         (static_cast<uint32_t>(p[3]) << 24);
+}
+int32_t readLE32Signed(const uint8_t* p) { return static_cast<int32_t>(readLE32(p)); }
 
 bool endsWithIgnoreCase(const std::string& s, const char* suffix) {
   const size_t slen = strlen(suffix);
@@ -69,6 +79,9 @@ void NekoLiteActivity::onEnter() {
   returnState = State::HOME;
   pendingAction = PendingAction::NONE;
   homeSelected = 0;
+  streamPageReady = false;
+  streamZoomed = false;
+  streamZoomZone = 0;
   wifiUsed = isWifiConnected();
   restartingToReader = false;
 
@@ -258,15 +271,15 @@ void NekoLiteActivity::setError(const std::string& msg, State backTarget) {
   requestUpdate();
 }
 
-void NekoLiteActivity::ensureWifiThen(PendingAction action) {
+void NekoLiteActivity::ensureWifiThen(PendingAction action, const char* loadingTitle, const char* loadingDetail) {
   if (isWifiConnected()) {
     wifiUsed = true;
     {
       RenderLock lock(*this);
       pendingAction = action;
       state = State::LOADING;
-      statusTitle = "Contacting MangaDex...";
-      statusDetail = "Streaming API response over HTTPS";
+      statusTitle = loadingTitle;
+      statusDetail = loadingDetail;
     }
     requestUpdateAndWait();
     return;
@@ -280,7 +293,9 @@ void NekoLiteActivity::ensureWifiThen(PendingAction action) {
     setError("Out of memory starting Wi-Fi setup", State::HOME);
     return;
   }
-  startActivityForResult(std::move(wifi), [this, action](const ActivityResult& result) {
+  const std::string lt = loadingTitle;
+  const std::string ld = loadingDetail;
+  startActivityForResult(std::move(wifi), [this, action, lt, ld](const ActivityResult& result) {
     if (result.isCancelled || !isWifiConnected()) {
       setError("Wi-Fi connection cancelled", State::HOME);
       return;
@@ -289,8 +304,8 @@ void NekoLiteActivity::ensureWifiThen(PendingAction action) {
       RenderLock lock(*this);
       pendingAction = action;
       state = State::LOADING;
-      statusTitle = "Contacting MangaDex...";
-      statusDetail = "Streaming API response over HTTPS";
+      statusTitle = lt;
+      statusDetail = ld;
     }
     requestUpdate();
   });
@@ -332,6 +347,12 @@ void NekoLiteActivity::runPendingAction() {
       break;
     case PendingAction::DOWNLOAD_CHAPTER:
       doDownloadAndConvertChapter();
+      break;
+    case PendingAction::START_STREAM:
+      doStartStream();
+      break;
+    case PendingAction::FETCH_STREAM_PAGE:
+      doFetchStreamPage();
       break;
     case PendingAction::NONE:
       break;
@@ -383,6 +404,82 @@ void NekoLiteActivity::doFetchChapters() {
     chapterTotal = total;
     chapterSelected = 0;
     state = State::CHAPTER_LIST;
+  }
+  requestUpdate();
+}
+
+void NekoLiteActivity::doStartStream() {
+  neko::AtHomeInfo info;
+  std::string err;
+  if (!neko::fetchAtHomeServer(selectedChapter.id, info, err)) {
+    setError(err.empty() ? "Failed fetching page server" : err, State::CHAPTER_ACTION);
+    return;
+  }
+  if (info.preferredPages().empty()) {
+    setError("Chapter has no streamable pages", State::CHAPTER_ACTION);
+    return;
+  }
+  streamAtHome = std::move(info);
+  streamPageIdx = 0;
+  streamZoomed = false;
+  streamZoomZone = 0;
+  streamPageReady = false;
+  doFetchStreamPage();
+}
+
+void NekoLiteActivity::doFetchStreamPage() {
+  const auto& pages = streamAtHome.preferredPages();
+  if (streamPageIdx >= pages.size()) {
+    setError("End of chapter", State::CHAPTER_LIST);
+    return;
+  }
+
+  char detail[64];
+  snprintf(detail, sizeof(detail), "Streaming page %u / %u over Wi-Fi...", static_cast<unsigned>(streamPageIdx + 1),
+           static_cast<unsigned>(pages.size()));
+  {
+    RenderLock lock(*this);
+    state = State::LOADING;
+    statusTitle = selectedManga.title;
+    statusDetail = detail;
+  }
+  requestUpdateAndWait();
+
+  if (!Storage.ensureDirectoryExists(kNekoTmpDir)) {
+    setError("Failed creating SD temp folder", State::CHAPTER_ACTION);
+    return;
+  }
+
+  const std::string pageUrl = streamAtHome.pageUrl(streamPageIdx);
+  if (pageUrl.empty()) {
+    setError("Invalid page URL from server", State::CHAPTER_ACTION);
+    return;
+  }
+
+  bool cancelled = false;
+  std::string err;
+  Storage.remove(kNekoStreamImg);
+  if (!neko::downloadPageToFile(pageUrl, kNekoStreamImg, &cancelled, err)) {
+    Storage.remove(kNekoStreamImg);
+    setError(err.empty() ? "Failed downloading streamed page" : err, State::CHAPTER_ACTION);
+    return;
+  }
+
+  const int pageW = renderer.getScreenWidth();
+  const int pageH = renderer.getScreenHeight();
+  const bool decoded = neko::convertImageTo1BitBmp(kNekoStreamImg, kNekoStreamBmp, pageW, pageH);
+  Storage.remove(kNekoStreamImg);
+
+  if (!decoded) {
+    Storage.remove(kNekoStreamBmp);
+    setError("Page too large to decode with Wi-Fi on. Choose Download for Later (.xtc).", State::CHAPTER_ACTION);
+    return;
+  }
+
+  {
+    RenderLock lock(*this);
+    streamPageReady = true;
+    state = State::STREAM_READER;
   }
   requestUpdate();
 }
@@ -569,6 +666,109 @@ void NekoLiteActivity::loop() {
     return;
   }
 
+  if (state == State::STREAM_READER) {
+    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+      if (streamZoomed) {
+        {
+          RenderLock lock(*this);
+          streamZoomed = false;
+          streamZoomZone = 0;
+        }
+        requestUpdate();
+        return;
+      }
+      Storage.remove(kNekoStreamBmp);
+      {
+        RenderLock lock(*this);
+        streamPageReady = false;
+        state = State::CHAPTER_LIST;
+      }
+      requestUpdate();
+      return;
+    }
+    if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      {
+        RenderLock lock(*this);
+        streamZoomed = !streamZoomed;
+        streamZoomZone = 0;
+      }
+      requestUpdate();
+      return;
+    }
+
+    const bool goNext = mappedInput.wasPressed(navDown) || mappedInput.wasPressed(navRight);
+    const bool goPrev = mappedInput.wasPressed(navUp) || mappedInput.wasPressed(navLeft);
+    const size_t totalPages = streamAtHome.preferredPages().size();
+
+    if (goNext) {
+      if (streamZoomed && !neko::ZoomViewport::stepForward(streamZoomZone)) {
+        requestUpdate();
+        return;
+      }
+      if (streamPageIdx + 1 < totalPages) {
+        streamPageIdx++;
+        ensureWifiThen(PendingAction::FETCH_STREAM_PAGE, selectedManga.title.c_str(), "Loading next page...");
+      } else {
+        // End of chapter -> return cleanly to Chapter Action picker
+        Storage.remove(kNekoStreamBmp);
+        {
+          RenderLock lock(*this);
+          streamPageReady = false;
+          streamZoomed = false;
+          state = State::CHAPTER_LIST;
+        }
+        requestUpdate();
+      }
+      return;
+    }
+    if (goPrev) {
+      if (streamZoomed && !neko::ZoomViewport::stepBack(streamZoomZone)) {
+        requestUpdate();
+        return;
+      }
+      if (streamPageIdx > 0) {
+        streamPageIdx--;
+        ensureWifiThen(PendingAction::FETCH_STREAM_PAGE, selectedManga.title.c_str(), "Loading previous page...");
+      } else if (streamZoomed) {
+        streamZoomZone = 0;
+        requestUpdate();
+      }
+    }
+    return;
+  }
+
+  if (state == State::CHAPTER_ACTION) {
+    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+      {
+        RenderLock lock(*this);
+        state = State::CHAPTER_LIST;
+      }
+      requestUpdate();
+      return;
+    }
+    if (mappedInput.wasPressed(navDown)) {
+      actionSelected = (actionSelected + 1) % 3;
+      requestUpdate();
+      return;
+    }
+    if (mappedInput.wasPressed(navUp)) {
+      actionSelected = (actionSelected + 2) % 3;
+      requestUpdate();
+      return;
+    }
+    if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      if (actionSelected == 0) {
+        ensureWifiThen(PendingAction::START_STREAM, selectedManga.title.c_str(), "Connecting to page server...");
+      } else if (actionSelected == 1) {
+        ensureWifiThen(PendingAction::DOWNLOAD_CHAPTER, selectedManga.title.c_str(), "Preparing offline download...");
+      } else {
+        toggleSavedSeries(selectedManga.id, selectedManga.title);
+        requestUpdate();
+      }
+    }
+    return;
+  }
+
   if (state == State::HOME) {
     if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
       finishAfterBackPress();
@@ -599,7 +799,7 @@ void NekoLiteActivity::loop() {
           neko::MangaSummary m;
           m.id = s.id;
           m.title = s.title;
-          m.status = "saved";
+          m.status = "starred";
           mangaList.push_back(std::move(m));
         }
         mangaTotal = static_cast<int>(mangaList.size());
@@ -645,7 +845,6 @@ void NekoLiteActivity::loop() {
       return;
     }
     if (mappedInput.wasPressed(navRight)) {
-      // Bookmark toggle or next page
       if (listMode != ListMode::SAVED && mangaOffset + kMangaPageSize < mangaTotal) {
         mangaOffset += kMangaPageSize;
         ensureWifiThen(PendingAction::FETCH_MANGA_LIST);
@@ -654,6 +853,7 @@ void NekoLiteActivity::loop() {
         toggleSavedSeries(m.id, m.title);
         if (listMode == ListMode::SAVED) {
           mangaList.erase(mangaList.begin() + mangaSelected);
+          mangaTotal = static_cast<int>(mangaList.size());
           if (mangaSelected >= static_cast<int>(mangaList.size()) && mangaSelected > 0) mangaSelected--;
         }
         requestUpdate();
@@ -669,6 +869,7 @@ void NekoLiteActivity::loop() {
         toggleSavedSeries(m.id, m.title);
         if (listMode == ListMode::SAVED) {
           mangaList.erase(mangaList.begin() + mangaSelected);
+          mangaTotal = static_cast<int>(mangaList.size());
           if (mangaSelected >= static_cast<int>(mangaList.size()) && mangaSelected > 0) mangaSelected--;
         }
         requestUpdate();
@@ -733,7 +934,12 @@ void NekoLiteActivity::loop() {
       if (Storage.exists(localXtc.c_str())) {
         openXtcInReader(localXtc);
       } else {
-        ensureWifiThen(PendingAction::DOWNLOAD_CHAPTER);
+        actionSelected = 0;
+        {
+          RenderLock lock(*this);
+          state = State::CHAPTER_ACTION;
+        }
+        requestUpdate();
       }
     }
     return;
@@ -762,7 +968,6 @@ void NekoLiteActivity::loop() {
       return;
     }
     if (mappedInput.wasPressed(navLeft)) {
-      // Delete selected chapter .xtc to free SD space
       const std::string path = downloadedChapters[static_cast<size_t>(downloadedSelected)].fullPath;
       Storage.remove(path.c_str());
       scanDownloadedChapters();
@@ -773,6 +978,118 @@ void NekoLiteActivity::loop() {
       openXtcInReader(downloadedChapters[static_cast<size_t>(downloadedSelected)].fullPath);
     }
   }
+}
+
+void NekoLiteActivity::renderStreamedBmpPage() const {
+  renderer.clearScreen();
+  HalFile bmp;
+  if (!streamPageReady || !Storage.openFileForRead("NEKO", kNekoStreamBmp, bmp)) {
+    renderer.drawCenteredText(UI_12_FONT_ID, 300, "Could not render streamed page", true, EpdFontFamily::BOLD);
+    renderer.displayBuffer();
+    return;
+  }
+
+  uint8_t hdr[54];
+  if (bmp.read(hdr, sizeof(hdr)) != static_cast<int>(sizeof(hdr)) || hdr[0] != 'B' || hdr[1] != 'M') {
+    bmp.close();
+    renderer.displayBuffer();
+    return;
+  }
+
+  const uint32_t pixelOffset = readLE32(hdr + 10);
+  const int32_t bmpW = readLE32Signed(hdr + 18);
+  const int32_t bmpHSigned = readLE32Signed(hdr + 22);
+  const uint16_t bpp = readLE16(hdr + 28);
+  const bool topDown = bmpHSigned < 0;
+  const int32_t bmpH = topDown ? -bmpHSigned : bmpHSigned;
+
+  if (bpp != 1 || bmpW <= 0 || bmpH <= 0 || bmpW > 4096 || bmpH > 4096) {
+    bmp.close();
+    renderer.displayBuffer();
+    return;
+  }
+
+  const int screenW = renderer.getScreenWidth();
+  const int screenH = renderer.getScreenHeight();
+  const size_t bmpRowBytes = static_cast<size_t>(((bmpW + 31) / 32) * 4);
+  auto rowBuf = makeUniqueNoThrow<uint8_t[]>(bmpRowBytes);
+  if (!rowBuf) {
+    bmp.close();
+    renderer.displayBuffer();
+    return;
+  }
+
+  const int padLeft = std::max<int>(0, (screenW - static_cast<int>(bmpW)) / 2);
+  const int padTop = std::max<int>(0, (screenH - static_cast<int>(bmpH)) / 2);
+
+  if (!streamZoomed) {
+    const int drawH = std::min<int>(bmpH, screenH);
+    const int drawW = std::min<int>(bmpW, screenW);
+    for (int sy = 0; sy < drawH; ++sy) {
+      const int fileRow = topDown ? sy : (bmpH - 1 - sy);
+      if (!bmp.seek(static_cast<size_t>(pixelOffset) + static_cast<size_t>(fileRow) * bmpRowBytes)) break;
+      if (bmp.read(rowBuf.get(), bmpRowBytes) != static_cast<int>(bmpRowBytes)) break;
+      const int dy = padTop + sy;
+      for (int sx = 0; sx < drawW; ++sx) {
+        const uint8_t bit = (rowBuf[sx >> 3] >> (7 - (sx & 7))) & 1U;
+        if (bit == 0) {
+          renderer.drawPixel(padLeft + sx, dy, true);
+        }
+      }
+    }
+  } else {
+    const auto vp = neko::ZoomViewport::forZone(streamZoomZone, static_cast<uint16_t>(screenW),
+                                                static_cast<uint16_t>(screenH));
+    int lastLoadedSy = -1;
+    for (int dy = 0; dy < screenH; ++dy) {
+      const int pageY = static_cast<int>(vp.srcY) + (dy >> 1);
+      const int sy = pageY - padTop;
+      if (sy < 0 || sy >= bmpH) continue;
+      if (sy != lastLoadedSy) {
+        const int fileRow = topDown ? sy : (bmpH - 1 - sy);
+        if (!bmp.seek(static_cast<size_t>(pixelOffset) + static_cast<size_t>(fileRow) * bmpRowBytes)) break;
+        if (bmp.read(rowBuf.get(), bmpRowBytes) != static_cast<int>(bmpRowBytes)) break;
+        lastLoadedSy = sy;
+      }
+      for (int dx = 0; dx < screenW; ++dx) {
+        const int pageX = static_cast<int>(vp.srcX) + (dx >> 1);
+        const int sx = pageX - padLeft;
+        if (sx < 0 || sx >= bmpW) continue;
+        const uint8_t bit = (rowBuf[sx >> 3] >> (7 - (sx & 7))) & 1U;
+        if (bit == 0) {
+          renderer.drawPixel(dx, dy, true);
+        }
+      }
+    }
+
+    // Crisp 2x minimap in top-right corner
+    const int boxW = 24;
+    const int boxH = 34;
+    const int x0 = screenW - boxW - 10;
+    const int y0 = 10;
+    renderer.fillRect(x0 - 2, y0 - 2, boxW + 4, boxH + 4, false);
+    renderer.drawRect(x0, y0, boxW, boxH, true);
+    const int subW = boxW / 2;
+    const int subH = boxH / 2;
+    const int sx = x0 + (vp.col == 1 ? (boxW - subW) : 0);
+    const int sy = y0 + (vp.row == 0 ? 0 : (vp.row == 1 ? (boxH - subH) / 2 : (boxH - subH)));
+    renderer.fillRect(sx + 1, sy + 1, subW - 2, subH - 2, true);
+  }
+  bmp.close();
+
+  // Subtle page & Wi-Fi indicator pill at bottom-left
+  char badge[48];
+  snprintf(badge, sizeof(badge), "%u/%u%s · Wi-Fi", static_cast<unsigned>(streamPageIdx + 1),
+           static_cast<unsigned>(streamAtHome.preferredPages().size()), streamZoomed ? " · 2x" : "");
+  const int bw = renderer.getTextWidth(SMALL_FONT_ID, badge) + 14;
+  const int bh = renderer.getLineHeight(SMALL_FONT_ID) + 6;
+  const int bx = 10;
+  const int by = screenH - bh - 8;
+  renderer.fillRect(bx, by, bw, bh, false);
+  renderer.drawRect(bx, by, bw, bh, true);
+  renderer.drawText(SMALL_FONT_ID, bx + 7, by + 3, badge, true);
+
+  renderer.displayBuffer();
 }
 
 void NekoLiteActivity::drawHeader(const Rect& safe, const char* title, const std::string& rightBadge) const {
@@ -790,53 +1107,53 @@ void NekoLiteActivity::drawHeader(const Rect& safe, const char* title, const std
   renderer.drawLine(safe.x + kOuterX, divY, safe.x + safe.width - kOuterX, divY, true);
 }
 
-void NekoLiteActivity::drawFooterHints(const Rect& safe, const char* leftHint, const char* midHint,
-                                       const char* rightHint) const {
-  const int footerY = safe.y + safe.height - renderer.getLineHeight(SMALL_FONT_ID) - 10;
-  renderer.drawLine(safe.x + kOuterX, footerY - 8, safe.x + safe.width - kOuterX, footerY - 8, true);
-  if (leftHint && leftHint[0]) {
-    renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX, footerY, leftHint, true);
-  }
-  if (midHint && midHint[0]) {
-    renderer.drawCenteredText(SMALL_FONT_ID, footerY, midHint, true);
-  }
-  if (rightHint && rightHint[0]) {
-    const int rw = renderer.getTextWidth(SMALL_FONT_ID, rightHint);
-    renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - rw, footerY, rightHint, true);
+void NekoLiteActivity::drawMenuButtonHints(const char* backLabel, const char* confirmLabel, const char* auxLeft,
+                                           const char* auxRight) const {
+  const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+  const auto labels = mappedInput.mapLabels(backLabel, confirmLabel, sideHoriz ? "Up" : auxLeft,
+                                            sideHoriz ? "Down" : auxRight);
+  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  if (auxLeft[0] || auxRight[0]) {
+    GUI.drawSideButtonHints(renderer, sideHoriz ? auxLeft : (mappedInput.hasEdgeSideButtons() ? "^" : auxRight),
+                            sideHoriz ? auxRight : (mappedInput.hasEdgeSideButtons() ? "v" : auxLeft));
   }
 }
 
 void NekoLiteActivity::render(RenderLock&&) {
+  if (state == State::STREAM_READER) {
+    renderStreamedBmpPage();
+    return;
+  }
+
   renderer.clearScreen();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
   const int contentW = safe.width - kOuterX * 2;
   const int bodyTop = safe.y + 8 + renderer.getLineHeight(UI_12_FONT_ID) + 22;
-  const int bodyBottom = safe.y + safe.height - renderer.getLineHeight(SMALL_FONT_ID) - 24;
+  const int bodyBottom = safe.y + safe.height - 54;
 
   if (state == State::HOME) {
     char badge[32];
-    snprintf(badge, sizeof(badge), "%u ch · %u saved", static_cast<unsigned>(downloadedChapters.size()),
+    snprintf(badge, sizeof(badge), "%u ch · %u *", static_cast<unsigned>(downloadedChapters.size()),
              static_cast<unsigned>(savedLibrary.size()));
     drawHeader(safe, "Neko-Lite", badge);
 
-    renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX, bodyTop,
-                      "MangaDex downloader & native e-ink .xtc reader", true);
+    renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX, bodyTop, "Stream over Wi-Fi or save offline (.xtc + 2x zoom)",
+                      true);
 
     struct HomeRow {
       const char* title;
       std::string sub;
     };
     char savedSub[48];
-    snprintf(savedSub, sizeof(savedSub), "%u bookmarked series on SD", static_cast<unsigned>(savedLibrary.size()));
+    snprintf(savedSub, sizeof(savedSub), "%u starred series saved on SD", static_cast<unsigned>(savedLibrary.size()));
     char dlSub[48];
-    snprintf(dlSub, sizeof(dlSub), "%u chapters ready offline (/Manga)",
-             static_cast<unsigned>(downloadedChapters.size()));
+    snprintf(dlSub, sizeof(dlSub), "%u offline chapters (/Manga)", static_cast<unsigned>(downloadedChapters.size()));
 
     const HomeRow rows[4] = {
-        {"Search MangaDex...", searchQuery.empty() ? "Find manga by title (Wi-Fi)" : ("Last: " + searchQuery)},
+        {"Search MangaDex...", searchQuery.empty() ? "Find any manga by title (Wi-Fi)" : ("Last: " + searchQuery)},
         {"Popular Manga", "Top English-translated series (Wi-Fi)"},
-        {"Saved Library", savedSub},
-        {"Downloaded Chapters", dlSub},
+        {"Starred Books", savedSub},
+        {"Downloads", dlSub},
     };
 
     const int cardH = 82;
@@ -855,7 +1172,7 @@ void NekoLiteActivity::render(RenderLock&&) {
       y += cardH + cardGap;
     }
 
-    drawFooterHints(safe, "Back: Exit", "Up/Down: Move", "Select: Open");
+    drawMenuButtonHints("Back", "Open");
     renderer.displayBuffer();
     return;
   }
@@ -863,15 +1180,15 @@ void NekoLiteActivity::render(RenderLock&&) {
   if (state == State::MANGA_LIST) {
     const char* title = (listMode == ListMode::SEARCH)    ? "Search Results"
                         : (listMode == ListMode::POPULAR) ? "Popular Manga"
-                                                          : "Saved Library";
+                                                          : "Starred Books";
     char badge[32];
     snprintf(badge, sizeof(badge), "%d-%d / %d", mangaList.empty() ? 0 : mangaOffset + 1,
              mangaOffset + static_cast<int>(mangaList.size()), mangaTotal);
     drawHeader(safe, title, badge);
 
     if (mangaList.empty()) {
-      renderer.drawCenteredText(UI_12_FONT_ID, bodyTop + 80, "No saved manga yet", true);
-      renderer.drawCenteredText(SMALL_FONT_ID, bodyTop + 120, "Use Search or Popular, then Left/Right to save.", true);
+      renderer.drawCenteredText(UI_12_FONT_ID, bodyTop + 80, "No starred books yet", true);
+      renderer.drawCenteredText(SMALL_FONT_ID, bodyTop + 120, "Search or browse Popular, then Star any series.", true);
     } else {
       const int rowH = 62;
       const int maxVisible = std::max(1, (bodyBottom - bodyTop) / rowH);
@@ -895,18 +1212,18 @@ void NekoLiteActivity::render(RenderLock&&) {
         char meta[48];
         if (m.year > 0) {
           snprintf(meta, sizeof(meta), "%s · %u%s", m.status.empty() ? "manga" : m.status.c_str(),
-                   static_cast<unsigned>(m.year), saved ? " · Saved" : "");
+                   static_cast<unsigned>(m.year), saved ? " · Starred" : "");
         } else {
           snprintf(meta, sizeof(meta), "%s%s", m.status.empty() ? "manga" : m.status.c_str(),
-                   saved ? " · Saved" : "");
+                   saved ? " · Starred" : "");
         }
         renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, meta, !sel);
         y += rowH;
       }
     }
 
-    const char* sideHint = (listMode == ListMode::SAVED) ? "L/R: Remove" : "L/R: Page / Save";
-    drawFooterHints(safe, "Back", sideHint, "Select: Chapters");
+    drawMenuButtonHints("Back", "Open", listMode == ListMode::SAVED ? "Unstar" : "<",
+                        listMode == ListMode::SAVED ? "Unstar" : "Star/>");
     renderer.displayBuffer();
     return;
   }
@@ -935,7 +1252,7 @@ void NekoLiteActivity::render(RenderLock&&) {
         renderer.drawLine(safe.x + kOuterX, y + rowH - 4, safe.x + safe.width - kOuterX, y + rowH - 4, true);
       }
 
-      const char* tag = downloaded ? "[READ]" : "[DL]";
+      const char* tag = downloaded ? "[OFFLINE]" : "[OPEN]";
       const int tagW = renderer.getTextWidth(SMALL_FONT_ID, tag) + 12;
       const std::string label =
           renderer.truncatedText(UI_10_FONT_ID, formatChapterRowLabel(ch).c_str(), contentW - tagW - 20);
@@ -953,8 +1270,49 @@ void NekoLiteActivity::render(RenderLock&&) {
       y += rowH;
     }
 
-    const char* sideHint = isSavedSeries(selectedManga.id) ? "L/R: Page / Unsave" : "L/R: Page / Save";
-    drawFooterHints(safe, "Back", sideHint, "Select: Read/DL");
+    drawMenuButtonHints("Back", "Select", "<", isSavedSeries(selectedManga.id) ? "Unstar" : "Star");
+    renderer.displayBuffer();
+    return;
+  }
+
+  if (state == State::CHAPTER_ACTION) {
+    char badge[24];
+    snprintf(badge, sizeof(badge), "%u pages", static_cast<unsigned>(selectedChapter.pages));
+    drawHeader(safe, selectedManga.title.c_str(), badge);
+
+    const std::string chLine = renderer.truncatedText(UI_10_FONT_ID, formatChapterRowLabel(selectedChapter).c_str(),
+                                                      contentW, EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX, bodyTop, chLine.c_str(), true, EpdFontFamily::BOLD);
+
+    const bool starred = isSavedSeries(selectedManga.id);
+    struct ActRow {
+      const char* title;
+      const char* sub;
+    };
+    const ActRow rows[3] = {
+        {"Read over Wi-Fi", "Stream live with 2x zoom (uses more battery)"},
+        {"Download for Later (.xtc)", "Save to SD with progress bar & offline zoom"},
+        {starred ? "Remove Star" : "Star This Book",
+         starred ? "Remove from Starred Books on SD" : "Bookmark in Starred Books on SD"},
+    };
+
+    const int cardH = 88;
+    const int cardGap = 16;
+    int y = bodyTop + 44;
+    for (int i = 0; i < 3; ++i) {
+      const bool sel = (i == actionSelected);
+      if (sel) {
+        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, cardH, 10, Color::Black);
+      } else {
+        renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, cardH, 2, 10, true);
+      }
+      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + 16, rows[i].title, !sel, EpdFontFamily::BOLD);
+      const std::string sub = renderer.truncatedText(SMALL_FONT_ID, rows[i].sub, contentW - 36);
+      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + 52, sub.c_str(), !sel);
+      y += cardH + cardGap;
+    }
+
+    drawMenuButtonHints("Back", "Select");
     renderer.displayBuffer();
     return;
   }
@@ -962,11 +1320,11 @@ void NekoLiteActivity::render(RenderLock&&) {
   if (state == State::DOWNLOADED_LIST) {
     char badge[24];
     snprintf(badge, sizeof(badge), "%u offline", static_cast<unsigned>(downloadedChapters.size()));
-    drawHeader(safe, "Downloaded Chapters", badge);
+    drawHeader(safe, "Downloads", badge);
 
     if (downloadedChapters.empty()) {
       renderer.drawCenteredText(UI_12_FONT_ID, bodyTop + 80, "No downloaded manga yet", true);
-      renderer.drawCenteredText(SMALL_FONT_ID, bodyTop + 120, "Search MangaDex to download chapters straight to SD.",
+      renderer.drawCenteredText(SMALL_FONT_ID, bodyTop + 120, "Search MangaDex and choose Download for Later (.xtc).",
                                 true);
     } else {
       const int rowH = 60;
@@ -992,14 +1350,14 @@ void NekoLiteActivity::render(RenderLock&&) {
       }
     }
 
-    drawFooterHints(safe, "Back", "Left: Delete", "Select: Read");
+    drawMenuButtonHints("Back", "Read", "Delete", "");
     renderer.displayBuffer();
     return;
   }
 
   if (state == State::LOADING || state == State::DOWNLOADING || state == State::CONVERTING) {
     const char* hdr = (state == State::DOWNLOADING) ? "Downloading Chapter"
-                      : (state == State::CONVERTING) ? "Packing Native XTC"
+                      : (state == State::CONVERTING) ? "Packing Offline XTC"
                                                      : "Neko-Lite";
     drawHeader(safe, hdr, "");
 
@@ -1021,7 +1379,9 @@ void NekoLiteActivity::render(RenderLock&&) {
       }
     }
 
-    drawFooterHints(safe, state == State::LOADING ? "" : "Back: Cancel", "", "");
+    if (state != State::LOADING) {
+      drawMenuButtonHints("Cancel", "");
+    }
     renderer.displayBuffer();
     return;
   }
@@ -1029,14 +1389,14 @@ void NekoLiteActivity::render(RenderLock&&) {
   if (state == State::DONE) {
     drawHeader(safe, "Chapter Ready", "1-bit XTC");
     const int midY = bodyTop + (bodyBottom - bodyTop) / 3;
-    renderer.drawCenteredText(UI_12_FONT_ID, midY, "Ready to Read!", true, EpdFontFamily::BOLD);
+    renderer.drawCenteredText(UI_12_FONT_ID, midY, "Saved for Offline Reading!", true, EpdFontFamily::BOLD);
     const std::string sub = renderer.truncatedText(UI_10_FONT_ID, selectedManga.title.c_str(), contentW);
     renderer.drawCenteredText(UI_10_FONT_ID, midY + 42, sub.c_str(), true);
     const std::string detail = renderer.truncatedText(SMALL_FONT_ID, statusDetail.c_str(), contentW);
     renderer.drawCenteredText(SMALL_FONT_ID, midY + 76, detail.c_str(), true);
     const std::string pathLine = renderer.truncatedText(SMALL_FONT_ID, readyXtcPath.c_str(), contentW);
     renderer.drawCenteredText(SMALL_FONT_ID, midY + 106, pathLine.c_str(), true);
-    drawFooterHints(safe, "Back: Chapters", "", "Select: Read Now");
+    drawMenuButtonHints("Chapters", "Read Now");
     renderer.displayBuffer();
     return;
   }
@@ -1047,7 +1407,7 @@ void NekoLiteActivity::render(RenderLock&&) {
   renderer.drawCenteredText(UI_12_FONT_ID, midY, "Could not complete request", true, EpdFontFamily::BOLD);
   const std::string errLine = renderer.truncatedText(SMALL_FONT_ID, errorMsg.c_str(), contentW);
   renderer.drawCenteredText(SMALL_FONT_ID, midY + 46, errLine.c_str(), true);
-  drawFooterHints(safe, "Back: Return", "", "Select: OK");
+  drawMenuButtonHints("Back", "OK");
   renderer.displayBuffer();
 }
 

@@ -10,6 +10,8 @@
 class XtcReaderActivity final : public ReaderActivity {
   std::shared_ptr<Xtc> xtc;
   uint32_t currentPage = 0;
+  bool zoomed = false;
+  uint8_t zoomZone = 0;
 
   enum class StatusBarOverlayPosition { Bottom, Top };
   struct StatusBarInfo {
@@ -19,6 +21,7 @@ class XtcReaderActivity final : public ReaderActivity {
   };
 
   void renderPage();
+  void drawZoomMinimap() const;
   void openChapterSelection();
   void renderStatusBarOverlay(GfxRenderer& renderer, StatusBarOverlayPosition position) const;
   StatusBarInfo getStatusBarInfo() const;

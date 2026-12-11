@@ -10,9 +10,10 @@
 
 namespace apps {
 
-// Native CrossDeck MangaDex downloader & offline manga reader hub ("Neko-Lite").
-// Downloads chapters directly to SD card over HTTPS and converts JPEG/PNG/WebP
-// pages into native 1-bit Atkinson-dithered .xtc files under /Manga/<Title>/.
+// Native CrossDeck MangaDex reader & downloader ("Neko-Lite").
+// Minimal flow: Search / Popular / Starred Books / Downloads ->
+// either stream pages live over Wi-Fi (with 2x zoom) or download to native
+// 1-bit Atkinson-dithered .xtc chapters under /Manga/<Title>/ with progress bar.
 class NekoLiteActivity final : public Activity {
  public:
   NekoLiteActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
@@ -26,7 +27,7 @@ class NekoLiteActivity final : public Activity {
   bool preventAutoSleep() override {
     return state == State::LOADING || state == State::DOWNLOADING || state == State::CONVERTING;
   }
-  // Support BLE remote while browsing offline; stop BLE before activating Wi-Fi/TLS.
+  // Support BLE remote while browsing offline; stop BLE cleanly before activating Wi-Fi/TLS.
   bool acceptsRemoteInput() const override {
     return !wifiUsed && state != State::LOADING && state != State::DOWNLOADING && state != State::CONVERTING;
   }
@@ -36,7 +37,9 @@ class NekoLiteActivity final : public Activity {
     HOME = 0,
     MANGA_LIST,
     CHAPTER_LIST,
+    CHAPTER_ACTION,
     DOWNLOADED_LIST,
+    STREAM_READER,
     LOADING,
     DOWNLOADING,
     CONVERTING,
@@ -55,6 +58,8 @@ class NekoLiteActivity final : public Activity {
     FETCH_MANGA_LIST,
     FETCH_CHAPTERS,
     DOWNLOAD_CHAPTER,
+    START_STREAM,
+    FETCH_STREAM_PAGE,
   };
 
   struct SavedSeries {
@@ -76,6 +81,7 @@ class NekoLiteActivity final : public Activity {
   int homeSelected = 0;
   int mangaSelected = 0;
   int chapterSelected = 0;
+  int actionSelected = 0;
   int downloadedSelected = 0;
 
   std::string searchQuery;
@@ -88,6 +94,13 @@ class NekoLiteActivity final : public Activity {
   int chapterTotal = 0;
   std::vector<neko::MangaChapter> chapterList;
   neko::MangaChapter selectedChapter;
+
+  // Wi-Fi streaming reader state (one decoded page BMP on SD at a time)
+  neko::AtHomeInfo streamAtHome;
+  size_t streamPageIdx = 0;
+  bool streamZoomed = false;
+  uint8_t streamZoomZone = 0;
+  bool streamPageReady = false;
 
   std::vector<SavedSeries> savedLibrary;
   std::vector<DownloadedChapter> downloadedChapters;
@@ -112,7 +125,8 @@ class NekoLiteActivity final : public Activity {
 
   // Wi-Fi + navigation helpers
   static bool isWifiConnected();
-  void ensureWifiThen(PendingAction action);
+  void ensureWifiThen(PendingAction action, const char* loadingTitle = "Contacting MangaDex...",
+                      const char* loadingDetail = "Streaming API response over HTTPS");
   void launchSearchKeyboard();
   void openXtcInReader(const std::string& xtcPath);
 
@@ -121,10 +135,14 @@ class NekoLiteActivity final : public Activity {
   void doFetchMangaList();
   void doFetchChapters();
   void doDownloadAndConvertChapter();
+  void doStartStream();
+  void doFetchStreamPage();
 
+  void renderStreamedBmpPage() const;
   void setError(const std::string& msg, State backTarget);
   void drawHeader(const Rect& safe, const char* title, const std::string& rightBadge) const;
-  void drawFooterHints(const Rect& safe, const char* leftHint, const char* midHint, const char* rightHint) const;
+  void drawMenuButtonHints(const char* backLabel, const char* confirmLabel, const char* auxLeft = "",
+                           const char* auxRight = "") const;
 };
 
 }  // namespace apps
