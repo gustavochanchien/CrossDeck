@@ -40,6 +40,16 @@ jobs:
           python3 test/scripts/test_idle_wait_deadline.py
           python3 test/scripts/test_web_settings_streaming.py
 
+      - name: Run security hardening audit (ASan/UBSan + static invariants)
+        run: python3 test/scripts/test_security_hardening.py
+
+      - name: Run Companion PWA & Web Flasher tests
+        run: |
+          python3 firebase/prepare_hosting.py
+          node test/scripts/test_companion_anki_weather.mjs
+          node test/scripts/test_web_flasher.mjs
+          python3 scripts/build_flasher_pages.py --out /tmp/crossdeck-flasher-site --offline
+
   unit-tests:
     name: CMake Unit Tests
     runs-on: ubuntu-latest

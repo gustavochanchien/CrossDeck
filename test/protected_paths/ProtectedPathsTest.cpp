@@ -11,6 +11,10 @@ TEST(ProtectedPaths, CredentialStoresAreSensitive) {
   EXPECT_TRUE(isSensitivePath("/.crosspoint/koreader.json"));
   EXPECT_TRUE(isSensitivePath("/.crosspoint/wifi.json.tmp"));
   EXPECT_TRUE(isSensitivePath("/.CrossPoint/WIFI.json"));
+  EXPECT_TRUE(isSensitivePath("/.crossink/qr_wallet.json"));
+  EXPECT_TRUE(isSensitivePath("/.CROSSINK/QR_WALLET.JSON.tmp"));
+  EXPECT_TRUE(isSensitivePath("/.crossink/app"));
+  EXPECT_TRUE(isSensitivePath("/.crossink/app/app.js"));
 }
 
 TEST(ProtectedPaths, SpellingVariantsCannotDodgeTheMatch) {

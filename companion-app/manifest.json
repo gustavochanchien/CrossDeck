@@ -1,0 +1,23 @@
+{
+  "name": "CrossDeck Companion",
+  "short_name": "CrossDeck",
+  "description": "Offline companion for CrossDeck e-ink OS: convert books, manga, PDFs, sync Anki & weather, and install WASM apps",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#111214",
+  "theme_color": "#111214",
+  "icons": [
+    {
+      "src": "/app/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    }
+  ]
+}

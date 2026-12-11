@@ -1,0 +1,677 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f1115">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="CrossDeck">
+  <title>CrossDeck Companion</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/app/icon.svg">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <link rel="stylesheet" href="/app/app.css?v=4">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <img class="brand-mark" src="/app/icon.svg" alt="CrossDeck">
+        <div>
+          <div class="brand-title">CrossDeck</div>
+          <button id="statusPill" class="status-pill" type="button" title="Tap to reconnect">
+            <span class="status-dot"></span>
+            <span id="statusText">Connecting…</span>
+          </button>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <a id="portalLinkBtn" class="link-btn" href="/legacy">Portal</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <nav class="tabs" aria-label="Views">
+      <button id="tabSend" class="tab-btn active" type="button">Send</button>
+      <button id="tabApps" class="tab-btn" type="button">Apps</button>
+      <button id="tabTools" class="tab-btn" type="button">Tools</button>
+      <button id="tabAnki" class="tab-btn" type="button">Anki</button>
+      <button id="tabSync" class="tab-btn" type="button">Weather</button>
+      <button id="tabDevice" class="tab-btn" type="button">Files</button>
+    </nav>
+
+    <div id="offlineBanner" class="banner error offline-notice hidden" role="alert">
+      <div class="offline-notice-copy">
+        <strong>Device Offline</strong>
+        <span id="offlineBannerMsg"></span>
+        <span id="offlineHotspotHint" class="offline-notice-sub">Wi-Fi Hotspot: <code>CrossPoint-Reader</code> (scan QR or enter on-screen WPA2 password)</span>
+      </div>
+      <div class="offline-notice-actions">
+        <a id="openHotspotBtn" class="btn btn-sm btn-primary hidden" href="http://192.168.4.1/">Open X3 Hotspot</a>
+        <a id="openLocalBtn" class="btn btn-sm hidden" href="http://crosspoint.local/">crosspoint.local</a>
+        <button id="offlineRetryBtn" class="btn btn-sm" type="button">Retry</button>
+      </div>
+    </div>
+
+    <div id="bannerBox" class="banner hidden" role="status"></div>
+
+    <!-- SEND & CONVERT VIEW -->
+    <section id="viewSend" class="view-section">
+      <!-- File Picker -->
+      <div id="pickerWrap">
+        <label id="dropzone" class="dropzone" for="fileInput">
+          <div class="dropzone-icon" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+              <polyline points="17 8 12 3 7 8"/>
+              <line x1="12" y1="3" x2="12" y2="15"/>
+            </svg>
+          </div>
+          <h2>Pick Book, PDF, Manga, or Photo</h2>
+          <p>Everything converts offline right on your phone before fast Wi-Fi upload.</p>
+          <div class="format-tags">
+            <span class="format-tag">PDF → XTCH / EPUB</span>
+            <span class="format-tag">CBZ / ZIP → XTCH</span>
+            <span class="format-tag">EPUB Optimize</span>
+            <span class="format-tag">Photo → Sleep BMP</span>
+          </div>
+        </label>
+        <input id="fileInput" type="file" multiple class="hidden"
+               accept=".pdf,.cbz,.zip,.epub,.xtc,.xtch,.txt,.md,.jpg,.jpeg,.png,.webp,.bmp,.gif,application/pdf,application/epub+zip,image/*">
+      </div>
+
+      <!-- Selected File Card -->
+      <div id="selectedFileCard" class="card hidden">
+        <div class="file-summary">
+          <div class="file-meta">
+            <div id="fileNameLabel" class="file-name"></div>
+            <div id="fileSubLabel" class="file-sub"></div>
+          </div>
+          <button id="changeFileBtn" class="btn btn-sm" type="button">Change</button>
+        </div>
+      </div>
+
+      <!-- Preset Selector -->
+      <div id="presetCard" class="card hidden">
+        <div class="card-header">
+          <h3 class="card-title">Conversion Mode</h3>
+          <span id="targetScreenBadge" class="stats-chip">528×792</span>
+        </div>
+        <div id="presetGrid" class="preset-grid"></div>
+        <p id="presetHint" class="preset-hint"></p>
+      </div>
+
+      <!-- Live E-Ink Preview -->
+      <div id="previewCard" class="card hidden">
+        <div class="card-header">
+          <h3 class="card-title">Live E-Ink Preview</h3>
+          <span id="previewEstimate" class="stats-chip"></span>
+        </div>
+        <div class="preview-stage">
+          <div class="eink-bezel">
+            <div id="einkViewport" class="eink-viewport">
+              <canvas id="previewCanvas" width="528" height="792"></canvas>
+              <div id="previewBusy" class="preview-busy hidden">Rendering…</div>
+            </div>
+          </div>
+          <div class="preview-controls">
+            <div id="pageNavRow" class="page-nav">
+              <button id="prevPageBtn" class="btn btn-sm" type="button">‹ Prev</button>
+              <div id="pageNavLabel" class="page-label">Page 1 / 1</div>
+              <button id="nextPageBtn" class="btn btn-sm" type="button">Next ›</button>
+            </div>
+            <input id="pageScrubber" type="range" min="1" max="1" value="1" class="hidden">
+            <div id="sliceRow" class="preview-toggles hidden"></div>
+            <div class="preview-toggles">
+              <button id="paperToneBtn" class="pill-btn active" type="button">E-Ink Paper Tone</button>
+              <button id="zoomToggleBtn" class="pill-btn" type="button">1:1 Pixel Loupe</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Image & Dithering Tuning -->
+      <details id="imageTuningPanel" class="accordion hidden" open>
+        <summary>Dithering, Layout &amp; Clarity</summary>
+        <div class="accordion-body">
+          <div class="field-group">
+            <div class="field-row">
+              <span class="field-label">Dithering Algorithm</span>
+              <span id="ditherHintLabel" class="field-sub"></span>
+            </div>
+            <div id="ditherGrid" class="preset-grid"></div>
+          </div>
+
+          <div id="bitDepthGroup" class="field-group">
+            <span class="field-label">Output Depth</span>
+            <div class="preset-grid">
+              <button class="pill-btn" data-bitdepth="2" type="button">2-bit Grayscale (XTCH)</button>
+              <button class="pill-btn" data-bitdepth="1" type="button">1-bit Crisp B&amp;W (XTC)</button>
+            </div>
+          </div>
+
+          <div id="layoutControls" class="field-group">
+            <div class="field-row">
+              <div>
+                <div class="field-label">Auto-Trim White Margins</div>
+                <div class="field-sub">Crops blank page borders to maximize readability</div>
+              </div>
+              <label class="switch">
+                <input id="autoTrimToggle" type="checkbox" checked>
+                <span class="switch-track"></span>
+              </label>
+            </div>
+
+            <div class="two-col">
+              <div class="field-group">
+                <label class="field-label" for="layoutModeSelect">Page Layout</label>
+                <select id="layoutModeSelect">
+                  <option value="portrait">Portrait Fit</option>
+                  <option value="cover">Fill / Cover Crop</option>
+                  <option value="landscape-2half">Landscape 2-Half (792px wide)</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="spreadSplitSelect">2-Page Spread Split</label>
+                <select id="spreadSplitSelect">
+                  <option value="off">Off</option>
+                  <option value="rtl">RTL (Manga)</option>
+                  <option value="ltr">LTR (Western)</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="readDirRow" class="field-row">
+              <span class="field-label">Reading Direction</span>
+              <div class="preset-grid">
+                <button class="pill-btn" data-readdir="0" type="button">LTR</button>
+                <button class="pill-btn" data-readdir="1" type="button">RTL (Manga)</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tone & Clarity sliders -->
+          <div class="field-group">
+            <div class="field-row">
+              <label class="field-label" for="contrastRange">Contrast</label>
+              <span id="contrastVal" class="field-val">0</span>
+            </div>
+            <input id="contrastRange" type="range" min="-50" max="100" step="2" value="0">
+          </div>
+
+          <div class="field-group">
+            <div class="field-row">
+              <label class="field-label" for="gammaRange">Gamma (Midtones / Text Weight)</label>
+              <span id="gammaVal" class="field-val">1.00</span>
+            </div>
+            <input id="gammaRange" type="range" min="0.5" max="2.0" step="0.05" value="1.0">
+          </div>
+
+          <div class="field-group">
+            <div class="field-row">
+              <label class="field-label" for="whitePointRange">White Point (Clean Paper Background)</label>
+              <span id="whitePointVal" class="field-val">255</span>
+            </div>
+            <input id="whitePointRange" type="range" min="170" max="255" step="1" value="255">
+          </div>
+
+          <div class="field-group">
+            <div class="field-row">
+              <label class="field-label" for="blackPointRange">Black Point (Deepen Ink)</label>
+              <span id="blackPointVal" class="field-val">0</span>
+            </div>
+            <input id="blackPointRange" type="range" min="0" max="100" step="1" value="0">
+          </div>
+
+          <div class="field-group">
+            <div class="field-row">
+              <label class="field-label" for="sharpenRange">Sharpen (Crisper Small Text)</label>
+              <span id="sharpenVal" class="field-val">0</span>
+            </div>
+            <input id="sharpenRange" type="range" min="0" max="100" step="5" value="0">
+          </div>
+
+          <div class="field-row">
+            <span class="field-label">Invert Colors (Dark Mode)</span>
+            <label class="switch">
+              <input id="invertToggle" type="checkbox">
+              <span class="switch-track"></span>
+            </label>
+          </div>
+        </div>
+      </details>
+
+      <!-- EPUB Optimizer Panel -->
+      <div id="epubOptionsCard" class="card hidden">
+        <div class="card-header">
+          <h3 class="card-title">EPUB Optimization (ESP32-C3 Safe)</h3>
+        </div>
+        <div class="field-group">
+          <div class="field-row">
+            <div>
+              <div class="field-label">Fix &amp; Resize Images</div>
+              <div class="field-sub">Converts progressive JPEGs &amp; WebP to baseline grayscale ≤ screen size</div>
+            </div>
+            <label class="switch">
+              <input id="epubGrayscaleToggle" type="checkbox" checked>
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="field-row">
+            <div>
+              <div class="field-label">Strip Embedded Fonts</div>
+              <div class="field-sub">Slashes file size and uses your CrossDeck reader font</div>
+            </div>
+            <label class="switch">
+              <input id="epubStripFontsToggle" type="checkbox">
+              <span class="switch-track"></span>
+            </label>
+          </div>
+          <div class="field-group">
+            <div class="field-row">
+              <label class="field-label" for="epubQualityRange">Image Quality</label>
+              <span id="epubQualityVal" class="field-val">82%</span>
+            </div>
+            <input id="epubQualityRange" type="range" min="55" max="95" step="1" value="82">
+          </div>
+        </div>
+      </div>
+
+      <!-- Output, Page Range & Device Profile -->
+      <details id="outputDetailsPanel" class="accordion hidden">
+        <summary>Pages, Metadata &amp; Target Screen</summary>
+        <div class="accordion-body">
+          <div id="pageRangeRow" class="two-col">
+            <div class="field-group">
+              <label class="field-label" for="pageFromInput">From Page</label>
+              <input id="pageFromInput" type="number" min="1" value="1">
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="pageToInput">To Page</label>
+              <input id="pageToInput" type="number" min="1" value="1">
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="field-group">
+              <label class="field-label" for="metaTitleInput">Title</label>
+              <input id="metaTitleInput" type="text" placeholder="Book title">
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="metaAuthorInput">Author</label>
+              <input id="metaAuthorInput" type="text" placeholder="Optional">
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="outputFilenameInput">Output Filename</label>
+            <input id="outputFilenameInput" type="text">
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="deviceProfileSelect">Target Screen Size</label>
+            <select id="deviceProfileSelect">
+              <option value="auto">Auto-detect from reader</option>
+              <option value="528x792">Xteink X3 (528 × 792)</option>
+              <option value="480x800">Xteink X4 / Classic (480 × 800)</option>
+              <option value="552x768">EEGO A4 (552 × 768)</option>
+            </select>
+          </div>
+        </div>
+      </details>
+
+      <!-- Destination & Action Card -->
+      <div id="sendCard" class="card hidden">
+        <div class="card-header">
+          <h3 class="card-title">Destination on SD Card</h3>
+        </div>
+        <div id="folderChips" class="preset-grid">
+          <button class="pill-btn" data-folder="/Books" type="button">/Books</button>
+          <button class="pill-btn" data-folder="/Manga" type="button">/Manga</button>
+          <button class="pill-btn" data-folder="/Textbooks" type="button">/Textbooks</button>
+          <button class="pill-btn" data-folder="/sleep" type="button">/sleep</button>
+          <button class="pill-btn" data-folder="/" type="button">/</button>
+        </div>
+
+        <div class="field-group" style="margin-top: 12px;">
+          <input id="folderInput" type="text" value="/Books" placeholder="/Books">
+        </div>
+
+        <div class="field-row" style="margin-top: 12px;">
+          <span class="field-label">Replace if file already exists</span>
+          <label class="switch">
+            <input id="overwriteToggle" type="checkbox" checked>
+            <span class="switch-track"></span>
+          </label>
+        </div>
+
+        <div id="progressBox" class="progress-box hidden" style="margin-top: 14px;">
+          <div class="progress-head">
+            <span id="progressLabel">Preparing…</span>
+            <button id="cancelBtn" class="btn btn-sm btn-danger" type="button">Cancel</button>
+          </div>
+          <div class="progress-track">
+            <div id="progressFill" class="progress-fill"></div>
+          </div>
+          <div class="progress-sub">
+            <span id="progressDetail"></span>
+            <span id="progressPercent">0%</span>
+          </div>
+        </div>
+
+        <div class="action-stack">
+          <button id="primarySendBtn" class="btn btn-primary" type="button">Convert &amp; Send to Reader</button>
+          <button id="saveLocalBtn" class="btn" type="button">Save Converted File to Phone / Mac</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ANKI FLASHCARDS VIEW -->
+    <section id="viewAnki" class="view-section hidden">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Import Anki Deck</h3>
+          <span id="ankiSummaryChip" class="stats-chip">0/20 today</span>
+        </div>
+        <label class="dropzone" for="ankiFileInput" style="padding: 20px 14px;">
+          <h2 style="font-size: 16px;">Drop .apkg, .colpkg, .csv, or .tsv</h2>
+          <p>Unpacks SQLite decks offline on your phone — or drop .tsv / .csv / .txt files straight into <code>/flashcards</code> on the SD card.</p>
+          <div class="format-tags">
+            <span class="format-tag">Anki .apkg</span>
+            <span class="format-tag">Cloze {{c1::...}}</span>
+            <span class="format-tag">CSV / TSV</span>
+          </div>
+        </label>
+        <input id="ankiFileInput" type="file" class="hidden" accept=".apkg,.colpkg,.csv,.tsv,.txt">
+        <div id="ankiImportStatus" class="field-sub" style="margin-top:8px;"></div>
+        <div class="action-stack" style="margin-top:10px;">
+          <button id="loadStarterDeckBtn" class="btn btn-sm" type="button">Load 6-Card Starter Deck</button>
+          <button id="exportAnkiReviewsBtn" class="btn btn-sm" type="button">Export Study Reviews Log</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Decks on Reader</h3>
+          <div style="display:flex;gap:6px;align-items:center;">
+            <span class="field-sub">Goal:</span>
+            <input id="ankiDailyGoalInput" type="number" min="5" max="500" value="20" style="width:64px;padding:4px 8px;">
+            <button id="saveAnkiGoalBtn" class="btn btn-sm" type="button">Save</button>
+          </div>
+        </div>
+        <div id="ankiDeckList" class="file-list">
+          <div class="muted-center">Connect to your reader to view decks.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Quick Card Builder (Phone)</h3>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="quickDeckNameInput">Deck Name</label>
+          <input id="quickDeckNameInput" type="text" value="My Flashcards" placeholder="e.g. Spanish Basics">
+        </div>
+        <div class="field-group" style="margin-top:10px;">
+          <label class="field-label" for="quickFrontInput">Front / Question (supports {{c1::cloze}})</label>
+          <input id="quickFrontInput" type="text" placeholder="Question or {{c1::cloze}} sentence">
+        </div>
+        <div class="field-group" style="margin-top:10px;">
+          <label class="field-label" for="quickBackInput">Back / Answer</label>
+          <input id="quickBackInput" type="text" placeholder="Answer">
+        </div>
+        <div class="action-stack" style="margin-top:12px;">
+          <button id="addQuickCardBtn" class="btn" type="button">+ Add Card to Draft</button>
+          <button id="sendQuickDeckBtn" class="btn btn-primary" type="button">Send Deck to X3 (0 cards)</button>
+        </div>
+        <div id="quickCardDraftList" class="file-list" style="margin-top:10px;"></div>
+      </div>
+    </section>
+
+    <!-- WEATHER & CLOCK SYNC VIEW -->
+    <section id="viewSync" class="view-section hidden">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">14-Day Weather &amp; Clock Sync</h3>
+        </div>
+        <p class="field-sub" style="margin-bottom:12px;">
+          Fetch a 14-day Open-Meteo forecast while your phone is online, then connect to your X3 Hotspot to push it (plus exact clock time). Your X3 will also auto-refresh max once/day when home Wi-Fi is saved.
+        </p>
+        <div class="two-col">
+          <div class="field-group">
+            <label class="field-label" for="weatherCityInput">City</label>
+            <input id="weatherCityInput" type="text" placeholder="e.g. New York">
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="weatherUnitSelect">Units</label>
+            <select id="weatherUnitSelect">
+              <option value="F">Fahrenheit (°F)</option>
+              <option value="C">Celsius (°C)</option>
+            </select>
+          </div>
+        </div>
+        <div class="action-stack" style="margin-top:12px;">
+          <button id="fetchWeatherCityBtn" class="btn" type="button">Fetch 14-Day Forecast (Online)</button>
+          <button id="fetchWeatherGpsBtn" class="btn btn-sm" type="button">Use Phone GPS Location</button>
+          <button id="pushWeatherClockBtn" class="btn btn-primary" type="button">Push Cached Weather &amp; Clock to X3</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Cached on This Phone</h3>
+        </div>
+        <div id="phoneWeatherBox"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Currently on X3</h3>
+          <span id="syncStorageSummary" class="stats-chip"></span>
+        </div>
+        <div id="deviceWeatherBox"></div>
+      </div>
+    </section>
+
+    <!-- APPS & WASM INSTALLER VIEW -->
+    <section id="viewApps" class="view-section hidden">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Installed Apps</h3>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span id="appsRuntimeBadge" class="stats-chip">WASM</span>
+            <button id="refreshAppsBtn" class="btn btn-sm" type="button">Refresh</button>
+          </div>
+        </div>
+        <div id="installedAppsList" class="file-list">
+          <div class="muted-center">Connect to your X3 to view and install apps.</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Install 3rd-Party WASM App</h3>
+          <span class="stats-chip">Max 64 KB</span>
+        </div>
+        <p class="field-sub" style="margin-bottom:12px;">
+          Install sandboxed WebAssembly apps (<code>.wasm</code>) straight onto your X3 SD card under <code>/.crossink/apps/</code>. No reflashing needed!
+        </p>
+        <div class="action-stack" style="margin-bottom:10px;">
+          <label class="btn" for="wasmFileInput" style="text-align:center;">Pick .wasm Binary</label>
+          <input id="wasmFileInput" type="file" class="hidden" accept=".wasm,application/wasm">
+          <label class="btn btn-sm" for="manifestFileInput" style="text-align:center;">Optional: Load app.json</label>
+          <input id="manifestFileInput" type="file" class="hidden" accept=".json,application/json">
+        </div>
+        <div id="wasmFileLabel" class="field-sub" style="margin-bottom:10px;"></div>
+        <div class="two-col">
+          <div class="field-group">
+            <label class="field-label" for="wasmAppNameInput">App Name</label>
+            <input id="wasmAppNameInput" type="text" placeholder="e.g. Hello Counter">
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="wasmAppIdInput">App ID</label>
+            <input id="wasmAppIdInput" type="text" placeholder="e.g. hello_counter">
+          </div>
+        </div>
+        <div class="field-group" style="margin-top:10px;">
+          <label class="field-label" for="wasmAppSubtitleInput">Subtitle</label>
+          <input id="wasmAppSubtitleInput" type="text" placeholder="Short description for App Drawer">
+        </div>
+        <div class="two-col" style="margin-top:10px;">
+          <div class="field-group">
+            <label class="field-label" for="wasmAppAuthorInput">Author</label>
+            <input id="wasmAppAuthorInput" type="text" placeholder="Your name">
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="wasmAppCategorySelect">Category</label>
+            <select id="wasmAppCategorySelect">
+              <option value="wasm">WASM</option>
+              <option value="tools">Tools</option>
+              <option value="games">Games</option>
+              <option value="study">Study</option>
+            </select>
+          </div>
+        </div>
+        <div class="action-stack" style="margin-top:12px;">
+          <button id="installWasmAppBtn" class="btn btn-primary" type="button">Install WASM App to X3</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- PERSONAL HUB TOOLS VIEW (To-Do, QR Wallet & Photo Cleaner, Daily Quotes) -->
+    <section id="viewTools" class="view-section hidden">
+      <!-- To-Do List (Offline + Auto-Sync on Update) -->
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">To-Do List</h3>
+          <div style="display:flex;gap:8px;align-items:center;">
+            <span id="todoSummaryChip" class="stats-chip">0 open</span>
+            <button id="clearDoneTodosBtn" class="btn btn-sm" type="button">Clear Done</button>
+          </div>
+        </div>
+        <p class="field-sub" style="margin-bottom:10px;">
+          Saves offline on your phone and syncs to your X3 automatically on every update when connected.
+        </p>
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">
+          <input id="todoTextInput" type="text" placeholder="Add a task…" style="flex:1;">
+          <label class="field-sub" style="display:flex;align-items:center;gap:4px;white-space:nowrap;">
+            <input id="todoPriorityInput" type="checkbox"> ★
+          </label>
+          <button id="addTodoBtn" class="btn btn-primary btn-sm" type="button">Add</button>
+        </div>
+        <div id="todoListBox" class="file-list"></div>
+      </div>
+
+      <!-- QR Wallet + Offline Photo QR Cleaner -->
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">QR Wallet &amp; Photo Cleaner</h3>
+          <span class="stats-chip">Offline</span>
+        </div>
+        <p class="field-sub" style="margin-bottom:10px;">
+          Create a crisp QR code for any link/Wi-Fi, or pick a photo/screenshot of a messy QR code to clean it up and store on your X3.
+        </p>
+        <div class="two-col">
+          <div class="field-group">
+            <label class="field-label" for="qrModeSelect">Type</label>
+            <select id="qrModeSelect">
+              <option value="link">Link / Text</option>
+              <option value="wifi">Wi-Fi Network</option>
+              <option value="pass">Pass / Ticket</option>
+              <option value="contact">Contact / Card</option>
+            </select>
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="qrLabelInput">Label on X3</label>
+            <input id="qrLabelInput" type="text" placeholder="e.g. Guest Wi-Fi or Portfolio">
+          </div>
+        </div>
+        <div id="qrTextFields" class="field-group" style="margin-top:10px;">
+          <label class="field-label" for="qrPayloadInput">URL or Text</label>
+          <input id="qrPayloadInput" type="text" placeholder="https://example.com or any text">
+        </div>
+        <div id="qrWifiFields" class="two-col hidden" style="margin-top:10px;">
+          <div class="field-group">
+            <label class="field-label" for="qrWifiSsidInput">Wi-Fi SSID</label>
+            <input id="qrWifiSsidInput" type="text" placeholder="Network name">
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="qrWifiPassInput">Password</label>
+            <input id="qrWifiPassInput" type="text" placeholder="Wi-Fi password">
+          </div>
+        </div>
+        <div class="action-stack" style="margin-top:10px;">
+          <label class="btn btn-sm" for="qrPhotoInput" style="text-align:center;">Clean QR from Photo / Screenshot</label>
+          <input id="qrPhotoInput" type="file" class="hidden" accept="image/*">
+          <button id="saveQrBtn" class="btn btn-primary" type="button">Save to X3 QR Wallet</button>
+        </div>
+        <div id="qrPhotoStatus" class="field-sub" style="margin-top:8px;"></div>
+        <div id="qrPreviewWrap" class="hidden" style="text-align:center;margin-top:12px;">
+          <canvas id="qrPreviewCanvas" style="border-radius:8px;background:#fff;padding:6px;max-width:220px;"></canvas>
+        </div>
+        <div id="qrWalletList" class="file-list" style="margin-top:12px;">
+          <div class="muted-center">Connect to your X3 to view saved QR codes.</div>
+        </div>
+      </div>
+
+      <!-- Daily Quotes & Dictionary (/quotes SD Folder) -->
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">Daily Quotes &amp; Dictionary</h3>
+          <button id="quotesNextBtn" class="btn btn-sm" type="button">Next ›</button>
+        </div>
+        <div id="quotesCurrentBox" style="padding:10px 12px;border-radius:10px;background:var(--surface-2);margin-bottom:12px;">
+          <div class="muted-center">Connect to your X3 to preview active quote.</div>
+        </div>
+        <div class="two-col">
+          <div class="field-group">
+            <label class="field-label" for="quotesCadenceSelect">Rotate Frequency</label>
+            <select id="quotesCadenceSelect">
+              <option value="Every Sleep">Every Sleep</option>
+              <option value="Hourly">Hourly</option>
+              <option value="Every 6 Hours">Every 6 Hours</option>
+              <option value="Daily">Daily</option>
+              <option value="Weekly">Weekly</option>
+            </select>
+          </div>
+          <div class="field-group" style="justify-content:flex-end;">
+            <label class="field-sub" style="display:flex;align-items:center;gap:8px;padding-top:20px;">
+              <input id="quotesShowOnSleepInput" type="checkbox" checked> Show on Sleep Dashboard
+            </label>
+          </div>
+        </div>
+        <div class="field-label" style="margin-top:12px;margin-bottom:6px;">Active Files in <code>/quotes/</code></div>
+        <div id="quotesFilesList" class="file-list"></div>
+        <div class="action-stack" style="margin-top:10px;">
+          <label class="btn btn-sm" for="quotesUploadInput" style="text-align:center;">+ Upload .txt / .tsv / .csv to /quotes</label>
+          <input id="quotesUploadInput" type="file" class="hidden" accept=".txt,.tsv,.csv,.jsonl">
+        </div>
+      </div>
+    </section>
+
+    <!-- ON DEVICE FILE MANAGER VIEW -->
+    <section id="viewDevice" class="view-section hidden">
+      <div class="card">
+        <div class="card-header">
+          <h3 class="card-title">SD Card Files</h3>
+          <div style="display:flex;gap:8px;">
+            <button id="newFolderBtn" class="btn btn-sm" type="button">+ Folder</button>
+            <button id="refreshFilesBtn" class="btn btn-sm" type="button">Refresh</button>
+          </div>
+        </div>
+        <div class="path-bar">
+          <button id="upDirBtn" class="btn btn-sm" type="button">↑ Up</button>
+          <div id="devicePathLabel" class="path-text">/</div>
+        </div>
+        <div id="deviceFileList" class="file-list">
+          <div class="muted-center">Connect to your reader to browse files.</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/app/app.js?v=6"></script>
+</body>
+</html>

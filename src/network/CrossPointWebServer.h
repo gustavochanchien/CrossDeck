@@ -102,6 +102,10 @@ class CrossPointWebServer {
 
   // Request handlers
   void handleRoot() const;
+  void handleLegacyRoot() const;
+  void handleCompanionIndex() const;
+  bool hasCompanionApp() const;
+  bool serveCompanionAsset(const String& relPath, bool sendNotFound = true) const;
   void handleJszip() const;
   void handleNotFound() const;
   void handleStatus() const;
@@ -155,6 +159,32 @@ class CrossPointWebServer {
   void handleGetWifiNetworks() const;
   void handlePostWifiNetwork();
   void handleDeleteWifiNetwork();
+
+  // CrossDeck Personal Hub, Anki, Weather, WASM Apps, Quotes, QR Wallet & To-Do handlers
+  void handleGetWeather() const;
+  void handlePostWeather();
+  void handlePostTime();
+  void handleGetAnkiDecks() const;
+  void handlePostAnkiDeck();
+  void handleDeleteAnkiDeck();
+  void handleGetAnkiReviews() const;
+  void handleDeleteAnkiReviews();
+  void handlePostAnkiStats();
+  void handleGetApps() const;
+  void handlePostAppInstall();
+  void handleDeleteApp();
+  void handlePostAppConfig();
+  void handleGetQuotes() const;
+  void handlePostQuotesConfig();
+  void handlePostQuotesNext();
+  void handleGetQrWallet() const;
+  void handlePostQrWallet();
+  void handleDeleteQrWallet();
+  void handleGetTodos() const;
+  void handlePostTodos();
+  void handleDeleteTodo();
+
+  friend class CompanionAppRequestHandler;
 
   // Missing or malformed JSON sends a 400 response and returns false.
   bool readJsonBody(JsonDocument& out) const;

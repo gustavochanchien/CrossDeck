@@ -6,6 +6,8 @@
 #include <Crypto.h>
 #include <DeviceSecret.h>
 #include <FsHelpers.h>
+#include <HalClock.h>
+#include <HalDisplay.h>
 #include <HalGPIO.h>
 #include <HalMemory.h>
 #include <HalStorage.h>
@@ -46,9 +48,12 @@
 #include "SdCardFontSystem.h"
 #include "SettingsList.h"
 #include "WebDAVHandler.h"
+#include "WebServerSecurity.h"
 #include "WifiCredentialStore.h"
 #include "WifiPowerSaveGuard.h"
 #include "activities/RenderLock.h"
+#include "apps/AppRegistry.h"
+#include "apps/AppStore.h"
 #include "html/FilesPageHtml.generated.h"
 #include "html/FontsPageHtml.generated.h"
 #include "html/HomePageHtml.generated.h"
@@ -61,13 +66,20 @@
 #include "html/js/epub_optimizerJs.generated.h"
 #include "html/js/jszip_minJs.generated.h"
 #include "html/js/plugin_hostJs.generated.h"
+#include "network/WeatherSync.h"
+#include "util/AnkiStore.h"
 #include "util/BookCacheUtils.h"
+#include "util/DailySnippetStore.h"
 #include "util/DictionaryRegistry.h"
 #include "util/FirmwareIdentity.h"
 #include "util/PluginHttp.h"
 #include "util/PluginLocations.h"
+#include "util/QrWalletStore.h"
 #include "util/TaskWatchdog.h"
+#include "util/Timezones.h"
+#include "util/TodoStore.h"
 #include "util/UrlUtils.h"
+#include "util/WeatherStore.h"
 
 static void sendStaticContent(WebServer* server, const char* data, size_t len, const char* etag,
                               const char* contentType);
@@ -245,7 +257,76 @@ bool listContainsKey(const String& list, const char* key) {
   return false;
 }
 
+bool endsWithIgnoreCase(const std::string& str, const char* suffix) {
+  const size_t suffixLen = strlen(suffix);
+  if (str.size() < suffixLen) return false;
+  return strncasecmp(str.c_str() + str.size() - suffixLen, suffix, suffixLen) == 0;
+}
+
+const char* companionContentType(const std::string& path) {
+  if (endsWithIgnoreCase(path, ".html")) return "text/html; charset=utf-8";
+  if (endsWithIgnoreCase(path, ".js") || endsWithIgnoreCase(path, ".mjs")) {
+    return "application/javascript; charset=utf-8";
+  }
+  if (endsWithIgnoreCase(path, ".css")) return "text/css; charset=utf-8";
+  if (endsWithIgnoreCase(path, ".json") || endsWithIgnoreCase(path, ".webmanifest")) {
+    return "application/json; charset=utf-8";
+  }
+  if (endsWithIgnoreCase(path, ".svg")) return "image/svg+xml";
+  if (endsWithIgnoreCase(path, ".png")) return "image/png";
+  if (endsWithIgnoreCase(path, ".ico")) return "image/x-icon";
+  if (endsWithIgnoreCase(path, ".wasm")) return "application/wasm";
+  if (endsWithIgnoreCase(path, ".woff2")) return "font/woff2";
+  return "application/octet-stream";
+}
+
+bool sanitizeCompanionRelPath(const String& rawPath, std::string& outRel) {
+  outRel.clear();
+  const std::string raw = rawPath.c_str();
+  if (raw.empty() || raw.size() > 160) return false;
+
+  size_t pos = 0;
+  while (pos < raw.size() && raw[pos] == '/') pos++;
+  if (pos >= raw.size()) return false;
+
+  while (pos < raw.size()) {
+    size_t slash = raw.find('/', pos);
+    if (slash == std::string::npos) slash = raw.size();
+    const size_t segLen = slash - pos;
+    if (segLen == 0) return false;
+    if (raw[pos] == '.') return false;
+
+    for (size_t i = pos; i < slash; ++i) {
+      const unsigned char c = static_cast<unsigned char>(raw[i]);
+      if (c < 32 || c >= 127 || c == '\\' || c == '~') return false;
+    }
+
+    if (!outRel.empty()) outRel.push_back('/');
+    outRel.append(raw, pos, segLen);
+    pos = slash + 1;
+  }
+
+  return !outRel.empty();
+}
+
 }  // namespace
+
+class CompanionAppRequestHandler final : public RequestHandler {
+ public:
+  explicit CompanionAppRequestHandler(const CrossPointWebServer& owner) : owner_(owner) {}
+
+  bool canHandle(WebServer& /*server*/, HTTPMethod method, const String& uri) override {
+    return (method == HTTP_GET || method == HTTP_HEAD) && uri.startsWith("/app/");
+  }
+
+  bool handle(WebServer& /*server*/, HTTPMethod /*method*/, const String& uri) override {
+    owner_.serveCompanionAsset(uri.substring(5), true);
+    return true;
+  }
+
+ private:
+  const CrossPointWebServer& owner_;
+};
 
 // File listing page template - now using generated headers:
 // - HomePageHtml (from html/HomePage.html)
@@ -295,6 +376,10 @@ class CrossPointWebServer::RouteHandler final : public RequestHandler {
     using S = CrossPointWebServer;
     static constexpr Route ROUTES[] = {
         {"/", HTTP_GET, [](S& s) { s.handleRoot(); }, nullptr},
+        {"/legacy", HTTP_GET, [](S& s) { s.handleLegacyRoot(); }, nullptr},
+        {"/send", HTTP_GET, [](S& s) { s.handleCompanionIndex(); }, nullptr},
+        {"/manifest.json", HTTP_GET, [](S& s) { s.serveCompanionAsset("manifest.json", true); }, nullptr},
+        {"/apple-touch-icon.png", HTTP_GET, [](S& s) { s.serveCompanionAsset("apple-touch-icon.png", true); }, nullptr},
         {"/files", HTTP_GET, [](S& s) { s.handleFileList(); }, nullptr},
         {"/js/jszip.min.js", HTTP_GET, [](S& s) { s.handleJszip(); }, nullptr},
         {"/js/epub-optimizer.js", HTTP_GET,
@@ -361,6 +446,30 @@ class CrossPointWebServer::RouteHandler final : public RequestHandler {
         {"/api/wifi", HTTP_GET, [](S& s) { s.handleGetWifiNetworks(); }, nullptr},
         {"/api/wifi", HTTP_POST, [](S& s) { s.handlePostWifiNetwork(); }, nullptr},
         {"/api/wifi/delete", HTTP_POST, [](S& s) { s.handleDeleteWifiNetwork(); }, nullptr},
+
+        // CrossDeck Personal Hub, Weather, Anki, WASM Apps, Daily Quotes, QR Wallet & To-Do APIs
+        {"/api/weather", HTTP_GET, [](S& s) { s.handleGetWeather(); }, nullptr},
+        {"/api/weather", HTTP_POST, [](S& s) { s.handlePostWeather(); }, nullptr},
+        {"/api/time", HTTP_POST, [](S& s) { s.handlePostTime(); }, nullptr},
+        {"/api/anki/decks", HTTP_GET, [](S& s) { s.handleGetAnkiDecks(); }, nullptr},
+        {"/api/anki/deck", HTTP_POST, [](S& s) { s.handlePostAnkiDeck(); }, nullptr},
+        {"/api/anki/deck", HTTP_DELETE, [](S& s) { s.handleDeleteAnkiDeck(); }, nullptr},
+        {"/api/anki/reviews", HTTP_GET, [](S& s) { s.handleGetAnkiReviews(); }, nullptr},
+        {"/api/anki/reviews", HTTP_DELETE, [](S& s) { s.handleDeleteAnkiReviews(); }, nullptr},
+        {"/api/anki/stats", HTTP_POST, [](S& s) { s.handlePostAnkiStats(); }, nullptr},
+        {"/api/apps", HTTP_GET, [](S& s) { s.handleGetApps(); }, nullptr},
+        {"/api/apps/install", HTTP_POST, [](S& s) { s.handlePostAppInstall(); }, nullptr},
+        {"/api/apps", HTTP_DELETE, [](S& s) { s.handleDeleteApp(); }, nullptr},
+        {"/api/apps/config", HTTP_POST, [](S& s) { s.handlePostAppConfig(); }, nullptr},
+        {"/api/quotes", HTTP_GET, [](S& s) { s.handleGetQuotes(); }, nullptr},
+        {"/api/quotes/config", HTTP_POST, [](S& s) { s.handlePostQuotesConfig(); }, nullptr},
+        {"/api/quotes/next", HTTP_POST, [](S& s) { s.handlePostQuotesNext(); }, nullptr},
+        {"/api/qr", HTTP_GET, [](S& s) { s.handleGetQrWallet(); }, nullptr},
+        {"/api/qr", HTTP_POST, [](S& s) { s.handlePostQrWallet(); }, nullptr},
+        {"/api/qr", HTTP_DELETE, [](S& s) { s.handleDeleteQrWallet(); }, nullptr},
+        {"/api/todos", HTTP_GET, [](S& s) { s.handleGetTodos(); }, nullptr},
+        {"/api/todos", HTTP_POST, [](S& s) { s.handlePostTodos(); }, nullptr},
+        {"/api/todos", HTTP_DELETE, [](S& s) { s.handleDeleteTodo(); }, nullptr},
     };
     for (const Route& route : ROUTES) {
       if (route.method == method && uri == route.path) return &route;
@@ -419,25 +528,44 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
     return;
   }
 
-  // Add Access-Control-Allow-* headers to every response so web-based clients
-  // and PWAs on other origins can use the HTTP API. Preflight OPTIONS requests
-  // are answered in handleNotFound().
-  server->enableCORS(true);
+  // Do NOT emit wildcard Access-Control-Allow-Origin: * — arbitrary websites
+  // visited on the same LAN must not be able to read or mutate device APIs.
+  server->enableCORS(false);
 
-  // Redirect captive-portal checks to the home page so the OS opens it (see
-  // https://en.wikipedia.org/wiki/Captive_portal#Detection). This runs before
-  // the handlers because WebDAV claims every GET. Checks are GET or HEAD; other
-  // methods are never redirected, as their body is already handled by then.
-  // Host comes from the collected headers: hostHeader() keeps the last value.
-  if (apMode) {
-    server->addMiddleware([](WebServer& s, Middleware::Callback next) {
-      const bool check = s.method() == HTTP_GET || s.method() == HTTP_HEAD;
-      if (!check || !UrlUtils::isForeignHost(s.header("Host").c_str())) return next();
-      s.sendHeader("Location", "http://" + WiFi.softAPIP().toString() + "/", true);
-      s.send(302, "text/plain", "");
+  // Security & captive-portal middleware (runs before all route & WebDAV handlers):
+  // 1. In AP mode, redirect captive-portal GET/HEAD probes to the local portal.
+  // 2. Defeat DNS-rebinding by enforcing an allowed local Host header.
+  // 3. Defeat cross-origin / cross-site browser attacks (CSRF / drive-by fetch).
+  server->addMiddleware([this](WebServer& request, Middleware::Callback next) {
+    const String host = request.header("Host");
+    const String origin = request.header("Origin");
+    const HTTPMethod method = request.method();
+    const bool isRead = (method == HTTP_GET || method == HTTP_HEAD);
+
+    if (apMode && isRead && origin.isEmpty() && UrlUtils::isForeignHost(host.c_str())) {
+      request.sendHeader("Location", "http://" + WiFi.softAPIP().toString() + "/", true);
+      request.send(302, "text/plain", "");
       return true;
-    });
-  }
+    }
+
+    const String localIp = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+    const char* localHostname = WiFi.getHostname();
+    if (!websec::isAllowedHost(host.c_str(), localIp.c_str(), localHostname)) {
+      request.send(403, "text/plain", "Forbidden host");
+      return true;
+    }
+    if (!websec::isAllowedOrigin(origin.c_str(), host.c_str(), localIp.c_str(), localHostname)) {
+      request.send(403, "text/plain", "Cross-origin request blocked");
+      return true;
+    }
+    const String secFetchSite = request.header("Sec-Fetch-Site");
+    if (websec::isBlockedCrossSiteRequest(secFetchSite.c_str(), isRead || method == HTTP_OPTIONS,
+                                          request.uri().c_str())) {
+      request.send(403, "text/plain", "Cross-site request blocked");
+      return true;
+    }
+    return next();
+  });
 
   // Setup routes
   LOG_DBG("WEB", "Setting up routes...");
@@ -445,12 +573,13 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   server->onNotFound([this] { handleNotFound(); });
   LOG_DBG("WEB", "[MEM] Free heap after route setup: %d bytes", ESP.getFreeHeap());
 
-  // Collect WebDAV headers and register handler
-  // If-None-Match is collected so static pages and plugin files can answer conditional GETs with 304,
-  // and Host for the captive-portal check
-  const char* collectedHeaders[] = {"Depth",      "Destination", "Overwrite",     "If",
-                                    "Lock-Token", "Timeout",     "If-None-Match", "Host"};
-  server->collectHeaders(collectedHeaders, 8);
+  // Collect WebDAV and security headers (Origin / Sec-Fetch-Site / Host) and
+  // register handlers (companion app /app/* before catch-all WebDAV)
+  const char* collectedHeaders[] = {"Depth",      "Destination", "Overwrite",      "If",
+                                    "Lock-Token", "Timeout",     "If-None-Match",  "Host",
+                                    "Origin",     "Sec-Fetch-Site"};
+  server->collectHeaders(collectedHeaders, sizeof(collectedHeaders) / sizeof(collectedHeaders[0]));
+  server->addHandler(new CompanionAppRequestHandler(*this));
   server->addHandler(new WebDAVHandler());  // Note: WebDAVHandler will be deleted by WebServer when server is stopped
   LOG_DBG("WEB", "WebDAV handler initialized");
 
@@ -698,8 +827,75 @@ static void sendStaticContent(WebServer* server, const char* data, size_t len, c
 }
 
 void CrossPointWebServer::handleRoot() const {
+  if (hasCompanionApp() && serveCompanionAsset("index.html", false)) {
+    return;
+  }
+  handleLegacyRoot();
+}
+
+void CrossPointWebServer::handleLegacyRoot() const {
   sendStaticContent(server.get(), HomePageHtml, sizeof(HomePageHtml), HomePageHtmlETag, "text/html");
   LOG_DBG("WEB", "Served root page");
+}
+
+void CrossPointWebServer::handleCompanionIndex() const {
+  if (serveCompanionAsset("index.html", false)) {
+    return;
+  }
+  server->sendHeader("Cache-Control", "no-cache");
+  server->send(200, "text/html; charset=utf-8",
+               "<!doctype html><meta name=viewport content='width=device-width,initial-scale=1'>"
+               "<body style='font-family:-apple-system,sans-serif;padding:24px;max-width:520px;margin:auto'>"
+               "<h2>Companion App Not Installed</h2>"
+               "<p>Copy the <code>companion-app/</code> files to <code>/.crossink/app/</code> on your SD card, "
+               "then reload this page.</p>"
+               "<p><a href='/legacy'>Open built-in CrossDeck portal</a></p></body>");
+}
+
+bool CrossPointWebServer::hasCompanionApp() const {
+  return Storage.exists("/.crossink/app/index.html") || Storage.exists("/.crossink/app/index.html.gz");
+}
+
+bool CrossPointWebServer::serveCompanionAsset(const String& relPath, const bool sendNotFound) const {
+  std::string cleanRel;
+  if (!sanitizeCompanionRelPath(relPath, cleanRel)) {
+    if (sendNotFound) server->send(400, "text/plain", "Invalid companion asset path");
+    return false;
+  }
+
+  const std::string basePath = std::string("/.crossink/app/") + cleanRel;
+  std::string openPath = basePath;
+  bool isGzipped = false;
+  if (!Storage.exists(openPath.c_str())) {
+    const std::string gzPath = basePath + ".gz";
+    if (Storage.exists(gzPath.c_str())) {
+      openPath = gzPath;
+      isGzipped = true;
+    } else {
+      if (sendNotFound) server->send(404, "text/plain", "Not found");
+      return false;
+    }
+  }
+
+  HalFile f = Storage.open(openPath.c_str(), O_RDONLY);
+  if (!f || !f.isOpen() || f.isDirectory()) {
+    if (f) f.close();
+    if (sendNotFound) server->send(404, "text/plain", "Not found");
+    return false;
+  }
+
+  const bool isImmutable = (cleanRel.rfind("vendor/", 0) == 0) || server->hasArg("v");
+  server->sendHeader("Cache-Control", isImmutable ? "public, max-age=31536000, immutable" : "no-cache");
+  if (isGzipped) {
+    server->sendHeader("Content-Encoding", "gzip");
+  }
+  server->setContentLength(f.size());
+  server->send(200, companionContentType(cleanRel), "");
+  if (server->method() != HTTP_HEAD) {
+    streamFileToClient(f);
+  }
+  f.close();
+  return true;
 }
 
 void CrossPointWebServer::handleJszip() const {
@@ -708,13 +904,6 @@ void CrossPointWebServer::handleJszip() const {
 }
 
 void CrossPointWebServer::handleNotFound() const {
-  // CORS preflight: routes are registered per-method, so OPTIONS requests land
-  // here. The Access-Control-Allow-* headers are added by enableCORS().
-  if (server->method() == HTTP_OPTIONS) {
-    server->send(204, "text/plain", "");
-    return;
-  }
-
   String message = "404 Not Found\n\n";
   message += "URI: " + server->uri() + "\n";
   server->send(404, "text/plain", message);
@@ -777,6 +966,32 @@ void CrossPointWebServer::handleStatus() const {
     doc["serial"] = snBuf;
   } else {
     doc["serial"] = "Not found";
+  }
+
+  const uint16_t panelW = display.getDisplayWidth();
+  const uint16_t panelH = display.getDisplayHeight();
+  doc["screenWidth"] = std::min(panelW, panelH);
+  doc["screenHeight"] = std::max(panelW, panelH);
+  doc["wsPort"] = wsPort;
+  doc["companionApp"] = hasCompanionApp();
+  doc["sdTotalBytes"] = Storage.sdTotalBytes();
+  uint64_t sdUsed = 0;
+  if (Storage.sdUsedBytes(sdUsed)) {
+    doc["sdUsedBytes"] = sdUsed;
+  }
+  {
+    const anki::Summary as = anki::loadSummary();
+    doc["ankiDecks"] = as.deckCount;
+    doc["ankiDue"] = as.totalDue;
+    doc["ankiNew"] = as.totalNew;
+    doc["ankiDoneToday"] = as.doneToday;
+    doc["ankiDailyGoal"] = as.dailyGoal;
+    doc["ankiStreak"] = as.streakDays;
+  }
+  {
+    const weather::ResolvedWeather rw = weather::resolveNow();
+    doc["weatherLocation"] = rw.location;
+    doc["weatherFreshness"] = static_cast<uint8_t>(rw.freshness);
   }
 
   String response;
@@ -958,10 +1173,11 @@ void CrossPointWebServer::handleDownload() const {
   char nameBuf[128] = {0};
   String filename = "download";
   if (file.getName(nameBuf, sizeof(nameBuf))) {
-    filename = nameBuf;
+    filename = websec::sanitizeHeaderFilename(nameBuf).c_str();
   }
 
   server->setContentLength(file.size());
+  server->sendHeader("X-Content-Type-Options", "nosniff");
   server->sendHeader("Content-Disposition", "attachment; filename=\"" + filename + "\"");
   server->send(200, contentType.c_str(), "");
   streamFileToClient(file);
@@ -1479,9 +1695,17 @@ void CrossPointWebServer::handleDelete() const {
   DeserializationError error = DeserializationError(DeserializationError::Code::Ok);
   if (hasPathsArg) {
     pathsArg = server->arg("paths");
+    if (pathsArg.length() > 16384) {
+      server->send(413, "text/plain", "Payload too large");
+      return;
+    }
     error = deserializeJson(doc, pathsArg);
   } else {
     pathsArg = server->arg("path");
+    if (pathsArg.length() > 1024) {
+      server->send(413, "text/plain", "Path too long");
+      return;
+    }
     doc.add(pathsArg);
   }
   if (error) {
@@ -1490,7 +1714,7 @@ void CrossPointWebServer::handleDelete() const {
   }
 
   auto paths = doc.as<JsonArray>();
-  if (paths.isNull() || paths.size() == 0) {
+  if (paths.isNull() || paths.size() == 0 || paths.size() > 128) {
     server->send(400, "text/plain", "No paths provided");
     return;
   }
@@ -1693,6 +1917,10 @@ void CrossPointWebServer::handlePostSettings() {
   }
 
   const String body = server->arg("plain");
+  if (body.length() > 16384) {
+    server->send(413, "text/plain", "Payload too large");
+    return;
+  }
   JsonDocument doc;
   const DeserializationError err = deserializeJson(doc, body);
   if (err) {
@@ -1836,6 +2064,10 @@ void CrossPointWebServer::handlePostOpdsServer() {
   }
 
   const String body = server->arg("plain");
+  if (body.length() > 4096) {
+    server->send(413, "text/plain", "Payload too large");
+    return;
+  }
   JsonDocument doc;
   const DeserializationError err = deserializeJson(doc, body);
   if (err) {
@@ -1994,6 +2226,10 @@ void CrossPointWebServer::handlePostWifiNetwork() {
   }
 
   const String body = server->arg("plain");
+  if (body.length() > 4096) {
+    server->send(413, "text/plain", "Payload too large");
+    return;
+  }
   JsonDocument doc;
   const DeserializationError err = deserializeJson(doc, body);
   if (err) {
@@ -3094,8 +3330,17 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
     }
 
     case WStype_TEXT: {
-      // Parse control messages
-      String msg = String((char*)payload);
+      // Parse length-bounded control messages without assuming NUL termination
+      if (!payload || length == 0 || length > 512) {
+        wsServer->sendTXT(num, "ERROR:Invalid control message");
+        break;
+      }
+      const std::string rawMsg(reinterpret_cast<const char*>(payload), length);
+      if (rawMsg.find('\0') != std::string::npos) {
+        wsServer->sendTXT(num, "ERROR:Invalid control message");
+        break;
+      }
+      String msg(rawMsg.c_str());
       LOG_DBG("WS", "Text from client %u: %s", num, msg.c_str());
 
       if (msg.startsWith("START:")) {
@@ -3534,4 +3779,676 @@ void CrossPointWebServer::handleFontDelete() {
     server->send(500, "application/json", "{\"error\":\"Delete failed\"}");
     LOG_ERR("WEB", "Failed to delete font family: %s", familyName);
   }
+}
+
+void CrossPointWebServer::handleGetWeather() const {
+  weather::WeatherData data;
+  JsonDocument doc;
+  if (weather::load(data)) {
+    weather::toJson(data, doc);
+    const weather::ResolvedWeather rw = weather::resolveForData(data);
+    doc["freshness"] = static_cast<uint8_t>(rw.freshness);
+    doc["cacheAgeDays"] = rw.cacheAgeDays;
+  } else {
+    doc["freshness"] = 0;
+  }
+  String response;
+  serializeJson(doc, response);
+  server->send(200, "application/json", response);
+}
+
+void CrossPointWebServer::handlePostWeather() {
+  const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 16384) {
+    server->send(400, "application/json", "{\"error\":\"Invalid weather payload\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, body)) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+  weather::WeatherData data;
+  weather::load(data);  // preserve existing coords/location when partial update sent
+  if (!weather::parseCanonicalJson(doc.as<JsonVariantConst>(), data)) {
+    server->send(400, "application/json", "{\"error\":\"Missing weather fields\"}");
+    return;
+  }
+  if (!weather::save(data)) {
+    server->send(500, "application/json", "{\"error\":\"Failed to save weather\"}");
+    return;
+  }
+  if ((doc["refreshNow"] | false) && !apMode) {
+    weather::tryDailyHomeWifiSync(true);
+    weather::load(data);
+  }
+  JsonDocument resp;
+  resp["ok"] = true;
+  resp["days"] = data.dayCount;
+  resp["location"] = data.location;
+  String out;
+  serializeJson(resp, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handlePostTime() {
+  const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 1024) {
+    server->send(400, "application/json", "{\"error\":\"Invalid payload\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, body)) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+  const int64_t epoch = doc["epoch"] | 0LL;
+  bool timeOk = false;
+#ifndef SIMULATOR
+  if (epoch >= 1704067200LL) {
+    timeOk = halClock.setUtcEpoch(static_cast<time_t>(epoch));
+  }
+#else
+  timeOk = (epoch >= 1704067200LL);
+#endif
+  if (!doc["utcOffsetMin"].isNull()) {
+    const int offsetMin = doc["utcOffsetMin"].as<int>();
+    const int q = std::clamp(48 + offsetMin / 15, 0, 104);
+    SETTINGS.clockUtcOffsetQ = static_cast<uint8_t>(q);
+    SETTINGS.clockHasBeenSynced = 1;
+    SETTINGS.saveToFile();
+    timezones::applyToClock();
+  }
+  JsonDocument resp;
+  resp["ok"] = timeOk;
+  String out;
+  serializeJson(resp, out);
+  server->send(timeOk ? 200 : 400, "application/json", out);
+}
+
+void CrossPointWebServer::handleGetAnkiDecks() const {
+  anki::syncFlashcardsFolder();
+  std::vector<anki::DeckInfo> decks;
+  anki::loadDecks(decks);
+  anki::Stats st;
+  anki::loadStats(st);
+
+  JsonDocument doc;
+  JsonObject s = doc["stats"].to<JsonObject>();
+  s["doneToday"] = st.doneToday;
+  s["dailyGoal"] = st.dailyGoal;
+  s["streakDays"] = st.streakDays;
+  s["lastStudyDay"] = st.lastStudyDay;
+  s["totalReviews"] = st.totalReviews;
+  s["activeDeckId"] = st.activeDeckId;
+  s["activeDeckName"] = st.activeDeckName;
+
+  JsonArray arr = doc["decks"].to<JsonArray>();
+  for (const auto& d : decks) {
+    JsonObject o = arr.add<JsonObject>();
+    o["id"] = d.id;
+    o["name"] = d.name;
+    o["total"] = d.total;
+    o["due"] = d.due;
+    o["newCount"] = d.newCount;
+  }
+  String out;
+  serializeJson(doc, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handlePostAnkiDeck() {
+  const String rawId = server->arg("id");
+  const String rawName = server->arg("name");
+  const bool append = server->arg("append") == "1";
+  const bool finalize = !append || server->arg("finalize") == "1";
+  const String body = server->arg("plain");
+  if (rawName.isEmpty() && rawId.isEmpty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing deck id or name\"}");
+    return;
+  }
+  constexpr size_t MAX_ANKI_CHUNK_BYTES = 65536;
+  constexpr size_t MAX_ANKI_DECK_BYTES = 524288;
+  if (body.length() > MAX_ANKI_CHUNK_BYTES) {
+    server->send(413, "application/json", "{\"error\":\"Anki chunk exceeds 64 KB limit\"}");
+    return;
+  }
+
+  const std::string deckId = anki::sanitizeDeckId(rawId.isEmpty() ? rawName.c_str() : rawId.c_str());
+  const std::string deckName = rawName.isEmpty() ? deckId : std::string(rawName.c_str());
+
+  anki::DeckInfo info;
+  bool ok = false;
+  if (!append) {
+    ok = anki::saveUploadedDeck(deckId, deckName, std::string(body.c_str(), body.length()), &info);
+  } else {
+    Storage.ensureDirectoryExists("/.crossink");
+    Storage.ensureDirectoryExists(anki::ANKI_DIR);
+    const std::string path = anki::deckFilePath(deckId);
+    HalFile f = Storage.open(path.c_str(), O_RDWR | O_CREAT | O_APPEND);
+    if (f) {
+      if (f.size() + body.length() > MAX_ANKI_DECK_BYTES) {
+        f.close();
+        server->send(413, "application/json", "{\"error\":\"Anki deck exceeds 512 KB limit\"}");
+        return;
+      }
+      const size_t w = f.write(reinterpret_cast<const uint8_t*>(body.c_str()), body.length());
+      f.close();
+      ok = (w == body.length());
+    }
+    if (ok && finalize) {
+      ok = anki::recountDeck(deckId, deckName, &info);
+    }
+  }
+
+  if (!ok) {
+    server->send(500, "application/json", "{\"error\":\"Failed to save Anki deck\"}");
+    return;
+  }
+  JsonDocument resp;
+  resp["ok"] = true;
+  resp["id"] = deckId;
+  resp["name"] = deckName;
+  if (finalize) {
+    resp["total"] = info.total;
+    resp["due"] = info.due;
+    resp["newCount"] = info.newCount;
+  }
+  String out;
+  serializeJson(resp, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handleDeleteAnkiDeck() {
+  const String rawId = server->arg("id");
+  if (rawId.isEmpty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing id\"}");
+    return;
+  }
+  const bool ok = anki::deleteDeck(rawId.c_str());
+  server->send(ok ? 200 : 500, "application/json", ok ? "{\"ok\":true}" : "{\"error\":\"Delete failed\"}");
+}
+
+void CrossPointWebServer::handleGetAnkiReviews() const {
+  if (!Storage.exists(anki::REVIEWS_LOG_FILE)) {
+    server->send(200, "application/x-ndjson", "");
+    return;
+  }
+  HalFile f = Storage.open(anki::REVIEWS_LOG_FILE, O_RDONLY);
+  if (!f || !f.isOpen() || f.isDirectory()) {
+    if (f) f.close();
+    server->send(200, "application/x-ndjson", "");
+    return;
+  }
+  server->setContentLength(f.size());
+  server->send(200, "application/x-ndjson", "");
+  if (server->method() != HTTP_HEAD && f.size() > 0) {
+    streamFileToClient(f);
+  }
+  f.close();
+}
+
+void CrossPointWebServer::handleDeleteAnkiReviews() {
+  const bool ok = anki::clearReviewsLog();
+  server->send(ok ? 200 : 500, "application/json", ok ? "{\"ok\":true}" : "{\"error\":\"Clear failed\"}");
+}
+
+void CrossPointWebServer::handlePostAnkiStats() {
+  const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 1024) {
+    server->send(400, "application/json", "{\"error\":\"Invalid payload\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, body)) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+  anki::Stats st;
+  anki::loadStats(st);
+  if (!doc["dailyGoal"].isNull()) {
+    const int goal = std::clamp(doc["dailyGoal"].as<int>(), 5, 500);
+    st.dailyGoal = static_cast<uint16_t>(goal);
+  }
+  const bool ok = anki::saveStats(st);
+  server->send(ok ? 200 : 500, "application/json", ok ? "{\"ok\":true}" : "{\"error\":\"Save failed\"}");
+}
+
+void CrossPointWebServer::handleGetApps() const {
+  auto& reg = apps::AppRegistry::instance();
+  reg.reloadAll();
+
+  JsonDocument doc;
+#if defined(CROSSINK_ENABLE_WASM_APPS) && CROSSINK_ENABLE_WASM_APPS
+  doc["wasmEnabled"] = true;
+#else
+  doc["wasmEnabled"] = false;
+#endif
+  doc["maxWasmBytes"] = 65536;
+  doc["activeWidget"] = reg.userConfig().activeWidgetId;
+
+  JsonArray arr = doc["apps"].to<JsonArray>();
+  for (const auto* desc : reg.allApps()) {
+    if (!desc) continue;
+    JsonObject o = arr.add<JsonObject>();
+    o["id"] = desc->id;
+    o["name"] = desc->name;
+    o["subtitle"] = desc->subtitle;
+    o["author"] = desc->author;
+    o["version"] = desc->version;
+    o["category"] = apps::categoryLabel(desc->category);
+    o["source"] = (desc->source == apps::AppSource::Wasm) ? "wasm" : "native";
+    o["enabled"] = reg.isEnabled(desc->id);
+    o["pinned"] = reg.isPinned(desc->id);
+    o["supportsWidget"] = desc->supportsWidget;
+    o["wasmBytes"] = desc->wasmBytes;
+  }
+
+  String out;
+  serializeJson(doc, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handlePostAppInstall() {
+  const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 96000) {
+    server->send(400, "application/json", "{\"error\":\"Payload empty or exceeds 64 KB WASM limit\"}");
+    return;
+  }
+
+  JsonDocument doc;
+  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+
+  const char* wasmB64 = doc["wasmBase64"].as<const char*>();
+  if (!wasmB64 || !wasmB64[0]) {
+    server->send(400, "application/json", "{\"error\":\"Missing wasmBase64\"}");
+    return;
+  }
+
+  const size_t b64Len = strlen(wasmB64);
+  const size_t maxDecoded = (b64Len / 4) * 3 + 4;
+  if (maxDecoded < 8 || maxDecoded > 65540) {
+    server->send(400, "application/json", "{\"error\":\"WASM binary must be 8 B to 64 KB\"}");
+    return;
+  }
+
+  auto decoded = makeUniqueNoThrow<uint8_t[]>(maxDecoded);
+  if (!decoded) {
+    server->send(503, "application/json", "{\"error\":\"Out of memory decoding WASM\"}");
+    return;
+  }
+
+  const int32_t decodedLen = freeink::content::base64Decode(wasmB64, b64Len, decoded.get(), maxDecoded);
+  if (decodedLen < 8 || decodedLen > 65536) {
+    server->send(400, "application/json", "{\"error\":\"Invalid base64 or WASM exceeds 64 KB\"}");
+    return;
+  }
+
+  // Build canonical app.json manifest from either nested `manifest` object or top-level fields.
+  JsonDocument manifestDoc;
+  if (doc["manifest"].is<JsonObjectConst>()) {
+    manifestDoc.set(doc["manifest"]);
+  } else {
+    manifestDoc.to<JsonObject>();
+  }
+
+  const std::string rawId = doc["id"] | (manifestDoc["id"] | (doc["name"] | std::string("")));
+  if (rawId.empty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing app id or name\"}");
+    return;
+  }
+  const std::string cleanId = apps::sanitizeAppId(rawId);
+
+  // Refuse overwriting a built-in native app id.
+  auto& reg = apps::AppRegistry::instance();
+  reg.ensureInitialized();
+  if (const auto* existing = reg.findById(cleanId); existing && existing->source == apps::AppSource::Native) {
+    server->send(400, "application/json", "{\"error\":\"Cannot overwrite built-in app id\"}");
+    return;
+  }
+
+  manifestDoc["id"] = cleanId;
+  if (manifestDoc["name"].isNull() ||
+      String(manifestDoc["name"].as<const char*>() ? manifestDoc["name"].as<const char*>() : "").isEmpty()) {
+    manifestDoc["name"] = doc["name"] | cleanId;
+  }
+  if (manifestDoc["subtitle"].isNull() && !doc["subtitle"].isNull()) manifestDoc["subtitle"] = doc["subtitle"];
+  if (manifestDoc["author"].isNull() && !doc["author"].isNull()) manifestDoc["author"] = doc["author"];
+  if (manifestDoc["version"].isNull() && !doc["version"].isNull()) manifestDoc["version"] = doc["version"];
+  if (manifestDoc["category"].isNull() && !doc["category"].isNull()) manifestDoc["category"] = doc["category"];
+  if (manifestDoc["entry"].isNull()) manifestDoc["entry"] = "app.wasm";
+
+  std::string manifestJson;
+  serializeJson(manifestDoc, manifestJson);
+  if (manifestJson.size() > 4096) {
+    server->send(413, "application/json", "{\"error\":\"Manifest exceeds 4 KB limit\"}");
+    return;
+  }
+
+  apps::WasmAppManifest installed;
+  if (!apps::installWasmApp(cleanId, manifestJson, decoded.get(), static_cast<size_t>(decodedLen), &installed)) {
+    server->send(400, "application/json", "{\"error\":\"Invalid WASM header or SD write failed\"}");
+    return;
+  }
+
+  reg.reloadAll();
+
+  JsonDocument resp;
+  resp["ok"] = true;
+  resp["id"] = installed.id;
+  resp["name"] = installed.name;
+  resp["category"] = apps::categoryLabel(installed.category);
+  resp["wasmBytes"] = installed.wasmBytes;
+#if defined(CROSSINK_ENABLE_WASM_APPS) && CROSSINK_ENABLE_WASM_APPS
+  resp["wasmEnabled"] = true;
+#else
+  resp["wasmEnabled"] = false;
+#endif
+
+  String out;
+  serializeJson(resp, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handleDeleteApp() {
+  const String rawId = server->arg("id");
+  if (rawId.isEmpty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing id\"}");
+    return;
+  }
+  const std::string cleanId = apps::sanitizeAppId(rawId.c_str());
+  auto& reg = apps::AppRegistry::instance();
+  reg.ensureInitialized();
+  if (const auto* existing = reg.findById(cleanId); existing && existing->source == apps::AppSource::Native) {
+    server->send(400, "application/json", "{\"error\":\"Built-in apps cannot be uninstalled\"}");
+    return;
+  }
+  const bool ok = apps::deleteWasmApp(cleanId);
+  reg.reloadAll();
+  server->send(ok ? 200 : 404, "application/json", ok ? "{\"ok\":true}" : "{\"error\":\"App not found\"}");
+}
+
+void CrossPointWebServer::handlePostAppConfig() {
+  const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 2048) {
+    server->send(400, "application/json", "{\"error\":\"Invalid payload\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+  const std::string id = doc["id"] | std::string("");
+  if (id.empty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing id\"}");
+    return;
+  }
+
+  auto& reg = apps::AppRegistry::instance();
+  reg.ensureInitialized();
+  if (!reg.findById(id)) {
+    server->send(404, "application/json", "{\"error\":\"Unknown app id\"}");
+    return;
+  }
+
+  if (!doc["enabled"].isNull()) {
+    reg.setEnabled(id, doc["enabled"].as<bool>());
+  }
+  if (!doc["pinned"].isNull()) {
+    const bool wantPinned = doc["pinned"].as<bool>();
+    if (reg.isPinned(id) != wantPinned) {
+      reg.togglePinned(id);
+    }
+  }
+  if (!doc["movePinned"].isNull()) {
+    reg.movePinned(id, doc["movePinned"].as<int>());
+  }
+  if (!doc["activeWidget"].isNull() && doc["activeWidget"].as<bool>()) {
+    reg.setActiveWidget(id);
+  }
+
+  server->send(200, "application/json", "{\"ok\":true}");
+}
+
+void CrossPointWebServer::handleGetQuotes() const {
+  daily::ensureSeeded();
+  daily::DailyConfig cfg;
+  daily::loadConfig(cfg);
+  std::vector<daily::QuoteSourceFile> files;
+  daily::listSourceFiles(files, &cfg);
+  daily::DailySnippet sn;
+  daily::resolveCurrentSnippet(false, sn);
+
+  JsonDocument doc;
+  doc["cadence"] = daily::cadenceLabel(cfg.cadence);
+  doc["showOnSleep"] = cfg.showOnSleepDashboard;
+  JsonObject cur = doc["current"].to<JsonObject>();
+  cur["valid"] = sn.valid;
+  cur["sourceLabel"] = sn.sourceLabel;
+  cur["sourceFile"] = sn.sourceFile;
+  cur["title"] = sn.title;
+  cur["body"] = sn.body;
+  cur["attribution"] = sn.attribution;
+  cur["index"] = sn.index;
+  cur["totalEntries"] = sn.totalEntries;
+
+  JsonArray arr = doc["files"].to<JsonArray>();
+  for (const auto& f : files) {
+    JsonObject o = arr.add<JsonObject>();
+    o["fileName"] = f.fileName;
+    o["label"] = f.label;
+    o["entryCount"] = f.entryCount;
+    o["enabled"] = f.enabled;
+  }
+  String out;
+  serializeJson(doc, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handlePostQuotesConfig() {
+  const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 4096) {
+    server->send(400, "application/json", "{\"error\":\"Invalid payload\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+
+  daily::ensureSeeded();
+  daily::DailyConfig cfg;
+  daily::loadConfig(cfg);
+
+  if (doc["cadence"].is<const char*>()) {
+    cfg.cadence = daily::parseCadence(doc["cadence"].as<const char*>());
+  }
+  if (!doc["showOnSleep"].isNull()) {
+    cfg.showOnSleepDashboard = doc["showOnSleep"].as<bool>();
+  }
+  if (doc["enabledFiles"].is<JsonArrayConst>()) {
+    cfg.hasExplicitFileSelection = true;
+    cfg.enabledFiles.clear();
+    for (JsonVariantConst v : doc["enabledFiles"].as<JsonArrayConst>()) {
+      if (cfg.enabledFiles.size() >= 32) break;
+      const char* s = v.as<const char*>();
+      if (websec::isSafeFileNameComponent(s)) cfg.enabledFiles.emplace_back(s);
+    }
+  }
+  daily::saveConfig(cfg);
+  handleGetQuotes();
+}
+
+void CrossPointWebServer::handlePostQuotesNext() {
+  daily::DailySnippet sn;
+  daily::stepSnippet(1, sn);
+  handleGetQuotes();
+}
+
+void CrossPointWebServer::handleGetQrWallet() const {
+  std::vector<qrwallet::QrItem> items;
+  qrwallet::loadItems(items);
+  JsonDocument doc;
+  JsonArray arr = doc["items"].to<JsonArray>();
+  for (const auto& item : items) {
+    JsonObject o = arr.add<JsonObject>();
+    o["id"] = item.id;
+    o["label"] = item.label;
+    o["category"] = item.category;
+    o["payload"] = item.payload;
+    o["pinned"] = item.pinned;
+  }
+  String out;
+  serializeJson(doc, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handlePostQrWallet() {
+  const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 4096) {
+    server->send(400, "application/json", "{\"error\":\"Invalid payload\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+
+  qrwallet::QrItem item;
+  item.id = doc["id"] | std::string("");
+  item.label = doc["label"] | std::string("");
+  item.category = doc["category"] | std::string("link");
+  item.payload = doc["payload"] | std::string("");
+  item.pinned = doc["pinned"] | false;
+
+  if (item.payload.empty() && doc["ssid"].is<const char*>()) {
+    const std::string ssid = doc["ssid"].as<const char*>();
+    const std::string pass = doc["password"] | std::string("");
+    const std::string auth = doc["auth"] | std::string("WPA");
+    if (!ssid.empty()) {
+      item.payload = qrwallet::formatWifiQrPayload(ssid, pass, auth);
+      item.category = "wifi";
+      if (item.label.empty()) item.label = "Wi-Fi: " + ssid;
+    }
+  }
+
+  qrwallet::QrItem saved;
+  if (!qrwallet::upsertItem(item, &saved)) {
+    server->send(400, "application/json", "{\"error\":\"Missing QR payload or wallet full\"}");
+    return;
+  }
+
+  JsonDocument resp;
+  resp["ok"] = true;
+  resp["id"] = saved.id;
+  resp["label"] = saved.label;
+  resp["category"] = saved.category;
+  resp["payload"] = saved.payload;
+  String out;
+  serializeJson(resp, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handleDeleteQrWallet() {
+  const String rawId = server->arg("id");
+  if (rawId.isEmpty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing id\"}");
+    return;
+  }
+  const bool ok = qrwallet::deleteItem(rawId.c_str());
+  server->send(ok ? 200 : 404, "application/json", ok ? "{\"ok\":true}" : "{\"error\":\"QR item not found\"}");
+}
+
+void CrossPointWebServer::handleGetTodos() const {
+  todo::TodoList list;
+  todo::loadList(list);
+  JsonDocument doc;
+  doc["updatedAt"] = list.updatedAt;
+  JsonArray arr = doc["items"].to<JsonArray>();
+  for (const auto& item : list.items) {
+    JsonObject o = arr.add<JsonObject>();
+    o["id"] = item.id;
+    o["text"] = item.text;
+    o["done"] = item.done;
+    o["priority"] = item.priority;
+    o["updatedAt"] = item.updatedAt;
+  }
+  String out;
+  serializeJson(doc, out);
+  server->send(200, "application/json", out);
+}
+
+void CrossPointWebServer::handlePostTodos() {
+  const String body = server->arg("plain");
+  if (body.isEmpty() || body.length() > 16384) {
+    server->send(400, "application/json", "{\"error\":\"Invalid payload\"}");
+    return;
+  }
+  JsonDocument doc;
+  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+    server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
+    return;
+  }
+
+  if (doc["items"].is<JsonArrayConst>()) {
+    todo::TodoList incoming;
+    incoming.updatedAt = doc["updatedAt"] | 0LL;
+    for (JsonObjectConst o : doc["items"].as<JsonArrayConst>()) {
+      todo::TodoItem item;
+      item.id = o["id"] | std::string("");
+      item.text = o["text"] | std::string("");
+      item.done = o["done"] | false;
+      item.priority = static_cast<uint8_t>(std::clamp(o["priority"] | 0, 0, 1));
+      item.updatedAt = o["updatedAt"] | incoming.updatedAt;
+      if (!item.text.empty()) incoming.items.push_back(std::move(item));
+    }
+    const bool replaceAll = doc["replace"] | false;
+    todo::syncList(incoming, replaceAll);
+    handleGetTodos();
+    return;
+  }
+
+  if (doc["add"].is<const char*>()) {
+    const uint8_t prio = static_cast<uint8_t>(std::clamp(doc["priority"] | 0, 0, 1));
+    if (!todo::addItem(doc["add"].as<const char*>(), prio)) {
+      server->send(400, "application/json", "{\"error\":\"Empty task or list full\"}");
+      return;
+    }
+    handleGetTodos();
+    return;
+  }
+
+  if (doc["toggleDone"].is<const char*>()) {
+    todo::toggleDone(doc["toggleDone"].as<const char*>());
+    handleGetTodos();
+    return;
+  }
+  if (doc["togglePriority"].is<const char*>()) {
+    todo::togglePriority(doc["togglePriority"].as<const char*>());
+    handleGetTodos();
+    return;
+  }
+  if (doc["clearCompleted"] | false) {
+    todo::clearCompleted();
+    handleGetTodos();
+    return;
+  }
+
+  server->send(400, "application/json", "{\"error\":\"Unrecognized todo operation\"}");
+}
+
+void CrossPointWebServer::handleDeleteTodo() {
+  const String rawId = server->arg("id");
+  if (rawId.isEmpty()) {
+    server->send(400, "application/json", "{\"error\":\"Missing id\"}");
+    return;
+  }
+  const bool ok = todo::deleteItem(rawId.c_str());
+  server->send(ok ? 200 : 404, "application/json", ok ? "{\"ok\":true}" : "{\"error\":\"Todo item not found\"}");
 }
