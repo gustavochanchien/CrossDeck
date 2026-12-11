@@ -222,6 +222,35 @@ int main() {
         )
         subprocess.run([str(bin_path)], check=True)
 
+    # Verify global BLE remote UI & Anki invariants so regressions cannot break remote navigation.
+    act_h = (REPO / "src/activities/Activity.h").read_text(encoding="utf-8")
+    assert "virtual bool acceptsRemoteInput() const { return true; }" in act_h
+    for opt_out_rel in (
+        "src/activities/settings/BleSettingsActivity.h",
+        "src/activities/CatalogActivity.h",
+        "src/activities/network/CrossPointWebServerActivity.h",
+        "src/activities/network/WifiSelectionActivity.h",
+        "src/activities/network/UsbDriveActivity.h",
+        "src/activities/settings/ButtonRemapActivity.h",
+        "src/activities/settings/OtaUpdateActivity.h",
+        "src/activities/settings/SdFirmwareUpdateActivity.h",
+    ):
+        opt_text = (REPO / opt_out_rel).read_text(encoding="utf-8")
+        assert "acceptsRemoteInput() const override { return false; }" in opt_text, f"Missing BLE opt-out in {opt_out_rel}"
+
+    anki_cpp = (REPO / "src/activities/anki/AnkiActivity.cpp").read_text(encoding="utf-8")
+    for token in (
+        "switch (mappedInput.remoteButton())",
+        "case RemoteButton::Back:",
+        "case RemoteButton::Previous:",
+        "case RemoteButton::AltPrevious:",
+        "case RemoteButton::AltNext:",
+    ):
+        assert token in anki_cpp, f"Missing Anki remote control handler: {token}"
+
+    home_cpp = (REPO / "src/activities/home/HomeActivity.cpp").read_text(encoding="utf-8")
+    assert "mappedInput.remoteButton()" in home_cpp and "RemoteButton::Next" in home_cpp
+
     print("ButtonLayoutFeatureTest PASSED")
 
 

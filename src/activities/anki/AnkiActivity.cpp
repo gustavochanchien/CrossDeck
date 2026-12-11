@@ -264,6 +264,7 @@ void AnkiActivity::loop() {
       return;
     }
     if (mappedInput.wasPressed(MappedInputManager::Button::Confirm) ||
+        mappedInput.wasPressed(MappedInputManager::Button::NavNext) ||
         mappedInput.wasPressed(MappedInputManager::Button::Right) ||
         mappedInput.wasPressed(MappedInputManager::Button::Down)) {
       answerRevealed = true;
@@ -272,7 +273,37 @@ void AnkiActivity::loop() {
       return;
     }
   } else {
-    // Side buttons exit cleanly back to Deck List while bottom 4 buttons map directly to Again / Hard / Good / Easy.
+    // Bluetooth / remote controls on the Answer face:
+    //   Back           -> return cleanly to Deck List
+    //   Previous       -> Again (missed / re-queue)
+    //   AltPrevious    -> Hard (PrevChapter on 4+ button remotes)
+    //   Confirm / Next -> Good (1-button Spacebar & 2-button clicker forward flow)
+    //   AltNext        -> Easy (NextChapter on 4+ button remotes)
+    switch (mappedInput.remoteButton()) {
+      case RemoteButton::Back:
+        reloadDecks();
+        mode = Mode::DeckList;
+        partialFlipPending = false;
+        requestUpdate();
+        return;
+      case RemoteButton::Previous:
+        applyRating(anki::Rating::Again);
+        return;
+      case RemoteButton::AltPrevious:
+        applyRating(anki::Rating::Hard);
+        return;
+      case RemoteButton::Confirm:
+      case RemoteButton::Next:
+        applyRating(anki::Rating::Good);
+        return;
+      case RemoteButton::AltNext:
+        applyRating(anki::Rating::Easy);
+        return;
+      default:
+        break;
+    }
+
+    // Physical side buttons exit cleanly back to Deck List while bottom 4 buttons map directly to Again / Hard / Good / Easy.
     if (mappedInput.wasPressed(MappedInputManager::Button::Up) ||
         mappedInput.wasPressed(MappedInputManager::Button::Down)) {
       reloadDecks();

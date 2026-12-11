@@ -172,10 +172,16 @@ void ActivityManager::loop() {
   }
 
   while (pendingAction != PendingAction::None) {
-    // The page turner's radio gives its heap back before the next screen allocates. Its teardown
-    // can span loop passes and runs outside the render lock.
-    if (pendingAction != PendingAction::ReplaceForSleep &&
-        !bleturner::beforeScreenChange(0, pendingActivity && pendingActivity->isReaderActivity())) {
+    // Keep the BLE remote linked across remote-capable UI transitions; stop it before entering
+    // Wi-Fi, BLE pairing, USB Drive, OTA, or non-remote screens so they get full heap.
+    const Activity* nextAct =
+        (pendingAction == PendingAction::Pop)
+            ? (stackActivities.empty() ? nullptr : stackActivities.back().get())
+            : pendingActivity.get();
+    const bool keepRemoteAcrossTransition =
+        currentActivity && currentActivity->acceptsRemoteInput() && nextAct && nextAct->acceptsRemoteInput();
+    if (pendingAction != PendingAction::ReplaceForSleep && !keepRemoteAcrossTransition &&
+        !bleturner::beforeScreenChange(0, nextAct && nextAct->isReaderActivity())) {
       return;
     }
     if (pendingAction == PendingAction::Pop) {
@@ -465,7 +471,11 @@ bool ActivityManager::isForegroundReader() const {
 }
 
 bool ActivityManager::isRemoteReaderContext() const {
-  return pendingAction == PendingAction::None && currentActivity && currentActivity->acceptsRemoteInput();
+  if (pendingAction != PendingAction::None || !currentActivity || !currentActivity->acceptsRemoteInput()) {
+    return false;
+  }
+  if (currentActivity->isReaderActivity()) return true;
+  return paintedVisit.load(std::memory_order_acquire) == screenVisit;
 }
 
 bool ActivityManager::remoteClick(const RemoteButton button) {

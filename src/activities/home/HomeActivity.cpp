@@ -452,6 +452,22 @@ void HomeActivity::loop() {
       return;
     }
 
+    // Remote Next / Previous step linearly through all 7 Personal Hub items so even a 2-button
+    // Bluetooth clicker can reach every tile (Continue Reading + all 6 tiles).
+    const RemoteButton remoteBtn = mappedInput.remoteButton();
+    if (remoteBtn == RemoteButton::Next) {
+      selectorIndex = (selectorIndex + 1) % HubHomeUi::TOTAL_ITEMS;
+      if (selectorIndex >= 1) hubLastCol = (selectorIndex - 1) % 3;
+      requestUpdate();
+      return;
+    }
+    if (remoteBtn == RemoteButton::Previous) {
+      selectorIndex = (selectorIndex + HubHomeUi::TOTAL_ITEMS - 1) % HubHomeUi::TOTAL_ITEMS;
+      if (selectorIndex >= 1) hubLastCol = (selectorIndex - 1) % 3;
+      requestUpdate();
+      return;
+    }
+
     const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
     const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
     const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
@@ -603,6 +619,17 @@ void HomeActivity::loop() {
     }
     if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       activateSelection();
+      return;
+    }
+    const RemoteButton gridRemote = mappedInput.remoteButton();
+    if (gridRemote == RemoteButton::Next) {
+      selectorIndex = ButtonNavigator::nextIndex(selectorIndex, menuCount);
+      requestUpdate();
+      return;
+    }
+    if (gridRemote == RemoteButton::Previous) {
+      selectorIndex = ButtonNavigator::previousIndex(selectorIndex, menuCount);
+      requestUpdate();
       return;
     }
     // Side page buttons walk the covers, front Left/Right walk the tabs

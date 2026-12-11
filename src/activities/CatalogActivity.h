@@ -26,6 +26,7 @@ class CatalogActivity : public UiListActivity {
 
   void onEnter() override;
   void onExit() override;
+  bool acceptsRemoteInput() const override { return false; }
 
  protected:
   using UiListActivity::UiListActivity;

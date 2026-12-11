@@ -41,6 +41,7 @@ class FontDownloadActivity final : public UiListActivity {
            state_ == COMPLETE || state_ == ERROR;
   }
   bool skipLoopDelay() override { return true; }
+  bool acceptsRemoteInput() const override { return false; }
 
  private:
   enum State {

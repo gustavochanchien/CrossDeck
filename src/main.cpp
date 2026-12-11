@@ -361,9 +361,11 @@ bool deliver(const bleturner::Action action) {
     case bleturner::Action::PrevPage:
       return activityManager.remoteTurn(false, false);
     case bleturner::Action::NextChapter:
-      return activityManager.remoteTurn(true, true);
+      return activityManager.isForegroundReader() ? activityManager.remoteTurn(true, true)
+                                                  : activityManager.remoteClick(RemoteButton::AltNext);
     case bleturner::Action::PrevChapter:
-      return activityManager.remoteTurn(false, true);
+      return activityManager.isForegroundReader() ? activityManager.remoteTurn(false, true)
+                                                  : activityManager.remoteClick(RemoteButton::AltPrevious);
     case bleturner::Action::Confirm:
       return activityManager.remoteClick(RemoteButton::Confirm);
     case bleturner::Action::Back:
@@ -380,7 +382,9 @@ bool deliver(const bleturner::Action action) {
 
 bool yieldForRadio() { return true; }        // the reader keeps no parser alive between pages
 bool fileTransferActive() { return false; }  // file transfer is a screen of its own: the radio is off there
-void restartIntoBook() { silentRestartToReader(); }
+void restartIntoBook() {
+  if (activityManager.isReaderActivity()) silentRestartToReader();
+}
 
 // The radio needs a steady clock while it is up or changing state.
 void holdFullSpeed(const bool hold) {
@@ -1180,16 +1184,18 @@ void loop() {
         logSerial.printf("SCREENSHOT_END\n");
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
       } else if (cmd.startsWith("KEY ")) {
-        // CMD:KEY CONFIRM|BACK|HOME|NEXT|PREV: one click, as from a page turner.
+        // CMD:KEY CONFIRM|BACK|HOME|NEXT|PREV|ALTNEXT|ALTPREV: one click, as from a page turner.
         String key = cmd.substring(4);
         key.trim();
         key.toUpperCase();
-        const RemoteButton button = key == "CONFIRM" ? RemoteButton::Confirm
-                                    : key == "BACK"  ? RemoteButton::Back
-                                    : key == "HOME"  ? RemoteButton::Home
-                                    : key == "NEXT"  ? RemoteButton::Next
-                                    : key == "PREV"  ? RemoteButton::Previous
-                                                     : RemoteButton::None;
+        const RemoteButton button = key == "CONFIRM"  ? RemoteButton::Confirm
+                                    : key == "BACK"   ? RemoteButton::Back
+                                    : key == "HOME"   ? RemoteButton::Home
+                                    : key == "NEXT"   ? RemoteButton::Next
+                                    : key == "PREV"   ? RemoteButton::Previous
+                                    : key == "ALTNEXT" ? RemoteButton::AltNext
+                                    : key == "ALTPREV" ? RemoteButton::AltPrevious
+                                                       : RemoteButton::None;
         const bool accepted = mappedInputManager.injectRemoteClick(button);
         remoteActed |= accepted;
         logSerial.print(accepted ? "KEY_OK\n" : "KEY_ERR\n");

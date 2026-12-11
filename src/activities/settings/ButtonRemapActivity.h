@@ -13,6 +13,7 @@ class ButtonRemapActivity final : public Activity, private UiAppHost {
   void onEnter() override;
   void loop() override;
   void render(RenderLock&&) override;
+  bool acceptsRemoteInput() const override { return false; }
 
  private:
   // Rendering task state.

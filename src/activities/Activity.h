@@ -56,7 +56,8 @@ class Activity {
   // transitions so no filesystem code races a raw SD-card owner.
   virtual bool requiresExclusiveStorageLoop() const { return false; }
   virtual bool isReaderActivity() const { return false; }
-  virtual bool acceptsRemoteInput() const { return false; }
+  // Interactive UI screens accept BLE remote keys by default; radio/storage/system screens opt out.
+  virtual bool acceptsRemoteInput() const { return true; }
   // Returns true when the activity schedules its own forced refresh.
   virtual bool handleForcedRefresh() { return false; }
   virtual bool isHomeActivity() const { return false; }

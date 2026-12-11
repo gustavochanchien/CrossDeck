@@ -469,6 +469,8 @@ bool MappedInputManager::wasPressed(const Button button) const {
   if ((button == Button::NavNext || button == Button::Right) && remoteInput.button == RemoteButton::Next) return true;
   if ((button == Button::NavPrevious || button == Button::Left) && remoteInput.button == RemoteButton::Previous)
     return true;
+  if (button == Button::Down && remoteInput.button == RemoteButton::AltNext) return true;
+  if (button == Button::Up && remoteInput.button == RemoteButton::AltPrevious) return true;
   if (button == Button::Confirm && homeAction == HomeButtonAction::Confirm) return true;
   if (button == Button::Back && wasBackGesture()) return true;
 #if FREEINK_CAP_TOUCH
@@ -487,6 +489,8 @@ bool MappedInputManager::wasReleased(const Button button) const {
   if ((button == Button::NavNext || button == Button::Right) && remoteInput.button == RemoteButton::Next) return true;
   if ((button == Button::NavPrevious || button == Button::Left) && remoteInput.button == RemoteButton::Previous)
     return true;
+  if (button == Button::Down && remoteInput.button == RemoteButton::AltNext) return true;
+  if (button == Button::Up && remoteInput.button == RemoteButton::AltPrevious) return true;
   if (button == Button::Confirm && homeAction == HomeButtonAction::Confirm) return true;
   if (button == Button::Back && wasBackGesture()) return true;
 #if FREEINK_CAP_TOUCH
@@ -615,7 +619,7 @@ bool MappedInputManager::usesHorizontalSideButtonsInMenus() const {
 }
 
 MappedInputManager::Button MappedInputManager::menuButton(const Button button) const {
-  if (!usesHorizontalSideButtonsInMenus()) {
+  if (!hasRemoteClick() && !usesHorizontalSideButtonsInMenus()) {
     return button;
   }
   switch (button) {

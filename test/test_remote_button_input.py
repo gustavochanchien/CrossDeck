@@ -107,13 +107,16 @@ int main() {
       Mapping{RemoteButton::Next, Button::NavNext, Button::NavPrevious},
       Mapping{RemoteButton::Next, Button::Right, Button::Left},
       Mapping{RemoteButton::Previous, Button::NavPrevious, Button::NavNext},
-      Mapping{RemoteButton::Previous, Button::Left, Button::Right}}) {
+      Mapping{RemoteButton::Previous, Button::Left, Button::Right},
+      Mapping{RemoteButton::AltNext, Button::Down, Button::Up},
+      Mapping{RemoteButton::AltPrevious, Button::Up, Button::Down}}) {
     const auto remote = mapping.remote;
     const auto button = mapping.button;
     const auto other = mapping.other;
     input.update();
     assert(input.injectRemoteClick(remote));
     assert(input.hasRemoteClick());
+    assert(input.remoteButton() == remote);
     assert(input.wasPressed(button) && input.wasReleased(button));
     assert(!input.wasPressed(other) && !input.wasReleased(other));
     assert(!input.isPressed(button) && input.getHeldTime() == 0);

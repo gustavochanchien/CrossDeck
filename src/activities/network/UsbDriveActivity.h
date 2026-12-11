@@ -16,6 +16,7 @@ class UsbDriveActivity final : public Activity, private UiAppHost {
   void render(RenderLock&&) override;
   bool preventAutoSleep() override { return state == State::Connected || (!startFailed && state == State::IoError); }
   bool requiresExclusiveStorageLoop() const override { return true; }
+  bool acceptsRemoteInput() const override { return false; }
 
  private:
   using State = UsbDriveState;

@@ -19,6 +19,7 @@ class BleSettingsActivity final : public UiListActivity {
 
   void onEnter() override;
   void loop() override;
+  bool acceptsRemoteInput() const override { return false; }
 
  private:
   int listCount() const override { return static_cast<int>(rows.size()); }

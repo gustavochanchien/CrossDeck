@@ -7,6 +7,8 @@ enum class RemoteButton {
   Back,
   Next,
   Previous,
+  AltNext,
+  AltPrevious,
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
   Home,
 #endif

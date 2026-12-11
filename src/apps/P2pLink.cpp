@@ -3,6 +3,7 @@
 #include <cstdio>
 
 #ifndef SIMULATOR
+#include <BlePageTurner.h>
 #include <WiFi.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
@@ -168,6 +169,8 @@ bool P2pLink::begin(const GameId game) {
   activeInstance.store(this, std::memory_order_release);
 
 #ifndef SIMULATOR
+  // Free BLE stack RAM cleanly before starting ESP-NOW Wi-Fi on ESP32-C3.
+  bleturner::stopNow(1000);
   WiFi.mode(WIFI_STA);
   WiFi.disconnect(false, false);
   esp_wifi_set_channel(kEspNowChannel, WIFI_SECOND_CHAN_NONE);
