@@ -5,6 +5,7 @@
 #include <HalStorage.h>
 #include <KOReaderCredentialStore.h>
 #include <KOReaderDocumentId.h>
+#include <LibraryBuilder.h>
 #include <Memory.h>
 
 #include <algorithm>
@@ -94,7 +95,9 @@ void ReaderActivity::rememberBookOnceRendered() {
   bookRemembered = true;
   APP_STATE.openEpubPath = bookPath;
   APP_STATE.saveToFile();
-  RECENT_BOOKS.addBook(bookPath, getBookTitle(), getBookAuthor(), getBookThumbBmpPath());
+  if (library::isLibraryBookFile(bookPath)) {
+    RECENT_BOOKS.addBook(bookPath, getBookTitle(), getBookAuthor(), getBookThumbBmpPath());
+  }
   const pluginevents::Var openVars[] = {{"book", bookPath.c_str()}};
   pluginevents::emit(pluginevents::Event::ReaderOpen, openVars, 1);
 }

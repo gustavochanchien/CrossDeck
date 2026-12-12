@@ -244,7 +244,16 @@ bool HalGPIO::isTouchHeldAt(float& nx, float& ny) const {
   return inputMgr.isTouchHeldAt(nx, ny);
 }
 
-bool HalGPIO::wasTouchLongPress(float& nx, float& ny) const { return inputMgr.wasTouchLongPress(nx, ny); }
+bool HalGPIO::wasTouchLongPress(float& nx, float& ny) const {
+#ifdef CROSSPOINT_SERIAL_TEST_HOOKS
+  if (tapPhase == 2 && tapHoldMs >= 500) {
+    nx = tapNx;
+    ny = tapNy;
+    return true;
+  }
+#endif
+  return inputMgr.wasTouchLongPress(nx, ny);
+}
 
 void HalGPIO::suppressTouchContact() { inputMgr.suppressTouchContact(); }
 

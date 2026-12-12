@@ -108,7 +108,7 @@ TEST_F(LibraryBuilderTest, SkipsSystemFolderContents) {
 }
 
 TEST(LibraryBookFileTest, RejectsResourceRootsButNotNestedNamesOrSubstrings) {
-  for (const auto* root : {"fonts", "dictionaries", "plugins", "sleep", "sleep-overlay"}) {
+  for (const auto* root : {"fonts", "dictionaries", "plugins", "sleep", "sleep-overlay", "quotes", "flashcards", "games"}) {
     const std::string path = std::string("/") + root;
     EXPECT_FALSE(isLibraryBookFile(path + "/LICENSE.txt")) << path;
     EXPECT_FALSE(isLibraryBookFile(path + "/nested/book.epub")) << path;

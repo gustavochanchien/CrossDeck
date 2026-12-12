@@ -92,16 +92,26 @@ void LibraryListActivity::onEnter() {
   app.on(ACTION_REBUILD, &LibraryListActivity::rebuildActionTrampoline, this);
   app.on(ACTION_BACK, &LibraryListActivity::backActionTrampoline, this);
 
-  // Recent is backed by the resident store. Prune before opening the index so
-  // its persistence write never overlaps the long-lived index reader.
+  // Recent is backed by the resident store. Prune missing files and non-book system/app files
+  // (e.g. crash_report.txt, /quotes/Quotes.txt) before opening the index so writes never overlap.
   if (RECENT_BOOKS.pruneMissing()) RECENT_BOOKS.saveToFile();
+  {
+    std::vector<std::string> nonLibraryRecent;
+    for (const auto& b : RECENT_BOOKS.getBooks()) {
+      if (!library::isLibraryBookFile(b.path)) nonLibraryRecent.push_back(b.path);
+    }
+    for (const auto& p : nonLibraryRecent) {
+      RECENT_BOOKS.removeByPath(p);
+    }
+  }
 
-  // One-time migration for manga downloaded on older builds before Neko-Lite marked library.idx dirty.
-  constexpr const char* kNekoLibSyncMarker = "/.crosspoint/neko_lib_v1";
-  if (Storage.exists("/Manga") && !Storage.exists(kNekoLibSyncMarker)) {
+  // One-time migration rebuild so existing indexes pick up Neko-Lite /Manga chapters
+  // and drop excluded CrossDeck app folders (/quotes, /flashcards, /games).
+  constexpr const char* kLibRootsSyncMarker = "/.crosspoint/lib_roots_v2";
+  if (!Storage.exists(kLibRootsSyncMarker)) {
     library::markLibraryIndexDirty();
     HalFile marker;
-    if (Storage.openFileForWrite("LIB", kNekoLibSyncMarker, marker)) {
+    if (Storage.openFileForWrite("LIB", kLibRootsSyncMarker, marker)) {
       const uint8_t one = 1;
       marker.write(&one, 1);
       marker.close();
