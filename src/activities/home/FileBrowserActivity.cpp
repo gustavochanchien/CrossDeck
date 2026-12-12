@@ -5,6 +5,7 @@
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <LibraryBuilder.h>
 #include <Memory.h>
 #include <Utf8.h>
 
@@ -16,6 +17,7 @@
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "FavoriteBooksStore.h"
+#include "FolderPickerActivity.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
 #include "activities/util/ConfirmationActivity.h"
@@ -24,6 +26,7 @@
 #include "components/UiAppHelpers.h"
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
+#include "util/BookPathUtils.h"
 #include "util/BookmarkUtil.h"
 #include "util/SleepImageInstaller.h"
 
@@ -34,6 +37,7 @@ constexpr unsigned long GO_HOME_MS = 1000;
 constexpr size_t NAME_BUFFER_SIZE = 500;
 // How long a favorites result popup stays up before the list repaints.
 constexpr unsigned long FAVORITE_POPUP_MS = 800;
+constexpr unsigned long MOVE_FAILED_POPUP_MS = 1500;
 
 bool isBookFile(const std::string& name) {
   return FsHelpers::hasReflowableBookExtension(name) || FsHelpers::hasXtcExtension(name);
@@ -67,6 +71,79 @@ void rollBackStatePath(const std::string& oldPath, const std::string& newPath, c
   if (moved && !Storage.rename(newPath.c_str(), oldPath.c_str())) {
     LOG_ERR("FileBrowser", "Failed to roll back rename state: %s -> %s", newPath.c_str(), oldPath.c_str());
   }
+}
+
+// Files kept beside a book under its full name (DRM key and rights, plugin
+// sync metadata). The reader's move to /Read carries the same set.
+constexpr const char* BOOK_SIDECARS[] = {".key", ".rights", ".meta.json"};
+
+// Moves the sidecars that exist; on failure puts back the ones already moved.
+bool moveSidecars(const std::string& from, const std::string& to) {
+  uint8_t moved = 0;  // bit i set: BOOK_SIDECARS[i] now lives beside `to`
+  for (size_t i = 0; i < std::size(BOOK_SIDECARS); i++) {
+    const std::string src = from + BOOK_SIDECARS[i];
+    if (!Storage.exists(src.c_str())) continue;
+    const std::string dst = to + BOOK_SIDECARS[i];
+    if (!Storage.exists(dst.c_str()) && Storage.rename(src.c_str(), dst.c_str())) {
+      moved = static_cast<uint8_t>(moved | (1u << i));
+      continue;
+    }
+    LOG_ERR("FileBrowser", "Failed to move sidecar %s -> %s", src.c_str(), dst.c_str());
+    for (size_t j = 0; j < i; j++) {
+      if ((moved & (1u << j)) == 0) continue;
+      if (!Storage.rename((to + BOOK_SIDECARS[j]).c_str(), (from + BOOK_SIDECARS[j]).c_str())) {
+        LOG_ERR("FileBrowser", "Failed to roll back sidecar %s", BOOK_SIDECARS[j]);
+      }
+    }
+    return false;
+  }
+  return true;
+}
+
+// Moves a book or image file and everything keyed by its path: the reading
+// cache (which holds progress), bookmarks, clippings, sidecars, the recent and
+// favorite lists, the open-book pointer, and the Library index. Rename and
+// Move to Folder share it. On failure the card is put back as it was.
+bool relocateBookFile(const std::string& oldPath, const std::string& newPath) {
+  const std::string oldCachePath = getBookCachePath(oldPath, oldPath);
+  const std::string newCachePath = getBookCachePath(newPath, oldPath);
+  const bool hasBookmarks = FsHelpers::hasReflowableBookExtension(oldPath);
+  const std::string oldBookmarkPath = hasBookmarks ? BookmarkUtil::getBookmarkPath(oldPath) : "";
+  const std::string newBookmarkPath = hasBookmarks ? BookmarkUtil::getBookmarkPath(newPath) : "";
+  bool cacheMoved = false;
+  bool bookmarksMoved = false;
+  if (!moveStatePath(oldCachePath, newCachePath, cacheMoved)) return false;
+  if (!moveStatePath(oldBookmarkPath, newBookmarkPath, bookmarksMoved)) {
+    rollBackStatePath(oldCachePath, newCachePath, cacheMoved);
+    return false;
+  }
+  // Moves the file itself together with its clippings.
+  if (!ClippingStore::moveBook(oldPath, newPath)) {
+    LOG_ERR("FileBrowser", "Failed to move file: %s -> %s", oldPath.c_str(), newPath.c_str());
+    rollBackStatePath(oldBookmarkPath, newBookmarkPath, bookmarksMoved);
+    rollBackStatePath(oldCachePath, newCachePath, cacheMoved);
+    return false;
+  }
+  if (!moveSidecars(oldPath, newPath)) {
+    if (!ClippingStore::moveBook(newPath, oldPath)) {
+      LOG_ERR("FileBrowser", "Failed to restore file after sidecar failure: %s", newPath.c_str());
+    }
+    rollBackStatePath(oldBookmarkPath, newBookmarkPath, bookmarksMoved);
+    rollBackStatePath(oldCachePath, newCachePath, cacheMoved);
+    return false;
+  }
+
+  sleepImageChanged(newPath.c_str());
+  if (book_path::parentPath(oldPath) != book_path::parentPath(newPath)) sleepImageChanged(oldPath.c_str());
+  RECENT_BOOKS.updatePath(oldPath, newPath, oldCachePath, newCachePath);
+  FAVORITE_BOOKS.updatePath(oldPath, newPath);
+  if (APP_STATE.openEpubPath == oldPath) {
+    APP_STATE.openEpubPath = newPath;
+    if (!APP_STATE.saveToFile()) LOG_ERR("FileBrowser", "Failed to save moved open-book path");
+  }
+  // The index stores paths: rebuild it on the next Library visit.
+  if (library::isLibraryBookFile(oldPath) || library::isLibraryBookFile(newPath)) library::markLibraryIndexDirty();
+  return true;
 }
 }  // namespace
 
@@ -416,6 +493,7 @@ void FileBrowserActivity::showEntryActions() {
   add(EntryAction::Delete, tr(STR_DELETE));
   if (!isDirectory) {
     add(EntryAction::Rename, tr(STR_RENAME));
+    add(EntryAction::Move, tr(STR_MOVE_TO_FOLDER));
     if (isBookFile(entry)) {
       add(EntryAction::Favorite,
           FAVORITE_BOOKS.contains(selectedPath()) ? tr(STR_REMOVE_FAVORITE) : tr(STR_ADD_FAVORITE));
@@ -443,6 +521,9 @@ void FileBrowserActivity::runEntryAction(const EntryAction action) {
     case EntryAction::Rename:
       startRename();
       break;
+    case EntryAction::Move:
+      startMove();
+      break;
     case EntryAction::Favorite:
       toggleFavoriteSelected();
       break;
@@ -456,6 +537,55 @@ std::string FileBrowserActivity::selectedPath() const {
   std::string path = basepath;
   if (path.back() != '/') path += '/';
   return path + files[nav.selected];
+}
+
+void FileBrowserActivity::startMove() {
+  if (files.empty() || nav.selected < 0 || nav.selected >= listCount()) return;
+  if (files[nav.selected].back() == '/') return;
+
+  const std::string oldPath = selectedPath();
+  auto picker = makeUniqueNoThrow<FolderPickerActivity>(renderer, mappedInput, basepath, tr(STR_MOVE_TO_FOLDER));
+  if (!picker) {
+    LOG_ERR("FileBrowser", "OOM: folder picker");
+    return;
+  }
+  startActivityForResult(std::move(picker), [this, oldPath](const ActivityResult& result) {
+    if (result.isCancelled) return;
+    const auto* picked = std::get_if<FilePathResult>(&result.data);
+    if (picked) moveSelectedFile(oldPath, picked->path);
+  });
+}
+
+void FileBrowserActivity::moveSelectedFile(const std::string& oldPath, const std::string& destinationDirectory) {
+  if (book_path::isSameFolder(oldPath, destinationDirectory)) return;
+
+  const std::string newPath = book_path::moveDestination(oldPath, destinationDirectory);
+  const char* failure = nullptr;
+  if (Storage.exists(newPath.c_str())) {
+    LOG_ERR("FileBrowser", "Move target already exists: %s", newPath.c_str());
+    failure = tr(STR_MOVE_TARGET_EXISTS);
+  } else if (!relocateBookFile(oldPath, newPath)) {
+    failure = tr(STR_MOVE_FAILED);
+  }
+
+  {
+    RenderLock lock(*this);
+    if (failure) {
+      // Held so the list repaint after the picker cannot cover the message.
+      GUI.drawPopup(renderer, failure);
+      delay(MOVE_FAILED_POPUP_MS);
+    } else {
+      // The file left this folder; keep the selection on its neighbour.
+      loadFiles();
+      if (files.empty()) {
+        nav.selected = 0;
+      } else if (nav.selected >= listCount()) {
+        nav.selected = listCount() - 1;
+      }
+      nav.follow(listCount());
+    }
+  }
+  requestUpdate(true);
 }
 
 void FileBrowserActivity::toggleFavoriteSelected() {
@@ -617,32 +747,7 @@ void FileBrowserActivity::renameSelectedFile(const std::string& oldPath, const s
     return;
   }
 
-  const std::string oldCachePath = getBookCachePath(oldPath, oldPath);
-  const std::string newCachePath = getBookCachePath(newPath, oldPath);
-  const bool hasBookmarks = FsHelpers::hasReflowableBookExtension(oldPath);
-  const std::string oldBookmarkPath = hasBookmarks ? BookmarkUtil::getBookmarkPath(oldPath) : "";
-  const std::string newBookmarkPath = hasBookmarks ? BookmarkUtil::getBookmarkPath(newPath) : "";
-  bool cacheMoved = false;
-  bool bookmarksMoved = false;
-  if (!moveStatePath(oldCachePath, newCachePath, cacheMoved)) return;
-  if (!moveStatePath(oldBookmarkPath, newBookmarkPath, bookmarksMoved)) {
-    rollBackStatePath(oldCachePath, newCachePath, cacheMoved);
-    return;
-  }
-  if (!ClippingStore::moveBook(oldPath, newPath)) {
-    LOG_ERR("FileBrowser", "Failed to rename file: %s -> %s", oldPath.c_str(), newPath.c_str());
-    rollBackStatePath(oldBookmarkPath, newBookmarkPath, bookmarksMoved);
-    rollBackStatePath(oldCachePath, newCachePath, cacheMoved);
-    return;
-  }
-
-  sleepImageChanged(newPath.c_str());
-  RECENT_BOOKS.updatePath(oldPath, newPath, oldCachePath, newCachePath);
-  FAVORITE_BOOKS.updatePath(oldPath, newPath);
-  if (APP_STATE.openEpubPath == oldPath) {
-    APP_STATE.openEpubPath = newPath;
-    if (!APP_STATE.saveToFile()) LOG_ERR("FileBrowser", "Failed to save renamed open-book path");
-  }
+  if (!relocateBookFile(oldPath, newPath)) return;
 
   {
     RenderLock lock(*this);
