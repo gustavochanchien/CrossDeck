@@ -373,17 +373,24 @@ void NekoLiteActivity::prepareSeriesDownloadConfirm() {
   seriesOptions.clear();
   seriesConfirmSelected = 0;
 
-  // Estimate average pages per chapter from the current feed page (default 20 if unavailable)
+  // Estimate average pages per chapter from the current feed page (default 20 if unavailable),
+  // deduplicating multiple scanlation groups that share the same chapter path.
   uint32_t pageSum = 0;
   uint32_t pageCounted = 0;
   int pageRemainingUnread = 0;
   int pageMissingAny = 0;
+  std::vector<std::string> seenPreviewPaths;
+  seenPreviewPaths.reserve(chapterList.size());
   for (const auto& ch : chapterList) {
     if (ch.pages > 0) {
       pageSum += ch.pages;
       pageCounted++;
     }
     const std::string localPath = neko::buildChapterXtcPath(selectedManga.title, ch.chapter, ch.id);
+    if (std::find(seenPreviewPaths.begin(), seenPreviewPaths.end(), localPath) != seenPreviewPaths.end()) {
+      continue;
+    }
+    seenPreviewPaths.push_back(localPath);
     const bool onSd = Storage.exists(localPath.c_str());
     const bool isRead = readStore.isReadPath(localPath);
     if (!onSd) pageMissingAny++;
@@ -391,13 +398,15 @@ void NekoLiteActivity::prepareSeriesDownloadConfirm() {
   }
   const uint32_t avgPages = (pageCounted > 0) ? std::max<uint32_t>(1u, (pageSum + pageCounted / 2) / pageCounted) : 20u;
 
+  const std::string seriesFolder = neko::sanitizePathComponent(selectedManga.title, 44);
+  const size_t readInSeries = readStore.countReadInSeries(seriesFolder);
+
   int remainingEst = 0;
   if (chapterTotal <= static_cast<int>(chapterList.size())) {
     remainingEst = pageRemainingUnread;
   } else {
     // Count already-downloaded chapters for this series on SD to refine the remaining estimate
     int alreadyLocal = 0;
-    const std::string seriesFolder = neko::sanitizePathComponent(selectedManga.title, 44);
     for (const auto& s : downloadedSeries) {
       if (s.series == seriesFolder) {
         alreadyLocal = s.totalChapters;
@@ -471,6 +480,12 @@ void NekoLiteActivity::prepareSeriesDownloadConfirm() {
                                                  formatBatchSub(10, "fast batch")});
   } else {
     seriesOptions.push_back(SeriesDownloadOption{SeriesOptionKind::DOWNLOAD_BATCH, 0, true, allTitle, allSub});
+  }
+  if (readInSeries > 0) {
+    char incTitle[56];
+    snprintf(incTitle, sizeof(incTitle), "Download All (Include %u Read)", static_cast<unsigned>(readInSeries));
+    seriesOptions.push_back(SeriesDownloadOption{SeriesOptionKind::DOWNLOAD_BATCH, 0, false, incTitle,
+                                                 "Downloads every missing chapter, even marked read"});
   }
   seriesOptions.push_back(SeriesDownloadOption{SeriesOptionKind::CANCEL, 0, true, "Cancel", "Return to chapter list"});
 }
@@ -1095,11 +1110,21 @@ void NekoLiteActivity::doDownloadSeries() {
   bool cancelled = false;
   bool stoppedForLowSpace = false;
   int savedCount = 0;
-  int skippedCount = 0;
-  int failedCount = 0;
+  int alreadyOfflineCount = 0;
+  int readSkippedCount = 0;
   int seenChapters = 0;
   std::string firstReadyPath;
   unsigned long lastAtHomeMs = 0;
+  std::vector<std::string> failedPaths;
+
+  auto recordFailedPath = [&](const std::string& path) {
+    if (std::find(failedPaths.begin(), failedPaths.end(), path) == failedPaths.end()) {
+      failedPaths.push_back(path);
+    }
+  };
+  auto clearFailedPath = [&](const std::string& path) {
+    failedPaths.erase(std::remove(failedPaths.begin(), failedPaths.end(), path), failedPaths.end());
+  };
 
   const uint16_t pageW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
   const uint16_t pageH = static_cast<uint16_t>(renderer.getScreenHeight() * 2);
@@ -1118,15 +1143,29 @@ void NekoLiteActivity::doDownloadSeries() {
     return true;
   };
 
-  auto updateSeriesUi = [&](State st, const std::string& badge, const std::string& detail, int done, int total) {
-    char sub[80];
+  auto formatProgressSummary = [&]() -> std::string {
+    char buf[96];
+    int pos = 0;
     if (targetCap > 0) {
-      snprintf(sub, sizeof(sub), "Saved: %d/%d · Skipped/read: %d%s", savedCount, targetCap, skippedCount,
-               failedCount > 0 ? " · Some failed" : "");
+      pos += snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), "Saved: %d/%d", savedCount, targetCap);
     } else {
-      snprintf(sub, sizeof(sub), "Saved: %d · Skipped/read: %d%s", savedCount, skippedCount,
-               failedCount > 0 ? " · Some failed" : "");
+      pos += snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), "Saved: %d", savedCount);
     }
+    if (alreadyOfflineCount > 0 && pos < static_cast<int>(sizeof(buf)) - 1) {
+      pos += snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), " · Offline: %d", alreadyOfflineCount);
+    }
+    if (readSkippedCount > 0 && pos < static_cast<int>(sizeof(buf)) - 1) {
+      pos += snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), " · Read: %d", readSkippedCount);
+    }
+    if (!failedPaths.empty() && pos < static_cast<int>(sizeof(buf)) - 1) {
+      snprintf(buf + pos, sizeof(buf) - static_cast<size_t>(pos), " · Failed: %u",
+               static_cast<unsigned>(failedPaths.size()));
+    }
+    return buf;
+  };
+
+  auto updateSeriesUi = [&](State st, const std::string& badge, const std::string& detail, int done, int total) {
+    const std::string sub = formatProgressSummary();
     {
       RenderLock lock(*this);
       state = st;
@@ -1149,12 +1188,12 @@ void NekoLiteActivity::doDownloadSeries() {
     return cancelled;
   };
 
-  std::vector<std::string> queuedPaths;
+  std::vector<std::string> handledPaths;
   std::vector<neko::MangaChapter> chunk;
   chunk.reserve(kSeriesChunkSize);
 
-  auto unqueuePath = [&](const std::string& path) {
-    queuedPaths.erase(std::remove(queuedPaths.begin(), queuedPaths.end(), path), queuedPaths.end());
+  auto unhandlePath = [&](const std::string& path) {
+    handledPaths.erase(std::remove(handledPaths.begin(), handledPaths.end(), path), handledPaths.end());
   };
 
   auto processBatch = [&](const std::vector<neko::MangaChapter>& batch, int totalEstimate) {
@@ -1168,13 +1207,22 @@ void NekoLiteActivity::doDownloadSeries() {
     if (!isWifiConnected()) {
       updateSeriesUi(State::DOWNLOADING, "Wi-Fi", "Reconnecting Wi-Fi for next batch...", 0, 1);
       if (!reconnectWifiForBatch(&cancelled)) {
+        for (const auto& ch : batch) {
+          const std::string p = neko::buildChapterXtcPath(selectedManga.title, ch.chapter, ch.id);
+          unhandlePath(p);
+          recordFailedPath(p);
+        }
         return;
       }
     }
 
     cleanupTempDir();
     if (!Storage.ensureDirectoryExists(kNekoTmpDir)) {
-      failedCount += static_cast<int>(batch.size());
+      for (const auto& ch : batch) {
+        const std::string p = neko::buildChapterXtcPath(selectedManga.title, ch.chapter, ch.id);
+        unhandlePath(p);
+        recordFailedPath(p);
+      }
       return;
     }
 
@@ -1185,13 +1233,16 @@ void NekoLiteActivity::doDownloadSeries() {
       const std::string outPath = neko::buildChapterXtcPath(selectedManga.title, ch.chapter, ch.id);
       if (Storage.exists(outPath.c_str())) {
         if (firstReadyPath.empty()) firstReadyPath = outPath;
-        skippedCount++;
         continue;
       }
 
       if (!isWifiConnected()) {
         updateSeriesUi(State::DOWNLOADING, "Wi-Fi", "Reconnecting Wi-Fi...", 0, 1);
-        if (!reconnectWifiForBatch(&cancelled)) break;
+        if (!reconnectWifiForBatch(&cancelled)) {
+          unhandlePath(outPath);
+          recordFailedPath(outPath);
+          break;
+        }
       }
 
       // Respect MangaDex /at-home/server/ rate limit (40 req/min)
@@ -1219,22 +1270,22 @@ void NekoLiteActivity::doDownloadSeries() {
       std::string err;
       if (!neko::fetchAtHomeServer(ch.id, atHome, err)) {
         LOG_ERR("NEKO", "Series batch: failed at-home for %s: %s", chTag.c_str(), err.c_str());
-        unqueuePath(outPath);
-        failedCount++;
+        unhandlePath(outPath);
+        recordFailedPath(outPath);
         continue;
       }
       const auto& pages = atHome.preferredPages();
       if (pages.empty()) {
-        unqueuePath(outPath);
-        failedCount++;
+        unhandlePath(outPath);
+        recordFailedPath(outPath);
         continue;
       }
 
       char chTmpDir[80];
       snprintf(chTmpDir, sizeof(chTmpDir), "%s/c%u", kNekoTmpDir, static_cast<unsigned>(ci));
       if (!Storage.ensureDirectoryExists(chTmpDir)) {
-        unqueuePath(outPath);
-        failedCount++;
+        unhandlePath(outPath);
+        recordFailedPath(outPath);
         continue;
       }
 
@@ -1289,8 +1340,8 @@ void NekoLiteActivity::doDownloadSeries() {
         LOG_ERR("NEKO", "Series batch: rejecting incomplete %s (%u/%u pages)", chTag.c_str(),
                 static_cast<unsigned>(sc.files.size()), static_cast<unsigned>(pages.size()));
         Storage.removeDir(chTmpDir);
-        unqueuePath(outPath);
-        failedCount++;
+        unhandlePath(outPath);
+        recordFailedPath(outPath);
       }
     }
 
@@ -1332,12 +1383,13 @@ void NekoLiteActivity::doDownloadSeries() {
       Storage.removeDir(sc.tmpDir.c_str());
       if (built && neko::chapterDownloadMeetsCompleteness(packedPages, sc.files.size())) {
         savedCount++;
+        clearFailedPath(sc.outXtcPath);
         if (firstReadyPath.empty()) firstReadyPath = sc.outXtcPath;
       } else {
         if (built) Storage.remove(sc.outXtcPath.c_str());
         if (!cancelled) {
-          unqueuePath(sc.outXtcPath);
-          failedCount++;
+          unhandlePath(sc.outXtcPath);
+          recordFailedPath(sc.outXtcPath);
         }
       }
     }
@@ -1350,26 +1402,25 @@ void NekoLiteActivity::doDownloadSeries() {
     for (const auto& ch : feedPage) {
       if (cancelled || stoppedForLowSpace || capReached()) break;
       const std::string outPath = neko::buildChapterXtcPath(selectedManga.title, ch.chapter, ch.id);
+      // Deduplicate multiple scanlation groups sharing the same chapter number BEFORE
+      // checking Storage.exists() so a duplicate scanlation for a chapter we just saved
+      // in this run never falsely increments alreadyOfflineCount / readSkippedCount.
+      if (std::find(handledPaths.begin(), handledPaths.end(), outPath) != handledPaths.end()) {
+        continue;
+      }
       if (Storage.exists(outPath.c_str())) {
+        handledPaths.push_back(outPath);
         if (firstReadyPath.empty()) firstReadyPath = outPath;
-        skippedCount++;
+        alreadyOfflineCount++;
         continue;
       }
       if (seriesDownloadSkipRead && readStore.isReadPath(outPath)) {
-        skippedCount++;
+        handledPaths.push_back(outPath);
+        readSkippedCount++;
         continue;
       }
-      // Deduplicate multiple scanlation groups sharing the same chapter number
-      bool dup = false;
-      for (const auto& qp : queuedPaths) {
-        if (qp == outPath) {
-          dup = true;
-          break;
-        }
-      }
-      if (dup) continue;
 
-      queuedPaths.push_back(outPath);
+      handledPaths.push_back(outPath);
       chunk.push_back(ch);
       if (chunk.size() >= kSeriesChunkSize || capReached()) {
         processBatch(chunk, totalEstimate);
@@ -1396,8 +1447,14 @@ void NekoLiteActivity::doDownloadSeries() {
       updateSeriesUi(State::DOWNLOADING, badge, "Fetching next chapter list page...", 0, 1);
       int fetchedTotal = 0;
       std::string err;
-      const auto st =
+      auto st =
           neko::fetchChapterList(selectedManga.id, kChapterPageSize, feedOffset, pageChapters, fetchedTotal, err);
+      if (st != neko::ChapterFeedStatus::OK && !cancelled && !isWifiConnected()) {
+        updateSeriesUi(State::DOWNLOADING, "Wi-Fi", "Reconnecting Wi-Fi for chapter list...", 0, 1);
+        if (reconnectWifiForBatch(&cancelled)) {
+          st = neko::fetchChapterList(selectedManga.id, kChapterPageSize, feedOffset, pageChapters, fetchedTotal, err);
+        }
+      }
       if (st != neko::ChapterFeedStatus::OK || pageChapters.empty()) {
         break;
       }
@@ -1417,7 +1474,8 @@ void NekoLiteActivity::doDownloadSeries() {
   cleanupTempDir();
   scanDownloadedSeries();
 
-  if (savedCount == 0 && skippedCount == 0) {
+  const int totalSkipped = alreadyOfflineCount + readSkippedCount;
+  if (savedCount == 0 && totalSkipped == 0) {
     if (stoppedForLowSpace) {
       setError("Not enough free SD space (64 MB reserve). Delete read chapters in Downloads first.",
                State::CHAPTER_LIST);
@@ -1437,7 +1495,7 @@ void NekoLiteActivity::doDownloadSeries() {
     } else if (cancelled) {
       doneHeader = "Download Stopped";
       doneHeading = "Partial Batch Saved";
-    } else if (savedCount == 0 && skippedCount > 0) {
+    } else if (savedCount == 0 && totalSkipped > 0) {
       doneHeader = "Up To Date";
       doneHeading = "All Chapters Read or Offline!";
     } else if (targetCap > 0) {
@@ -1447,15 +1505,22 @@ void NekoLiteActivity::doDownloadSeries() {
       doneHeader = "Series Ready";
       doneHeading = "Series Saved Offline!";
     }
-    char msg[96];
+    char msg[112];
     if (stoppedForLowSpace && sdSpaceKnown) {
       snprintf(msg, sizeof(msg), "%d saved · %s free (delete read ch in Downloads)", savedCount,
                neko::formatByteSize(sdFreeBytes).c_str());
-    } else if (failedCount > 0) {
-      snprintf(msg, sizeof(msg), "%d saved · %d skipped/read · %d failed", savedCount, skippedCount, failedCount);
     } else {
-      snprintf(msg, sizeof(msg), "%d chapter%s saved · %d skipped/read", savedCount, savedCount == 1 ? "" : "s",
-               skippedCount);
+      int pos = snprintf(msg, sizeof(msg), "%d chapter%s saved", savedCount, savedCount == 1 ? "" : "s");
+      if (alreadyOfflineCount > 0 && pos < static_cast<int>(sizeof(msg)) - 1) {
+        pos += snprintf(msg + pos, sizeof(msg) - static_cast<size_t>(pos), " · %d offline", alreadyOfflineCount);
+      }
+      if (readSkippedCount > 0 && pos < static_cast<int>(sizeof(msg)) - 1) {
+        pos += snprintf(msg + pos, sizeof(msg) - static_cast<size_t>(pos), " · %d read", readSkippedCount);
+      }
+      if (!failedPaths.empty() && pos < static_cast<int>(sizeof(msg)) - 1) {
+        snprintf(msg + pos, sizeof(msg) - static_cast<size_t>(pos), " · %u failed",
+                 static_cast<unsigned>(failedPaths.size()));
+      }
     }
     statusDetail = msg;
     state = State::DONE;
@@ -2001,8 +2066,11 @@ void NekoLiteActivity::loop() {
         requestUpdate();
         return;
       }
-      // Delete entire series folder from SD
+      // Delete entire series folder from SD and clear its read history so re-downloads start clean.
       Storage.removeDir(dirPath.c_str());
+      if (readStore.clearSeries(seriesName) > 0) {
+        readStore.save();
+      }
       scanDownloadedSeries(true);
       {
         RenderLock lock(*this);
@@ -2700,6 +2768,8 @@ void NekoLiteActivity::render(RenderLock&&) {
     const std::string l1 = renderer.truncatedText(UI_10_FONT_ID, infoLine1, contentW, EpdFontFamily::BOLD);
     renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX, bodyTop, l1.c_str(), true, EpdFontFamily::BOLD);
 
+    const std::string seriesFolder = neko::sanitizePathComponent(selectedManga.title, 44);
+    const size_t readInSeries = readStore.countReadInSeries(seriesFolder);
     std::string infoLine2;
     if (seriesPlan.spaceKnown && !seriesPlan.fitsEntireSeries) {
       if (seriesPlan.maxChaptersThatFit <= 0) {
@@ -2711,7 +2781,14 @@ void NekoLiteActivity::render(RenderLock&&) {
         infoLine2 = warn;
       }
     } else if (seriesPlan.spaceKnown) {
-      infoLine2 = neko::formatByteSize(seriesPlan.freeBytes) + " free on SD · skips offline & read · cancel anytime";
+      if (readInSeries > 0) {
+        char note[96];
+        snprintf(note, sizeof(note), "%s free · %u marked read · skips offline",
+                 neko::formatByteSize(seriesPlan.freeBytes).c_str(), static_cast<unsigned>(readInSeries));
+        infoLine2 = note;
+      } else {
+        infoLine2 = neko::formatByteSize(seriesPlan.freeBytes) + " free on SD · skips offline · cancel anytime";
+      }
     } else {
       infoLine2 = "Saves 2x HD .xtc chapters · skips offline & read";
     }
@@ -2719,9 +2796,9 @@ void NekoLiteActivity::render(RenderLock&&) {
     renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX, bodyTop + 26, l2.c_str(), true);
 
     const int optCount = static_cast<int>(seriesOptions.size());
-    const int cardH = (optCount >= 4) ? 74 : 84;
-    const int cardGap = (optCount >= 4) ? 10 : 14;
-    int y = bodyTop + 58;
+    const int cardH = (optCount >= 5) ? 66 : ((optCount >= 4) ? 74 : 84);
+    const int cardGap = (optCount >= 5) ? 8 : ((optCount >= 4) ? 10 : 14);
+    int y = bodyTop + 56;
     for (int i = 0; i < optCount; ++i) {
       const bool sel = (i == seriesConfirmSelected);
       if (sel) {
@@ -2731,11 +2808,12 @@ void NekoLiteActivity::render(RenderLock&&) {
       }
       const std::string t = renderer.truncatedText(UI_12_FONT_ID, seriesOptions[static_cast<size_t>(i)].title.c_str(),
                                                    contentW - 36, EpdFontFamily::BOLD);
-      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 80 ? 14 : 11), t.c_str(), !sel,
-                        EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 80 ? 14 : (cardH >= 72 ? 11 : 8)),
+                        t.c_str(), !sel, EpdFontFamily::BOLD);
       const std::string sub =
           renderer.truncatedText(SMALL_FONT_ID, seriesOptions[static_cast<size_t>(i)].sub.c_str(), contentW - 36);
-      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 80 ? 48 : 43), sub.c_str(), !sel);
+      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 80 ? 48 : (cardH >= 72 ? 43 : 38)),
+                        sub.c_str(), !sel);
       y += cardH + cardGap;
     }
 
@@ -2872,7 +2950,7 @@ void NekoLiteActivity::render(RenderLock&&) {
     }
     char delTitle[48];
     snprintf(delTitle, sizeof(delTitle), "Delete Entire Series (%d ch)", s.totalChapters);
-    acts.push_back({delTitle, "Frees " + neko::formatByteSize(s.totalBytes) + " from SD card"});
+    acts.push_back({delTitle, "Frees " + neko::formatByteSize(s.totalBytes) + " · resets read state"});
 
     const int cardH = (acts.size() >= 4) ? 76 : 86;
     const int cardGap = 12;

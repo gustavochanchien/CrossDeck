@@ -209,10 +209,17 @@ void XtcReaderActivity::drawOverlays(const bool isGrayDifferentialPass, const ui
 
 void XtcReaderActivity::applyInitialOrientation() { renderer.setOrientation(GfxRenderer::Orientation::Portrait); }
 
-void XtcReaderActivity::markMangaReadIfFinished() {
+void XtcReaderActivity::markMangaReadIfFinished(const bool reachedEndOfBook) {
   if (markedMangaRead || !xtc) return;
   const uint32_t total = xtc->getPageCount();
-  if (total == 0 || currentPage + 1 < total) return;
+  if (total == 0) return;
+  // For 1-page chapters, don't mark as read merely upon opening page 1 (peeking at a download);
+  // wait until the reader explicitly advances past the page to the end-of-book screen.
+  if (total == 1) {
+    if (!reachedEndOfBook) return;
+  } else if (!reachedEndOfBook && currentPage + 1 < total) {
+    return;
+  }
   markedMangaRead = true;
   neko::NekoReadStore::markReadAndSave(bookPath);
 }
@@ -224,10 +231,10 @@ void XtcReaderActivity::renderBook() {
 
   renderPage();
   saveProgress();
-  markMangaReadIfFinished();
+  markMangaReadIfFinished(false);
 }
 
-void XtcReaderActivity::onEndOfBookRendered() { markMangaReadIfFinished(); }
+void XtcReaderActivity::onEndOfBookRendered() { markMangaReadIfFinished(true); }
 
 XtcReaderActivity::StatusBarInfo XtcReaderActivity::getStatusBarInfo(const uint32_t pageIndex) const {
   const auto sb = SETTINGS.statusBarSpec();

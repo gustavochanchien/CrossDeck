@@ -55,6 +55,9 @@ class NekoReadStore {
   bool setReadPath(const std::string& xtcPath, bool read);
   // Toggles read state and returns the new value (true = now read).
   bool toggleReadKey(const std::string& key);
+  // Count or clear all read entries belonging to a series folder (e.g. "Dorohedoro").
+  size_t countReadInSeries(const std::string& seriesDir) const;
+  size_t clearSeries(const std::string& seriesDir);
 
   size_t size() const { return readKeys_.size(); }
   void clearMemory();

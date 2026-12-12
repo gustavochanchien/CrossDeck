@@ -69,7 +69,9 @@ void probeJpegHeader(HalFile& file, MangaImageProbe& out) {
           out.decodable = out.fullResDecodable;
         } else {
           out.fullResDecodable = false;
-          out.decodable = (out.width <= 2048 && out.height <= 3072);
+          // JPEGDEC decodes progressive JPEGs at 1/8 scale, so wide double-page spreads
+          // up to 4096x6144 decode cleanly to <= 512x768.
+          out.decodable = (out.width <= 4096 && out.height <= 6144);
         }
       }
       return;

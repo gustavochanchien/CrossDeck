@@ -33,7 +33,7 @@ class XtcReaderActivity final : public ReaderActivity {
   StatusBarInfo getStatusBarInfo(uint32_t pageIndex) const;
   void saveProgress() const;
   void loadProgress();
-  void markMangaReadIfFinished();
+  void markMangaReadIfFinished(bool reachedEndOfBook = false);
 
   bool loadBook() override;
   std::string getBookTitle() const override { return xtc ? xtc->getTitle() : ""; }

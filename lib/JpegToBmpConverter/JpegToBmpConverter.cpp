@@ -77,9 +77,11 @@ struct BmpConvertCtx {
   BmpStreamWriter output;
   GrayRowScaler scaler;
 
-  // Accumulates one MCU row (up to MAX_MCU_HEIGHT source rows × srcWidth pixels)
-  // Filled column-by-column as JPEGDEC callbacks arrive for the same MCU row
-  std::unique_ptr<uint8_t[]> mcuBuf;
+  // Accumulates one MCU row (up to mcuRowCount source rows × srcWidth pixels)
+  // Allocated per-row (<= 2 KB each) instead of one contiguous 32 KB block so
+  // high-res manga JPEGs decode reliably even when ESP32-C3 heap is fragmented.
+  int mcuRowCount;
+  std::unique_ptr<uint8_t[]> mcuRows[MAX_MCU_HEIGHT];
 
   int smoothNextOutY;
   int smoothPrevY;
@@ -208,11 +210,16 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
     return 0;
   }
 
-  // Copy block pixels into MCU row buffer
-  for (int r = 0; r < blockH && r < MAX_MCU_HEIGHT; r++) {
+  // Copy block pixels into per-row MCU buffers
+  if (blockH > ctx->mcuRowCount) {
+    LOG_ERR("JPG", "Unexpected JPEG block height %d > mcuRowCount %d", blockH, ctx->mcuRowCount);
+    ctx->error = true;
+    return 0;
+  }
+  for (int r = 0; r < blockH; r++) {
     const int copyW = (blockX + validW <= ctx->srcWidth) ? validW : (ctx->srcWidth - blockX);
     if (copyW <= 0) continue;
-    memcpy(ctx->mcuBuf.get() + r * ctx->srcWidth + blockX, pixels + r * stride, copyW);
+    memcpy(ctx->mcuRows[r].get() + blockX, pixels + r * stride, copyW);
   }
 
   // Wait for the last MCU column before processing any rows
@@ -222,7 +229,7 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
   const int endRow = blockY + blockH;
 
   for (int y = blockY; y < endRow && y < ctx->srcHeight; y++) {
-    const uint8_t* srcRow = ctx->mcuBuf.get() + (y - blockY) * ctx->srcWidth;
+    const uint8_t* srcRow = ctx->mcuRows[y - blockY].get();
 
     if (ctx->smoothUpscale) {
       processSmoothSourceRow(ctx, srcRow, y);
@@ -341,13 +348,23 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
   if (!ctx.output.begin(bmpOut, outWidth, outHeight, oneBit, originalThresholds, processMode)) return false;
   if (!smoothUpscale && !ctx.scaler.begin(scaleSrcWidth, scaleSrcHeight, ctx.output, processMode)) return false;
 
-  // MCU row buffer: MAX_MCU_HEIGHT rows × decoded srcWidth columns of grayscale
-  ctx.mcuBuf = makeUniqueNoThrow<uint8_t[]>(MAX_MCU_HEIGHT * ctx.srcWidth);
-  if (!ctx.mcuBuf) {
-    LOG_ERR("JPG", "OOM: MCU buffer (%d bytes)", MAX_MCU_HEIGHT * ctx.srcWidth);
-    return false;
+  // Size MCU row buffers to the actual decoded MCU height and allocate one row
+  // per heap block (<= 2 KB) so wide manga pages never fail contiguous-block OOM.
+  const int subSample = jpeg->getSubSample();
+  const int baseMcuH = (subSample == 0x22 || subSample == 0x12) ? 16 : 8;
+  ctx.mcuRowCount = progressiveDecode
+                        ? ((baseMcuH + 7) >> 3)
+                        : (decodeScaleOption == JPEG_SCALE_HALF ? ((baseMcuH + 1) >> 1) : baseMcuH);
+  if (ctx.mcuRowCount < 1) ctx.mcuRowCount = 1;
+  if (ctx.mcuRowCount > MAX_MCU_HEIGHT) ctx.mcuRowCount = MAX_MCU_HEIGHT;
+  for (int r = 0; r < ctx.mcuRowCount; ++r) {
+    ctx.mcuRows[r] = makeUniqueNoThrow<uint8_t[]>(ctx.srcWidth);
+    if (!ctx.mcuRows[r]) {
+      LOG_ERR("JPG", "OOM: MCU row %d/%d (%d bytes)", r + 1, ctx.mcuRowCount, ctx.srcWidth);
+      return false;
+    }
+    memset(ctx.mcuRows[r].get(), 0, ctx.srcWidth);
   }
-  memset(ctx.mcuBuf.get(), 0, MAX_MCU_HEIGHT * ctx.srcWidth);
 
   if (smoothUpscale) {
     // One contiguous allocation avoids three heap blocks while keeping smoothing line-buffered.

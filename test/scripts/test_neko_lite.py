@@ -444,6 +444,12 @@ static void testMangaSharpThinLinePreservationAndProbe() {
     assert(progJpg.progressiveJpeg && !progJpg.fullResDecodable && progJpg.decodable);
   }
   {
+    const auto wideProgJpg = neko::probeImageFile("/tmp/wide_prog.jpg");
+    assert(wideProgJpg.format == neko::MangaImageFormat::JPEG);
+    assert(wideProgJpg.width == 2800 && wideProgJpg.height == 1240);
+    assert(wideProgJpg.progressiveJpeg && !wideProgJpg.fullResDecodable && wideProgJpg.decodable);
+  }
+  {
     const auto okPng = neko::probeImageFile("/tmp/valid.png");
     assert(okPng.format == neko::MangaImageFormat::PNG);
     assert(okPng.width == 1200 && okPng.height == 1800);
@@ -834,6 +840,21 @@ static void testReadStoreAndStorageEstimator() {
     assert(recovered.load());
     assert(recovered.size() == 2);
     assert(recovered.isReadKey("Berserk/Ch_0001.xtc"));
+
+    // Per-series read count & clearSeries() (used when resetting a series)
+    assert(recovered.setReadPath("/Manga/Berserk/Ch_0002.xtc", true));
+    assert(recovered.countReadInSeries("Berserk") == 2);
+    assert(recovered.countReadInSeries("One Piece") == 1);
+    assert(recovered.clearSeries("Berserk") == 2);
+    assert(recovered.countReadInSeries("Berserk") == 0);
+    assert(recovered.countReadInSeries("One Piece") == 1);
+    assert(recovered.isReadKey("One Piece/Ch_0002.xtc"));
+    assert(recovered.save());
+    neko::NekoReadStore afterClear;
+    assert(afterClear.load());
+    assert(afterClear.size() == 1);
+    assert(afterClear.countReadInSeries("Berserk") == 0);
+    assert(afterClear.isReadKey("One Piece/Ch_0002.xtc"));
   }
   std::printf("PASS: NekoReadStore SD persistence (.bak recovery) & SD series storage estimator\n");
 }
@@ -928,6 +949,10 @@ def main() -> int:
     )
     (fs_root / "tmp" / "prog.jpg").write_bytes(
         b"\xff\xd8\xff\xe0\x00\x04\x00\x00\xff\xc2\x00\x0b\x08\x07\x08\x04\xb0\x01\x01\x11\x00"
+    )
+    # Wide double-page progressive SOF2 JPEG spread (2800x1240 -> decodes cleanly at 1/8 scale)
+    (fs_root / "tmp" / "wide_prog.jpg").write_bytes(
+        b"\xff\xd8\xff\xe0\x00\x04\x00\x00\xff\xc2\x00\x0b\x08\x04\xd8\x0a\xf0\x01\x01\x11\x00"
     )
     # Valid 1200x1800 grayscale PNG IHDR and oversized 3000x4000 PNG IHDR
     (fs_root / "tmp" / "valid.png").write_bytes(

@@ -244,6 +244,30 @@ bool NekoReadStore::toggleReadKey(const std::string& key) {
   return next;
 }
 
+size_t NekoReadStore::countReadInSeries(const std::string& seriesDir) const {
+  if (seriesDir.empty()) return 0;
+  const std::string prefix = seriesDir + "/";
+  size_t count = 0;
+  for (const auto& k : readKeys_) {
+    if (k.size() > prefix.size() && k.compare(0, prefix.size(), prefix) == 0) {
+      count++;
+    }
+  }
+  return count;
+}
+
+size_t NekoReadStore::clearSeries(const std::string& seriesDir) {
+  if (seriesDir.empty()) return 0;
+  const std::string prefix = seriesDir + "/";
+  const size_t before = readKeys_.size();
+  readKeys_.erase(std::remove_if(readKeys_.begin(), readKeys_.end(),
+                                 [&prefix](const std::string& k) {
+                                   return k.size() > prefix.size() && k.compare(0, prefix.size(), prefix) == 0;
+                                 }),
+                  readKeys_.end());
+  return before - readKeys_.size();
+}
+
 void NekoReadStore::clearMemory() {
   readKeys_.clear();
   readKeys_.shrink_to_fit();

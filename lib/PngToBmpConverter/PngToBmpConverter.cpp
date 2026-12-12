@@ -433,13 +433,6 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
   ctx.paletteSize = 0;
 
   const size_t scanlineRowBytes = rawRowBytes;
-  auto scanlineRows = makeUniqueNoThrow<uint8_t[]>(scanlineRowBytes * 2);
-  if (!scanlineRows) {
-    LOG_ERR("PNG", "OOM: scanline buffers (%u bytes each)", rawRowBytes);
-    return false;
-  }
-  ctx.currentRow = scanlineRows.get();
-  ctx.previousRow = ctx.currentRow + scanlineRowBytes;
 
   // Scan for PLTE chunk (palette) and first IDAT chunk
   // We need to read chunks until we find IDAT, collecting PLTE along the way
@@ -480,7 +473,8 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
   if (colorType == PNG_COLOR_PALETTE) prepareGrayPalette(ctx);
 #endif
 
-  // Initialize streaming decompressor with 32KB window for back-reference history
+  // Allocate the 32 KB zlib ring buffer FIRST (before scanline row buffers) so
+  // fragmented ESP32-C3 heaps after Wi-Fi always have a clean 32 KB contiguous block.
   if (!ctx.reader.init(true)) {
     LOG_ERR("PNG", "Failed to init inflate stream");
     return false;
@@ -488,6 +482,17 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
   ctx.reader.setFill(pngIdatFillCallback, &ctx);
   // Keep zlib framing but skip the extra checksum pass over the cover pixels.
   ctx.reader.setZlibWrapped(InflateStream::Adler32::Skip);
+
+  // Allocate current/previous scanlines as two separate buffers so wide RGB/RGBA
+  // manga PNGs don't require an extra 12-24 KB contiguous block.
+  auto currentRowBuf = makeUniqueNoThrow<uint8_t[]>(scanlineRowBytes);
+  auto previousRowBuf = makeUniqueNoThrow<uint8_t[]>(scanlineRowBytes);
+  if (!currentRowBuf || !previousRowBuf) {
+    LOG_ERR("PNG", "OOM: scanline buffers (%u bytes each)", rawRowBytes);
+    return false;
+  }
+  ctx.currentRow = currentRowBuf.get();
+  ctx.previousRow = previousRowBuf.get();
 
   int outWidth;
   int outHeight;
