@@ -38,6 +38,7 @@
 #include "util/BmpViewerActivity.h"
 #include "util/FrontlightPanelActivity.h"
 #include "util/FullScreenMessageActivity.h"
+#include "util/BootDiag.h"
 
 static portMUX_TYPE activityManagerSpinlock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -213,6 +214,7 @@ void ActivityManager::loop() {
         stackActivities.pop_back();
         mappedInput.setActiveControlScope(
             AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
+        BootDiag::noteScreen(currentActivity ? currentActivity->name.c_str() : "");
         LOG_DBG("ACT", "Popped from activity stack, new size = %zu", stackActivities.size());
         // Handle result if necessary
         if (currentActivity->resultHandler) {
@@ -259,6 +261,7 @@ void ActivityManager::loop() {
       currentActivity = std::move(pendingActivity);
       mappedInput.setActiveControlScope(
           AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
+      BootDiag::noteScreen(currentActivity ? currentActivity->name.c_str() : "");
 
       lock.unlock();  // onEnter may acquire its own lock
       currentActivity->onEnter();
