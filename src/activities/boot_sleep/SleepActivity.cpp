@@ -41,22 +41,32 @@
 #include "util/WeatherStore.h"
 
 namespace {
-// Metalio: B/W sleep images use the full 0xF7 waveform instead of HALF (two
-// 0xFC partials), matching the clean pass before absolute gray below.
+// The clean pass every sleep screen paints with. Default HALF: the stock
+// single pass, not the multi-flash GC waveform (#2471's blinking complaint).
+// On X4-class panels HALF is the "warmed" OTP pass that can stop a shade below
+// white, leaving faint residue of the previous screen (its battery indicator,
+// the last page), so Settings > Display > Sleep Screen Refresh > Complete opts
+// into FULL, the panel's own complete waveform. Metalio: B/W sleep images
+// always use the full 0xF7 waveform instead of HALF (two 0xFC partials),
+// matching the clean pass before absolute gray below.
+HalDisplay::RefreshMode sleepCleanMode() {
 #if FREEINK_DEVICE_METALIO_EINK4
-constexpr auto kSleepClean = HalDisplay::FULL_REFRESH;
+  return HalDisplay::FULL_REFRESH;
 #else
-constexpr auto kSleepClean = HalDisplay::HALF_REFRESH;
+  // The X3 HAL already turns HALF into a resynced full-bank clean, so the
+  // setting is hidden (and ignored) there; see sleepScreenRefreshSupported().
+  return CrossPointSettings::sleepScreenRefreshSupported() &&
+                 SETTINGS.sleepScreenRefresh == CrossPointSettings::SLEEP_REFRESH_COMPLETE
+             ? HalDisplay::FULL_REFRESH
+             : HalDisplay::HALF_REFRESH;
 #endif
+}
 
 // The absolute gray paint has no base pass. On Metalio the prior screen shows
-// through it after the panel sits unpowered, so clean with 0xF7 first.
+// through it after the panel sits unpowered, so clean with 0xF7 first; a
+// Complete sleep refresh asks for the same clean on other panels.
 void cleanBeforeAbsoluteGray(GfxRenderer& renderer) {
-#if FREEINK_DEVICE_METALIO_EINK4
-  renderer.displayBuffer(HalDisplay::FULL_REFRESH);
-#else
-  (void)renderer;
-#endif
+  if (sleepCleanMode() == HalDisplay::FULL_REFRESH) renderer.displayBuffer(HalDisplay::FULL_REFRESH);
 }
 
 HalDisplay::GrayscaleMode sleepGrayscaleMode(const GfxRenderer& renderer) {
@@ -428,7 +438,7 @@ AlphaOverlayResult tryRenderTransparentOverlayBmp(HalFile& file, GfxRenderer& re
   const bool absolute = renderer.grayscaleCapabilities(sleepGrayscaleMode(renderer)).supported();
   const BwFrameKeeper bwFrame(renderer, !absolute);
   if (!bwFrame.ready()) {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
     return AlphaOverlayResult::Rendered;
   }
   if (absolute) {
@@ -875,9 +885,9 @@ void SleepActivity::renderCustomSleepScreen() const {
   renderDefaultSleepScreen();
 }
 
-// Sleep screens paint with kSleepClean: HALF, not
-// the multi-flash GC waveform (0xF7) that FULL_REFRESH selects (#2471's blinking
-// complaint), except on Metalio.
+// Sleep screens paint with sleepCleanMode(): HALF by default, not the
+// multi-flash GC waveform (0xF7) that FULL_REFRESH selects (#2471's blinking
+// complaint), unless Complete is chosen or the board is Metalio.
 void SleepActivity::renderDefaultSleepScreen() const {
   if (SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::TRANSPARENT_CUSTOM &&
       SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::COVER_TRANSPARENT) {
@@ -897,7 +907,7 @@ void SleepActivity::renderDefaultSleepScreen() const {
     renderer.invertScreen();
   }
 
-  renderer.displayBuffer(kSleepClean);
+  renderer.displayBuffer(sleepCleanMode());
 }
 
 void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool preserveBackground) const {
@@ -924,7 +934,7 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool pre
                                                        CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::NO_FILTER);
 
   if (!renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY, preserveBackground)) {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
     return;
   }
 
@@ -946,7 +956,7 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool pre
   const bool absolute = hasGreyscale && renderer.grayscaleCapabilities(sleepGrayscaleMode(renderer)).supported();
   const BwFrameKeeper bwFrame(renderer, hasGreyscale && !absolute);
   if (!bwFrame.ready()) {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
     return;
   }
   if (absolute) {
@@ -963,7 +973,7 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool pre
     // the differential nudge then lands unevenly (blotchy noise in gray areas).
     renderer.displayGrayscaleBase(HalDisplay::HALF_REFRESH);
   } else {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
   }
 
   if (hasGreyscale) {
@@ -1041,7 +1051,7 @@ bool SleepActivity::renderTransparentOverlayPng(const std::string& path) const {
   const bool absolute = renderer.grayscaleCapabilities(sleepGrayscaleMode(renderer)).supported();
   const BwFrameKeeper bwFrame(renderer, !absolute);
   if (!bwFrame.ready()) {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
     return true;
   }
   if (absolute) {
@@ -1196,7 +1206,7 @@ void SleepActivity::renderLastScreenSleepScreen() const {
 
 void SleepActivity::renderBlankSleepScreen() const {
   renderer.clearScreen();
-  renderer.displayBuffer(kSleepClean);
+  renderer.displayBuffer(sleepCleanMode());
 }
 
 namespace {
@@ -1620,7 +1630,7 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
     renderer.drawText(SMALL_FONT_ID, fx, footRect.y + footRect.height - smallH - 10, metaFoot, fg);
   }
 
-  renderer.displayBuffer(kSleepClean);
+  renderer.displayBuffer(sleepCleanMode());
 }
 }  // namespace
 

@@ -6,6 +6,9 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 
 ## [CrossDeck v0.1.0] — Initial Distro Release (based on CrossInk v2.0.0)
 
+### Added — Library & Sleep Screen
+- **Sleep Screen Refresh (Fast / Complete):** New `Settings > Display > Sleep Screen Refresh` option. **Fast** (default) keeps today's single-pass clean; **Complete** paints the sleep screen with the panel's full waveform so it lands on clean white without faint residue of the previous screen (battery indicator, last page). Offered on X4-class panels; hidden on the X3, whose sleep clean is already a full resync.
+
 ### Added — Personal Hub, App Platform & Companion PWA
 - **Reader Status Bar Presets & Compact Button Guides:** Accessible directly inside a book from the Reader Menu (`Status Bar`) and `Settings > Reader > Customise Status Bar` with live preview. Adds one-tap layout presets (**Standard**, **Button Guides**, **Clean** — battery, book %, and thin bottom progress bar, **Progress Bar**, and **Hide**) plus a **Button Guides** option (`Compact` single-row pill/aligned icons or `Bottom Row` directly above the 4 physical front buttons) that automatically follows your configured front-button mapping and orientation.
 - **CrossDeck Identity & Flat Chinese Junk Boat Icon:** New vector brand kit (`assets/branding/`), 120×120 1-bit monochrome boot/sleep splash (`Logo120.h`), light/dark web portal mark, and rounded PWA home screen icon.
