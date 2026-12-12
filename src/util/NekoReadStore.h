@@ -29,6 +29,9 @@ std::string extractMangaKey(const std::string& xtcPath);
 std::string makeMangaKey(const std::string& seriesDir, const std::string& filename);
 std::string formatOfflineChapterTitle(const std::string& filename);
 std::string formatByteSize(uint64_t bytes);
+std::string formatTransferSpeed(uint64_t bytesPerSec);
+std::string formatEtaDuration(uint64_t seconds);
+uint64_t estimateRemainingSeconds(uint64_t elapsedMs, size_t completedUnits, size_t remainingUnits);
 
 SeriesStoragePlan estimateSeriesStorage(uint16_t pageW, uint16_t pageH, uint32_t avgPagesPerChapter,
                                         int remainingChapters, bool spaceKnown, uint64_t freeBytes,

@@ -1108,6 +1108,7 @@ bool fetchJsonWithRetry(freeink::SecureHttpClient& http, const std::string& url,
 struct PageSession::Impl {
   freeink::SecureHttpClient http;
   std::string connectedOrigin;
+  uint64_t totalBytes = 0;
 };
 
 PageSession::PageSession() : impl_(new (std::nothrow) Impl()) {}
@@ -1124,6 +1125,8 @@ void PageSession::close() {
     impl_->connectedOrigin.clear();
   }
 }
+
+uint64_t PageSession::totalBytesDownloaded() const { return impl_ ? impl_->totalBytes : 0; }
 
 bool PageSession::downloadToFile(const std::string& url, const std::string& destPath, const bool* cancelFlag,
                                  std::string& outError) {
@@ -1228,6 +1231,7 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
     lastStatus = status > 0 ? status : 0;
     if (status >= 200 && status < 300 && impl_->http.responseComplete() && downloaded > 0) {
       impl_->connectedOrigin = origin;
+      impl_->totalBytes += downloaded;
       if (!Storage.replaceFile(partPath.c_str(), destPath.c_str())) {
         Storage.remove(partPath.c_str());
         outError = "SD card save error";

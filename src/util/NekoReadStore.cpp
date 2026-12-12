@@ -113,6 +113,60 @@ std::string formatByteSize(const uint64_t bytes) {
   return buf;
 }
 
+std::string formatTransferSpeed(const uint64_t bytesPerSec) {
+  if (bytesPerSec == 0) return "--";
+  char buf[32];
+  constexpr uint64_t kKB = 1024ULL;
+  constexpr uint64_t kMB = 1024ULL * 1024ULL;
+  if (bytesPerSec >= kMB) {
+    const uint64_t tenths = (bytesPerSec * 10ULL + kMB / 2) / kMB;
+    snprintf(buf, sizeof(buf), "%llu.%llu MB/s", static_cast<unsigned long long>(tenths / 10),
+             static_cast<unsigned long long>(tenths % 10));
+    return buf;
+  }
+  if (bytesPerSec >= kKB) {
+    const uint64_t kb = (bytesPerSec + kKB / 2) / kKB;
+    snprintf(buf, sizeof(buf), "%llu KB/s", static_cast<unsigned long long>(kb));
+    return buf;
+  }
+  return "< 1 KB/s";
+}
+
+std::string formatEtaDuration(const uint64_t seconds) {
+  char buf[32];
+  if (seconds < 5) {
+    return "< 5s";
+  }
+  if (seconds < 60) {
+    snprintf(buf, sizeof(buf), "%llus", static_cast<unsigned long long>(seconds));
+    return buf;
+  }
+  const uint64_t mins = seconds / 60;
+  const uint64_t secs = seconds % 60;
+  if (mins < 10) {
+    snprintf(buf, sizeof(buf), "%llum %02llus", static_cast<unsigned long long>(mins),
+             static_cast<unsigned long long>(secs));
+    return buf;
+  }
+  if (mins < 60) {
+    snprintf(buf, sizeof(buf), "%llum", static_cast<unsigned long long>(mins));
+    return buf;
+  }
+  const uint64_t hours = mins / 60;
+  const uint64_t remMins = mins % 60;
+  snprintf(buf, sizeof(buf), "%lluh %02llum", static_cast<unsigned long long>(hours),
+           static_cast<unsigned long long>(remMins));
+  return buf;
+}
+
+uint64_t estimateRemainingSeconds(const uint64_t elapsedMs, const size_t completedUnits, const size_t remainingUnits) {
+  if (elapsedMs == 0 || completedUnits == 0 || remainingUnits == 0) return 0;
+  const uint64_t msPerUnit = elapsedMs / completedUnits;
+  const uint64_t remMs = msPerUnit * remainingUnits + ((elapsedMs % completedUnits) * remainingUnits) / completedUnits;
+  const uint64_t secs = (remMs + 500ULL) / 1000ULL;
+  return secs == 0 ? 1ULL : secs;
+}
+
 SeriesStoragePlan estimateSeriesStorage(const uint16_t pageW, const uint16_t pageH, const uint32_t avgPagesPerChapter,
                                         const int remainingChapters, const bool spaceKnown, const uint64_t freeBytes,
                                         const uint64_t reserveBytes) {

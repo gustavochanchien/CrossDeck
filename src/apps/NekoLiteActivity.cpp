@@ -93,6 +93,7 @@ void NekoLiteActivity::onEnter() {
   homeSelected = 0;
   streamPageReady = false;
   streamZoom.exitZoom();
+  statusMetrics.clear();
   wifiUsed = isWifiConnected();
   restartingToReader = false;
 
@@ -608,6 +609,7 @@ void NekoLiteActivity::ensureWifiThen(PendingAction action, const char* loadingT
       statusTitle = loadingTitle;
       statusDetail = loadingDetail;
       statusSubDetail.clear();
+      statusMetrics.clear();
       statusBadge.clear();
     }
     requestUpdateAndWait();
@@ -637,6 +639,7 @@ void NekoLiteActivity::ensureWifiThen(PendingAction action, const char* loadingT
       statusTitle = lt;
       statusDetail = ld;
       statusSubDetail.clear();
+      statusMetrics.clear();
       statusBadge.clear();
     }
     requestUpdate();
@@ -865,6 +868,7 @@ void NekoLiteActivity::doFetchStreamPage() {
     statusTitle = selectedManga.title;
     statusDetail = detail;
     statusSubDetail.clear();
+    statusMetrics.clear();
     statusBadge.clear();
   }
   requestUpdateAndWait();
@@ -949,6 +953,7 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
     statusTitle = selectedManga.title;
     statusDetail = "Requesting page server...";
     statusSubDetail.clear();
+    statusMetrics.clear();
     statusBadge = selectedChapter.chapter.empty() ? "Oneshot" : ("Ch. " + selectedChapter.chapter);
     progressDone = 0;
     progressTotal = std::max<int>(1, selectedChapter.pages);
@@ -978,6 +983,9 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
   downloadedFiles.reserve(pages.size());
   bool cancelled = false;
   neko::PageSession pageSession;
+  uint64_t dlBytesTotal = 0;
+  uint64_t dlElapsedMs = 0;
+  uint64_t smoothedBps = 0;
 
   for (size_t i = 0; i < pages.size(); ++i) {
     resetTaskWatchdogIfSubscribed();
@@ -987,36 +995,55 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
       break;
     }
 
-    if (i == 0 || (i + 1) == pages.size() || (i % 2) == 0) {
-      char msg[64];
-      snprintf(msg, sizeof(msg), "Downloading page %u / %u...", static_cast<unsigned>(i + 1),
-               static_cast<unsigned>(pages.size()));
-      {
-        RenderLock lock(*this);
-        statusDetail = msg;
-        progressDone = static_cast<int>(i);
-        progressTotal = static_cast<int>(pages.size());
-      }
-      requestUpdateAndWait();
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Downloading page %u / %u...", static_cast<unsigned>(i + 1),
+             static_cast<unsigned>(pages.size()));
+    std::string metrics;
+    if (i == 0 || dlElapsedMs == 0) {
+      metrics = "Measuring speed...";
+    } else {
+      const uint64_t bps = smoothedBps > 0 ? smoothedBps : ((dlBytesTotal * 1000ULL) / dlElapsedMs);
+      const uint64_t etaSec = neko::estimateRemainingSeconds(dlElapsedMs, i, pages.size() - i);
+      metrics = neko::formatTransferSpeed(bps) + " · ~" + neko::formatEtaDuration(etaSec) + " left";
     }
+    {
+      RenderLock lock(*this);
+      statusDetail = msg;
+      statusMetrics = metrics;
+      progressDone = static_cast<int>(i);
+      progressTotal = static_cast<int>(pages.size());
+    }
+    requestUpdateAndWait();
 
     char tmpPath[80];
     snprintf(tmpPath, sizeof(tmpPath), "%s/p%04u.img", kNekoTmpDir, static_cast<unsigned>(i));
 
-    if (!downloadBestPage(pageSession, atHome, i, tmpPath, &cancelled, err)) {
+    const uint64_t bytesBefore = pageSession.totalBytesDownloaded();
+    const unsigned long pageStartMs = millis();
+    bool pageOk = downloadBestPage(pageSession, atHome, i, tmpPath, &cancelled, err);
+    if (!pageOk) {
       if (cancelled) break;
       // If Wi-Fi dropped mid-chapter, close TLS, reconnect once, and retry this page.
       if (!isWifiConnected() && !cancelled) {
         pageSession.close();
-        if (reconnectWifiForBatch(&cancelled) && downloadBestPage(pageSession, atHome, i, tmpPath, &cancelled, err)) {
-          downloadedFiles.emplace_back(tmpPath);
-          continue;
+        if (reconnectWifiForBatch(&cancelled)) {
+          pageOk = downloadBestPage(pageSession, atHome, i, tmpPath, &cancelled, err);
         }
         if (cancelled) break;
       }
-      LOG_ERR("NEKO", "Skipping page %u: %s", static_cast<unsigned>(i + 1), err.c_str());
-      Storage.remove(tmpPath);
-      continue;
+      if (!pageOk) {
+        LOG_ERR("NEKO", "Skipping page %u: %s", static_cast<unsigned>(i + 1), err.c_str());
+        Storage.remove(tmpPath);
+        continue;
+      }
+    }
+    const unsigned long pageMs = std::max<unsigned long>(1, millis() - pageStartMs);
+    const uint64_t pageBytes = pageSession.totalBytesDownloaded() - bytesBefore;
+    dlElapsedMs += pageMs;
+    dlBytesTotal += pageBytes;
+    if (pageBytes > 0) {
+      const uint64_t instBps = (pageBytes * 1000ULL) / pageMs;
+      smoothedBps = (smoothedBps == 0) ? instBps : ((smoothedBps * 3ULL + instBps * 2ULL) / 5ULL);
     }
     downloadedFiles.emplace_back(tmpPath);
   }
@@ -1041,6 +1068,7 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
     RenderLock lock(*this);
     state = State::CONVERTING;
     statusDetail = "Closing Wi-Fi & preparing 2x HD converter...";
+    statusMetrics.clear();
     progressDone = 0;
     progressTotal = static_cast<int>(downloadedFiles.size());
   }
@@ -1058,27 +1086,41 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
       selectedManga.title + " - " + (selectedChapter.chapter.empty() ? "Oneshot" : ("Ch. " + selectedChapter.chapter));
 
   size_t packedPages = 0;
+  const unsigned long packStartMs = millis();
   const bool built = neko::buildChapterXtc(
       downloadedFiles, kNekoTmpBmp, outXtcPath, xtcTitle, "MangaDex / Neko-Lite", pageW, pageH,
-      [this, &cancelled](size_t done, size_t total) {
+      [this, &cancelled, packStartMs](size_t done, size_t total) {
         resetTaskWatchdogIfSubscribed();
         mappedInput.update();
         if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
           cancelled = true;
           return;
         }
-        if (done == 0 || done == total || (done % 2) == 0) {
-          char msg[64];
-          snprintf(msg, sizeof(msg), "Packing HD page %u / %u to XTC...", static_cast<unsigned>(done),
-                   static_cast<unsigned>(total));
-          {
-            RenderLock lock(*this);
-            statusDetail = msg;
-            progressDone = static_cast<int>(done);
-            progressTotal = static_cast<int>(total);
-          }
-          requestUpdateAndWait();
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Packing HD page %u / %u to XTC...", static_cast<unsigned>(done),
+                 static_cast<unsigned>(total));
+        std::string metrics;
+        if (done == 0) {
+          metrics = "Preparing 2x HD pages...";
+        } else if (done < total) {
+          const uint64_t elapsed = std::max<uint64_t>(1, millis() - packStartMs);
+          const uint64_t etaSec = neko::estimateRemainingSeconds(elapsed, done, total - done);
+          const uint64_t tenths = (elapsed * 10ULL + done * 500ULL) / (done * 1000ULL);
+          char mBuf[64];
+          snprintf(mBuf, sizeof(mBuf), "%llu.%llu s/pg · ~%s left", static_cast<unsigned long long>(tenths / 10),
+                   static_cast<unsigned long long>(tenths % 10), neko::formatEtaDuration(etaSec).c_str());
+          metrics = mBuf;
+        } else {
+          metrics = "Finalizing XTC file...";
         }
+        {
+          RenderLock lock(*this);
+          statusDetail = msg;
+          statusMetrics = metrics;
+          progressDone = static_cast<int>(done);
+          progressTotal = static_cast<int>(total);
+        }
+        requestUpdateAndWait();
       },
       &cancelled, &packedPages);
 
@@ -1169,7 +1211,8 @@ void NekoLiteActivity::doDownloadSeries() {
     return buf;
   };
 
-  auto updateSeriesUi = [&](State st, const std::string& badge, const std::string& detail, int done, int total) {
+  auto updateSeriesUi = [&](State st, const std::string& badge, const std::string& detail, int done, int total,
+                            const std::string& metrics = "") {
     const std::string sub = formatProgressSummary();
     {
       RenderLock lock(*this);
@@ -1178,11 +1221,17 @@ void NekoLiteActivity::doDownloadSeries() {
       statusBadge = badge;
       statusDetail = detail;
       statusSubDetail = sub;
+      statusMetrics = metrics;
       progressDone = done;
       progressTotal = std::max(1, total);
     }
     requestUpdateAndWait();
   };
+
+  uint64_t seriesDlBytes = 0;
+  uint64_t seriesDlMs = 0;
+  uint64_t seriesSmoothedBps = 0;
+  size_t seriesDlPages = 0;
 
   auto checkCancel = [&]() -> bool {
     resetTaskWatchdogIfSubscribed();
@@ -1302,33 +1351,67 @@ void NekoLiteActivity::doDownloadSeries() {
 
       {
         neko::PageSession pageSession;
+        uint64_t chDlMs = 0;
+        const int remChaptersAfter = std::max(0, displayGoal - seenChapters);
         for (size_t pi = 0; pi < pages.size(); ++pi) {
           if (checkCancel()) break;
-          if (pi == 0 || (pi + 1) == pages.size() || (pi % 2) == 0) {
-            char detail[80];
-            snprintf(detail, sizeof(detail), "%s — Downloading p. %u/%u...", chTag.c_str(),
-                     static_cast<unsigned>(pi + 1), static_cast<unsigned>(pages.size()));
-            updateSeriesUi(State::DOWNLOADING, badge, detail, static_cast<int>(pi), static_cast<int>(pages.size()));
+          char detail[80];
+          snprintf(detail, sizeof(detail), "%s — Downloading p. %u/%u...", chTag.c_str(),
+                   static_cast<unsigned>(pi + 1), static_cast<unsigned>(pages.size()));
+          std::string metrics;
+          if (seriesDlPages == 0 || seriesDlMs == 0) {
+            metrics = "Measuring speed...";
+          } else {
+            const uint64_t bps = seriesSmoothedBps > 0 ? seriesSmoothedBps : ((seriesDlBytes * 1000ULL) / seriesDlMs);
+            const size_t chRemPages = pages.size() - pi;
+            const uint64_t chEtaSec = (pi > 0 && chDlMs > 0)
+                                          ? neko::estimateRemainingSeconds(chDlMs, pi, chRemPages)
+                                          : neko::estimateRemainingSeconds(seriesDlMs, seriesDlPages, chRemPages);
+            if (remChaptersAfter > 0) {
+              const size_t avgP = std::max<size_t>(1, seriesPlan.avgPagesPerChapter);
+              const size_t totalRemPages = chRemPages + static_cast<size_t>(remChaptersAfter) * avgP;
+              const uint64_t totalEtaSec = neko::estimateRemainingSeconds(seriesDlMs, seriesDlPages, totalRemPages);
+              metrics = neko::formatTransferSpeed(bps) + " · Ch ~" + neko::formatEtaDuration(chEtaSec) +
+                        " · Total ~" + neko::formatEtaDuration(totalEtaSec);
+            } else {
+              metrics = neko::formatTransferSpeed(bps) + " · ~" + neko::formatEtaDuration(chEtaSec) + " left";
+            }
           }
+          updateSeriesUi(State::DOWNLOADING, badge, detail, static_cast<int>(pi), static_cast<int>(pages.size()),
+                         metrics);
           char tmpPath[96];
           snprintf(tmpPath, sizeof(tmpPath), "%s/p%04u.img", chTmpDir, static_cast<unsigned>(pi));
-          if (!downloadBestPage(pageSession, atHome, pi, tmpPath, &cancelled, err)) {
+          const uint64_t bytesBefore = pageSession.totalBytesDownloaded();
+          const unsigned long pageStartMs = millis();
+          bool pageOk = downloadBestPage(pageSession, atHome, pi, tmpPath, &cancelled, err);
+          if (!pageOk) {
             if (cancelled) break;
             if (!isWifiConnected() && !cancelled) {
               pageSession.close();
               updateSeriesUi(State::DOWNLOADING, "Wi-Fi", "Reconnecting Wi-Fi...", static_cast<int>(pi),
                              static_cast<int>(pages.size()));
-              if (reconnectWifiForBatch(&cancelled) &&
-                  downloadBestPage(pageSession, atHome, pi, tmpPath, &cancelled, err)) {
-                sc.files.emplace_back(tmpPath);
-                continue;
+              if (reconnectWifiForBatch(&cancelled)) {
+                pageOk = downloadBestPage(pageSession, atHome, pi, tmpPath, &cancelled, err);
               }
               if (cancelled) break;
             }
-            LOG_ERR("NEKO", "Series batch: skipping %s p.%u: %s", chTag.c_str(), static_cast<unsigned>(pi + 1),
-                    err.c_str());
-            Storage.remove(tmpPath);
-            continue;
+            if (!pageOk) {
+              LOG_ERR("NEKO", "Series batch: skipping %s p.%u: %s", chTag.c_str(), static_cast<unsigned>(pi + 1),
+                      err.c_str());
+              Storage.remove(tmpPath);
+              continue;
+            }
+          }
+          const unsigned long pageMs = std::max<unsigned long>(1, millis() - pageStartMs);
+          const uint64_t pageBytes = pageSession.totalBytesDownloaded() - bytesBefore;
+          chDlMs += pageMs;
+          seriesDlMs += pageMs;
+          seriesDlBytes += pageBytes;
+          seriesDlPages++;
+          if (pageBytes > 0) {
+            const uint64_t instBps = (pageBytes * 1000ULL) / pageMs;
+            seriesSmoothedBps =
+                (seriesSmoothedBps == 0) ? instBps : ((seriesSmoothedBps * 3ULL + instBps * 2ULL) / 5ULL);
           }
           sc.files.emplace_back(tmpPath);
         }
@@ -1362,6 +1445,11 @@ void NekoLiteActivity::doDownloadSeries() {
     WiFi.mode(WIFI_OFF);
     delay(60);
 
+    size_t batchTotalPages = 0;
+    for (const auto& sc : staged) batchTotalPages += sc.files.size();
+    size_t batchDoneBefore = 0;
+    const unsigned long batchPackStartMs = millis();
+
     for (size_t si = 0; si < staged.size() && !cancelled; ++si) {
       if (checkCancel()) break;
       const auto& sc = staged[si];
@@ -1375,14 +1463,28 @@ void NekoLiteActivity::doDownloadSeries() {
           sc.files, kNekoTmpBmp, sc.outXtcPath, xtcTitle, "MangaDex / Neko-Lite", pageW, pageH,
           [&](size_t done, size_t total) {
             if (checkCancel()) return;
-            if (done == 0 || done == total || (done % 2) == 0) {
-              char detail[80];
-              snprintf(detail, sizeof(detail), "%s — Packing HD p. %u/%u...", chTag.c_str(),
-                       static_cast<unsigned>(done), static_cast<unsigned>(total));
-              updateSeriesUi(State::CONVERTING, badge, detail, static_cast<int>(done), static_cast<int>(total));
+            char detail[80];
+            snprintf(detail, sizeof(detail), "%s — Packing HD p. %u/%u...", chTag.c_str(),
+                     static_cast<unsigned>(done), static_cast<unsigned>(total));
+            const size_t overallDone = batchDoneBefore + done;
+            std::string metrics;
+            if (overallDone == 0) {
+              metrics = "Preparing 2x HD pages...";
+            } else if (overallDone < batchTotalPages) {
+              const uint64_t elapsed = std::max<uint64_t>(1, millis() - batchPackStartMs);
+              const uint64_t etaSec = neko::estimateRemainingSeconds(elapsed, overallDone, batchTotalPages - overallDone);
+              const uint64_t tenths = (elapsed * 10ULL + overallDone * 500ULL) / (overallDone * 1000ULL);
+              char mBuf[64];
+              snprintf(mBuf, sizeof(mBuf), "%llu.%llu s/pg · ~%s left", static_cast<unsigned long long>(tenths / 10),
+                       static_cast<unsigned long long>(tenths % 10), neko::formatEtaDuration(etaSec).c_str());
+              metrics = mBuf;
+            } else {
+              metrics = "Finalizing XTC...";
             }
+            updateSeriesUi(State::CONVERTING, badge, detail, static_cast<int>(done), static_cast<int>(total), metrics);
           },
           &cancelled, &packedPages);
+      batchDoneBefore += sc.files.size();
 
       // Immediately free SD scratch for this chapter
       Storage.removeDir(sc.tmpDir.c_str());
@@ -3123,9 +3225,15 @@ void NekoLiteActivity::render(RenderLock&&) {
       if (fillW > 0) {
         renderer.fillRect(barX + 2, barY + 2, fillW, barH - 4, true);
       }
+      int nextY = barY + 30;
+      if (!statusMetrics.empty()) {
+        const std::string mLine = renderer.truncatedText(SMALL_FONT_ID, statusMetrics.c_str(), contentW);
+        renderer.drawCenteredText(SMALL_FONT_ID, nextY, mLine.c_str(), true);
+        nextY += 26;
+      }
       if (!statusSubDetail.empty()) {
         const std::string sLine = renderer.truncatedText(SMALL_FONT_ID, statusSubDetail.c_str(), contentW);
-        renderer.drawCenteredText(SMALL_FONT_ID, barY + 32, sLine.c_str(), true);
+        renderer.drawCenteredText(SMALL_FONT_ID, nextY, sLine.c_str(), true);
       }
     }
 

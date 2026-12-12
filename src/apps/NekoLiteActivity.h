@@ -157,6 +157,7 @@ class NekoLiteActivity final : public Activity {
   std::string statusTitle;
   std::string statusDetail;
   std::string statusSubDetail;
+  std::string statusMetrics;
   std::string statusBadge;
   std::string doneHeader;
   std::string doneHeading;

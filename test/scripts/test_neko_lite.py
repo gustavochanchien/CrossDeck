@@ -762,6 +762,23 @@ static void testReadStoreAndStorageEstimator() {
   assert(neko::formatByteSize(128ULL * 1024ULL * 1024ULL) == "128 MB");
   assert(neko::formatByteSize(2ULL * 1024ULL * 1024ULL * 1024ULL) == "2.0 GB");
 
+  // 3b. Transfer speed & ETA formatting / estimation
+  assert(neko::formatTransferSpeed(0) == "--");
+  assert(neko::formatTransferSpeed(512) == "< 1 KB/s");
+  assert(neko::formatTransferSpeed(84 * 1024) == "84 KB/s");
+  assert(neko::formatTransferSpeed(1536 * 1024) == "1.5 MB/s");
+  assert(neko::formatEtaDuration(0) == "< 5s");
+  assert(neko::formatEtaDuration(4) == "< 5s");
+  assert(neko::formatEtaDuration(42) == "42s");
+  assert(neko::formatEtaDuration(125) == "2m 05s");
+  assert(neko::formatEtaDuration(720) == "12m");
+  assert(neko::formatEtaDuration(3665) == "1h 01m");
+  assert(neko::estimateRemainingSeconds(0, 5, 10) == 0);
+  assert(neko::estimateRemainingSeconds(10000, 0, 10) == 0);
+  assert(neko::estimateRemainingSeconds(10000, 5, 0) == 0);
+  assert(neko::estimateRemainingSeconds(10000, 2, 6) == 30);
+  assert(neko::estimateRemainingSeconds(500, 2, 1) == 1);
+
   // 4. Series storage estimator (2x HD X3 = 1056x1584 -> ~209 KB/page -> ~4.2 MB per 20-page ch)
   {
     // Plenty of space (2 GB free) -> fits 50 chapters

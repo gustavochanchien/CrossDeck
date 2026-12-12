@@ -88,6 +88,7 @@ class PageSession {
 
   bool downloadToFile(const std::string& url, const std::string& destPath, const bool* cancelFlag,
                       std::string& outError);
+  uint64_t totalBytesDownloaded() const;
   void close();
 
  private:
