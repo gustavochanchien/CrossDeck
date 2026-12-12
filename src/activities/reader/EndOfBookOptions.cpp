@@ -14,6 +14,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/ButtonNavigator.h"
+#include "util/LibrarySeriesHelper.h"
 #include "util/NextBookFinder.h"
 
 namespace fui = freeink::ui;
@@ -53,9 +54,11 @@ void EndOfBookOptions::loadOnce(const std::string& currentBookPath) {
 // once here since names never changes after loadOnce() completes.
 void EndOfBookOptions::buildRowItems() {
   rowCount = 0;
+  std::string seriesName;
+  const bool inMangaSeries = library::isMangaSeriesFolderPath(folder, &seriesName);
   for (const auto& name : names) {
     if (rowCount >= MAX_ROWS) break;
-    rowLabels[rowCount] = displayName(name);
+    rowLabels[rowCount] = inMangaSeries ? library::formatSeriesChapterLabel(name, "", seriesName) : displayName(name);
     fui::ListItem item;
     item.label = rowLabels[rowCount].c_str();
     item.actionValue = static_cast<int16_t>(rowCount);

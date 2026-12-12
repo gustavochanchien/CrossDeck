@@ -8,6 +8,7 @@
 #include <Xtc.h>
 
 #include <algorithm>
+#include <functional>
 
 namespace {
 uint32_t readLe32(const uint8_t* p) {
@@ -40,20 +41,26 @@ int loadBookProgress(const std::string& path) {
     return std::clamp(static_cast<int>(epub->calculateProgress(spine, fraction) * 100 + 0.5f), 0, 100);
   }
   if (FsHelpers::hasXtcExtension(path)) {
-    auto xtc = makeUniqueNoThrow<Xtc>(path, "/.crosspoint");
-    if (!xtc) {
-      LOG_ERR("HOME", "OOM: XTC progress metadata");
+    const std::string cachePath = "/.crosspoint/xtc_" + std::to_string(std::hash<std::string>{}(path));
+    HalFile file;
+    if (!Storage.openFileForRead("HOME", cachePath + "/progress.bin", file) || file.read(data, 4) != 4) return -1;
+    file.close();
+    const uint32_t page = readLe32(data);
+
+    // Read only the 8-byte XTC header prefix (magic + version + pageCount) instead
+    // of allocating XtcParser and parsing the full page/chapter tables.
+    uint8_t hdr[8]{};
+    HalFile xtcFile;
+    if (!Storage.openFileForRead("HOME", path.c_str(), xtcFile) || xtcFile.read(hdr, sizeof(hdr)) != sizeof(hdr)) {
       return -1;
     }
-    HalFile file;
-    if (!Storage.openFileForRead("HOME", xtc->getCachePath() + "/progress.bin", file) || file.read(data, 4) != 4)
-      return -1;
-    file.close();
-    if (!xtc->load()) return -1;
-    const uint32_t page = readLe32(data);
-    if (xtc->getPageCount() == 0) return -1;
-    if (page >= xtc->getPageCount()) return 100;
-    return xtc->calculateProgress(page);
+    xtcFile.close();
+    const uint32_t magic = readLe32(hdr);
+    if (magic != xtc::XTC_MAGIC && magic != xtc::XTCH_MAGIC) return -1;
+    const uint16_t pageCount = static_cast<uint16_t>(hdr[6] | (hdr[7] << 8));
+    if (pageCount == 0) return -1;
+    if (page >= pageCount) return 100;
+    return static_cast<int>(((page + 1) * 100) / pageCount);
   }
   return -1;
 }

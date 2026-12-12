@@ -10,25 +10,18 @@
 #include "RecentBooksStore.h"
 #include "activities/UiTabListActivity.h"
 #include "components/OptionPopup.h"
+#include "util/NekoReadStore.h"
 
 // One Library screen: every indexed book on the card shown by recency, title,
 // or author. The Recent shelf orders by file modification time (when a book
 // landed on the card) and pins the recently OPENED books from RecentBooksStore
 // on top, so active reads and fresh arrivals share one list.
 //
-// The two-slot row is the whole point rather than a styling choice: the problem
-// being solved is "I cannot find my books because I do not know the authors",
-// and that is answered by a column the eye can sweep, not by a tidier filename.
-//
-// Rows render through fui::list on the UiTabListActivity ring (0 = the sort
-// strip, 1..N = the books), which is what brings touch to rows and tabs. Titles
-// wrap to two lines and are ellipsized beyond that; only rows with a long
-// title grow taller.
-//
-// Only the visible window of rows is materialized per render (strings and
-// ListItems for at most one page). The ordinary shelf therefore keeps one page
-// of strings; an active search additionally uses one fallible uint16_t slot per
-// indexed book so an allocation failure remains recoverable on the C3.
+// Multi-chapter manga series stored under /Manga/<Series>/ collapse into a
+// single Series Folder row at the top level (so downloading 50 chapters does
+// not flood the shelf), and opening a series folder lists its chapters in
+// natural chapter order with automatic selection of the active/next chapter.
+// Every book row displays its saved reading progress in the trailing slot.
 class LibraryListActivity final : public UiTabListActivity {
  public:
   LibraryListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
@@ -43,7 +36,7 @@ class LibraryListActivity final : public UiTabListActivity {
   void activateIndex(int index) override;
   void onRowLongPress(int index) override;
 #if FREEINK_CAP_TOUCH
-  bool canSwipeDelete(int index) const override { return !groupsCollapsed && index >= 0 && index < listCount(); }
+  bool canSwipeDelete(int index) const override;
   void swipeDelete(int index) override;
 #endif
   int tabCount() const override;
@@ -63,14 +56,42 @@ class LibraryListActivity final : public UiTabListActivity {
   void render(RenderLock&& lock) override;
 
  private:
+  struct SeriesFolderInfo {
+    uint16_t folderId = 0;
+    uint16_t chapterCount = 0;
+    uint16_t readCount = 0;
+    std::string folderPath;
+    std::string seriesName;
+    std::string author;
+    std::string activeChapterPath;
+    std::string activeChapterLabel;
+    int8_t activeChapterProgress = -1;
+  };
+
+  struct TopEntry {
+    enum class Kind : uint8_t { StoreBook, IndexBook, SeriesFolder };
+    Kind kind = Kind::IndexBook;
+    uint16_t ref = 0;
+  };
+
+  struct SeriesChapterEntry {
+    uint16_t ordinal = 0;
+    std::string fileName;
+    bool markedRead = false;
+  };
+
+  struct ProgressCacheEntry {
+    uint64_t pathHash = 0;
+    int8_t percent = -2;  // -2 = unused, -1 = no saved progress, 0..100 = percent
+  };
+  static constexpr size_t PROGRESS_CACHE_SIZE = 48;
+
   // The screen's own actions, after the base's ACTION_ROW / ACTION_TAB.
   static constexpr freeink::ui::ActionId ACTION_SEARCH = ACTION_TAB_USER;
   static constexpr freeink::ui::ActionId ACTION_REBUILD = ACTION_SEARCH + 1;
   static constexpr freeink::ui::ActionId ACTION_BACK = ACTION_REBUILD + 1;
 
-  // Walk the card and write a fresh index. Blocking, with a popup: at ~70 books
-  // it is well under a second, and it only runs when the index is missing or the
-  // user asks.
+  // Walk the card and write a fresh index.
   bool rebuildIndex();
 
   // Input
@@ -78,10 +99,15 @@ class LibraryListActivity final : public UiTabListActivity {
   void openSearch();
   // Shared tail of row activation and the options menu's Open entry.
   void openBookByPath(const std::string& path);
+  void openSeriesFolder(uint16_t seriesIdx);
+  void closeSeriesFolder();
+  void continueSeries(uint16_t seriesIdx);
   void promptRebuildIndex();
   void resetAfterRebuild();
-  // Recent-row long-press menu: open / remove from recents / delete / rebuild.
+  // Long-press menus for standalone Recent rows, series folders, and chapters.
   void showRecentBookOptions(int entry);
+  void showSeriesFolderOptions(uint16_t seriesIdx);
+  void showSeriesChapterOptions(int entry);
   void promptRemoveRecentBook(const std::string& path, const std::string& title);
   // Long-press delete owns the gesture where grouping does not apply: the
   // Recent sort, degraded lists, and any active search result.
@@ -104,12 +130,20 @@ class LibraryListActivity final : public UiTabListActivity {
   static void backActionTrampoline(const freeink::ui::ActionEvent& event, void* user);
 
   // Data
+  bool useGroupedTopView() const { return !inSeriesFolder && !seriesFolders.empty(); }
+  bool isSeriesFolderEntry(int entry, uint16_t* outSeriesIdx = nullptr) const;
+  void buildSeriesFolders();
+  void rebuildTopEntries();
+  bool reloadActiveSeriesFolder(bool autoSelectContinue);
+  void clearProgressCache();
+  int cachedBookProgress(const std::string& path, bool* outMarkedRead = nullptr);
   void applyFilter();
   int bookRowCount() const;
   int rowFor(int entry) const;
   // fileName, when asked for, is the on-card name the row's icon derives from
   // (the display title may come from metadata and carry no extension).
-  bool rowTextFor(int entry, std::string& title, std::string& author, std::string* fileName = nullptr);
+  bool rowTextFor(int entry, std::string& title, std::string& author, std::string* fileName = nullptr,
+                  std::string* fullPath = nullptr);
   uint32_t titleInitialFor(int entry);
   bool buildGroupStarts();
   int groupForBook(int bookEntry) const;
@@ -128,45 +162,45 @@ class LibraryListActivity final : public UiTabListActivity {
   // Ring 0 is the strip; the selected BOOK is ring - 1, with the strip keeping
   // row 0 as the working selection exactly as the pre-ring code did.
   int selectedEntry() const;
-  bool tabsFocused() const { return ringPos() == 0; }
+  bool tabsFocused() const { return !inSeriesFolder && ringPos() == 0; }
 
   // --- pinned recently-opened overlay ---------------------------------------
-  // On the unfiltered Recent shelf the RecentBooksStore entries sit on top, in
-  // read order; the modification-time list follows with those books skipped.
-  // Entries below pinnedCount() are store rows; the rest go through rowFor().
   int pinnedCount() const;
-  // Setting: the Recent tab lists opened books only.
   bool openedOnly() const;
   const RecentBook* storeBook(int entry) const;
-  // Re-match the store against the index (chunked scan). Call whenever the
-  // index or the store changes.
   void resolvePinned();
-  // Direction-space translation of the matched rows. Call on sort toggles.
   void refreshOverlap();
 
   library::LibraryIndexFile index;
+  neko::NekoReadStore readStore;
   int activeTabIndex = 0;
   library::SortOrder sortOrder = library::SortOrder::RecentDesc;
   // One bit per tab; Recent starts descending (newest first).
   uint8_t descendingTabs = 1u << 0;
-  // Set when the walk finished but the sort did not, so the screen can say the
-  // order is discovery order rather than silently showing a wrong one.
   bool degraded = false;
 
-  // Rows surviving the current query, as positions in the active sort order.
-  // Empty query means no filtering and this owns no allocation, so the ordinary
-  // shelf pays nothing proportional to the library for the feature.
+  // Multi-chapter manga series grouping state.
+  std::vector<SeriesFolderInfo> seriesFolders;
+  std::vector<uint16_t> folderIdToSeries;
+  std::vector<TopEntry> topEntries;
+  bool inSeriesFolder = false;
+  std::string activeSeriesFolderPath;
+  std::string activeSeriesName;
+  std::vector<SeriesChapterEntry> seriesChapters;
+  freeink::ui::ListNav savedTopNav;
+
+  // Small fixed-size progress cache so scrolling doesn't re-read progress.bin.
+  ProgressCacheEntry progressCache[PROGRESS_CACHE_SIZE] = {};
+  size_t progressCacheNext = 0;
+
+  // Search state
   std::string query;
-  // The active query, pre-quoted for the header: headerTitle() returns a
-  // stable c_str the render task can hold across a build.
   std::string headerSearchTitle;
   std::unique_ptr<uint16_t[]> filtered;
   uint16_t filteredCount = 0;
   bool filterFailed = false;
 
-  // One start row per group. Grouping is only offered for the sorted <=512-book
-  // index, so this fallible allocation is at most 1 KiB and is reused after its
-  // first successful allocation.
+  // Group collapse state
   std::unique_ptr<uint16_t[]> groupStarts;
   uint16_t groupCapacity = 0;
   uint16_t groupCount = 0;
@@ -174,17 +208,15 @@ class LibraryListActivity final : public UiTabListActivity {
   freeink::ui::ListNav expandedNav;
 
   // Visible-window row storage, reused across renders (buildRows). Bounded by
-  // the densest page, never by the library. Headings get their own storage:
-  // the surname-first inversion must not overwrite the author slot, whose raw
-  // value the next row's group comparison reads.
+  // the densest page, never by the library.
   std::vector<freeink::ui::ListItem> winItems;
   std::vector<std::string> winTitles;
   std::vector<std::string> winAuthors;
+  std::vector<std::string> winSubtitles;
+  std::vector<std::string> winValues;
   std::vector<std::string> winHeaders;
 
-  // Pinned overlay state: per store entry its RecentAsc row (0xFFFF when the
-  // book is not in the index), and the current-direction rows to skip, sorted
-  // ascending, so unpinned entries map to sort rows with a <=10-step walk.
+  // Pinned overlay state
   uint16_t pinnedAscRows[RecentBooksStore::MAX_RECENT_BOOKS] = {};
   uint16_t overlapRows[RecentBooksStore::MAX_RECENT_BOOKS] = {};
   uint8_t pinnedTotal = 0;
@@ -193,7 +225,5 @@ class LibraryListActivity final : public UiTabListActivity {
   bool lockNextConfirmRelease = false;
   bool lockNextBackRelease = false;
 
-  // Row options modal (Recent long-press menu); owned here so it outlives the
-  // touch event that opened it.
   OptionPopup optionPopup;
 };

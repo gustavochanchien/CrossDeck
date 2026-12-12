@@ -54,7 +54,17 @@ def write_stubs(stub_dir: Path, fs_root: Path) -> None:
       "};\n",
       encoding="utf-8",
   )
-  (stub_dir / "FsHelpers.h").write_text("#pragma once\n", encoding="utf-8")
+  (stub_dir / "WString.h").write_text(
+      "#pragma once\n"
+      "#include <string>\n"
+      "class String : public std::string {\n"
+      " public:\n"
+      "  using std::string::string;\n"
+      "  String() = default;\n"
+      "  String(const std::string& s) : std::string(s) {}\n"
+      "};\n",
+      encoding="utf-8",
+  )
   (stub_dir / "HalDisplay.h").write_text(
       "#pragma once\n"
       "class HalDisplay {\n"
@@ -196,12 +206,14 @@ HARNESS_CPP = r"""
 #include <HalStorage.h>
 #include <Xtc/XtcParser.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#include "util/LibrarySeriesHelper.h"
 #include "util/MangaDexClient.h"
 #include "util/MangaXtcBuilder.h"
 #include "util/MangaZoom.h"
@@ -1013,6 +1025,81 @@ static void testGuidedOneButtonZoomFlow() {
   std::printf("PASS: 1-button guided RTL manga zoom flow\n");
 }
 
+static void testLibrarySeriesAndProgressHelpers() {
+  // 1. Manga series folder classification
+  std::string seriesName;
+  assert(library::isMangaSeriesFolderPath("/Manga/Dorohedoro", &seriesName));
+  assert(seriesName == "Dorohedoro");
+  assert(library::isMangaSeriesFolderPath("/manga/Berserk/", &seriesName));
+  assert(seriesName == "Berserk");
+  assert(!library::isMangaSeriesFolderPath("/Manga"));
+  assert(!library::isMangaSeriesFolderPath("/Manga/"));
+  assert(!library::isMangaSeriesFolderPath("/Books/SciFi"));
+  assert(!library::isMangaSeriesFolderPath("/"));
+
+  // 2. Series display name extraction (recovers full title when FAT folder was truncated at 44 chars)
+  assert(library::extractSeriesDisplayName("/Manga/Dorohedoro", "Dorohedoro - Ch. 1") == "Dorohedoro");
+  assert(library::extractSeriesDisplayName("/Manga/Dorohedoro All Star Directory Complete Editi",
+                                           "Dorohedoro All Star Directory Complete Edition - Oneshot") ==
+         "Dorohedoro All Star Directory Complete Edition");
+  assert(library::extractSeriesDisplayName("/Manga/Berserk", "Volume 01") == "Berserk");
+  assert(library::extractSeriesDisplayName("/Manga/Berserk", "") == "Berserk");
+
+  // 3. Natural chapter ordering (especially decimal chapters like Ch_0010 vs Ch_0010.5!)
+  std::vector<std::string> files = {
+      "Ch_0100.xtc", "Ch_Oneshot_4b612b06.xtc", "Ch_0010.5.xtc", "Ch_0002.xtc",
+      "Ch_0010.xtc", "Ch_0001.5.xtc",           "Ch_0001.xtc",   "Ch_0011.xtc",
+      "Ch_0009.xtc",
+  };
+  std::sort(files.begin(), files.end(), library::chapterNameNaturalLess);
+  const std::vector<std::string> expected = {
+      "Ch_0001.xtc", "Ch_0001.5.xtc", "Ch_0002.xtc", "Ch_0009.xtc", "Ch_0010.xtc",
+      "Ch_0010.5.xtc", "Ch_0011.xtc", "Ch_0100.xtc", "Ch_Oneshot_4b612b06.xtc",
+  };
+  assert(files == expected);
+
+  // Unpadded names also sort numerically
+  std::vector<std::string> unpadded = {"Ch_10.5.xtc", "Ch_2.xtc", "Ch_10.xtc", "Ch_1.xtc"};
+  std::sort(unpadded.begin(), unpadded.end(), library::chapterNameNaturalLess);
+  assert((unpadded == std::vector<std::string>{"Ch_1.xtc", "Ch_2.xtc", "Ch_10.xtc", "Ch_10.5.xtc"}));
+
+  // 4. Concise chapter labels inside a series folder
+  assert(library::formatSeriesChapterLabel("Ch_0001.xtc", "Dorohedoro - Ch. 1", "Dorohedoro") == "Ch. 1");
+  assert(library::formatSeriesChapterLabel("Ch_0010.5.xtc", "", "Dorohedoro") == "Ch. 10.5");
+  assert(library::formatSeriesChapterLabel("Ch_Oneshot_4b612b06.xtc", "", "Dorohedoro") == "Oneshot");
+  assert(library::formatSeriesChapterLabel("vol1.xtc", "Berserk - Vol 1", "Berserk") == "Vol 1");
+  assert(library::formatSeriesChapterLabel("Extra.xtc", "", "Berserk") == "Extra");
+
+  // 5. Book & series progress badges + subtitles
+  assert(library::formatBookProgressValue(-1, false) == "0%");
+  assert(library::formatBookProgressValue(0, false) == "0%");
+  assert(library::formatBookProgressValue(47, false) == "47%");
+  assert(library::formatBookProgressValue(100, false) == "100%");
+  assert(library::formatBookProgressValue(-1, true) == "100%");
+  assert(library::formatSeriesProgressValue(0, 9) == "0/9");
+  assert(library::formatSeriesProgressValue(3, 9) == "3/9");
+  assert(library::formatSeriesProgressValue(12, 9) == "9/9");
+  assert(library::formatSeriesSubtitle(9, 0, "", -1) == "9 chapters");
+  assert(library::formatSeriesSubtitle(9, 3, "", -1) == "9 chapters · 3 read");
+  assert(library::formatSeriesSubtitle(9, 9, "", -1) == "9 chapters · All read");
+  assert(library::formatSeriesSubtitle(9, 2, "Ch. 3", 47) == "9 chapters · Ch. 3 (47%)");
+  assert(library::formatSeriesSubtitle(9, 3, "Ch. 3", 100) == "9 chapters · Finished Ch. 3");
+
+  // 6. Auto-continue chapter selection
+  // In-progress active chapter stays selected
+  assert(library::pickContinueChapterIndex({true, true, false, false}, 2, 47) == 2);
+  // Finished active chapter advances straight to the next unread chapter
+  assert(library::pickContinueChapterIndex({true, true, true, false, false}, 2, 100) == 3);
+  // Active chapter at 100% progress (even before read flag synced) still advances
+  assert(library::pickContinueChapterIndex({true, false, false}, 1, 100) == 2);
+  // No active chapter picks first unread chapter
+  assert(library::pickContinueChapterIndex({true, true, false, false}, -1, -1) == 2);
+  // All chapters read falls back cleanly to active or 0
+  assert(library::pickContinueChapterIndex({true, true, true}, 1, 100) == 1);
+  assert(library::pickContinueChapterIndex({true, true, true}, -1, -1) == 0);
+  std::printf("PASS: Library series grouping, natural chapter order, progress badges & auto-continue\n");
+}
+
 int main() {
   testValidatorsAndPaths();
   testMangaSearchSax();
@@ -1024,6 +1111,7 @@ int main() {
   testMangaZoomViewport();
   testReadStoreAndStorageEstimator();
   testGuidedOneButtonZoomFlow();
+  testLibrarySeriesAndProgressHelpers();
   std::printf("ALL NEKO-LITE TESTS PASSED\n");
   return 0;
 }
@@ -1089,11 +1177,16 @@ def main() -> int:
         f"-I{ROOT / 'lib' / 'GfxRenderer'}",
         f"-I{ROOT / 'lib' / 'Memory'}",
         f"-I{ROOT / 'lib' / 'Xtc'}",
+        f"-I{ROOT / 'lib' / 'FsHelpers'}",
+        f"-I{ROOT / 'lib' / 'Utf8'}",
         f"-I{ROOT / 'freeink-sdk' / 'libs' / 'network' / 'JsonSax' / 'include'}",
         str(harness),
+        str(ROOT / "src" / "util" / "LibrarySeriesHelper.cpp"),
         str(ROOT / "src" / "util" / "MangaDexClient.cpp"),
         str(ROOT / "src" / "util" / "MangaXtcBuilder.cpp"),
         str(ROOT / "src" / "util" / "NekoReadStore.cpp"),
+        str(ROOT / "lib" / "FsHelpers" / "FsHelpers.cpp"),
+        str(ROOT / "lib" / "Utf8" / "Utf8.cpp"),
         str(ROOT / "lib" / "WebpToBmpConverter" / "WebpToBmpConverter.cpp"),
         str(ROOT / "lib" / "GfxRenderer" / "BmpStreamWriter.cpp"),
         str(ROOT / "lib" / "GfxRenderer" / "BitmapHelpers.cpp"),

@@ -231,32 +231,70 @@ bool LibraryIndexFile::readSourceAuthor(const ClixRecord& record, std::string& o
   return readBlobField(record, 2, out);
 }
 
-bool LibraryIndexFile::readPath(const ClixRecord& record, std::string& out) {
+bool LibraryIndexFile::readFolderPath(const uint16_t folderId, std::string& out) {
   out.clear();
-  if (!opened || record.folderId >= head.folderCount) return false;
+  if (!opened || folderId >= head.folderCount) return false;
 
   // Folder records are variable length, so reaching folder n means walking the
-  // n preceding length bytes. At one seek per folder this is only done when a
-  // book is opened or its details are shown, never while paging.
+  // n preceding length bytes.
   uint32_t offset = head.folderStart;
   const uint32_t folderEnd = head.folderStart + head.folderLen;
-  for (uint16_t i = 0; i <= record.folderId; i++) {
+  for (uint16_t i = 0; i <= folderId; i++) {
     if (offset >= folderEnd) return false;
     uint8_t pathLen = 0;
     if (!readAt(offset, &pathLen, sizeof(pathLen)) || pathLen == 0) return false;
     if (pathLen > folderEnd - offset - 1u) return false;
-    if (i == record.folderId) {
-      std::string dir(pathLen, '\0');
-      if (!readAt(offset + 1, dir.data(), pathLen)) return false;
-      std::string name;
-      if (!readName(record, name)) return false;
-      out = joinLibraryPath(dir, name);
-      return true;
+    if (i == folderId) {
+      out.resize(pathLen);
+      return readAt(offset + 1, out.data(), pathLen);
     }
     offset += 1u + pathLen;
     if (offset >= folderEnd) return false;
   }
   return false;
+}
+
+bool LibraryIndexFile::readAllFolderPaths(std::vector<std::string>& out) {
+  out.clear();
+  if (!opened) return false;
+  if (head.folderCount == 0) return true;
+
+  out.reserve(head.folderCount);
+  uint32_t offset = head.folderStart;
+  const uint32_t folderEnd = head.folderStart + head.folderLen;
+  for (uint16_t i = 0; i < head.folderCount; i++) {
+    if (offset >= folderEnd) {
+      out.clear();
+      return false;
+    }
+    uint8_t pathLen = 0;
+    if (!readAt(offset, &pathLen, sizeof(pathLen)) || pathLen == 0) {
+      out.clear();
+      return false;
+    }
+    if (pathLen > folderEnd - offset - 1u) {
+      out.clear();
+      return false;
+    }
+    std::string dir(pathLen, '\0');
+    if (!readAt(offset + 1, dir.data(), pathLen)) {
+      out.clear();
+      return false;
+    }
+    out.push_back(std::move(dir));
+    offset += 1u + pathLen;
+  }
+  return true;
+}
+
+bool LibraryIndexFile::readPath(const ClixRecord& record, std::string& out) {
+  out.clear();
+  std::string dir;
+  if (!readFolderPath(record.folderId, dir)) return false;
+  std::string name;
+  if (!readName(record, name)) return false;
+  out = joinLibraryPath(dir, name);
+  return true;
 }
 
 }  // namespace library
