@@ -38,6 +38,7 @@
 #include "util/AnkiStore.h"
 #include "util/BookProgress.h"
 #include "util/DailySnippetStore.h"
+#include "util/ReadingStats.h"
 #include "util/WeatherStore.h"
 
 namespace {
@@ -1200,6 +1201,25 @@ void SleepActivity::renderBlankSleepScreen() const {
 }
 
 namespace {
+// One line of the daily reading goal, right-aligned between left and right,
+// when a goal is set and the clock is known. The log is streamed on the heap.
+void drawReadingGoalGlance(const GfxRenderer& renderer, const int left, const int right, const int y) {
+  if (SETTINGS.readingGoal == 0) return;
+  const auto summary = makeUniqueNoThrow<readingstats::Summary>();
+  if (!summary || !readingstats::loadFromSd(*summary) || !summary->clockKnown) return;
+  const unsigned today = summary->todaySeconds / 60;
+  const unsigned goal = summary->goalMinutes;
+  char glance[64];
+  snprintf(glance, sizeof(glance), tr(STR_STATS_GLANCE_FORMAT), today, goal,
+           static_cast<unsigned>(summary->currentStreak));
+  int width = renderer.getTextWidth(SMALL_FONT_ID, glance);
+  if (left + width > right) {
+    snprintf(glance, sizeof(glance), tr(STR_STATS_GLANCE_SHORT_FORMAT), today, goal);
+    width = renderer.getTextWidth(SMALL_FONT_ID, glance);
+  }
+  if (left + width <= right) renderer.drawText(SMALL_FONT_ID, right - width, y, glance, true);
+}
+
 void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentBookPath, const bool isMidnightRefresh) {
   const int screenW = renderer.getScreenWidth();
   const int screenH = renderer.getScreenHeight();
@@ -1374,6 +1394,7 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
   const int by = bookRect.y + 12;
   const int bw = bookRect.width - 28;
   const int bh = bookRect.height - 24;
+  int labelEnd = bx;  // right end of the card label, where the goal glance may start
 
   if (activeBook) {
     const int covH = bh;
@@ -1437,6 +1458,7 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
     const int tw = std::max(80, bx + bw - tx);
     int ty = by;
     renderer.drawText(SMALL_FONT_ID, tx, ty, "CURRENTLY READING", fg);
+    labelEnd = tx + renderer.getTextWidth(SMALL_FONT_ID, "CURRENTLY READING");
     ty += smallH + 6;
 
     const auto titleLines = renderer.wrappedText(UI_12_FONT_ID, activeBook->title.c_str(), tw, 2, EpdFontFamily::BOLD);
@@ -1464,9 +1486,12 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
     renderer.drawText(SMALL_FONT_ID, tx + barW + 8, barY - (smallH - barH) / 2, pctBuf, fg);
   } else {
     renderer.drawText(SMALL_FONT_ID, bx, by, "READING", fg);
+    labelEnd = bx + renderer.getTextWidth(SMALL_FONT_ID, "READING");
     renderer.drawText(UI_12_FONT_ID, bx, by + smallH + 14, "No book open yet", fg, EpdFontFamily::BOLD);
     renderer.drawText(UI_10_FONT_ID, bx, by + smallH + ui12H + 26, "Open Library or Hotspot to start reading", fg);
   }
+
+  drawReadingGoalGlance(renderer, labelEnd + 12, bx + bw, by);
 
   curY = bookRect.y + bookRect.height + 12;
 

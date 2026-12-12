@@ -6,6 +6,11 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 
 ## [CrossDeck v0.1.0] — Initial Distro Release (based on CrossInk v2.0.0)
 
+### Added — Reading Stats
+- **Reading Stats app:** `Apps > Reading Stats` summarizes the reading sessions CrossDeck already records in `/.crosspoint/reading_sessions.jsonl`: time read today and this week (Monday to today, by the local day each session started), current and best daily streak, total time, sessions, pages read, the book you are reading with an estimate of the time left in it, and your most-read recent books. The log is read one line at a time, so long histories stay within ESP32-C3 memory; damaged lines are skipped. Ideas adapted from [InkPointX](https://github.com/yokki-vans/InkPointX) (MIT); its achievements are not included.
+- **Daily reading goal:** `Settings > Reader > Daily Reading Goal` (Off, 10, 20, 30, 45 or 60 minutes), also changed with Select on the Reading Stats screen. With a goal set, a streak counts the days that met it, and the Daily Dashboard sleep screen shows today's minutes against the goal and the streak.
+- **Pages read in the session log:** each new session line records the pages it read (`pages`); older lines show a dash until new sessions are logged.
+
 ### Fixed — Book progress
 - **A finished book no longer stops one page short:** Home, Library, the Daily Dashboard and the reader menu measured EPUB progress from the top of the page on screen, so a short book's last page could read 99 % while the status bar read 100 %. Every percentage now counts the page on screen as read, reads 100 % exactly on the last page, and never rounds up to 100 % before it.
 
