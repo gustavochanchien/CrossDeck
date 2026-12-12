@@ -725,6 +725,26 @@ static void testXtcRoundTripWithRealParser() {
     hdParser.closePageStream();
     hdParser.close();
 
+    // Verify readXtcPageCount width/height extraction & minWidth HD completeness check
+    {
+      uint16_t rw = 0, rh = 0;
+      assert(neko::readXtcPageCount(hdXtc, &rw, &rh) == 1);
+      assert(rw == 1056 && rh == 1584);
+      assert(neko::isOfflineChapterComplete(hdXtc, 1, 1056));
+      assert(!neko::isOfflineChapterComplete(hdXtc, 1, 1200));
+
+      const std::string sdResXtc = "/Manga/One Piece/Ch_0001_sd.xtc";
+      size_t sdPacked = 0;
+      assert(neko::buildChapterXtc({"/tmp/p0.webp"}, "/.crossink/neko/tmp/page.bmp", sdResXtc, "One Piece - Ch. 1",
+                                   "MangaDex / Neko-Lite", 528, 792, nullptr, nullptr, &sdPacked));
+      uint16_t sw1 = 0, sh1 = 0;
+      assert(neko::readXtcPageCount(sdResXtc, &sw1, &sh1) == 1);
+      assert(sw1 == 528 && sh1 == 792);
+      assert(neko::isOfflineChapterComplete(sdResXtc, 1, 0));       // Legacy no-minWidth check passes
+      assert(!neko::isOfflineChapterComplete(sdResXtc, 1, 1056));   // 2x HD check flags 1x file for upgrade
+      Storage.remove(sdResXtc.c_str());
+    }
+
     // Verify 2x->1x 4-level grayscale density mapping
     assert(neko::mapBlackCoverageToGrayLevel(0, 4) == 3);
     assert(neko::mapBlackCoverageToGrayLevel(1, 4) == 2);

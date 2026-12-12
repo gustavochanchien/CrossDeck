@@ -401,7 +401,8 @@ void NekoLiteActivity::prepareSeriesDownloadConfirm() {
       continue;
     }
     seenPreviewPaths.push_back(localPath);
-    const bool onSd = neko::isOfflineChapterComplete(localPath, ch.pages);
+    const uint16_t hdMinW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
+    const bool onSd = neko::isOfflineChapterComplete(localPath, ch.pages, hdMinW);
     const bool isRead = readStore.isReadPath(localPath);
     if (!onSd) pageMissingAny++;
     if (!onSd && !isRead) pageRemainingUnread++;
@@ -1544,7 +1545,8 @@ void NekoLiteActivity::doDownloadSeries() {
       if (!hasRoomForAnotherChapter()) break;
       const auto& ch = batch[ci];
       const std::string outPath = neko::buildChapterXtcPath(selectedManga.title, ch.chapter, ch.id);
-      if (neko::isOfflineChapterComplete(outPath, ch.pages)) {
+      const uint16_t hdMinW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
+      if (neko::isOfflineChapterComplete(outPath, ch.pages, hdMinW)) {
         if (firstReadyPath.empty()) firstReadyPath = outPath;
         continue;
       }
@@ -1780,7 +1782,8 @@ void NekoLiteActivity::doDownloadSeries() {
       if (std::find(handledPaths.begin(), handledPaths.end(), outPath) != handledPaths.end()) {
         continue;
       }
-      if (neko::isOfflineChapterComplete(outPath, ch.pages)) {
+      const uint16_t hdMinW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
+      if (neko::isOfflineChapterComplete(outPath, ch.pages, hdMinW)) {
         handledPaths.push_back(outPath);
         if (firstReadyPath.empty()) firstReadyPath = outPath;
         alreadyOfflineCount++;
@@ -2334,7 +2337,8 @@ void NekoLiteActivity::loop() {
       selectedChapter = chapterList[static_cast<size_t>(chapterSelected - 1)];
       const std::string localXtc =
           neko::buildChapterXtcPath(selectedManga.title, selectedChapter.chapter, selectedChapter.id);
-      if (neko::isOfflineChapterComplete(localXtc, selectedChapter.pages)) {
+      const uint16_t hdMinW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
+      if (neko::isOfflineChapterComplete(localXtc, selectedChapter.pages, hdMinW)) {
         openXtcInReader(localXtc);
       } else {
         actionSelected = 0;
@@ -3249,9 +3253,15 @@ void NekoLiteActivity::render(RenderLock&&) {
         neko::buildChapterXtcPath(selectedManga.title, selectedChapter.chapter, selectedChapter.id);
     const bool isRead = readStore.isReadPath(localXtc);
     const bool partialOnSd = Storage.exists(localXtc.c_str());
-    const uint16_t localPages = partialOnSd ? neko::readXtcPageCount(localXtc) : 0;
-    char dlSub[72];
-    if (partialOnSd) {
+    const uint16_t hdMinW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
+    uint16_t localW = 0, localH = 0;
+    const uint16_t localPages = partialOnSd ? neko::readXtcPageCount(localXtc, &localW, &localH) : 0;
+    const bool isLowResOnSd = partialOnSd && localPages > 0 && localW > 0 && localW < hdMinW;
+    char dlSub[80];
+    if (isLowResOnSd) {
+      snprintf(dlSub, sizeof(dlSub), "Local file is low-res (%ux%u) — upgrade to 2x HD",
+               static_cast<unsigned>(localW), static_cast<unsigned>(localH));
+    } else if (partialOnSd) {
       if (localPages > 0) {
         snprintf(dlSub, sizeof(dlSub), "Local file has %u/%u pages — redownload full 2x HD",
                  static_cast<unsigned>(localPages), static_cast<unsigned>(selectedChapter.pages));
@@ -3267,7 +3277,9 @@ void NekoLiteActivity::render(RenderLock&&) {
     };
     const ActRow rows[4] = {
         {"Read over Wi-Fi", "Stream 2x HD live with grayscale & native zoom"},
-        {partialOnSd ? "Redownload Incomplete (.xtc)" : "Download for Later (.xtc)", dlSub},
+        {isLowResOnSd ? "Upgrade to 2x HD (.xtc)"
+                      : (partialOnSd ? "Redownload Incomplete (.xtc)" : "Download for Later (.xtc)"),
+         dlSub},
         {isRead ? "Mark as Unread" : "Mark as Read",
          isRead ? "Clear read badge for this chapter" : "Mark finished so batch downloads skip it"},
         {starred ? "Remove Star" : "Star This Book",

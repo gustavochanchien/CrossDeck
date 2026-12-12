@@ -333,7 +333,9 @@ bool convertImageTo1BitBmp(const std::string& srcPath, const std::string& bmpPat
   return ok;
 }
 
-uint16_t readXtcPageCount(const std::string& xtcPath) {
+uint16_t readXtcPageCount(const std::string& xtcPath, uint16_t* outWidth, uint16_t* outHeight) {
+  if (outWidth) *outWidth = 0;
+  if (outHeight) *outHeight = 0;
   if (xtcPath.empty() || !Storage.exists(xtcPath.c_str())) return 0;
   HalFile f;
   if (!Storage.openFileForRead("NEKO", xtcPath.c_str(), f)) return 0;
@@ -375,12 +377,16 @@ uint16_t readXtcPageCount(const std::string& xtcPath) {
     return 0;
   }
 
+  if (outWidth) *outWidth = lastEntry.width;
+  if (outHeight) *outHeight = lastEntry.height;
   return header.pageCount;
 }
 
-bool isOfflineChapterComplete(const std::string& xtcPath, uint16_t expectedPages) {
-  const uint16_t existingPages = readXtcPageCount(xtcPath);
+bool isOfflineChapterComplete(const std::string& xtcPath, uint16_t expectedPages, uint16_t minWidth) {
+  uint16_t pageW = 0;
+  const uint16_t existingPages = readXtcPageCount(xtcPath, &pageW);
   if (existingPages == 0) return false;
+  if (minWidth > 0 && pageW < minWidth) return false;
   if (expectedPages == 0) return true;
   return chapterDownloadMeetsCompleteness(existingPages, expectedPages);
 }

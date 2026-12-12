@@ -42,11 +42,13 @@ bool convertImageTo1BitBmp(const std::string& srcPath, const std::string& bmpPat
 
 // Read the 56-byte XtcHeader + final PageTableEntry of an existing .xtc file and return
 // its packed pageCount (or 0 if missing, corrupt, invalid magic, or truncated).
-uint16_t readXtcPageCount(const std::string& xtcPath);
+// Optionally outputs the last page's encoded pixel dimensions via outWidth / outHeight.
+uint16_t readXtcPageCount(const std::string& xtcPath, uint16_t* outWidth = nullptr, uint16_t* outHeight = nullptr);
 
 // True when xtcPath is a valid non-truncated XTC on SD whose pageCount satisfies
-// chapterDownloadMeetsCompleteness(existingPages, expectedPages) (or >0 when expectedPages == 0).
-bool isOfflineChapterComplete(const std::string& xtcPath, uint16_t expectedPages);
+// chapterDownloadMeetsCompleteness(existingPages, expectedPages) (or >0 when expectedPages == 0)
+// and whose page width is at least minWidth (when minWidth > 0, e.g. 2x screen width for HD).
+bool isOfflineChapterComplete(const std::string& xtcPath, uint16_t expectedPages, uint16_t minWidth = 0);
 
 // Convert a list of downloaded manga page images (JPEG/PNG/WebP) into a single
 // native 1-bit XTC ebook at outXtcPath via crash-safe atomic temp swap.
