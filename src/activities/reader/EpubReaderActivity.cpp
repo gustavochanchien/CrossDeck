@@ -274,7 +274,9 @@ bool EpubReaderActivity::loadBook() {
     return false;
   }
 
-  const bool uncached = !Storage.exists((loadedEpub->getCachePath() + "/book.bin").c_str());
+  // FB2 also counts as uncached when its converted package is missing or stale:
+  // conversion is the slow part, and the framebuffer loan below hands it scratch RAM.
+  const bool uncached = !loadedEpub->hasBuiltCache();
   if (uncached) {
     disableFastInitialRefresh();
     GUI.drawPopup(renderer, tr(STR_INDEXING));

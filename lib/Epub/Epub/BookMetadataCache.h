@@ -115,8 +115,9 @@ class BookMetadataCache {
   bool endWrite();
   bool cleanupTmpFiles() const;
 
-  // Post-processing to update mappings and sizes
-  bool buildBookBin(const std::string& epubPath, const BookMetadata& metadata);
+  // Post-processing to update mappings and sizes. A non-empty packageRoot sizes
+  // spine items from an unpacked package directory instead of the EPUB's ZIP.
+  bool buildBookBin(const std::string& epubPath, const BookMetadata& metadata, const std::string& packageRoot = {});
 
   // Reading phase (read mode)
   bool load();

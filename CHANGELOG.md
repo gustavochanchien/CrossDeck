@@ -6,6 +6,9 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 
 ## [CrossDeck v0.1.0] — Initial Distro Release (based on CrossInk v2.0.0)
 
+### Added — FB2 Books
+- **Native FB2 (FictionBook 2) support:** `.fb2` books show up in the file browser and library and open in the regular reader. On first open the book is converted, streaming, into an EPUB package cached on the SD card (`.crosspoint/fb2_<hash>/`), so FB2 gets everything EPUB has: layout, SD fonts, images, cover thumbnails, table of contents, footnotes, bookmarks, progress, clippings and dictionary lookups. UTF-8, Windows-1251, KOI8-R, CP866, ISO-8859-5 and Windows-1252 books are supported. Replacing a book with an edited copy, even one of the same size, rebuilds its cache. FB2 conversion adapted from [InkPointX](https://github.com/yokki-vans/InkPointX) (MIT).
+
 ### Added — Personal Hub, App Platform & Companion PWA
 - **Reader Status Bar Presets & Compact Button Guides:** Accessible directly inside a book from the Reader Menu (`Status Bar`) and `Settings > Reader > Customise Status Bar` with live preview. Adds one-tap layout presets (**Standard**, **Button Guides**, **Clean** — battery, book %, and thin bottom progress bar, **Progress Bar**, and **Hide**) plus a **Button Guides** option (`Compact` single-row pill/aligned icons or `Bottom Row` directly above the 4 physical front buttons) that automatically follows your configured front-button mapping and orientation.
 - **CrossDeck Identity & Flat Chinese Junk Boat Icon:** New vector brand kit (`assets/branding/`), 120×120 1-bit monochrome boot/sleep splash (`Logo120.h`), light/dark web portal mark, and rounded PWA home screen icon.

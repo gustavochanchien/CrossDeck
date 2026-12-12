@@ -152,7 +152,8 @@ void LibraryListActivity::onEnter() {
 
   // One-time migration rebuild so existing indexes pick up Neko-Lite /Manga chapters
   // and drop excluded CrossDeck app folders (/quotes, /flashcards, /games).
-  constexpr const char* kLibRootsSyncMarker = "/.crosspoint/lib_roots_v2";
+  // v3: .fb2 books became library books; pick up the ones already on the card.
+  constexpr const char* kLibRootsSyncMarker = "/.crosspoint/lib_roots_v3";
   if (!Storage.exists(kLibRootsSyncMarker)) {
     library::markLibraryIndexDirty();
     HalFile marker;
