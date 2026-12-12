@@ -440,23 +440,32 @@ void NekoLiteActivity::prepareSeriesDownloadConfirm() {
     seriesOptions.push_back(SeriesDownloadOption{SeriesOptionKind::DOWNLOAD_BATCH, seriesPlan.maxChaptersThatFit, true,
                                                  fitTitle,
                                                  formatBatchSub(seriesPlan.maxChaptersThatFit, "leaves 64 MB free")});
+    char fitAllTitle[64];
+    snprintf(fitAllTitle, sizeof(fitAllTitle), "Download All Including Read (%d ch)", seriesPlan.maxChaptersThatFit);
+    seriesOptions.push_back(SeriesDownloadOption{SeriesOptionKind::DOWNLOAD_BATCH, seriesPlan.maxChaptersThatFit, false,
+                                                 fitAllTitle,
+                                                 formatBatchSub(seriesPlan.maxChaptersThatFit, "ignores read status")});
     if (seriesPlan.maxChaptersThatFit > 10) {
       seriesOptions.push_back(SeriesDownloadOption{SeriesOptionKind::DOWNLOAD_BATCH, 10, true, "Download Next 10 Unread",
                                                    formatBatchSub(10, "quick batch")});
-    }
-    if (seriesPlan.maxChaptersThatFit > 25) {
-      seriesOptions.push_back(SeriesDownloadOption{SeriesOptionKind::DOWNLOAD_BATCH, 25, true, "Download Next 25 Unread",
-                                                   formatBatchSub(25, "medium batch")});
     }
     seriesOptions.push_back(
         SeriesDownloadOption{SeriesOptionKind::CANCEL, 0, true, "Cancel", "Delete read chapters in Downloads for more"});
     return;
   }
 
+  std::string incReadSub;
+  if (readInSeries > 0) {
+    char buf[72];
+    snprintf(buf, sizeof(buf), "Includes %u marked read · skips already offline", static_cast<unsigned>(readInSeries));
+    incReadSub = buf;
+  } else {
+    incReadSub = "Downloads every missing chapter, ignores read status";
+  }
+
   if (remainingEst == 0 && pageMissingAny > 0) {
-    seriesOptions.push_back(SeriesDownloadOption{SeriesOptionKind::DOWNLOAD_BATCH, 0, false,
-                                                 "Re-download Missing Chapters",
-                                                 "Includes chapters marked read that aren't on SD"});
+    seriesOptions.push_back(
+        SeriesDownloadOption{SeriesOptionKind::DOWNLOAD_BATCH, 0, false, "Download All Including Read", incReadSub});
     seriesOptions.push_back(
         SeriesDownloadOption{SeriesOptionKind::CANCEL, 0, true, "Cancel", "Return to chapter list"});
     return;
@@ -481,12 +490,8 @@ void NekoLiteActivity::prepareSeriesDownloadConfirm() {
   } else {
     seriesOptions.push_back(SeriesDownloadOption{SeriesOptionKind::DOWNLOAD_BATCH, 0, true, allTitle, allSub});
   }
-  if (readInSeries > 0) {
-    char incTitle[56];
-    snprintf(incTitle, sizeof(incTitle), "Download All (Include %u Read)", static_cast<unsigned>(readInSeries));
-    seriesOptions.push_back(SeriesDownloadOption{SeriesOptionKind::DOWNLOAD_BATCH, 0, false, incTitle,
-                                                 "Downloads every missing chapter, even marked read"});
-  }
+  seriesOptions.push_back(
+      SeriesDownloadOption{SeriesOptionKind::DOWNLOAD_BATCH, 0, false, "Download All Including Read", incReadSub});
   seriesOptions.push_back(SeriesDownloadOption{SeriesOptionKind::CANCEL, 0, true, "Cancel", "Return to chapter list"});
 }
 
