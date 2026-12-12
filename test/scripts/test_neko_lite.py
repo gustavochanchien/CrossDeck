@@ -153,7 +153,8 @@ def write_stubs(stub_dir: Path, fs_root: Path) -> None:
       '#include <vector>\n'
       'class JpegToBmpConverter {\n'
       ' public:\n'
-      '  static bool jpegFileTo1BitBmpStreamWithSize(HalFile&, Print& bmpOut, int maxW, int maxH, bool = true, bool mangaMode = false) {\n'
+      '  static bool jpegFileTo1BitBmpStreamWithSize(HalFile&, Print& bmpOut, int maxW, int maxH, bool = true, bool mangaMode = false, bool (*shouldCancel)(void*) = nullptr, void* cancelCtx = nullptr) {\n'
+      '    if (shouldCancel && shouldCancel(cancelCtx)) return false;\n'
       '    int w = std::min(maxW, 400), h = std::min(maxH, 600);\n'
       '    BmpStreamWriter writer;\n'
       '    if (!writer.begin(bmpOut, w, h, true, false, mangaMode ? BmpProcessMode::MangaSharp : BmpProcessMode::Standard)) return false;\n'
@@ -174,7 +175,8 @@ def write_stubs(stub_dir: Path, fs_root: Path) -> None:
       '#include <vector>\n'
       'class PngToBmpConverter {\n'
       ' public:\n'
-      '  static bool pngFileTo1BitBmpStreamWithSize(HalFile&, Print& bmpOut, int maxW, int maxH, bool = true, bool mangaMode = false) {\n'
+      '  static bool pngFileTo1BitBmpStreamWithSize(HalFile&, Print& bmpOut, int maxW, int maxH, bool = true, bool mangaMode = false, bool (*shouldCancel)(void*) = nullptr, void* cancelCtx = nullptr) {\n'
+      '    if (shouldCancel && shouldCancel(cancelCtx)) return false;\n'
       '    int w = std::min(maxW, 300), h = std::min(maxH, 300);\n'
       '    BmpStreamWriter writer;\n'
       '    if (!writer.begin(bmpOut, w, h, true, false, mangaMode ? BmpProcessMode::MangaSharp : BmpProcessMode::Standard)) return false;\n'
@@ -640,6 +642,48 @@ static void testXtcRoundTripWithRealParser() {
   assert(pxAt(264, 400) == 1);  // white center of JPEG
 
   parser.close();
+
+  // Verify fast 56-byte header + final page entry completeness probe (catches partial & truncated XTCs)
+  {
+    assert(neko::readXtcPageCount("/Manga/One Piece/Ch_0001.xtc") == 3);
+    assert(neko::isOfflineChapterComplete("/Manga/One Piece/Ch_0001.xtc", 3));
+    assert(neko::isOfflineChapterComplete("/Manga/One Piece/Ch_0001.xtc", 0));
+    assert(!neko::isOfflineChapterComplete("/Manga/One Piece/Ch_0001.xtc", 4));
+    assert(!neko::isOfflineChapterComplete("/Manga/One Piece/Ch_0001.xtc", 28));
+    assert(neko::readXtcPageCount("/Manga/One Piece/Ch_9999.xtc") == 0);
+    assert(!neko::isOfflineChapterComplete("/Manga/One Piece/Ch_9999.xtc", 1));
+    assert(neko::readXtcPageCount("/tmp/p3.bad") == 0);
+    assert(!neko::isOfflineChapterComplete("/tmp/p3.bad", 0));
+
+    // Create a truncated copy of the valid 3-page XTC (valid header, cut off mid-body)
+    HalFile src, trunc;
+    assert(Storage.openFileForRead("TEST", "/Manga/One Piece/Ch_0001.xtc", src));
+    assert(Storage.openFileForWrite("TEST", "/Manga/One Piece/Ch_Trunc.xtc", trunc));
+    std::vector<uint8_t> partial(1024);
+    const int n = src.read(partial.data(), partial.size());
+    assert(n == 1024);
+    assert(trunc.write(partial.data(), static_cast<size_t>(n)) == 1024);
+    src.close();
+    trunc.close();
+    assert(neko::readXtcPageCount("/Manga/One Piece/Ch_Trunc.xtc") == 0);
+    assert(!neko::isOfflineChapterComplete("/Manga/One Piece/Ch_Trunc.xtc", 3));
+    assert(!neko::isOfflineChapterComplete("/Manga/One Piece/Ch_Trunc.xtc", 0));
+    Storage.remove("/Manga/One Piece/Ch_Trunc.xtc");
+
+    // Verify mid-decode cancel callback aborts real WebP packing immediately and leaves no partial/tmp files
+    int pollCalls = 0;
+    auto abortMidDecode = [](void* raw) -> bool { return ++(*static_cast<int*>(raw)) >= 3; };
+    size_t cancelPacked = 99;
+    const std::string cancelXtc = "/Manga/One Piece/Ch_Cancel.xtc";
+    assert(!neko::buildChapterXtc({"/tmp/p0.webp", "/tmp/p1.png"}, "/.crossink/neko/tmp/page.bmp", cancelXtc,
+                                  "Cancel Test", "MangaDex / Neko-Lite", 528, 792, nullptr, nullptr, &cancelPacked,
+                                  abortMidDecode, &pollCalls));
+    assert(pollCalls >= 3);
+    assert(cancelPacked == 0);
+    assert(!Storage.exists(cancelXtc.c_str()));
+    assert(!Storage.exists((cancelXtc + ".tmp").c_str()));
+  }
+
   // Verify streaming 2x high-res XTC round-trip (1056x1584 -> openPageStream + 1:1 native zoom + 4-level gray map)
   {
     const std::string hdXtc = "/Manga/One Piece/Ch_0002.xtc";

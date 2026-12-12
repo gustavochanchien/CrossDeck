@@ -170,6 +170,7 @@ class NekoLiteActivity final : public Activity {
   std::string cachedWifiPass;
   bool wifiUsed = false;
   bool restartingToReader = false;
+  unsigned long lastCancelPollMs = 0;
 
   // SD-card-only persistence (/.crossink/neko/library.json, read_state.txt, /Manga/*/*.xtc)
   void loadSavedLibrary();
@@ -198,10 +199,12 @@ class NekoLiteActivity final : public Activity {
   void runPendingAction();
   void doFetchMangaList();
   void doFetchChapters();
+  bool pollDownloadCancel(bool& cancelled);
   bool downloadBestPage(neko::PageSession& session, const neko::AtHomeInfo& atHome, size_t pageIdx,
-                        const std::string& destPath, const bool* cancelFlag, std::string& outErr) const;
+                        const std::string& destPath, const bool* cancelFlag, std::string& outErr,
+                        const std::function<bool()>& shouldCancel = {}) const;
   void refreshSeriesCoverCaches(const std::string& seriesDirPath) const;
-  void ensureSeriesCoverDownloaded(const bool* cancelFlag);
+  void ensureSeriesCoverDownloaded(const bool* cancelFlag, const std::function<bool()>& shouldCancel = {});
   void doDownloadAndConvertChapter();
   void doDownloadSeries();
   void doStartStream();

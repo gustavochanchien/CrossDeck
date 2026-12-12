@@ -312,7 +312,8 @@ static void convertScanlineToGray(const PngDecodeContext& ctx, uint8_t* grayRow)
 }
 
 bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpOut, int targetWidth, int targetHeight,
-                                                   bool oneBit, bool crop, bool originalThresholds, bool mangaMode) {
+                                                   bool oneBit, bool crop, bool originalThresholds, bool mangaMode,
+                                                   bool (*shouldCancel)(void*), void* cancelCtx) {
   LOG_DBG("PNG", "Converting PNG to %s BMP (target: %dx%d)", oneBit ? "1-bit" : "2-bit", targetWidth, targetHeight);
 
   // Verify PNG signature
@@ -516,6 +517,11 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
   bool success = true;
 
   for (uint32_t y = 0; y < height; y++) {
+    if ((y & 7u) == 0 && shouldCancel && shouldCancel(cancelCtx)) {
+      LOG_DBG("PNG", "Cancelled PNG decode at scanline %u/%u", y, height);
+      success = false;
+      break;
+    }
     if (!decodeScanline(ctx)) {
       LOG_ERR("PNG", "Failed to decode scanline %u", y);
       success = false;
@@ -548,6 +554,8 @@ bool PngToBmpConverter::pngFileToBmpStream(HalFile& pngFile, Print& bmpOut, bool
 }
 
 bool PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(HalFile& pngFile, Print& bmpOut, int targetMaxWidth,
-                                                       int targetMaxHeight, bool crop, bool mangaMode) {
-  return pngFileToBmpStreamInternal(pngFile, bmpOut, targetMaxWidth, targetMaxHeight, true, crop, false, mangaMode);
+                                                       int targetMaxHeight, bool crop, bool mangaMode,
+                                                       bool (*shouldCancel)(void*), void* cancelCtx) {
+  return pngFileToBmpStreamInternal(pngFile, bmpOut, targetMaxWidth, targetMaxHeight, true, crop, false, mangaMode,
+                                    shouldCancel, cancelCtx);
 }

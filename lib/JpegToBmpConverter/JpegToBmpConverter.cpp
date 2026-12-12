@@ -92,6 +92,8 @@ struct BmpConvertCtx {
 
   uint8_t blocksSinceYield;
   bool error;
+  bool (*shouldCancel)(void*);
+  void* cancelCtx;
 };
 
 static void yieldDuringDecodeBlock(BmpConvertCtx* ctx) {
@@ -193,6 +195,10 @@ static void finishSmoothUpscale(BmpConvertCtx* ctx) {
 int bmpDrawCallback(JPEGDRAW* pDraw) {
   auto* ctx = reinterpret_cast<BmpConvertCtx*>(pDraw->pUser);
   if (!ctx || ctx->error) return 0;
+  if (ctx->shouldCancel && ctx->shouldCancel(ctx->cancelCtx)) {
+    ctx->error = true;
+    return 0;
+  }
   yieldDuringDecodeBlock(ctx);
 
   const uint8_t* pixels = reinterpret_cast<uint8_t*>(pDraw->pPixels);
@@ -247,7 +253,8 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
 // Internal implementation with configurable target size and bit depth
 bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& bmpOut, int targetWidth,
                                                      int targetHeight, bool oneBit, bool crop,
-                                                     bool originalThresholds, bool mangaMode) {
+                                                     bool originalThresholds, bool mangaMode,
+                                                     bool (*shouldCancel)(void*), void* cancelCtx) {
   LOG_DBG("JPG", "Converting JPEG to %s BMP (target: %dx%d)", oneBit ? "1-bit" : "2-bit", targetWidth, targetHeight);
 
   if (ESP.getFreeHeap() < MIN_FREE_HEAP) {
@@ -344,6 +351,8 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
   ctx.smoothPrevY = -1;
   ctx.blocksSinceYield = 0;
   ctx.error = false;
+  ctx.shouldCancel = shouldCancel;
+  ctx.cancelCtx = cancelCtx;
 
   if (!ctx.output.begin(bmpOut, outWidth, outHeight, oneBit, originalThresholds, processMode)) return false;
   if (!smoothUpscale && !ctx.scaler.begin(scaleSrcWidth, scaleSrcHeight, ctx.output, processMode)) return false;
@@ -409,6 +418,8 @@ bool JpegToBmpConverter::jpegFileToBmpStream(HalFile& jpegFile, Print& bmpOut, b
 
 // Convert to 1-bit BMP (black and white only, no grays) for fast home screen rendering
 bool JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(HalFile& jpegFile, Print& bmpOut, int targetMaxWidth,
-                                                         int targetMaxHeight, bool crop, bool mangaMode) {
-  return jpegFileToBmpStreamInternal(jpegFile, bmpOut, targetMaxWidth, targetMaxHeight, true, crop, false, mangaMode);
+                                                         int targetMaxHeight, bool crop, bool mangaMode,
+                                                         bool (*shouldCancel)(void*), void* cancelCtx) {
+  return jpegFileToBmpStreamInternal(jpegFile, bmpOut, targetMaxWidth, targetMaxHeight, true, crop, false, mangaMode,
+                                     shouldCancel, cancelCtx);
 }

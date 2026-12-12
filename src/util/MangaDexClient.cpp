@@ -1226,12 +1226,24 @@ void configureClient(freeink::SecureHttpClient& http) {
 // reservation and 1 automatic retry on transient TLS/network interruption.
 template <typename ResetAndCreateSaxFn>
 bool fetchJsonWithRetry(freeink::SecureHttpClient& http, const std::string& url, const char* opName,
-                        ResetAndCreateSaxFn&& makeSax, std::string& outError) {
+                        ResetAndCreateSaxFn&& makeSax, std::string& outError,
+                        const std::function<bool()>& shouldCancel = {}) {
   int lastStatus = 0;
   for (int attempt = 0; attempt < 3; ++attempt) {
+    if (shouldCancel && shouldCancel()) {
+      outError = "Download cancelled";
+      return false;
+    }
     if (attempt > 0) {
       http.end();
-      delay(lastStatus == 429 ? 3000 : static_cast<uint32_t>(400 * attempt));
+      const uint32_t waitMs = (lastStatus == 429) ? 3000u : static_cast<uint32_t>(400 * attempt);
+      for (uint32_t waited = 0; waited < waitMs; waited += 25) {
+        if (shouldCancel && shouldCancel()) {
+          outError = "Download cancelled";
+          return false;
+        }
+        delay(25);
+      }
       LOG_INF("NEKO", "Retrying %s (heap=%u, maxAlloc=%u)", opName, static_cast<unsigned>(ESP.getFreeHeap()),
               static_cast<unsigned>(ESP.getMaxAllocHeap()));
     }
@@ -1255,17 +1267,26 @@ bool fetchJsonWithRetry(freeink::SecureHttpClient& http, const std::string& url,
             static_cast<unsigned>(ESP.getMaxAllocHeap()));
 
     bool sinkError = false;
-    const int status = http.GET([&](const uint8_t* data, size_t len) {
-      const int st = http.getStatus();
-      if (st < 200 || st >= 300) return true;
-      sax->feed(reinterpret_cast<const char*>(data), len);
-      if (sax->hasError()) {
-        sinkError = true;
-        return false;
-      }
-      return true;
-    });
+    const int status = http.GET(
+        [&](const uint8_t* data, size_t len) {
+          if (shouldCancel && shouldCancel()) return false;
+          const int st = http.getStatus();
+          if (st < 200 || st >= 300) return true;
+          sax->feed(reinterpret_cast<const char*>(data), len);
+          if (sax->hasError()) {
+            sinkError = true;
+            return false;
+          }
+          return true;
+        },
+        [&]() { return shouldCancel && shouldCancel(); });
     lastStatus = status > 0 ? status : 0;
+
+    if (http.aborted() || (shouldCancel && shouldCancel())) {
+      http.end();
+      outError = "Download cancelled";
+      return false;
+    }
 
     if (status >= 200 && status < 300 && http.responseComplete() && !sinkError && sax->ok()) {
       return true;
@@ -1309,7 +1330,7 @@ void PageSession::close() {
 uint64_t PageSession::totalBytesDownloaded() const { return impl_ ? impl_->totalBytes : 0; }
 
 bool PageSession::downloadToFile(const std::string& url, const std::string& destPath, const bool* cancelFlag,
-                                 std::string& outError) {
+                                 std::string& outError, const std::function<bool()>& shouldCancel) {
   outError.clear();
   if (!impl_) {
     outError = "Out of memory initializing downloader";
@@ -1320,13 +1341,15 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
     return false;
   }
 
+  auto isCancelled = [&]() -> bool { return (cancelFlag && *cancelFlag) || (shouldCancel && shouldCancel()); };
+
   const std::string origin = extractUrlOrigin(url);
   WifiPowerSaveGuard psGuard;
   const std::string partPath = destPath + ".part";
   int lastStatus = 0;
 
   for (int attempt = 0; attempt < 3; ++attempt) {
-    if (cancelFlag && *cancelFlag) {
+    if (isCancelled()) {
       outError = "Download cancelled";
       return false;
     }
@@ -1335,12 +1358,12 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
       impl_->http.end();
       impl_->connectedOrigin.clear();
       const uint32_t waitMs = (lastStatus == 429) ? 2500u : static_cast<uint32_t>(400 * attempt);
-      for (uint32_t waited = 0; waited < waitMs; waited += 50) {
-        if (cancelFlag && *cancelFlag) {
+      for (uint32_t waited = 0; waited < waitMs; waited += 25) {
+        if (isCancelled()) {
           outError = "Download cancelled";
           return false;
         }
-        delay(50);
+        delay(25);
       }
       LOG_INF("NEKO", "Retrying page download (attempt %d, heap=%u, maxAlloc=%u)", attempt + 1,
               static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
@@ -1380,6 +1403,7 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
     bool writeFailed = false;
     const int status = impl_->http.GET(
         [&](const uint8_t* data, size_t len) {
+          if (isCancelled()) return false;
           const int st = impl_->http.getStatus();
           if (st < 200 || st >= 300) return true;
           if (file.write(data, len) != len) {
@@ -1389,11 +1413,11 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
           downloaded += len;
           return true;
         },
-        [cancelFlag] { return cancelFlag && *cancelFlag; });
+        [&]() { return isCancelled(); });
     file.flush();
     file.close();
 
-    if (impl_->http.aborted() || (cancelFlag && *cancelFlag)) {
+    if (impl_->http.aborted() || isCancelled()) {
       impl_->http.end();
       impl_->connectedOrigin.clear();
       Storage.remove(partPath.c_str());
@@ -1472,7 +1496,8 @@ bool fetchLatestReadable(int limit, int offset, std::vector<MangaSummary>& outMa
 }
 
 ChapterFeedStatus fetchChapterList(const std::string& mangaId, int limit, int offset,
-                                   std::vector<MangaChapter>& outChapters, int& outTotal, std::string& outError) {
+                                   std::vector<MangaChapter>& outChapters, int& outTotal, std::string& outError,
+                                   const std::function<bool()>& shouldCancel) {
   outChapters.clear();
   outTotal = 0;
   outError.clear();
@@ -1491,7 +1516,7 @@ ChapterFeedStatus fetchChapterList(const std::string& mangaId, int limit, int of
             outTotal = 0;
             return std::unique_ptr<ChapterFeedSax>(new (std::nothrow) ChapterFeedSax(outChapters, outTotal));
           },
-          outError)) {
+          outError, shouldCancel)) {
     return ChapterFeedStatus::NETWORK_ERROR;
   }
 
@@ -1501,7 +1526,7 @@ ChapterFeedStatus fetchChapterList(const std::string& mangaId, int limit, int of
 
   // Reuses the live keep-alive TLS connection to api.mangadex.org (zero extra handshake!)
   // to tell the user WHY a series like Solo Leveling has no direct English pages.
-  if (offset == 0) {
+  if (offset == 0 && !(shouldCancel && shouldCancel())) {
     int probeTotal = 0;
     std::string probeErr;
     if (fetchJsonWithRetry(
@@ -1510,7 +1535,7 @@ ChapterFeedStatus fetchChapterList(const std::string& mangaId, int limit, int of
               probeTotal = 0;
               return std::unique_ptr<TotalOnlySax>(new (std::nothrow) TotalOnlySax(probeTotal));
             },
-            probeErr) &&
+            probeErr, shouldCancel) &&
         probeTotal > 0) {
       return ChapterFeedStatus::EXTERNAL_ONLY_EN;
     }
@@ -1523,7 +1548,7 @@ ChapterFeedStatus fetchChapterList(const std::string& mangaId, int limit, int of
               probeTotal = 0;
               return std::unique_ptr<TotalOnlySax>(new (std::nothrow) TotalOnlySax(probeTotal));
             },
-            probeErr) &&
+            probeErr, shouldCancel) &&
         probeTotal > 0) {
       return ChapterFeedStatus::OTHER_LANGUAGES_ONLY;
     }
@@ -1532,7 +1557,8 @@ ChapterFeedStatus fetchChapterList(const std::string& mangaId, int limit, int of
   return ChapterFeedStatus::NONE_FOUND;
 }
 
-bool fetchMangaCoverFilename(const std::string& mangaId, std::string& outCoverFile, std::string& outError) {
+bool fetchMangaCoverFilename(const std::string& mangaId, std::string& outCoverFile, std::string& outError,
+                             const std::function<bool()>& shouldCancel) {
   outCoverFile.clear();
   outError.clear();
   if (!isValidUuid(mangaId)) {
@@ -1549,11 +1575,12 @@ bool fetchMangaCoverFilename(const std::string& mangaId, std::string& outCoverFi
                outCoverFile.clear();
                return std::unique_ptr<MangaDetailCoverSax>(new (std::nothrow) MangaDetailCoverSax(outCoverFile));
              },
-             outError) &&
+             outError, shouldCancel) &&
          !outCoverFile.empty();
 }
 
-bool fetchAtHomeServer(const std::string& chapterId, AtHomeInfo& outInfo, std::string& outError) {
+bool fetchAtHomeServer(const std::string& chapterId, AtHomeInfo& outInfo, std::string& outError,
+                       const std::function<bool()>& shouldCancel) {
   outInfo = AtHomeInfo{};
   outError.clear();
   if (!isValidUuid(chapterId)) {
@@ -1570,13 +1597,13 @@ bool fetchAtHomeServer(const std::string& chapterId, AtHomeInfo& outInfo, std::s
         outInfo = AtHomeInfo{};
         return std::unique_ptr<AtHomeSax>(new (std::nothrow) AtHomeSax(outInfo));
       },
-      outError);
+      outError, shouldCancel);
 }
 
 bool downloadPageToFile(const std::string& url, const std::string& destPath, const bool* cancelFlag,
-                        std::string& outError) {
+                        std::string& outError, const std::function<bool()>& shouldCancel) {
   PageSession session;
-  return session.downloadToFile(url, destPath, cancelFlag, outError);
+  return session.downloadToFile(url, destPath, cancelFlag, outError, shouldCancel);
 }
 
 #endif  // NEKO_HOST_TEST

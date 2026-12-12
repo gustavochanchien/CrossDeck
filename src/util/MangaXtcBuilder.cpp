@@ -1,4 +1,5 @@
 #include "MangaXtcBuilder.h"
+#include "MangaDexClient.h"
 
 #include <JpegToBmpConverter.h>
 #include <Logging.h>
@@ -132,7 +133,8 @@ void probePngHeader(HalFile& file, MangaImageProbe& out) {
 
 // Stream a 1-bit BMP file onto a centered white pageWidth x pageHeight XTG page inside xtcOut.
 bool appendBmpAsXtgPage(HalFile& bmpFile, HalFile& xtcOut, uint16_t pageWidth, uint16_t pageHeight,
-                        xtc::PageTableEntry& outEntry) {
+                        xtc::PageTableEntry& outEntry, bool (*shouldCancel)(void*) = nullptr,
+                        void* cancelCtx = nullptr) {
   if (!bmpFile.seek(0)) return false;
   uint8_t hdr[54];
   if (bmpFile.read(hdr, sizeof(hdr)) != static_cast<int>(sizeof(hdr))) return false;
@@ -183,6 +185,9 @@ bool appendBmpAsXtgPage(HalFile& bmpFile, HalFile& xtcOut, uint16_t pageWidth, u
   const int srcOffsetY = (bmpH > pageHeight) ? ((bmpH - pageHeight) / 2) : 0;
 
   for (int y = 0; y < static_cast<int>(pageHeight); ++y) {
+    if ((y & 15) == 0 && shouldCancel && shouldCancel(cancelCtx)) {
+      return false;
+    }
     // Pure white background (1 = white, 0 = black in XTG 1-bit format)
     memset(outRow.get(), 0xFF, xtgRowBytes);
 
@@ -277,7 +282,9 @@ MangaImageProbe probeImageFile(const std::string& srcPath) {
   return out;
 }
 
-bool convertImageTo1BitBmp(const std::string& srcPath, const std::string& bmpPath, int maxWidth, int maxHeight) {
+bool convertImageTo1BitBmp(const std::string& srcPath, const std::string& bmpPath, int maxWidth, int maxHeight,
+                           bool (*shouldCancel)(void*), void* cancelCtx) {
+  if (shouldCancel && shouldCancel(cancelCtx)) return false;
   HalFile inFile;
   if (!Storage.openFileForRead("NEKO", srcPath, inFile)) {
     LOG_ERR("NEKO", "Failed to open page image: %s", srcPath.c_str());
@@ -302,13 +309,16 @@ bool convertImageTo1BitBmp(const std::string& srcPath, const std::string& bmpPat
   bool ok = false;
   switch (fmt) {
     case MangaImageFormat::JPEG:
-      ok = JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(inFile, bmpOut, maxWidth, maxHeight, false, true);
+      ok = JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(inFile, bmpOut, maxWidth, maxHeight, false, true,
+                                                               shouldCancel, cancelCtx);
       break;
     case MangaImageFormat::PNG:
-      ok = PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(inFile, bmpOut, maxWidth, maxHeight, false, true);
+      ok = PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(inFile, bmpOut, maxWidth, maxHeight, false, true,
+                                                             shouldCancel, cancelCtx);
       break;
     case MangaImageFormat::WEBP:
-      ok = WebpToBmpConverter::webpFileTo1BitBmpStreamWithSize(inFile, bmpOut, maxWidth, maxHeight, false, true);
+      ok = WebpToBmpConverter::webpFileTo1BitBmpStreamWithSize(inFile, bmpOut, maxWidth, maxHeight, false, true,
+                                                               shouldCancel, cancelCtx);
       break;
     default:
       ok = false;
@@ -323,11 +333,63 @@ bool convertImageTo1BitBmp(const std::string& srcPath, const std::string& bmpPat
   return ok;
 }
 
+uint16_t readXtcPageCount(const std::string& xtcPath) {
+  if (xtcPath.empty() || !Storage.exists(xtcPath.c_str())) return 0;
+  HalFile f;
+  if (!Storage.openFileForRead("NEKO", xtcPath.c_str(), f)) return 0;
+
+  const uint64_t fileSize = f.fileSize64();
+  if (fileSize < sizeof(xtc::XtcHeader)) {
+    f.close();
+    return 0;
+  }
+
+  xtc::XtcHeader header{};
+  if (f.read(reinterpret_cast<uint8_t*>(&header), sizeof(header)) != static_cast<int>(sizeof(header))) {
+    f.close();
+    return 0;
+  }
+
+  if ((header.magic != xtc::XTC_MAGIC && header.magic != xtc::XTCH_MAGIC) || header.pageCount == 0) {
+    f.close();
+    return 0;
+  }
+
+  const uint64_t tableBytes = static_cast<uint64_t>(header.pageCount) * sizeof(xtc::PageTableEntry);
+  if (header.pageTableOffset < sizeof(xtc::XtcHeader) || header.pageTableOffset > fileSize ||
+      tableBytes > fileSize - header.pageTableOffset) {
+    f.close();
+    return 0;
+  }
+
+  // Verify the final page table entry fits inside fileSize to catch truncated files.
+  const uint64_t lastEntryOffset =
+      header.pageTableOffset + static_cast<uint64_t>(header.pageCount - 1) * sizeof(xtc::PageTableEntry);
+  xtc::PageTableEntry lastEntry{};
+  const bool entryOk = f.seek64(lastEntryOffset) &&
+                       f.read(reinterpret_cast<uint8_t*>(&lastEntry), sizeof(lastEntry)) ==
+                           static_cast<int>(sizeof(lastEntry));
+  f.close();
+  if (!entryOk || lastEntry.dataSize == 0 || lastEntry.dataOffset > fileSize ||
+      static_cast<uint64_t>(lastEntry.dataSize) > fileSize - lastEntry.dataOffset) {
+    return 0;
+  }
+
+  return header.pageCount;
+}
+
+bool isOfflineChapterComplete(const std::string& xtcPath, uint16_t expectedPages) {
+  const uint16_t existingPages = readXtcPageCount(xtcPath);
+  if (existingPages == 0) return false;
+  if (expectedPages == 0) return true;
+  return chapterDownloadMeetsCompleteness(existingPages, expectedPages);
+}
+
 bool buildChapterXtc(const std::vector<std::string>& imagePaths, const std::string& tempBmpPath,
                      const std::string& outXtcPath, const std::string& title, const std::string& author,
                      uint16_t pageWidth, uint16_t pageHeight,
                      const std::function<void(size_t done, size_t total)>& onProgress, const bool* cancelFlag,
-                     size_t* outPackedPages) {
+                     size_t* outPackedPages, bool (*shouldCancel)(void*), void* cancelCtx) {
   if (outPackedPages) *outPackedPages = 0;
   if (imagePaths.empty() || imagePaths.size() > 65535 || pageWidth == 0 || pageHeight == 0) {
     return false;
@@ -392,14 +454,26 @@ bool buildChapterXtc(const std::vector<std::string>& imagePaths, const std::stri
   std::vector<xtc::PageTableEntry> packedEntries;
   packedEntries.reserve(imagePaths.size());
 
+  auto isCancelled = [&]() -> bool {
+    return (cancelFlag && *cancelFlag) || (shouldCancel && shouldCancel(cancelCtx));
+  };
+
   for (size_t i = 0; ok && i < imagePaths.size(); ++i) {
-    if (cancelFlag && *cancelFlag) {
+    if (isCancelled()) {
       ok = false;
       break;
     }
     if (onProgress) onProgress(i, imagePaths.size());
+    if (isCancelled()) {
+      ok = false;
+      break;
+    }
 
-    if (!convertImageTo1BitBmp(imagePaths[i], tempBmpPath, pageWidth, pageHeight)) {
+    if (!convertImageTo1BitBmp(imagePaths[i], tempBmpPath, pageWidth, pageHeight, shouldCancel, cancelCtx)) {
+      if (isCancelled()) {
+        ok = false;
+        break;
+      }
       LOG_ERR("NEKO", "Skipping undecodable page %u/%u: %s", static_cast<unsigned>(i + 1),
               static_cast<unsigned>(imagePaths.size()), imagePaths[i].c_str());
       continue;
@@ -412,7 +486,7 @@ bool buildChapterXtc(const std::vector<std::string>& imagePaths, const std::stri
     }
 
     xtc::PageTableEntry entry{};
-    const bool appended = appendBmpAsXtgPage(bmpIn, xtcOut, pageWidth, pageHeight, entry);
+    const bool appended = appendBmpAsXtgPage(bmpIn, xtcOut, pageWidth, pageHeight, entry, shouldCancel, cancelCtx);
     bmpIn.close();
     Storage.remove(tempBmpPath.c_str());
     if (!appended) {

@@ -92,7 +92,7 @@ class PageSession {
   PageSession& operator=(const PageSession&) = delete;
 
   bool downloadToFile(const std::string& url, const std::string& destPath, const bool* cancelFlag,
-                      std::string& outError);
+                      std::string& outError, const std::function<bool()>& shouldCancel = {});
   uint64_t totalBytesDownloaded() const;
   void close();
 
@@ -107,11 +107,14 @@ bool fetchMangaList(const std::string& query, int limit, int offset, std::vector
 bool fetchLatestReadable(int limit, int offset, std::vector<MangaSummary>& outManga, int& outTotal,
                          std::string& outError);
 ChapterFeedStatus fetchChapterList(const std::string& mangaId, int limit, int offset,
-                                   std::vector<MangaChapter>& outChapters, int& outTotal, std::string& outError);
-bool fetchMangaCoverFilename(const std::string& mangaId, std::string& outCoverFile, std::string& outError);
-bool fetchAtHomeServer(const std::string& chapterId, AtHomeInfo& outInfo, std::string& outError);
+                                   std::vector<MangaChapter>& outChapters, int& outTotal, std::string& outError,
+                                   const std::function<bool()>& shouldCancel = {});
+bool fetchMangaCoverFilename(const std::string& mangaId, std::string& outCoverFile, std::string& outError,
+                             const std::function<bool()>& shouldCancel = {});
+bool fetchAtHomeServer(const std::string& chapterId, AtHomeInfo& outInfo, std::string& outError,
+                       const std::function<bool()>& shouldCancel = {});
 bool downloadPageToFile(const std::string& url, const std::string& destPath, const bool* cancelFlag,
-                        std::string& outError);
+                        std::string& outError, const std::function<bool()>& shouldCancel = {});
 #endif
 
 }  // namespace neko
