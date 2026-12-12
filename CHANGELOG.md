@@ -6,6 +6,12 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 
 ## [CrossDeck v0.1.0] — Initial Distro Release (based on CrossInk v2.0.0)
 
+### Fixed — Firmware Updates
+- **Check for Updates now follows CrossDeck releases:** The over-the-air updater still pointed at upstream CrossPoint Reader's releases, so once upstream published a higher version number, a CrossDeck device would have been offered (and installed) stock CrossPoint firmware. It now checks `gustavochanchien/CrossDeck` and matches the `crossdeck-<board>-v<version>.bin` assets the release workflow publishes. Version tags with a leading `v` (such as `v2.2.0`) are now compared correctly too.
+- **Broken updates roll back on their own:** A newly installed firmware stays on probation until it mounts the SD card, draws its first screen, and runs the main loop. If it crashes or restarts before then, the device returns to the previous firmware.
+- **Safer downloads:** Updates check for enough free memory before connecting, and each download is verified against the release's published size and SHA-256 before it can boot. The update screen explains low-memory and failed-check errors.
+- **Stock microSD recovery:** Releases now include an `update.bin` copy of the X3/X4 image for installing CrossDeck from a stock unit's microSD recovery.
+
 ### Added — Personal Hub, App Platform & Companion PWA
 - **Reader Status Bar Presets & Compact Button Guides:** Accessible directly inside a book from the Reader Menu (`Status Bar`) and `Settings > Reader > Customise Status Bar` with live preview. Adds one-tap layout presets (**Standard**, **Button Guides**, **Clean** — battery, book %, and thin bottom progress bar, **Progress Bar**, and **Hide**) plus a **Button Guides** option (`Compact` single-row pill/aligned icons or `Bottom Row` directly above the 4 physical front buttons) that automatically follows your configured front-button mapping and orientation.
 - **CrossDeck Identity & Flat Chinese Junk Boat Icon:** New vector brand kit (`assets/branding/`), 120×120 1-bit monochrome boot/sleep splash (`Logo120.h`), light/dark web portal mark, and rounded PWA home screen icon.
