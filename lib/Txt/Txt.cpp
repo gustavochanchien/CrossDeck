@@ -29,7 +29,7 @@ std::string Txt::findCompanionCoverImage(const std::string& filepath) {
     if (Storage.exists(coverPath.c_str())) return coverPath;
   }
 
-  const char* coverNames[] = {"cover", "Cover", "COVER"};
+  const char* coverNames[] = {"cover", "Cover", "COVER", ".cover"};
   for (const auto& name : coverNames) {
     for (const auto& ext : extensions) {
       std::string coverPath = folder + "/" + std::string(name) + ext;

@@ -10,8 +10,11 @@
 #include <Bitmap.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <Txt.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+
+#include <cstring>
 
 namespace {
 void yieldDuringThumbnail(uint8_t& rowsSinceYield) {
@@ -59,6 +62,43 @@ bool Xtc::clearCache() const {
 
   LOG_DBG("XTC", "Cache cleared successfully");
   return true;
+}
+
+bool Xtc::clearCoverCache() const {
+  if (!Storage.exists(cachePath.c_str())) {
+    return true;
+  }
+
+  HalFile dir = Storage.open(cachePath.c_str());
+  if (!dir || !dir.isDirectory()) {
+    return false;
+  }
+
+  std::vector<std::string> toRemove;
+  char name[96];
+  for (HalFile entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
+    if (!entry.isDirectory()) {
+      name[0] = '\0';
+      entry.getName(name, sizeof(name));
+      const size_t len = std::strlen(name);
+      const bool isCoverBmp = std::strcmp(name, "cover.bmp") == 0;
+      const bool isThumbBmp = len > 10 && std::strncmp(name, "thumb_", 6) == 0 &&
+                              std::strcmp(name + len - 4, ".bmp") == 0;
+      if (isCoverBmp || isThumbBmp) {
+        toRemove.push_back(cachePath + "/" + name);
+      }
+    }
+    entry.close();
+  }
+  dir.close();
+
+  bool ok = true;
+  for (const auto& p : toRemove) {
+    if (!Storage.remove(p.c_str())) {
+      ok = false;
+    }
+  }
+  return ok;
 }
 
 void Xtc::setupCacheDir() const {
@@ -147,6 +187,17 @@ bool Xtc::generateCoverBmp() const {
 
   // Setup cache directory
   setupCacheDir();
+
+  // Prefer a companion cover image (e.g. series /.cover.jpg or cover.jpg) when available
+  // so manga chapters display official series cover art rather than chapter page 1.
+  const std::string companionCover = Txt::findCompanionCoverImage(filepath);
+  if (!companionCover.empty()) {
+    if (Txt::convertCoverImageToBmp(companionCover, getCoverBmpPath(), 0, false, false)) {
+      LOG_DBG("XTC", "Generated cover BMP from companion: %s", companionCover.c_str());
+      return true;
+    }
+    LOG_ERR("XTC", "Companion cover conversion failed (%s); falling back to page 0", companionCover.c_str());
+  }
 
   // Get first page info for cover
   xtc::PageInfo pageInfo;
@@ -377,6 +428,17 @@ bool Xtc::generateThumbBmp(int height) const {
 
   // Setup cache directory
   setupCacheDir();
+
+  // Prefer a companion cover image (e.g. series /.cover.jpg or cover.jpg) when available
+  // so manga chapters display official series cover art rather than chapter page 1.
+  const std::string companionCover = Txt::findCompanionCoverImage(filepath);
+  if (!companionCover.empty()) {
+    if (Txt::convertCoverImageToBmp(companionCover, getThumbBmpPath(height), height)) {
+      LOG_DBG("XTC", "Generated thumb BMP from companion: %s", companionCover.c_str());
+      return true;
+    }
+    LOG_ERR("XTC", "Companion thumb conversion failed (%s); falling back to page 0", companionCover.c_str());
+  }
 
   // Get first page info for cover
   xtc::PageInfo pageInfo;

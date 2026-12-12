@@ -96,6 +96,18 @@ void LibraryListActivity::onEnter() {
   // its persistence write never overlaps the long-lived index reader.
   if (RECENT_BOOKS.pruneMissing()) RECENT_BOOKS.saveToFile();
 
+  // One-time migration for manga downloaded on older builds before Neko-Lite marked library.idx dirty.
+  constexpr const char* kNekoLibSyncMarker = "/.crosspoint/neko_lib_v1";
+  if (Storage.exists("/Manga") && !Storage.exists(kNekoLibSyncMarker)) {
+    library::markLibraryIndexDirty();
+    HalFile marker;
+    if (Storage.openFileForWrite("LIB", kNekoLibSyncMarker, marker)) {
+      const uint8_t one = 1;
+      marker.write(&one, 1);
+      marker.close();
+    }
+  }
+
   // Rebuild when the index is missing, invalid, or was built with the other
   // metadata mode. Otherwise entering the screen stays instant.
   const bool readMetadata = SETTINGS.libraryUseMetadata != 0;

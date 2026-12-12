@@ -240,12 +240,28 @@ static void testValidatorsAndPaths() {
   assert(neko::formatChapterFilename("", "abcdef12-3456-7890-abcd-ef1234567890") == "Ch_Oneshot_abcdef12.xtc");
   assert(neko::buildChapterXtcPath("One Piece", "42", "11111111-1111-1111-1111-111111111111") ==
          "/Manga/One Piece/Ch_0042.xtc");
+  assert(neko::buildSeriesCoverPath("One Piece") == "/Manga/One Piece/.cover.jpg");
+  assert(neko::buildSeriesCoverPath("Berserk: Vol. 1 / Arc?") == "/Manga/Berserk Vol. 1 Arc/.cover.jpg");
 
   const std::string searchUrl = neko::buildSearchUrl("Chainsaw Man", 8, 0);
   assert(searchUrl.find("https://api.mangadex.org/manga?") == 0);
   assert(searchUrl.find("title=Chainsaw%20Man") != std::string::npos);
   assert(searchUrl.find("hasAvailableChapters=true") != std::string::npos);
+  assert(searchUrl.find("includes%5B%5D=cover_art") != std::string::npos);
   assert(searchUrl.find('[') == std::string::npos && searchUrl.find(']') == std::string::npos);
+
+  const std::string detailUrl = neko::buildMangaDetailUrl("a1c7c817-4e59-43b7-9365-09675a149a6f");
+  assert(detailUrl == "https://api.mangadex.org/manga/a1c7c817-4e59-43b7-9365-09675a149a6f?includes%5B%5D=cover_art");
+  assert(neko::buildMangaDetailUrl("not-a-uuid").empty());
+
+  assert(neko::buildCoverImageUrl("a1c7c817-4e59-43b7-9365-09675a149a6f", "abc-123.png", 512) ==
+         "https://uploads.mangadex.org/covers/a1c7c817-4e59-43b7-9365-09675a149a6f/abc-123.png.512.jpg");
+  assert(neko::buildCoverImageUrl("a1c7c817-4e59-43b7-9365-09675a149a6f", "abc-123.jpg", 256) ==
+         "https://uploads.mangadex.org/covers/a1c7c817-4e59-43b7-9365-09675a149a6f/abc-123.jpg.256.jpg");
+  assert(neko::buildCoverImageUrl("a1c7c817-4e59-43b7-9365-09675a149a6f", "abc-123.jpg", 0) ==
+         "https://uploads.mangadex.org/covers/a1c7c817-4e59-43b7-9365-09675a149a6f/abc-123.jpg");
+  assert(neko::buildCoverImageUrl("not-a-uuid", "abc.jpg", 512).empty());
+  assert(neko::buildCoverImageUrl("a1c7c817-4e59-43b7-9365-09675a149a6f", "../evil.jpg", 512).empty());
 
   const std::string latestUrl = neko::buildLatestReadableUrl(14, 0);
   assert(latestUrl.find("https://api.mangadex.org/chapter?") == 0);
@@ -301,7 +317,10 @@ static void testMangaSearchSax() {
           "year": 1997,
           "tags": [{"id": "00000000-0000-0000-0000-000000000001", "type": "tag", "attributes": {"name": {"en": "Action"}}}]
         },
-        "relationships": [{"id": "00000000-0000-0000-0000-000000000002", "type": "author"}]
+        "relationships": [
+          {"id": "00000000-0000-0000-0000-000000000002", "type": "author"},
+          {"id": "00000000-0000-0000-0000-000000000003", "type": "cover_art", "attributes": {"fileName": "cover-onepiece.jpg"}}
+        ]
       },
       {
         "id": "b2d8d928-5f60-54c8-a476-1a786b25ab70",
@@ -311,7 +330,10 @@ static void testMangaSearchSax() {
           "altTitles": [{"en": "Frieren: Beyond Journey's End"}],
           "status": "ongoing",
           "year": 2020
-        }
+        },
+        "relationships": [
+          {"attributes": {"fileName": "frieren-vol1.png"}, "type": "cover_art", "id": "00000000-0000-0000-0000-000000000004"}
+        ]
       },
       {
         "id": "c3e9ea39-6071-65d9-b587-2b897c36bc81",
@@ -321,7 +343,10 @@ static void testMangaSearchSax() {
           "altTitles": [{"en": "English Alt Title"}],
           "status": "completed",
           "year": 2015
-        }
+        },
+        "relationships": [
+          {"id": "00000000-0000-0000-0000-000000000005", "type": "cover_art", "attributes": {"fileName": "../traversal.jpg"}}
+        ]
       },
       {
         "id": "bad-id-ignored",
@@ -340,11 +365,30 @@ static void testMangaSearchSax() {
   assert(list[0].title == "One Piece");
   assert(list[0].status == "ongoing");
   assert(list[0].year == 1997);
+  assert(list[0].coverFile == "cover-onepiece.jpg");
   assert(list[1].title == "Sousou no Frieren");
   assert(list[1].year == 2020);
+  assert(list[1].coverFile == "frieren-vol1.png");
   assert(list[2].title == "English Alt Title");
   assert(list[2].status == "completed");
-  std::printf("PASS: MangaDex /manga SAX parser (%zu entries)\n", list.size());
+  assert(list[2].coverFile.empty());
+
+  const std::string detailJson = R"({
+    "result": "ok",
+    "response": "entity",
+    "data": {
+      "id": "a1c7c817-4e59-43b7-9365-09675a149a6f",
+      "type": "manga",
+      "relationships": [
+        {"id": "00000000-0000-0000-0000-000000000002", "type": "author"},
+        {"id": "00000000-0000-0000-0000-000000000003", "type": "cover_art", "attributes": {"volume": "1", "fileName": "dorohedoro-v1.jpg"}}
+      ]
+    }
+  })";
+  std::string coverFile;
+  assert(neko::parseMangaDetailCoverJson(detailJson, coverFile));
+  assert(coverFile == "dorohedoro-v1.jpg");
+  std::printf("PASS: MangaDex /manga + detail cover_art SAX parsers (%zu entries)\n", list.size());
 }
 
 static void testChapterFeedSax() {

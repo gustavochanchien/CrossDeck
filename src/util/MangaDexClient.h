@@ -8,9 +8,10 @@
 namespace neko {
 
 struct MangaSummary {
-  std::string id;      // MangaDex UUID
-  std::string title;   // Preferred English / romaji / primary title
-  std::string status;  // ongoing, completed, hiatus, cancelled
+  std::string id;         // MangaDex UUID
+  std::string title;      // Preferred English / romaji / primary title
+  std::string status;     // ongoing, completed, hiatus, cancelled
+  std::string coverFile;  // Optional MangaDex cover_art attributes.fileName
   uint16_t year = 0;
 };
 
@@ -54,9 +55,12 @@ std::string sanitizePathComponent(const std::string& raw, size_t maxLen = 48);
 std::string formatChapterFilename(const std::string& chapterNum, const std::string& chapterId);
 std::string buildChapterXtcPath(const std::string& mangaTitle, const std::string& chapterNum,
                                 const std::string& chapterId);
+std::string buildSeriesCoverPath(const std::string& mangaTitle);
 
 std::string buildSearchUrl(const std::string& query, int limit = 8, int offset = 0);
 std::string buildLatestReadableUrl(int limit = 16, int offset = 0);
+std::string buildMangaDetailUrl(const std::string& mangaId);
+std::string buildCoverImageUrl(const std::string& mangaId, const std::string& coverFilename, int sizePx = 512);
 std::string buildChapterFeedUrl(const std::string& mangaId, int limit = 20, int offset = 0);
 std::string buildChapterProbeUrl(const std::string& mangaId, bool englishOnly = true);
 std::string buildAtHomeUrl(const std::string& chapterId);
@@ -64,6 +68,7 @@ std::string buildAtHomeUrl(const std::string& chapterId);
 // Streaming SAX parsers for MangaDex API v5 responses (can be fed chunk-by-chunk or whole string)
 bool parseMangaSearchJson(const std::string& json, std::vector<MangaSummary>& outManga, int& outTotal);
 bool parseLatestReadableJson(const std::string& json, std::vector<MangaSummary>& outManga, int& outTotal);
+bool parseMangaDetailCoverJson(const std::string& json, std::string& outCoverFile);
 bool parseChapterFeedJson(const std::string& json, std::vector<MangaChapter>& outChapters, int& outTotal);
 bool parseTotalOnlyJson(const std::string& json, int& outTotal);
 bool parseAtHomeServerJson(const std::string& json, AtHomeInfo& outInfo);
@@ -103,6 +108,7 @@ bool fetchLatestReadable(int limit, int offset, std::vector<MangaSummary>& outMa
                          std::string& outError);
 ChapterFeedStatus fetchChapterList(const std::string& mangaId, int limit, int offset,
                                    std::vector<MangaChapter>& outChapters, int& outTotal, std::string& outError);
+bool fetchMangaCoverFilename(const std::string& mangaId, std::string& outCoverFile, std::string& outError);
 bool fetchAtHomeServer(const std::string& chapterId, AtHomeInfo& outInfo, std::string& outError);
 bool downloadPageToFile(const std::string& url, const std::string& destPath, const bool* cancelFlag,
                         std::string& outError);

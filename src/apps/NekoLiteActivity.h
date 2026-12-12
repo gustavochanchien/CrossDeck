@@ -200,6 +200,8 @@ class NekoLiteActivity final : public Activity {
   void doFetchChapters();
   bool downloadBestPage(neko::PageSession& session, const neko::AtHomeInfo& atHome, size_t pageIdx,
                         const std::string& destPath, const bool* cancelFlag, std::string& outErr) const;
+  void refreshSeriesCoverCaches(const std::string& seriesDirPath) const;
+  void ensureSeriesCoverDownloaded(const bool* cancelFlag);
   void doDownloadAndConvertChapter();
   void doDownloadSeries();
   void doStartStream();

@@ -76,7 +76,7 @@ void HomeActivity::fillCoverGridFromLibrary() {
   }
   auto& index = reader->index;
   auto& record = reader->record;
-  if (!index.open(library::libraryIndexPath())) {
+  if (library::isLibraryIndexDirty() || !index.open(library::libraryIndexPath())) {
     index.close();
     GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
     library::BuildStats stats;
@@ -109,6 +109,8 @@ static std::vector<std::string> gridCoverFailures;
 static bool gridCoverFailed(const std::string& path) {
   return std::find(gridCoverFailures.begin(), gridCoverFailures.end(), path) != gridCoverFailures.end();
 }
+
+void HomeActivity::clearCoverFailureCache() { gridCoverFailures.clear(); }
 
 void HomeActivity::resolveGridCoverPaths() {
   for (auto& book : recentBooks) {
@@ -214,48 +216,95 @@ bool HomeActivity::loadRecentCovers(int coverHeight) {
       if (showingLoading) GUI.fillPopupProgress(renderer, popupRect, progress * 100 / recentBooks.size());
       continue;
     }
+    if (gridCoverFailed(book.path)) {
+      book.coverBmpPath.clear();
+      progress++;
+      continue;
+    }
+
+    const bool wasEmptyCoverPath = book.coverBmpPath.empty();
+    if (wasEmptyCoverPath) {
+      if (FsHelpers::hasReflowableBookExtension(book.path)) {
+        auto epub = makeUniqueNoThrow<Epub>(book.path, "/.crosspoint");
+        if (epub) book.coverBmpPath = epub->getThumbBmpPath();
+      } else if (FsHelpers::hasXtcExtension(book.path)) {
+        auto xtc = makeUniqueNoThrow<Xtc>(book.path, "/.crosspoint");
+        if (xtc) book.coverBmpPath = xtc->getThumbBmpPath();
+      }
+    }
+
     if (!book.coverBmpPath.empty()) {
       std::string coverPath = UITheme::getCoverThumbPath(book.coverBmpPath, thumbHeight);
-      if (!Storage.exists(coverPath.c_str())) {
+      if (Storage.exists(coverPath.c_str())) {
+        if (wasEmptyCoverPath) {
+          RECENT_BOOKS.updateBook(book.path, book.title, book.author, book.coverBmpPath);
+        }
+      } else {
         // If epub/txt/md, try to load the metadata for title/author and cover
         if (FsHelpers::hasReflowableBookExtension(book.path)) {
-          Epub epub(book.path, "/.crosspoint");
-          // Skip loading css since we only need metadata here
-          const bool cacheLoaded = epub.load(false, true);
+          auto epub = makeUniqueNoThrow<Epub>(book.path, "/.crosspoint");
+          if (epub) {
+            const bool isTextBook = Txt::isTxtOrMd(book.path);
+            const auto companionCover = isTextBook ? Txt::findCompanionCoverImage(book.path) : std::string();
+            if (isTextBook && companionCover.empty()) {
+              gridCoverFailures.push_back(book.path);
+              book.coverBmpPath.clear();
+            } else {
+              // Skip loading css since we only need metadata here
+              const bool cacheLoaded = !isTextBook && epub->load(false, true);
 
-          // Try to generate thumbnail image for Continue Reading card
-          if (!showingLoading) {
-            showingLoading = true;
-            popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+              // Try to generate thumbnail image for Continue Reading card
+              if (!showingLoading) {
+                showingLoading = true;
+                popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+              }
+              GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
+              bool success = false;
+              if (isTextBook) {
+                epub->setupCacheDir();
+                success = Txt::convertCoverImageToBmp(companionCover, coverPath, thumbHeight);
+              } else {
+                // Without a book cache (e.g. after "Delete Book Cache") there is no cached metadata,
+                // so read the cover location straight from the EPUB.
+                success = cacheLoaded ? epub->generateThumbBmp(thumbHeight)
+                                      : epub->generateThumbBmpFromSource(thumbHeight);
+              }
+              if (success) {
+                if (wasEmptyCoverPath) {
+                  RECENT_BOOKS.updateBook(book.path, book.title, book.author, book.coverBmpPath);
+                }
+              } else {
+                gridCoverFailures.push_back(book.path);
+                book.coverBmpPath.clear();
+              }
+              coverRendered = false;
+              if (!hubHomeUi) requestUpdate();
+            }
           }
-          GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
-          // Without a book cache (e.g. after "Delete Book Cache") there is no cached metadata,
-          // so read the cover location straight from the EPUB.
-          bool success =
-              cacheLoaded ? epub.generateThumbBmp(thumbHeight) : epub.generateThumbBmpFromSource(thumbHeight);
-          if (!success) {
-            RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
-            book.coverBmpPath = "";
-          }
-          coverRendered = false;
-          requestUpdate();
         } else if (FsHelpers::hasXtcExtension(book.path)) {
           // Handle XTC file
-          Xtc xtc(book.path, "/.crosspoint");
-          if (xtc.load()) {
+          auto xtc = makeUniqueNoThrow<Xtc>(book.path, "/.crosspoint");
+          if (xtc && xtc->load()) {
             // Try to generate thumbnail image for Continue Reading card
             if (!showingLoading) {
               showingLoading = true;
               popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
             }
             GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
-            bool success = xtc.generateThumbBmp(thumbHeight);
-            if (!success) {
-              RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
-              book.coverBmpPath = "";
+            const bool success = xtc->generateThumbBmp(thumbHeight);
+            if (success) {
+              if (wasEmptyCoverPath) {
+                RECENT_BOOKS.updateBook(book.path, book.title, book.author, book.coverBmpPath);
+              }
+            } else {
+              gridCoverFailures.push_back(book.path);
+              book.coverBmpPath.clear();
             }
             coverRendered = false;
-            requestUpdate();
+            if (!hubHomeUi) requestUpdate();
+          } else {
+            gridCoverFailures.push_back(book.path);
+            book.coverBmpPath.clear();
           }
         }
       }
@@ -730,6 +779,7 @@ void HomeActivity::render(RenderLock&&) {
 
   renderer.clearScreen();
   if (hubHomeUi) {
+    hubHomeUi->computeLayout();
     if (!recentsLoaded && !recentsLoading && !recentBooks.empty()) {
       recentsLoading = true;
       loadRecentCovers(hubHomeUi->heroCoverHeight());

@@ -48,8 +48,9 @@ class HubHomeUi final {
     uint64_t sdUsedBytes = 0;
   };
 
-  explicit HubHomeUi(GfxRenderer& renderer) : renderer(renderer) {}
+  explicit HubHomeUi(GfxRenderer& renderer) : renderer(renderer) { computeLayout(); }
 
+  void computeLayout();
   void render(const State& state);
   int hitTest(int x, int y) const;
   TileAction tileActionAt(int tileIndex) const;
@@ -67,7 +68,6 @@ class HubHomeUi final {
   std::array<Rect, TILE_COUNT> tileRects;
   int lastHeroCoverHeight = 180;
 
-  void computeLayout();
   void drawGlanceStrip(const State& state);
   void drawHeroCard(const State& state, bool selected);
   void drawTile(int tileIndex, const TileSpec& spec, bool selected);

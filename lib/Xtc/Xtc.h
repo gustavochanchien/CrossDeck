@@ -46,6 +46,12 @@ class Xtc {
   bool clearCache() const;
 
   /**
+   * Clear cached cover and thumbnail BMPs while preserving reading progress.
+   * @return true if cache directory did not exist or cover files were cleaned
+   */
+  bool clearCoverCache() const;
+
+  /**
    * Setup cache directory
    */
   void setupCacheDir() const;

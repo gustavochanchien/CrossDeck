@@ -16,6 +16,7 @@
 #include <I18n.h>
 #include <Memory.h>
 #include <PNGdec.h>
+#include <Txt.h>
 #include <Xtc.h>
 
 #include <algorithm>
@@ -1379,7 +1380,36 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
     const int covW = std::min((bw * 28) / 100, (covH * 2) / 3);
     const Rect covRect{bx, by, covW, covH};
     bool covDrawn = false;
-    const std::string thumbPath = UITheme::getCoverThumbPath(activeBook->coverBmpPath, covRect.height);
+    std::string thumbPath = UITheme::getCoverThumbPath(activeBook->coverBmpPath, covRect.height);
+    if (thumbPath.empty() || !Storage.exists(thumbPath.c_str())) {
+      if (FsHelpers::hasXtcExtension(activeBook->path)) {
+        auto xtc = makeUniqueNoThrow<Xtc>(activeBook->path, "/.crosspoint");
+        if (xtc) {
+          const std::string target = xtc->getThumbBmpPath(covRect.height);
+          if (Storage.exists(target.c_str()) || (xtc->load() && xtc->generateThumbBmp(covRect.height))) {
+            thumbPath = target;
+          }
+        }
+      } else if (FsHelpers::hasReflowableBookExtension(activeBook->path)) {
+        auto epub = makeUniqueNoThrow<Epub>(activeBook->path, "/.crosspoint");
+        if (epub) {
+          const std::string target = epub->getThumbBmpPath(covRect.height);
+          if (Storage.exists(target.c_str())) {
+            thumbPath = target;
+          } else if (Txt::isTxtOrMd(activeBook->path)) {
+            const auto companion = Txt::findCompanionCoverImage(activeBook->path);
+            if (!companion.empty()) {
+              epub->setupCacheDir();
+              if (Txt::convertCoverImageToBmp(companion, target, covRect.height)) {
+                thumbPath = target;
+              }
+            }
+          } else if (epub->generateThumbBmpFromSource(covRect.height)) {
+            thumbPath = target;
+          }
+        }
+      }
+    }
     if (!thumbPath.empty() && Storage.exists(thumbPath.c_str())) {
       HalFile f;
       if (Storage.openFileForRead("SLP", thumbPath.c_str(), f)) {

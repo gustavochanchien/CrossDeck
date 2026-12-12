@@ -7,9 +7,11 @@
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
+#include <LibraryBuilder.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <WiFi.h>
+#include <Xtc.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -19,6 +21,7 @@
 #include "CrossPointState.h"
 #include "SilentRestart.h"
 #include "WifiCredentialStore.h"
+#include "activities/home/HomeActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
@@ -348,7 +351,10 @@ int NekoLiteActivity::deleteReadChaptersInSeries(const std::string& seriesDir) {
   scanChaptersForSeries(seriesDir);
   if (activeSeriesChapters.empty()) {
     const std::string dirPath = std::string(kMangaRootDir) + "/" + seriesDir;
-    Storage.rmdir(dirPath.c_str());
+    Storage.removeDir(dirPath.c_str());
+  }
+  if (deleted > 0) {
+    library::markLibraryIndexDirty();
   }
   scanDownloadedSeries(true);
   return deleted;
@@ -762,6 +768,17 @@ void NekoLiteActivity::doFetchChapters() {
     return;
   }
 
+  // If this series already has offline chapters on SD but no series cover art yet,
+  // backfill .cover.jpg opportunistically while Wi-Fi is already up.
+  const std::string coverPath = neko::buildSeriesCoverPath(selectedManga.title);
+  const size_t coverSlash = coverPath.rfind('/');
+  if (coverSlash != std::string::npos && coverSlash > 0 && !Storage.exists(coverPath.c_str())) {
+    const std::string seriesDirPath = coverPath.substr(0, coverSlash);
+    if (Storage.exists(seriesDirPath.c_str())) {
+      ensureSeriesCoverDownloaded(nullptr);
+    }
+  }
+
   {
     RenderLock lock(*this);
     chapterList = std::move(results);
@@ -832,6 +849,82 @@ bool NekoLiteActivity::downloadBestPage(neko::PageSession& session, const neko::
   Storage.remove(destPath.c_str());
   if (outErr.empty()) outErr = "Unsupported or oversized manga image";
   return false;
+}
+
+void NekoLiteActivity::refreshSeriesCoverCaches(const std::string& seriesDirPath) const {
+  HalFile dir = Storage.open(seriesDirPath.c_str(), O_RDONLY);
+  if (!dir || !dir.isDirectory()) return;
+
+  std::vector<std::string> xtcPaths;
+  char name[96];
+  while (xtcPaths.size() < kMaxSeriesChaptersScan) {
+    HalFile f = dir.openNextFile();
+    if (!f) break;
+    if (!f.isDirectory()) {
+      name[0] = '\0';
+      f.getName(name, sizeof(name));
+      const std::string fn(name);
+      if (!fn.empty() && fn[0] != '.' && endsWithIgnoreCase(fn, ".xtc")) {
+        xtcPaths.push_back(seriesDirPath + "/" + fn);
+      }
+    }
+    f.close();
+  }
+  dir.close();
+
+  for (const auto& p : xtcPaths) {
+    Xtc xtc(p, "/.crosspoint");
+    xtc.clearCoverCache();
+  }
+  HomeActivity::clearCoverFailureCache();
+}
+
+void NekoLiteActivity::ensureSeriesCoverDownloaded(const bool* cancelFlag) {
+  if (cancelFlag && *cancelFlag) return;
+  if (selectedManga.title.empty() || !neko::isValidUuid(selectedManga.id)) return;
+
+  const std::string coverPath = neko::buildSeriesCoverPath(selectedManga.title);
+  if (Storage.exists(coverPath.c_str())) return;
+
+  if (selectedManga.coverFile.empty()) {
+    std::string metaErr;
+    if (!neko::fetchMangaCoverFilename(selectedManga.id, selectedManga.coverFile, metaErr)) {
+      LOG_INF("NEKO", "Cover metadata unavailable for %s: %s", selectedManga.id.c_str(), metaErr.c_str());
+      return;
+    }
+  }
+  if (cancelFlag && *cancelFlag) return;
+
+  const std::string coverUrl = neko::buildCoverImageUrl(selectedManga.id, selectedManga.coverFile, 512);
+  if (coverUrl.empty()) return;
+
+  const size_t slash = coverPath.rfind('/');
+  if (slash == std::string::npos || slash == 0) return;
+  const std::string seriesDirPath = coverPath.substr(0, slash);
+  if (!Storage.ensureDirectoryExists(seriesDirPath.c_str())) return;
+
+  std::string dlErr;
+  if (!neko::downloadPageToFile(coverUrl, coverPath, cancelFlag, dlErr)) {
+    LOG_INF("NEKO", "Cover download skipped (%s): %s", coverPath.c_str(), dlErr.c_str());
+    return;
+  }
+
+  // Validate JPEG magic header (0xFF 0xD8) so an error body is never kept as .cover.jpg
+  bool validJpeg = false;
+  HalFile check;
+  if (Storage.openFileForRead("NEKO", coverPath.c_str(), check)) {
+    uint8_t magic[2] = {0, 0};
+    validJpeg = (check.read(magic, 2) == 2 && magic[0] == 0xFF && magic[1] == 0xD8);
+    check.close();
+  }
+  if (!validJpeg) {
+    LOG_ERR("NEKO", "Downloaded cover was not valid JPEG; removing %s", coverPath.c_str());
+    Storage.remove(coverPath.c_str());
+    return;
+  }
+
+  LOG_INF("NEKO", "Saved series cover art: %s", coverPath.c_str());
+  refreshSeriesCoverCaches(seriesDirPath);
 }
 
 void NekoLiteActivity::doStartStream() {
@@ -1063,6 +1156,9 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
     return;
   }
 
+  // Fetch official MangaDex series cover art once per series while Wi-Fi is still connected.
+  ensureSeriesCoverDownloaded(&cancelled);
+
   // Phase 2: Disconnect Wi-Fi BEFORE image decoding to reclaim ~50+ KB heap on ESP32-C3!
   {
     RenderLock lock(*this);
@@ -1130,6 +1226,7 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
     return;
   }
 
+  library::markLibraryIndexDirty();
   scanDownloadedSeries();
   {
     RenderLock lock(*this);
@@ -1232,6 +1329,7 @@ void NekoLiteActivity::doDownloadSeries() {
   uint64_t seriesDlMs = 0;
   uint64_t seriesSmoothedBps = 0;
   size_t seriesDlPages = 0;
+  bool coverChecked = false;
 
   auto checkCancel = [&]() -> bool {
     resetTaskWatchdogIfSubscribed();
@@ -1268,6 +1366,11 @@ void NekoLiteActivity::doDownloadSeries() {
         }
         return;
       }
+    }
+
+    if (!coverChecked) {
+      coverChecked = true;
+      ensureSeriesCoverDownloaded(&cancelled);
     }
 
     cleanupTempDir();
@@ -1490,6 +1593,7 @@ void NekoLiteActivity::doDownloadSeries() {
       Storage.removeDir(sc.tmpDir.c_str());
       if (built && neko::chapterDownloadMeetsCompleteness(packedPages, sc.files.size())) {
         savedCount++;
+        library::markLibraryIndexDirty();
         clearFailedPath(sc.outXtcPath);
         if (firstReadyPath.empty()) firstReadyPath = sc.outXtcPath;
       } else {
@@ -2175,6 +2279,7 @@ void NekoLiteActivity::loop() {
       }
       // Delete entire series folder from SD and clear its read history so re-downloads start clean.
       Storage.removeDir(dirPath.c_str());
+      library::markLibraryIndexDirty();
       if (readStore.clearSeries(seriesName) > 0) {
         readStore.save();
       }
@@ -2312,10 +2417,11 @@ void NekoLiteActivity::loop() {
         const std::string path = dc.fullPath;
         const std::string series = dc.series;
         Storage.remove(path.c_str());
+        library::markLibraryIndexDirty();
         scanChaptersForSeries(series);
         if (activeSeriesChapters.empty()) {
           const std::string dirPath = std::string(kMangaRootDir) + "/" + series;
-          Storage.rmdir(dirPath.c_str());
+          Storage.removeDir(dirPath.c_str());
           scanDownloadedSeries(true);
           {
             RenderLock lock(*this);

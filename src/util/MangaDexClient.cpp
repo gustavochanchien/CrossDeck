@@ -61,6 +61,9 @@ class MangaSearchSax {
     TITLE_OBJ,
     ALT_TITLES_ARR,
     ALT_TITLE_OBJ,
+    REL_ARRAY,
+    REL_OBJ,
+    REL_ATTRS_OBJ,
     SKIP,
   };
 
@@ -78,6 +81,8 @@ class MangaSearchSax {
   std::string curTitleFallback_;
   std::string curAltTitleEn_;
   bool curIsManga_ = false;
+  bool curRelIsCover_ = false;
+  std::string curRelFileName_;
 
   Scope topScope() const { return stack_.empty() ? Scope::ROOT : stack_.back(); }
 
@@ -88,6 +93,8 @@ class MangaSearchSax {
     curTitleFallback_.clear();
     curAltTitleEn_.clear();
     curIsManga_ = false;
+    curRelIsCover_ = false;
+    curRelFileName_.clear();
   }
 
   void commitCur() {
@@ -142,6 +149,14 @@ class MangaSearchSax {
       if (s->pendingKey_ == "en" && s->curAltTitleEn_.empty() && len > 0) {
         s->curAltTitleEn_.assign(val, std::min<size_t>(len, 120));
       }
+    } else if (sc == Scope::REL_OBJ) {
+      if (s->pendingKey_ == "type") {
+        s->curRelIsCover_ = (len == 9 && memcmp(val, "cover_art", 9) == 0);
+      }
+    } else if (sc == Scope::REL_ATTRS_OBJ) {
+      if (s->pendingKey_ == "fileName" && len > 0) {
+        s->curRelFileName_.assign(val, std::min<size_t>(len, 128));
+      }
     }
     s->pendingKey_.clear();
   }
@@ -181,6 +196,12 @@ class MangaSearchSax {
         s->stack_.push_back(Scope::TITLE_OBJ);
       } else if (parent == Scope::ALT_TITLES_ARR) {
         s->stack_.push_back(Scope::ALT_TITLE_OBJ);
+      } else if (parent == Scope::REL_ARRAY) {
+        s->curRelIsCover_ = false;
+        s->curRelFileName_.clear();
+        s->stack_.push_back(Scope::REL_OBJ);
+      } else if (parent == Scope::REL_OBJ && s->pendingKey_ == "attributes") {
+        s->stack_.push_back(Scope::REL_ATTRS_OBJ);
       } else {
         s->stack_.push_back(Scope::SKIP);
       }
@@ -193,7 +214,13 @@ class MangaSearchSax {
     if (!s->stack_.empty()) {
       const Scope ended = s->stack_.back();
       s->stack_.pop_back();
-      if (ended == Scope::MANGA_OBJ) {
+      if (ended == Scope::REL_OBJ) {
+        if (s->curRelIsCover_ && s->cur_.coverFile.empty() && isSafePageFilename(s->curRelFileName_)) {
+          s->cur_.coverFile = std::move(s->curRelFileName_);
+        }
+        s->curRelIsCover_ = false;
+        s->curRelFileName_.clear();
+      } else if (ended == Scope::MANGA_OBJ) {
         s->commitCur();
       }
     }
@@ -207,6 +234,8 @@ class MangaSearchSax {
       s->stack_.push_back(Scope::DATA_ARRAY);
     } else if (parent == Scope::ATTRS_OBJ && s->pendingKey_ == "altTitles") {
       s->stack_.push_back(Scope::ALT_TITLES_ARR);
+    } else if (parent == Scope::MANGA_OBJ && s->pendingKey_ == "relationships") {
+      s->stack_.push_back(Scope::REL_ARRAY);
     } else {
       s->stack_.push_back(Scope::SKIP);
     }
@@ -215,6 +244,129 @@ class MangaSearchSax {
 
   static void onArrEnd(void* ctx) {
     auto* s = static_cast<MangaSearchSax*>(ctx);
+    if (!s->stack_.empty()) s->stack_.pop_back();
+    s->pendingKey_.clear();
+  }
+};
+
+// ---------------------------------------------------------------------------
+// SAX parser: /manga/<id>?includes[]=cover_art (single manga cover filename)
+// ---------------------------------------------------------------------------
+class MangaDetailCoverSax {
+ public:
+  explicit MangaDetailCoverSax(std::string& outCover)
+      : outCover_(outCover),
+        parser_(new (std::nothrow) StreamingJsonParser(
+            JsonCallbacks{this, onKey, onString, onNumber, onBool, onNull, onObjStart, onObjEnd, onArrStart,
+                          onArrEnd, onStringPrefix})) {}
+
+  bool valid() const { return parser_ != nullptr; }
+  bool hasError() const { return !parser_ || parser_->hasError(); }
+  void feed(const char* data, size_t len) {
+    if (parser_) parser_->feed(data, len);
+  }
+  bool ok() const { return resultOk_ && !hasError(); }
+
+ private:
+  enum class Scope : uint8_t {
+    ROOT,
+    DATA_OBJ,
+    REL_ARRAY,
+    REL_OBJ,
+    REL_ATTRS_OBJ,
+    SKIP,
+  };
+
+  std::string& outCover_;
+  std::unique_ptr<StreamingJsonParser> parser_;
+  std::vector<Scope> stack_;
+  std::string pendingKey_;
+  bool resultOk_ = false;
+  bool curRelIsCover_ = false;
+  std::string curRelFileName_;
+
+  Scope topScope() const { return stack_.empty() ? Scope::ROOT : stack_.back(); }
+
+  static void onKey(void* ctx, const char* key, size_t len) {
+    static_cast<MangaDetailCoverSax*>(ctx)->pendingKey_.assign(key, len);
+  }
+
+  static void onString(void* ctx, const char* val, size_t len) {
+    auto* s = static_cast<MangaDetailCoverSax*>(ctx);
+    const Scope sc = s->topScope();
+    if (sc == Scope::ROOT) {
+      if (s->pendingKey_ == "result" && len == 2 && memcmp(val, "ok", 2) == 0) {
+        s->resultOk_ = true;
+      }
+    } else if (sc == Scope::REL_OBJ) {
+      if (s->pendingKey_ == "type") {
+        s->curRelIsCover_ = (len == 9 && memcmp(val, "cover_art", 9) == 0);
+      }
+    } else if (sc == Scope::REL_ATTRS_OBJ) {
+      if (s->pendingKey_ == "fileName" && len > 0) {
+        s->curRelFileName_.assign(val, std::min<size_t>(len, 128));
+      }
+    }
+    s->pendingKey_.clear();
+  }
+
+  static void onNumber(void* ctx, const char*, size_t) { static_cast<MangaDetailCoverSax*>(ctx)->pendingKey_.clear(); }
+  static void onBool(void* ctx, bool) { static_cast<MangaDetailCoverSax*>(ctx)->pendingKey_.clear(); }
+  static void onNull(void* ctx) { static_cast<MangaDetailCoverSax*>(ctx)->pendingKey_.clear(); }
+  static void onStringPrefix(void* ctx, const char*, size_t) {
+    static_cast<MangaDetailCoverSax*>(ctx)->pendingKey_.clear();
+  }
+
+  static void onObjStart(void* ctx) {
+    auto* s = static_cast<MangaDetailCoverSax*>(ctx);
+    if (s->stack_.empty()) {
+      s->stack_.push_back(Scope::ROOT);
+    } else {
+      const Scope parent = s->topScope();
+      if (parent == Scope::ROOT && s->pendingKey_ == "data") {
+        s->stack_.push_back(Scope::DATA_OBJ);
+      } else if (parent == Scope::REL_ARRAY) {
+        s->curRelIsCover_ = false;
+        s->curRelFileName_.clear();
+        s->stack_.push_back(Scope::REL_OBJ);
+      } else if (parent == Scope::REL_OBJ && s->pendingKey_ == "attributes") {
+        s->stack_.push_back(Scope::REL_ATTRS_OBJ);
+      } else {
+        s->stack_.push_back(Scope::SKIP);
+      }
+    }
+    s->pendingKey_.clear();
+  }
+
+  static void onObjEnd(void* ctx) {
+    auto* s = static_cast<MangaDetailCoverSax*>(ctx);
+    if (!s->stack_.empty()) {
+      const Scope ended = s->stack_.back();
+      s->stack_.pop_back();
+      if (ended == Scope::REL_OBJ) {
+        if (s->curRelIsCover_ && s->outCover_.empty() && isSafePageFilename(s->curRelFileName_)) {
+          s->outCover_ = std::move(s->curRelFileName_);
+        }
+        s->curRelIsCover_ = false;
+        s->curRelFileName_.clear();
+      }
+    }
+    s->pendingKey_.clear();
+  }
+
+  static void onArrStart(void* ctx) {
+    auto* s = static_cast<MangaDetailCoverSax*>(ctx);
+    const Scope parent = s->topScope();
+    if (parent == Scope::DATA_OBJ && s->pendingKey_ == "relationships") {
+      s->stack_.push_back(Scope::REL_ARRAY);
+    } else {
+      s->stack_.push_back(Scope::SKIP);
+    }
+    s->pendingKey_.clear();
+  }
+
+  static void onArrEnd(void* ctx) {
+    auto* s = static_cast<MangaDetailCoverSax*>(ctx);
     if (!s->stack_.empty()) s->stack_.pop_back();
     s->pendingKey_.clear();
   }
@@ -891,6 +1043,10 @@ std::string buildChapterXtcPath(const std::string& mangaTitle, const std::string
   return "/Manga/" + sanitizePathComponent(mangaTitle, 44) + "/" + formatChapterFilename(chapterNum, chapterId);
 }
 
+std::string buildSeriesCoverPath(const std::string& mangaTitle) {
+  return "/Manga/" + sanitizePathComponent(mangaTitle, 44) + "/.cover.jpg";
+}
+
 std::string extractUrlOrigin(const std::string& url) {
   const size_t schemeEnd = url.find("://");
   if (schemeEnd == std::string::npos) return {};
@@ -915,7 +1071,7 @@ std::string buildSearchUrl(const std::string& query, int limit, int offset) {
   std::string url = "https://api.mangadex.org/manga?limit=" + std::to_string(safeLimit) +
                     "&offset=" + std::to_string(safeOffset) +
                     "&availableTranslatedLanguage%5B%5D=en&hasAvailableChapters=true"
-                    "&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive";
+                    "&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive&includes%5B%5D=cover_art";
   if (!query.empty()) {
     url += "&order%5Brelevance%5D=desc&title=" + urlEncode(query);
   } else {
@@ -932,6 +1088,22 @@ std::string buildLatestReadableUrl(int limit, int offset) {
          "&translatedLanguage%5B%5D=en&includeEmptyPages=0&includeExternalUrl=0"
          "&contentRating%5B%5D=safe&contentRating%5B%5D=suggestive"
          "&order%5BreadableAt%5D=desc&includes%5B%5D=manga";
+}
+
+std::string buildMangaDetailUrl(const std::string& mangaId) {
+  if (!isValidUuid(mangaId)) return {};
+  return "https://api.mangadex.org/manga/" + mangaId + "?includes%5B%5D=cover_art";
+}
+
+std::string buildCoverImageUrl(const std::string& mangaId, const std::string& coverFilename, int sizePx) {
+  if (!isValidUuid(mangaId) || !isSafePageFilename(coverFilename)) return {};
+  std::string url = "https://uploads.mangadex.org/covers/" + mangaId + "/" + coverFilename;
+  if (sizePx == 256) {
+    url += ".256.jpg";
+  } else if (sizePx == 512) {
+    url += ".512.jpg";
+  }
+  return url;
 }
 
 std::string buildChapterFeedUrl(const std::string& mangaId, int limit, int offset) {
@@ -971,6 +1143,14 @@ bool parseLatestReadableJson(const std::string& json, std::vector<MangaSummary>&
   outManga.clear();
   outTotal = 0;
   LatestReadableSax sax(outManga, outTotal);
+  if (!sax.valid()) return false;
+  sax.feed(json.data(), json.size());
+  return sax.ok();
+}
+
+bool parseMangaDetailCoverJson(const std::string& json, std::string& outCoverFile) {
+  outCoverFile.clear();
+  MangaDetailCoverSax sax(outCoverFile);
   if (!sax.valid()) return false;
   sax.feed(json.data(), json.size());
   return sax.ok();
@@ -1350,6 +1530,27 @@ ChapterFeedStatus fetchChapterList(const std::string& mangaId, int limit, int of
   }
 
   return ChapterFeedStatus::NONE_FOUND;
+}
+
+bool fetchMangaCoverFilename(const std::string& mangaId, std::string& outCoverFile, std::string& outError) {
+  outCoverFile.clear();
+  outError.clear();
+  if (!isValidUuid(mangaId)) {
+    outError = "Invalid manga ID";
+    return false;
+  }
+
+  WifiPowerSaveGuard psGuard;
+  freeink::SecureHttpClient http;
+  const std::string url = buildMangaDetailUrl(mangaId);
+  return fetchJsonWithRetry(
+             http, url, "Cover metadata",
+             [&]() {
+               outCoverFile.clear();
+               return std::unique_ptr<MangaDetailCoverSax>(new (std::nothrow) MangaDetailCoverSax(outCoverFile));
+             },
+             outError) &&
+         !outCoverFile.empty();
 }
 
 bool fetchAtHomeServer(const std::string& chapterId, AtHomeInfo& outInfo, std::string& outError) {
