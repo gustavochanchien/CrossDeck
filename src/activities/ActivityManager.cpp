@@ -118,7 +118,7 @@ void ActivityManager::loop() {
     }
   }
 #endif
-  if (mappedInput.consumeSuppressedRelease()) return;
+  if (pendingAction != PendingAction::ReplaceForSleep && mappedInput.consumeSuppressedRelease()) return;
 
   if (currentActivity && currentActivity->requiresExclusiveStorageLoop()) {
     currentActivity->loop();

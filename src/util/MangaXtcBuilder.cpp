@@ -35,7 +35,7 @@ void probeJpegHeader(HalFile& file, MangaImageProbe& out) {
   const size_t fileSize = file.size();
   size_t pos = 2;
   int markersVisited = 0;
-  while (pos + 4 <= fileSize && markersVisited < 64) {
+  while (pos + 4 <= fileSize && markersVisited < 128) {
     markersVisited++;
     if (!file.seek(pos)) return;
     uint8_t b = 0;
@@ -356,7 +356,7 @@ bool buildChapterXtc(const std::vector<std::string>& imagePaths, const std::stri
   header.versionMajor = 1;
   header.versionMinor = 0;
   header.pageCount = 0;
-  header.readDirection = 0;
+  header.readDirection = 1;  // Manga RTL reading order
   header.hasMetadata = 1;
   header.hasThumbnails = 0;
   header.hasChapters = 0;

@@ -891,6 +891,24 @@ std::string buildChapterXtcPath(const std::string& mangaTitle, const std::string
   return "/Manga/" + sanitizePathComponent(mangaTitle, 44) + "/" + formatChapterFilename(chapterNum, chapterId);
 }
 
+std::string extractUrlOrigin(const std::string& url) {
+  const size_t schemeEnd = url.find("://");
+  if (schemeEnd == std::string::npos) return {};
+  const size_t hostStart = schemeEnd + 3;
+  if (hostStart >= url.size()) return {};
+  const size_t pathStart = url.find('/', hostStart);
+  return pathStart == std::string::npos ? url : url.substr(0, pathStart);
+}
+
+bool chapterDownloadMeetsCompleteness(size_t downloadedPages, size_t expectedPages) {
+  if (expectedPages == 0 || downloadedPages == 0) return false;
+  if (expectedPages <= 2) return downloadedPages == expectedPages;
+  // Require at least 80% of chapter pages (ceil(expected * 0.8)) so a dropped TLS
+  // session never silently saves a broken 1-page XTC chapter.
+  const size_t minRequired = std::max<size_t>(2, (expectedPages * 8 + 9) / 10);
+  return downloadedPages >= minRequired;
+}
+
 std::string buildSearchUrl(const std::string& query, int limit, int offset) {
   const int safeLimit = std::max(1, std::min(limit, static_cast<int>(kMaxMangaResults)));
   const int safeOffset = std::max(0, offset);
@@ -1030,10 +1048,10 @@ template <typename ResetAndCreateSaxFn>
 bool fetchJsonWithRetry(freeink::SecureHttpClient& http, const std::string& url, const char* opName,
                         ResetAndCreateSaxFn&& makeSax, std::string& outError) {
   int lastStatus = 0;
-  for (int attempt = 0; attempt < 2; ++attempt) {
+  for (int attempt = 0; attempt < 3; ++attempt) {
     if (attempt > 0) {
       http.end();
-      delay(lastStatus == 429 ? 3000 : 350);
+      delay(lastStatus == 429 ? 3000 : static_cast<uint32_t>(400 * attempt));
       LOG_INF("NEKO", "Retrying %s (heap=%u, maxAlloc=%u)", opName, static_cast<unsigned>(ESP.getFreeHeap()),
               static_cast<unsigned>(ESP.getMaxAllocHeap()));
     }
@@ -1089,6 +1107,7 @@ bool fetchJsonWithRetry(freeink::SecureHttpClient& http, const std::string& url,
 
 struct PageSession::Impl {
   freeink::SecureHttpClient http;
+  std::string connectedOrigin;
 };
 
 PageSession::PageSession() : impl_(new (std::nothrow) Impl()) {}
@@ -1100,7 +1119,10 @@ PageSession::~PageSession() {
 }
 
 void PageSession::close() {
-  if (impl_) impl_->http.end();
+  if (impl_) {
+    impl_->http.end();
+    impl_->connectedOrigin.clear();
+  }
 }
 
 bool PageSession::downloadToFile(const std::string& url, const std::string& destPath, const bool* cancelFlag,
@@ -1115,18 +1137,21 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
     return false;
   }
 
+  const std::string origin = extractUrlOrigin(url);
   WifiPowerSaveGuard psGuard;
   const std::string partPath = destPath + ".part";
   int lastStatus = 0;
 
-  for (int attempt = 0; attempt < 2; ++attempt) {
+  for (int attempt = 0; attempt < 3; ++attempt) {
     if (cancelFlag && *cancelFlag) {
       outError = "Download cancelled";
       return false;
     }
     if (attempt > 0) {
+      // Tear down any half-dead keep-alive TLS socket BEFORE checking heap headroom.
       impl_->http.end();
-      const uint32_t waitMs = (lastStatus == 429) ? 2500u : 300u;
+      impl_->connectedOrigin.clear();
+      const uint32_t waitMs = (lastStatus == 429) ? 2500u : static_cast<uint32_t>(400 * attempt);
       for (uint32_t waited = 0; waited < waitMs; waited += 50) {
         if (cancelFlag && *cancelFlag) {
           outError = "Download cancelled";
@@ -1134,10 +1159,22 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
         }
         delay(50);
       }
-      LOG_INF("NEKO", "Retrying page download (heap=%u, maxAlloc=%u)", static_cast<unsigned>(ESP.getFreeHeap()),
-              static_cast<unsigned>(ESP.getMaxAllocHeap()));
+      LOG_INF("NEKO", "Retrying page download (attempt %d, heap=%u, maxAlloc=%u)", attempt + 1,
+              static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
+    } else if (!impl_->connectedOrigin.empty() && impl_->connectedOrigin != origin) {
+      // Origin changed (e.g. different MangaDex@Home CDN node): release the old wolfSSL
+      // session first so the new handshake has full ESP32-C3 heap headroom.
+      impl_->http.end();
+      impl_->connectedOrigin.clear();
     }
-    if (!hasTlsHeadroom(outError)) return false;
+
+    // Only gate on fresh-TLS headroom when opening a NEW TLS session. When reusing an
+    // active keep-alive TLS connection to the same origin, wolfSSL's ~50 KB session is
+    // ALREADY allocated in heap — checking MIN_TLS_FREE_HEAP would falsely abort page 2+!
+    const bool reusingOpenSession = !impl_->connectedOrigin.empty() && impl_->connectedOrigin == origin;
+    if (!reusingOpenSession && !hasTlsHeadroom(outError)) {
+      return false;
+    }
 
     Storage.remove(partPath.c_str());
     HalFile file;
@@ -1174,11 +1211,15 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
     file.close();
 
     if (impl_->http.aborted() || (cancelFlag && *cancelFlag)) {
+      impl_->http.end();
+      impl_->connectedOrigin.clear();
       Storage.remove(partPath.c_str());
       outError = "Download cancelled";
       return false;
     }
     if (writeFailed) {
+      impl_->http.end();
+      impl_->connectedOrigin.clear();
       Storage.remove(partPath.c_str());
       outError = "SD card write error";
       return false;
@@ -1186,6 +1227,7 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
 
     lastStatus = status > 0 ? status : 0;
     if (status >= 200 && status < 300 && impl_->http.responseComplete() && downloaded > 0) {
+      impl_->connectedOrigin = origin;
       if (!Storage.replaceFile(partPath.c_str(), destPath.c_str())) {
         Storage.remove(partPath.c_str());
         outError = "SD card save error";
@@ -1194,6 +1236,8 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
       return true;
     }
 
+    impl_->http.end();
+    impl_->connectedOrigin.clear();
     Storage.remove(partPath.c_str());
     LOG_INF("NEKO", "Page attempt %d failed: status=%d complete=%d bytes=%u heap=%u", attempt + 1, status,
             impl_->http.responseComplete() ? 1 : 0, static_cast<unsigned>(downloaded),

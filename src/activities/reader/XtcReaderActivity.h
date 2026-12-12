@@ -6,12 +6,12 @@
 #include <string>
 
 #include "ReaderActivity.h"
+#include "util/MangaZoom.h"
 
 class XtcReaderActivity final : public ReaderActivity {
   std::shared_ptr<Xtc> xtc;
   uint32_t currentPage = 0;
-  bool zoomed = false;
-  uint8_t zoomZone = 0;
+  neko::GuidedZoomState zoomState;
   bool markedMangaRead = false;
 
   enum class StatusBarOverlayPosition { Bottom, Top };
@@ -22,13 +22,15 @@ class XtcReaderActivity final : public ReaderActivity {
   };
 
   void renderPage();
-  bool renderHighRes1BitPage(uint16_t screenW, uint16_t screenH);
-  void drawZoomMinimap() const;
-  void drawReadingButtonHints() const;
-  void drawOverlays(bool isGrayDifferentialPass) const;
+  bool renderHighRes1BitPage(uint32_t pageIndex, bool isZoomed, uint8_t activeZone, bool isAutoZoomOverview,
+                             uint16_t screenW, uint16_t screenH);
+  void drawZoomMinimap(bool isZoomed, uint8_t activeZone) const;
+  void drawReadingButtonHints(bool isZoomed, bool isAutoZoomOverview) const;
+  void drawOverlays(bool isGrayDifferentialPass, uint32_t pageIndex, bool isZoomed, uint8_t activeZone,
+                    bool isAutoZoomOverview) const;
   void openChapterSelection();
-  void renderStatusBarOverlay(GfxRenderer& renderer, StatusBarOverlayPosition position) const;
-  StatusBarInfo getStatusBarInfo() const;
+  void renderStatusBarOverlay(GfxRenderer& renderer, StatusBarOverlayPosition position, uint32_t pageIndex) const;
+  StatusBarInfo getStatusBarInfo(uint32_t pageIndex) const;
   void saveProgress() const;
   void loadProgress();
   void markMangaReadIfFinished();
@@ -38,6 +40,7 @@ class XtcReaderActivity final : public ReaderActivity {
   std::string getBookAuthor() const override { return xtc ? xtc->getAuthor() : ""; }
   std::string getBookThumbBmpPath() const override { return xtc ? xtc->getThumbBmpPath() : ""; }
   bool handleFormatInput() override;
+  bool reversePageTurnButtons() const override { return !isAtEndOfBook() && zoomState.rtlControlsActive(); }
   void renderBook() override;
   void onEndOfBookRendered() override;
   void applyInitialOrientation() override;

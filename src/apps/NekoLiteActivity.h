@@ -7,6 +7,7 @@
 #include "activities/Activity.h"
 #include "components/UITheme.h"
 #include "util/MangaDexClient.h"
+#include "util/MangaZoom.h"
 #include "util/NekoReadStore.h"
 
 namespace apps {
@@ -137,8 +138,7 @@ class NekoLiteActivity final : public Activity {
   // Wi-Fi streaming reader state (one decoded high-res page BMP on SD at a time)
   neko::AtHomeInfo streamAtHome;
   size_t streamPageIdx = 0;
-  bool streamZoomed = false;
-  uint8_t streamZoomZone = 0;
+  neko::GuidedZoomState streamZoom;
   bool streamPageReady = false;
   bool streamIgnoreConfirmRelease = false;
 

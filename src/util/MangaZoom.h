@@ -64,6 +64,86 @@ struct ZoomViewport {
   }
 };
 
+// One-button RTL guided manga zoom flow shared by offline XTC and Wi-Fi stream readers:
+//   Enter zoom (Confirm) -> Zone 0 (Top-Right), autoZoomOnNext = true
+//   Forward repeats: Zone 0 -> 1 -> 2 -> 3 -> 4 -> 5 -> Next Page Full 1x Overview -> Forward zooms to Zone 0!
+//   Back repeats symmetrically: Zone 0 -> Same Page Full 1x Overview -> Prev Page Zone 5 -> ...
+//   Explicit exitZoom (Back or Confirm while zoomed) disables guided zoom and restores normal 1x reading.
+struct GuidedZoomState {
+  bool zoomed = false;
+  bool autoZoomOnNext = false;
+  uint8_t zone = 0;
+
+  enum class StepResult : uint8_t {
+    RedrawSamePage = 0,
+    NextPage,
+    PrevPage,
+  };
+
+  bool rtlControlsActive() const { return zoomed || autoZoomOnNext; }
+
+  void enterZoom() {
+    zoomed = true;
+    autoZoomOnNext = true;
+    zone = 0;
+  }
+
+  void exitZoom() {
+    zoomed = false;
+    autoZoomOnNext = false;
+    zone = 0;
+  }
+
+  StepResult stepForward() {
+    if (zoomed) {
+      if (!ZoomViewport::stepForward(zone)) {
+        return StepResult::RedrawSamePage;
+      }
+      // Finished Bottom-Left (zone 5): turn to next page showing full 1x overview first,
+      // keeping autoZoomOnNext armed so the next Forward press zooms straight to Top-Right.
+      zoomed = false;
+      zone = 0;
+      autoZoomOnNext = true;
+      return StepResult::NextPage;
+    }
+    if (autoZoomOnNext) {
+      // Currently showing full-page overview pause: Forward zooms into Top-Right (zone 0).
+      zoomed = true;
+      zone = 0;
+      return StepResult::RedrawSamePage;
+    }
+    return StepResult::NextPage;
+  }
+
+  StepResult stepBack() {
+    if (zoomed) {
+      if (!ZoomViewport::stepBack(zone)) {
+        return StepResult::RedrawSamePage;
+      }
+      // Stepping back from Top-Right returns to full-page 1x overview of the same page.
+      zoomed = false;
+      zone = 0;
+      autoZoomOnNext = true;
+      return StepResult::RedrawSamePage;
+    }
+    if (autoZoomOnNext) {
+      // Stepping back from full-page overview returns to the previous page's Bottom-Left (zone 5).
+      zoomed = true;
+      zone = ZoomViewport::kZoneCount - 1;
+      return StepResult::PrevPage;
+    }
+    return StepResult::PrevPage;
+  }
+
+  // Restore clean overview state if PrevPage was blocked at page 0.
+  void onPrevPageBlocked() {
+    if (autoZoomOnNext) {
+      zoomed = false;
+      zone = 0;
+    }
+  }
+};
+
 // Map black pixel coverage from a high-res (2x) 1-bit block down to a 4-level e-ink
 // grayscale level (matching BitmapHelpers::grayPlanePixel: 0=black, 1=dark gray,
 // 2=light gray, 3=white). Preserves thin 1px high-res ink lines at 1x zoom while

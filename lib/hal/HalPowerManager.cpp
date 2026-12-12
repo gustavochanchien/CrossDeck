@@ -45,21 +45,16 @@ void HalPowerManager::begin() {
 #if defined(CONFIG_PM_ENABLE) && CONFIG_PM_ENABLE
   // Keep automatic light sleep disabled on ESP32-C3: light sleep gates the SAR
   // ADC and USB-Serial-JTAG domains, which breaks XteinkAdcLadder button reads
-  // after IDLE_POWER_SAVING_MS. Dynamic frequency scaling (DFS) still lowers
-  // idle/busy-wait clocks safely without disturbing ADC or USB.
-  const int minFreqMhz = std::min(normalFreq, 20);
+  // after IDLE_POWER_SAVING_MS. Dynamic frequency scaling (DFS) down to the
+  // native 40 MHz XTAL clock still powers off the 160 MHz PLL safely without
+  // sub-XTAL clock dividers that glitch USB-CDC, SPI, or ADC reads.
+  const int minFreqMhz = std::min(normalFreq, 40);
   esp_pm_config_t pmCfg = {};
   pmCfg.max_freq_mhz = normalFreq;
   pmCfg.min_freq_mhz = minFreqMhz;
   pmCfg.light_sleep_enable = false;
   esp_err_t pmErr = esp_pm_configure(&pmCfg);
-  if (pmErr == ESP_OK) {
-    pmConfigured = true;
-  } else {
-    pmCfg.min_freq_mhz = std::min(normalFreq, 40);
-    pmErr = esp_pm_configure(&pmCfg);
-    pmConfigured = (pmErr == ESP_OK);
-  }
+  pmConfigured = (pmErr == ESP_OK);
   if (pmConfigured) {
     if (esp_pm_lock_create(ESP_PM_CPU_FREQ_MAX, 0, "crossdeck-cpu", &activeCpuLock) == ESP_OK) {
       pmCpuLockHeld = (esp_pm_lock_acquire(activeCpuLock) == ESP_OK);

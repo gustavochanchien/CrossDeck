@@ -264,7 +264,25 @@ static void testValidatorsAndPaths() {
   assert(neko::buildChapterFeedUrl("not-a-uuid").empty());
   assert(neko::buildChapterProbeUrl("not-a-uuid").empty());
   assert(neko::buildAtHomeUrl("not-a-uuid").empty());
-  std::printf("PASS: validators, URL builders, and FAT32 path sanitization\n");
+
+  // Origin extraction for keep-alive PageSession reuse checks
+  assert(neko::extractUrlOrigin("https://cmdxd98sb0x3yprd.mangadex.network/data/hash/1.png") ==
+         "https://cmdxd98sb0x3yprd.mangadex.network");
+  assert(neko::extractUrlOrigin("https://uploads.mangadex.org:443/data/h/p.jpg") ==
+         "https://uploads.mangadex.org:443");
+  assert(neko::extractUrlOrigin("https://uploads.mangadex.org") == "https://uploads.mangadex.org");
+  assert(neko::extractUrlOrigin("not-a-url").empty());
+
+  // Chapter download completeness threshold (reject broken 1-page partial chapters)
+  assert(!neko::chapterDownloadMeetsCompleteness(0, 28));
+  assert(!neko::chapterDownloadMeetsCompleteness(1, 28));
+  assert(!neko::chapterDownloadMeetsCompleteness(22, 28));
+  assert(neko::chapterDownloadMeetsCompleteness(23, 28));
+  assert(neko::chapterDownloadMeetsCompleteness(28, 28));
+  assert(!neko::chapterDownloadMeetsCompleteness(1, 2));
+  assert(neko::chapterDownloadMeetsCompleteness(2, 2));
+  assert(neko::chapterDownloadMeetsCompleteness(1, 1));
+  std::printf("PASS: validators, URL builders, origin/completeness helpers, and FAT32 path sanitization\n");
 }
 
 static void testMangaSearchSax() {
@@ -812,6 +830,55 @@ static void testReadStoreAndStorageEstimator() {
   std::printf("PASS: NekoReadStore SD persistence (.bak recovery) & SD series storage estimator\n");
 }
 
+static void testGuidedOneButtonZoomFlow() {
+  using S = neko::GuidedZoomState;
+  using R = S::StepResult;
+  S st{};
+  assert(!st.zoomed && !st.autoZoomOnNext && !st.rtlControlsActive());
+
+  // Normal 1x reading: Forward turns pages directly without zooming
+  assert(st.stepForward() == R::NextPage);
+  assert(!st.zoomed && !st.autoZoomOnNext && !st.rtlControlsActive());
+  assert(st.stepBack() == R::PrevPage);
+  assert(!st.zoomed && !st.autoZoomOnNext);
+
+  // Enter zoom -> Top-Right (zone 0), RTL controls active
+  st.enterZoom();
+  assert(st.zoomed && st.autoZoomOnNext && st.zone == 0 && st.rtlControlsActive());
+
+  // One-button Forward cycle through all 6 RTL zones (0->1->2->3->4->5)
+  for (uint8_t expected = 1; expected < neko::ZoomViewport::kZoneCount; ++expected) {
+    assert(st.stepForward() == R::RedrawSamePage);
+    assert(st.zoomed && st.autoZoomOnNext && st.zone == expected);
+  }
+
+  // Forward from Bottom-Left (zone 5) -> Next Page showing FULL 1x overview with autoZoomOnNext armed!
+  assert(st.stepForward() == R::NextPage);
+  assert(!st.zoomed && st.autoZoomOnNext && st.zone == 0 && st.rtlControlsActive());
+
+  // Next click of the SAME Forward button zooms right into Top-Right (zone 0) of the new page!
+  assert(st.stepForward() == R::RedrawSamePage);
+  assert(st.zoomed && st.autoZoomOnNext && st.zone == 0);
+
+  // Symmetric Back from Top-Right (zone 0) -> back to full 1x overview of the same page
+  assert(st.stepBack() == R::RedrawSamePage);
+  assert(!st.zoomed && st.autoZoomOnNext && st.zone == 0);
+
+  // Back from full 1x overview -> Previous page Bottom-Left (zone 5)
+  assert(st.stepBack() == R::PrevPage);
+  assert(st.zoomed && st.autoZoomOnNext && st.zone == 5);
+
+  // Blocked Back at page 0 restores clean overview state
+  st.onPrevPageBlocked();
+  assert(!st.zoomed && st.autoZoomOnNext && st.zone == 0);
+
+  // Explicit exitZoom restores normal 1x reading
+  st.enterZoom();
+  st.exitZoom();
+  assert(!st.zoomed && !st.autoZoomOnNext && st.zone == 0 && !st.rtlControlsActive());
+  std::printf("PASS: 1-button guided RTL manga zoom flow\n");
+}
+
 int main() {
   testValidatorsAndPaths();
   testMangaSearchSax();
@@ -822,6 +889,7 @@ int main() {
   testXtcRoundTripWithRealParser();
   testMangaZoomViewport();
   testReadStoreAndStorageEstimator();
+  testGuidedOneButtonZoomFlow();
   std::printf("ALL NEKO-LITE TESTS PASSED\n");
   return 0;
 }

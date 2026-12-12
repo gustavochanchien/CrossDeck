@@ -14,6 +14,7 @@
 #include "ReaderActivity.h"
 #include "ReaderUtils.h"
 #include "XtcReaderChapterSelectionActivity.h"
+#include "activities/RenderLock.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/MangaZoom.h"
@@ -52,10 +53,12 @@ bool XtcReaderActivity::handleFormatInput() {
     return false;
   }
 
-  // When zoomed in (2x), Back exits zoom cleanly back to full-page 1x instead of leaving the book.
-  if (zoomed && mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    zoomed = false;
-    zoomZone = 0;
+  // When zoomed in (2x), Back exits zoom cleanly back to normal 1x reading instead of leaving the book.
+  if (zoomState.zoomed && mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    {
+      RenderLock lock(*this);
+      zoomState.exitZoom();
+    }
     requestUpdate();
     return true;
   }
@@ -63,39 +66,46 @@ bool XtcReaderActivity::handleFormatInput() {
   // Long-press Confirm toggles reading control labels on/off (for chapterless manga XTCs).
   const bool hasToc = xtc->hasChapters() && !xtc->getChapters().empty();
   if (!hasToc && mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, ReaderUtils::SKIP_HOLD_MS)) {
-    SETTINGS.mangaReadingLabels = SETTINGS.mangaReadingLabels ? 0 : 1;
-    SETTINGS.saveToFile();
+    {
+      RenderLock lock(*this);
+      SETTINGS.mangaReadingLabels = SETTINGS.mangaReadingLabels ? 0 : 1;
+      SETTINGS.saveToFile();
+    }
     requestUpdate();
     return true;
   }
 
-  // Enter chapter selection or toggle 2x manga zoom on Confirm release / touch menu gesture.
+  // Enter chapter selection or toggle 2x guided manga zoom on Confirm release / touch menu gesture.
   const bool touchMenu = ReaderUtils::isTouchMenuGesture(renderer, mappedInput);
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || touchMenu) {
-    if (zoomed) {
-      zoomed = false;
-      zoomZone = 0;
+    if (zoomState.zoomed) {
+      {
+        RenderLock lock(*this);
+        zoomState.exitZoom();
+      }
       requestUpdate();
       return true;
     }
     const bool longConfirm = !touchMenu && mappedInput.getHeldTime() >= ReaderUtils::SKIP_HOLD_MS;
-    if (hasToc && !longConfirm) {
+    if (hasToc && !longConfirm && !zoomState.autoZoomOnNext) {
       if (touchMenu) haptic_feedback::touchAction();
       openChapterSelection();
       return true;
     }
-    // Toggle 2x RTL manga zoom (starting at Top-Right zone)
-    zoomed = true;
-    zoomZone = 0;
+    // Enter guided 2x RTL manga zoom (starting at Top-Right zone)
+    {
+      RenderLock lock(*this);
+      zoomState.enterZoom();
+    }
     requestUpdate();
     return true;
   }
   return false;
 }
 
-void XtcReaderActivity::drawZoomMinimap() const {
-  if (!zoomed || !xtc) return;
-  const auto vp = neko::ZoomViewport::forZone(zoomZone, xtc->getPageWidth(), xtc->getPageHeight());
+void XtcReaderActivity::drawZoomMinimap(const bool isZoomed, const uint8_t activeZone) const {
+  if (!isZoomed || !xtc) return;
+  const auto vp = neko::ZoomViewport::forZone(activeZone, xtc->getPageWidth(), xtc->getPageHeight());
   const int boxW = 24;
   const int boxH = 34;
   const int x0 = renderer.getScreenWidth() - boxW - 10;
@@ -109,34 +119,37 @@ void XtcReaderActivity::drawZoomMinimap() const {
   renderer.fillRect(sx + 1, sy + 1, subW - 2, subH - 2, true);
 }
 
-void XtcReaderActivity::drawReadingButtonHints() const {
+void XtcReaderActivity::drawReadingButtonHints(const bool isZoomed, const bool isAutoZoomOverview) const {
   if (!SETTINGS.mangaReadingLabels || !xtc) return;
   const bool hasToc = xtc->hasChapters() && !xtc->getChapters().empty();
-  const char* backLabel = zoomed ? "1x" : "Back";
-  const char* confirmLabel = zoomed ? "1x" : (hasToc ? "Chapters" : "2x Zoom");
-  const char* prevLabel = zoomed ? "< Zone" : "Prev";
-  const char* nextLabel = zoomed ? "Zone >" : "Next";
+  const bool rtlActive = isZoomed || isAutoZoomOverview;
+  const char* backLabel = isZoomed ? "1x" : "Back";
+  const char* confirmLabel = isZoomed ? "1x" : ((hasToc && !isAutoZoomOverview) ? "Chapters" : "2x Zoom");
+  const char* prevLabel = isZoomed ? "< Next" : (isAutoZoomOverview ? "< Zoom" : "Prev");
+  const char* nextLabel = rtlActive ? "Prev >" : "Next";
   const auto labels = mappedInput.mapLabels(backLabel, confirmLabel, prevLabel, nextLabel);
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 
+  const char* fwdPill = isZoomed ? "Next" : (isAutoZoomOverview ? "Zoom" : ">");
+  const char* backPill = rtlActive ? "Prev" : "<";
   const char* sideTop = "";
   const char* sideBottom = "";
   switch (SETTINGS.sideButtonLayout) {
     case CrossPointSettings::SIDE_BUTTON_LAYOUT::PREV_NEXT:
-      sideTop = "<";
-      sideBottom = ">";
+      sideTop = rtlActive ? fwdPill : backPill;
+      sideBottom = rtlActive ? backPill : fwdPill;
       break;
     case CrossPointSettings::SIDE_BUTTON_LAYOUT::NEXT_PREV:
-      sideTop = ">";
-      sideBottom = "<";
+      sideTop = rtlActive ? backPill : fwdPill;
+      sideBottom = rtlActive ? fwdPill : backPill;
       break;
     case CrossPointSettings::SIDE_BUTTON_LAYOUT::NEXT_NEXT:
-      sideTop = ">";
-      sideBottom = ">";
+      sideTop = rtlActive ? backPill : fwdPill;
+      sideBottom = sideTop;
       break;
     case CrossPointSettings::SIDE_BUTTON_LAYOUT::PREV_PREV:
-      sideTop = "<";
-      sideBottom = "<";
+      sideTop = rtlActive ? fwdPill : backPill;
+      sideBottom = sideTop;
       break;
     case CrossPointSettings::SIDE_BUTTON_LAYOUT::SIDE_BUTTONS_DISABLED:
     default:
@@ -160,17 +173,18 @@ void XtcReaderActivity::drawReadingButtonHints() const {
   }
 }
 
-void XtcReaderActivity::drawOverlays(const bool isGrayDifferentialPass) const {
+void XtcReaderActivity::drawOverlays(const bool isGrayDifferentialPass, const uint32_t pageIndex, const bool isZoomed,
+                                     const uint8_t activeZone, const bool isAutoZoomOverview) const {
   if (!isGrayDifferentialPass) {
-    drawZoomMinimap();
+    drawZoomMinimap(isZoomed, activeZone);
     if (SETTINGS.statusBarSpec().xtcMode == CrossPointSettings::XTC_STATUS_BAR_MODE::XTC_STATUS_BAR_TOP) {
-      renderStatusBarOverlay(renderer, StatusBarOverlayPosition::Top);
+      renderStatusBarOverlay(renderer, StatusBarOverlayPosition::Top, pageIndex);
     } else {
-      renderStatusBarOverlay(renderer, StatusBarOverlayPosition::Bottom);
+      renderStatusBarOverlay(renderer, StatusBarOverlayPosition::Bottom, pageIndex);
     }
   } else {
     // Mask status bar / minimap areas to 0 bits on differential LSB/MSB passes so UI text stays pure black/white.
-    if (zoomed) {
+    if (isZoomed) {
       const int x0 = renderer.getScreenWidth() - 24 - 10;
       renderer.fillRect(x0 - 2, 8, 28, 38, true);
     }
@@ -190,7 +204,7 @@ void XtcReaderActivity::drawOverlays(const bool isGrayDifferentialPass) const {
       }
     }
   }
-  drawReadingButtonHints();
+  drawReadingButtonHints(isZoomed, isAutoZoomOverview);
 }
 
 void XtcReaderActivity::applyInitialOrientation() { renderer.setOrientation(GfxRenderer::Orientation::Portrait); }
@@ -215,10 +229,10 @@ void XtcReaderActivity::renderBook() {
 
 void XtcReaderActivity::onEndOfBookRendered() { markMangaReadIfFinished(); }
 
-XtcReaderActivity::StatusBarInfo XtcReaderActivity::getStatusBarInfo() const {
+XtcReaderActivity::StatusBarInfo XtcReaderActivity::getStatusBarInfo(const uint32_t pageIndex) const {
   const auto sb = SETTINGS.statusBarSpec();
   const int bookPageCount = static_cast<int>(xtc->getPageCount());
-  const int bookPage = static_cast<int>(currentPage) + 1;
+  const int bookPage = static_cast<int>(pageIndex) + 1;
   std::string title = sb.titleMode == CrossPointSettings::STATUS_BAR_TITLE::BOOK_TITLE ? xtc->getTitle() : "";
 
   if (!xtc->hasChapters()) {
@@ -226,8 +240,8 @@ XtcReaderActivity::StatusBarInfo XtcReaderActivity::getStatusBarInfo() const {
   }
 
   const auto& chapters = xtc->getChapters();
-  const auto chapterIt = std::find_if(chapters.begin(), chapters.end(), [this](const xtc::ChapterInfo& chapter) {
-    return currentPage >= chapter.startPage && currentPage <= chapter.endPage;
+  const auto chapterIt = std::find_if(chapters.begin(), chapters.end(), [pageIndex](const xtc::ChapterInfo& chapter) {
+    return pageIndex >= chapter.startPage && pageIndex <= chapter.endPage;
   });
 
   if (chapterIt == chapters.end() || chapterIt->endPage < chapterIt->startPage) {
@@ -238,11 +252,12 @@ XtcReaderActivity::StatusBarInfo XtcReaderActivity::getStatusBarInfo() const {
     title = chapterIt->name.empty() ? tr(STR_UNNAMED) : chapterIt->name;
   }
 
-  return StatusBarInfo{static_cast<int>(currentPage - chapterIt->startPage) + 1,
+  return StatusBarInfo{static_cast<int>(pageIndex - chapterIt->startPage) + 1,
                        static_cast<int>(chapterIt->endPage - chapterIt->startPage) + 1, std::move(title)};
 }
 
-void XtcReaderActivity::renderStatusBarOverlay(GfxRenderer& renderer, const StatusBarOverlayPosition position) const {
+void XtcReaderActivity::renderStatusBarOverlay(GfxRenderer& renderer, const StatusBarOverlayPosition position,
+                                               const uint32_t pageIndex) const {
   const auto sb = SETTINGS.statusBarSpec();
   const bool drawBottom = sb.xtcMode == CrossPointSettings::XTC_STATUS_BAR_MODE::XTC_STATUS_BAR_BOTTOM &&
                           position == StatusBarOverlayPosition::Bottom;
@@ -284,17 +299,19 @@ void XtcReaderActivity::renderStatusBarOverlay(GfxRenderer& renderer, const Stat
   }
 
   const int pageCount = static_cast<int>(xtc->getPageCount());
-  const int displayPage = static_cast<int>(currentPage) + 1;
+  const int displayPage = static_cast<int>(pageIndex) + 1;
   const float progress = pageCount > 0 ? (static_cast<float>(displayPage) * 100.0f) / pageCount : 0.0f;
-  const auto pageInfo = getStatusBarInfo();
+  const auto pageInfo = getStatusBarInfo(pageIndex);
   GUI.drawStatusBar(renderer, progress, pageInfo.currentPage, pageInfo.pageCount, pageInfo.title, paddingBottom);
 }
 
-bool XtcReaderActivity::renderHighRes1BitPage(const uint16_t screenW, const uint16_t screenH) {
+bool XtcReaderActivity::renderHighRes1BitPage(const uint32_t pageIndex, const bool isZoomed, const uint8_t activeZone,
+                                              const bool isAutoZoomOverview, const uint16_t screenW,
+                                              const uint16_t screenH) {
   uint64_t dataOffset = 0;
   uint16_t srcW = 0;
   uint16_t srcH = 0;
-  if (!xtc->openPageStream(currentPage, dataOffset, srcW, srcH)) {
+  if (!xtc->openPageStream(pageIndex, dataOffset, srcW, srcH)) {
     return false;
   }
 
@@ -306,10 +323,10 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint16_t screenW, const uint
     return false;
   }
 
-  if (zoomed) {
+  if (isZoomed) {
     // True native 2x zoom: stream the selected RTL zone directly at 1:1 display pixels
     // from the high-resolution page (zero pixel-doubling of 1x dithering).
-    const auto vp = neko::ZoomViewport::forZone(zoomZone, srcW, srcH);
+    const auto vp = neko::ZoomViewport::forZone(activeZone, srcW, srcH);
     renderer.clearScreen();
     const bool exact1To1 = (vp.srcW == screenW && vp.srcH == screenH);
     if (exact1To1) {
@@ -329,7 +346,12 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint16_t screenW, const uint
           for (uint16_t dx = 0; dx < screenW; ++dx) {
             const uint16_t sx = static_cast<uint16_t>(vp.srcX + dx);
             if (sx >= srcW) break;
-            if (!((rowPtr[sx >> 3] >> (7 - (sx & 7))) & 1U)) {
+            const uint8_t b = rowPtr[sx >> 3];
+            if (b == 0xFF && (sx & 7) == 0 && dx + 8 <= screenW) {
+              dx += 7;
+              continue;
+            }
+            if (!((b >> (7 - (sx & 7))) & 1U)) {
               renderer.drawPixel(dx, outY, true);
             }
           }
@@ -363,10 +385,10 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint16_t screenW, const uint
       }
     }
     xtc->closePageStream();
-    drawOverlays(false);
+    drawOverlays(false, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
     ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
-    LOG_DBG("XTR", "Rendered high-res page %lu/%lu (native 2x zoom zone %u)", currentPage + 1, xtc->getPageCount(),
-            zoomZone);
+    LOG_DBG("XTR", "Rendered high-res page %lu/%lu (native 2x zoom zone %u)", pageIndex + 1, xtc->getPageCount(),
+            activeZone);
     markPageRendered();
     return true;
   }
@@ -398,6 +420,7 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint16_t screenW, const uint
     const bool isBw = (mode == GfxRenderer::BW);
     const bool isMsb = (mode == GfxRenderer::GRAYSCALE_MSB);
     if (exact2x) {
+      static constexpr uint8_t kZeroBits[4] = {2, 1, 1, 0};
       for (uint16_t dy = 0; dy < screenH; dy += (kStripRows / 2)) {
         const uint16_t dstRows = static_cast<uint16_t>(std::min<int>(kStripRows / 2, screenH - dy));
         const uint16_t srcRows = static_cast<uint16_t>(dstRows * 2);
@@ -410,22 +433,28 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint16_t screenW, const uint
           const uint8_t* r0 = stripBuf.get() + static_cast<size_t>(r * 2) * srcRowBytes;
           const uint8_t* r1 = r0 + srcRowBytes;
           const uint16_t outY = static_cast<uint16_t>(dy + r);
-          for (uint16_t dx = 0; dx < screenW; ++dx) {
-            const uint16_t sx0 = static_cast<uint16_t>(dx * 2);
-            const uint8_t byte0 = r0[sx0 >> 3];
-            const uint8_t byte1 = r1[sx0 >> 3];
-            const uint8_t shift = static_cast<uint8_t>(6 - (sx0 & 6));
-            const uint8_t p0 = (byte0 >> shift) & 3U;
-            const uint8_t p1 = (byte1 >> shift) & 3U;
-            // Count 0-bits (black) in the 2x2 cell without branching
-            static constexpr uint8_t kZeroBits[4] = {2, 1, 1, 0};
-            const uint8_t blackCount = static_cast<uint8_t>(kZeroBits[p0] + kZeroBits[p1]);
-            const uint8_t level = neko::mapBlackCoverageToGrayLevel(blackCount, 4);
-            if (isBw) {
-              if (level < 3) renderer.drawPixel(dx, outY, true);
-            } else {
-              const auto px = grayPlanePixel(level, isMsb, absolute);
-              if (px.write) renderer.drawPixel(dx, outY, px.black);
+          for (uint16_t byteIdx = 0; byteIdx < srcRowBytes; ++byteIdx) {
+            const uint8_t byte0 = r0[byteIdx];
+            const uint8_t byte1 = r1[byteIdx];
+            // Fast-skip 4 consecutive pure-white output pixels (all 1-bits in both source rows).
+            if ((byte0 & byte1) == 0xFF) continue;
+            const uint16_t baseDx = static_cast<uint16_t>(byteIdx * 4);
+            for (uint8_t k = 0; k < 4; ++k) {
+              const uint16_t dx = static_cast<uint16_t>(baseDx + k);
+              if (dx >= screenW) break;
+              const uint8_t shift = static_cast<uint8_t>(6 - k * 2);
+              const uint8_t p0 = (byte0 >> shift) & 3U;
+              const uint8_t p1 = (byte1 >> shift) & 3U;
+              const uint8_t blackCount = static_cast<uint8_t>(kZeroBits[p0] + kZeroBits[p1]);
+              if (blackCount == 0) continue;
+              const uint8_t level = neko::mapBlackCoverageToGrayLevel(blackCount, 4);
+              if (isBw) {
+                renderer.drawPixel(dx, outY, true);
+              } else {
+                const auto px = grayPlanePixel(level, isMsb, absolute);
+                // Absolute passes start from clearScreen(0xFF) (white), so only draw black=true bits.
+                if (px.write && (!absolute || px.black)) renderer.drawPixel(dx, outY, px.black);
+              }
             }
           }
         }
@@ -457,12 +486,13 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint16_t screenW, const uint
               totalSamples++;
             }
           }
+          if (blackCount == 0) continue;
           const uint8_t level = neko::mapBlackCoverageToGrayLevel(blackCount, totalSamples);
           if (isBw) {
-            if (level < 3) renderer.drawPixel(padX + dx, outY, true);
+            renderer.drawPixel(padX + dx, outY, true);
           } else {
             const auto px = grayPlanePixel(level, isMsb, absolute);
-            if (px.write) renderer.drawPixel(padX + dx, outY, px.black);
+            if (px.write && (!absolute || px.black)) renderer.drawPixel(padX + dx, outY, px.black);
           }
         }
       }
@@ -473,16 +503,19 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint16_t screenW, const uint
   renderer.setRenderMode(GfxRenderer::BW);
   renderer.clearScreen();
   drawDownsampledPass(GfxRenderer::BW);
-  drawOverlays(false);
+  drawOverlays(false, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
 
+  const bool needCleanBase = (pagesUntilFullRefresh <= 1);
   if (absolute) {
-    if (!renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute)) {
+    const auto baseMode = needCleanBase ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;
+    if (!renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute, baseMode)) {
       xtc->closePageStream();
-      renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+      ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
       markPageRendered();
       return true;
     }
-  } else if (pagesUntilFullRefresh <= 1) {
+    pagesUntilFullRefresh = needCleanBase ? SETTINGS.getRefreshFrequency() : (pagesUntilFullRefresh - 1);
+  } else if (needCleanBase) {
     if (renderer.grayscaleCapabilities().base == HalDisplay::GrayscaleBase::Combined) {
       renderer.displayGrayscaleBase(HalDisplay::HALF_REFRESH);
     } else {
@@ -495,12 +528,15 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint16_t screenW, const uint
     pagesUntilFullRefresh--;
   }
 
+  // Snapshot the BW framebuffer in small chunks so cleanup doesn't need a 4th SD pass!
+  const bool bwStored = renderer.storeBwBuffer();
+
   // Pass 2 (LSB) and Pass 3 (MSB)
   for (const auto mode : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
     renderer.clearScreen(absolute ? 0xFF : 0x00);
     renderer.setRenderMode(mode);
     drawDownsampledPass(mode);
-    drawOverlays(!absolute);
+    drawOverlays(!absolute, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
     if (mode == GfxRenderer::GRAYSCALE_LSB) {
       renderer.copyGrayscaleLsbBuffers();
     } else {
@@ -510,22 +546,30 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint16_t screenW, const uint
 
   renderer.displayGrayBuffer();
 
-  // Cleanup framebuffer back to clean BW state
+  // Restore clean BW baseline into framebuffer + controller RAM
   renderer.setRenderMode(GfxRenderer::BW);
-  renderer.clearScreen();
-  drawDownsampledPass(GfxRenderer::BW);
-  drawOverlays(false);
-  renderer.cleanupGrayscaleWithFrameBuffer();
+  if (bwStored) {
+    renderer.restoreBwBuffer(true);
+  } else {
+    renderer.clearScreen();
+    drawDownsampledPass(GfxRenderer::BW);
+    drawOverlays(false, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
+    renderer.cleanupGrayscaleWithFrameBuffer();
+  }
 
   xtc->closePageStream();
-  LOG_DBG("XTR", "Rendered high-res page %lu/%lu (1x 4-level grayscale from %ux%u)", currentPage + 1,
-          xtc->getPageCount(), srcW, srcH);
+  LOG_DBG("XTR", "Rendered high-res page %lu/%lu (1x 4-level grayscale from %ux%u)", pageIndex + 1, xtc->getPageCount(),
+          srcW, srcH);
   markPageRendered();
   return true;
 }
 
 void XtcReaderActivity::renderPage() {
   const ReaderUtils::ReaderRefreshScope readerRefresh;
+  const uint32_t pageIndex = currentPage;
+  const bool isZoomed = zoomState.zoomed;
+  const uint8_t activeZone = zoomState.zone;
+  const bool isAutoZoomOverview = !isZoomed && zoomState.autoZoomOnNext;
   const uint16_t pageWidth = xtc->getPageWidth();
   const uint16_t pageHeight = xtc->getPageHeight();
   const uint8_t bitDepth = xtc->getBitDepth();
@@ -534,7 +578,7 @@ void XtcReaderActivity::renderPage() {
 
   // Stream high-resolution 1-bit XTC pages (e.g. 2x Neko-Lite manga) without a >60 KB heap alloc.
   if (bitDepth == 1 && (pageWidth > screenW || pageHeight > screenH)) {
-    if (renderHighRes1BitPage(screenW, screenH)) {
+    if (renderHighRes1BitPage(pageIndex, isZoomed, activeZone, isAutoZoomOverview, screenW, screenH)) {
       return;
     }
   }
@@ -555,10 +599,10 @@ void XtcReaderActivity::renderPage() {
     return;
   }
 
-  size_t bytesRead = xtc->loadPage(currentPage, pageBuffer, pageBufferSize);
+  size_t bytesRead = xtc->loadPage(pageIndex, pageBuffer, pageBufferSize);
   if (bytesRead == 0) {
-    LOG_ERR("XTR", "Failed to load page %lu: bufferSize=%lu bitDepth=%u error=%s", currentPage, pageBufferSize,
-            bitDepth, xtc::errorToString(xtc->getLastError()));
+    LOG_ERR("XTR", "Failed to load page %lu: bufferSize=%lu bitDepth=%u error=%s", pageIndex, pageBufferSize, bitDepth,
+            xtc::errorToString(xtc->getLastError()));
     free(pageBuffer);
     renderer.clearScreen();
     renderer.drawCenteredText(UI_12_FONT_ID, 300, tr(STR_PAGE_LOAD_ERROR), true, EpdFontFamily::BOLD);
@@ -568,7 +612,7 @@ void XtcReaderActivity::renderPage() {
 
   renderer.clearScreen();
 
-  const auto vp = neko::ZoomViewport::forZone(zoomZone, pageWidth, pageHeight);
+  const auto vp = neko::ZoomViewport::forZone(activeZone, pageWidth, pageHeight);
 
   if (bitDepth == 2) {
     const size_t planeSize = static_cast<size_t>(pageWidth) * ((static_cast<size_t>(pageHeight) + 7) / 8);
@@ -587,7 +631,7 @@ void XtcReaderActivity::renderPage() {
     };
 
     auto sampleValue = [&](uint16_t dx, uint16_t dy) -> uint8_t {
-      if (!zoomed) {
+      if (!isZoomed) {
         return (dx < pageWidth && dy < pageHeight) ? getPixelValue(dx, dy) : 0;
       }
       const uint16_t sx = static_cast<uint16_t>(vp.srcX + (dx >> 1));
@@ -595,8 +639,8 @@ void XtcReaderActivity::renderPage() {
       return (sx < pageWidth && sy < pageHeight) ? getPixelValue(sx, sy) : 0;
     };
 
-    const uint16_t drawW = zoomed ? screenW : pageWidth;
-    const uint16_t drawH = zoomed ? screenH : pageHeight;
+    const uint16_t drawW = isZoomed ? screenW : pageWidth;
+    const uint16_t drawH = isZoomed ? screenH : pageHeight;
 
     for (uint16_t y = 0; y < drawH; y++) {
       for (uint16_t x = 0; x < drawW; x++) {
@@ -605,7 +649,7 @@ void XtcReaderActivity::renderPage() {
         }
       }
     }
-    drawOverlays(false);
+    drawOverlays(false, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
 
     if (pagesUntilFullRefresh <= 1) {
       if (renderer.grayscaleCapabilities().base == HalDisplay::GrayscaleBase::Combined) {
@@ -629,7 +673,7 @@ void XtcReaderActivity::renderPage() {
         }
       }
     }
-    drawOverlays(true);
+    drawOverlays(true, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
     renderer.copyGrayscaleLsbBuffers();
 
     renderer.clearScreen(0x00);
@@ -642,7 +686,7 @@ void XtcReaderActivity::renderPage() {
         }
       }
     }
-    drawOverlays(true);
+    drawOverlays(true, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
     renderer.copyGrayscaleMsbBuffers();
 
     renderer.displayGrayBuffer();
@@ -656,19 +700,19 @@ void XtcReaderActivity::renderPage() {
         }
       }
     }
-    drawOverlays(false);
+    drawOverlays(false, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
 
     renderer.cleanupGrayscaleWithFrameBuffer();
 
     free(pageBuffer);
 
-    LOG_DBG("XTR", "Rendered page %lu/%lu (2-bit grayscale, zoom=%d)", currentPage + 1, xtc->getPageCount(), zoomed);
+    LOG_DBG("XTR", "Rendered page %lu/%lu (2-bit grayscale, zoom=%d)", pageIndex + 1, xtc->getPageCount(), isZoomed);
     markPageRendered();
     return;
   } else {
     const size_t srcRowBytes = (pageWidth + 7) / 8;
 
-    if (!zoomed) {
+    if (!isZoomed) {
       for (uint16_t srcY = 0; srcY < pageHeight; srcY++) {
         const size_t srcRowStart = srcY * srcRowBytes;
         for (uint16_t srcX = 0; srcX < pageWidth; srcX++) {
@@ -694,66 +738,58 @@ void XtcReaderActivity::renderPage() {
           }
         }
       }
-      drawZoomMinimap();
+      drawZoomMinimap(isZoomed, activeZone);
     }
   }
 
   free(pageBuffer);
 
-  drawOverlays(false);
+  drawOverlays(false, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
 
   ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
 
-  LOG_DBG("XTR", "Rendered page %lu/%lu (%u-bit)", currentPage + 1, xtc->getPageCount(), bitDepth);
+  LOG_DBG("XTR", "Rendered page %lu/%lu (%u-bit)", pageIndex + 1, xtc->getPageCount(), bitDepth);
   markPageRendered();
 }
 
 bool XtcReaderActivity::pageTurn(bool isForward) {
   if (!xtc) return false;
-  if (zoomed) {
-    if (isForward) {
-      if (!neko::ZoomViewport::stepForward(zoomZone)) {
-        return true;
-      }
-      if (currentPage < xtc->getPageCount()) {
-        currentPage++;
-        return true;
-      }
-      return false;
-    } else {
-      if (!neko::ZoomViewport::stepBack(zoomZone)) {
-        return true;
-      }
-      if (currentPage > 0) {
-        currentPage--;
-        return true;
-      }
-      zoomZone = 0;
-      return false;
-    }
+  RenderLock lock(*this);
+  const auto step = isForward ? zoomState.stepForward() : zoomState.stepBack();
+  if (step == neko::GuidedZoomState::StepResult::RedrawSamePage) {
+    return true;
   }
-  if (isForward) {
+  if (step == neko::GuidedZoomState::StepResult::NextPage) {
     if (currentPage < xtc->getPageCount()) {
       currentPage++;
+      if (currentPage >= xtc->getPageCount()) {
+        zoomState.exitZoom();
+      }
       return true;
     }
-  } else {
-    if (currentPage > 0) {
-      currentPage--;
-      return true;
-    }
+    return false;
   }
+  if (currentPage > 0) {
+    currentPage--;
+    return true;
+  }
+  zoomState.onPrevPageBlocked();
   return false;
 }
 
 bool XtcReaderActivity::skipPages(int amount) {
   if (!xtc) return false;
-  zoomZone = 0;
+  RenderLock lock(*this);
+  zoomState.zone = 0;
+  if (zoomState.zoomed) zoomState.zoomed = false;
   int newPage = static_cast<int>(currentPage) + amount;
   if (newPage < 0) newPage = 0;
   if (newPage > static_cast<int>(xtc->getPageCount())) newPage = static_cast<int>(xtc->getPageCount());
   if (newPage != static_cast<int>(currentPage)) {
     currentPage = static_cast<uint32_t>(newPage);
+    if (currentPage >= xtc->getPageCount()) {
+      zoomState.exitZoom();
+    }
     return true;
   }
   return false;
@@ -762,6 +798,7 @@ bool XtcReaderActivity::skipPages(int amount) {
 bool XtcReaderActivity::isAtEndOfBook() const { return xtc && currentPage >= xtc->getPageCount(); }
 
 void XtcReaderActivity::onReturnFromEndOfBook() {
+  RenderLock lock(*this);
   if (xtc && xtc->getPageCount() > 0) {
     currentPage = xtc->getPageCount() - 1;
   } else {

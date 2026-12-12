@@ -47,6 +47,8 @@ bool isValidUuid(const std::string& id);
 bool isSafeHttpsBaseUrl(const std::string& url);
 bool isSafeHash(const std::string& hash);
 bool isSafePageFilename(const std::string& name);
+std::string extractUrlOrigin(const std::string& url);
+bool chapterDownloadMeetsCompleteness(size_t downloadedPages, size_t expectedPages);
 std::string urlEncode(const std::string& raw);
 std::string sanitizePathComponent(const std::string& raw, size_t maxLen = 48);
 std::string formatChapterFilename(const std::string& chapterNum, const std::string& chapterId);

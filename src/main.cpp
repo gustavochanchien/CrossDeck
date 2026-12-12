@@ -1448,7 +1448,8 @@ void loop() {
   {
     RenderLock lock(RenderLock::Mode::Try);
     if (!lock.ownsLock()) {
-      // Let rendering advance without treating lock contention as idle.
+      // Let rendering advance without treating active render work as idle time.
+      lastActivityTime = millis();
       delay(10);
       return;
     }

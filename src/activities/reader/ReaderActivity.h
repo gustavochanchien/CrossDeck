@@ -48,6 +48,9 @@ class ReaderActivity : public Activity {
   virtual int getProgressBasisPoints() const { return getProgressPercent() * 100; }
 
   virtual bool handleFormatInput() { return false; }
+  // When true, swaps physical Prev/Next page-turn buttons (used for RTL manga zoomed navigation
+  // where pressing Left advances forward right-to-left across panels).
+  virtual bool reversePageTurnButtons() const { return false; }
   virtual bool pageTurn(bool isForward) = 0;
   virtual bool skipPages(int amount) { return pageTurn(amount > 0); }
   // A Bluetooth remote asks for the reader menu (true) or a new clipping (false).
