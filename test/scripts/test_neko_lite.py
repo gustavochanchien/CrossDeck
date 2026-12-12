@@ -625,38 +625,46 @@ static void testXtcRoundTripWithRealParser() {
     assert(neko::mapBlackCoverageToGrayLevel(3, 4) == 0);
     assert(neko::mapBlackCoverageToGrayLevel(4, 4) == 0);
 
-    // Verify native 1:1 2x zoom viewport on 1056x1584 is exact 528x792
+    // Verify native 1:1 2x zoom viewport on 1056x1584 is exact 528x792 with 50% H & V overlap
     const auto vp0 = neko::ZoomViewport::forZone(0, 1056, 1584);
     assert(vp0.srcW == 528 && vp0.srcH == 792 && vp0.srcX == 528 && vp0.srcY == 0);
-    const auto vp5 = neko::ZoomViewport::forZone(5, 1056, 1584);
-    assert(vp5.srcW == 528 && vp5.srcH == 792 && vp5.srcX == 0 && vp5.srcY == 792);
+    const auto vp1 = neko::ZoomViewport::forZone(1, 1056, 1584);
+    assert(vp1.srcW == 528 && vp1.srcH == 792 && vp1.srcX == 264 && vp1.srcY == 0);
+    const auto vp2 = neko::ZoomViewport::forZone(2, 1056, 1584);
+    assert(vp2.srcW == 528 && vp2.srcH == 792 && vp2.srcX == 0 && vp2.srcY == 0);
+    // Horizontal overlap between Right<->Center and Center<->Left is 264 px (50% of viewport)
+    assert(vp1.srcX + vp1.srcW > vp0.srcX && vp2.srcX + vp2.srcW > vp1.srcX);
+    const auto vp8 = neko::ZoomViewport::forZone(8, 1056, 1584);
+    assert(vp8.srcW == 528 && vp8.srcH == 792 && vp8.srcX == 0 && vp8.srcY == 792);
   }
-  std::printf("PASS: 2x HD XTC (1056x1584) streaming + native 1:1 zoom viewport + 4-level gray mapping\n");
+  std::printf("PASS: 2x HD XTC (1056x1584) streaming + native 1:1 3x3 zoom viewport + 4-level gray mapping\n");
 }
 
 static void testMangaZoomViewport() {
-  // Verify 6 overlapping 2x RTL manga zones on X3 (528x792) and X4 (480x800)
-  for (auto [w, h] : std::vector<std::pair<uint16_t, uint16_t>>{{528, 792}, {480, 800}, {137, 211}}) {
+  // Verify 9 overlapping 2x RTL manga zones (3 cols x 3 rows) on X3 (528x792), X4 (480x800), and odd dims
+  for (auto [w, h] : std::vector<std::pair<uint16_t, uint16_t>>{{1056, 1584}, {528, 792}, {480, 800}, {137, 211}}) {
     uint8_t z = 0;
-    for (int step = 0; step < 6; ++step) {
+    for (int step = 0; step < 9; ++step) {
       const auto vp = neko::ZoomViewport::forZone(z, w, h);
       assert(vp.srcX + vp.srcW <= w);
       assert(vp.srcY + vp.srcH <= h);
-      if (step == 0) assert(vp.col == 1 && vp.row == 0);  // Top-Right first (RTL manga)
-      if (step == 1) assert(vp.col == 0 && vp.row == 0);  // Top-Left second
-      if (step == 2) assert(vp.col == 1 && vp.row == 1);  // Mid-Right (50% vertical overlap)
-      if (step == 5) assert(vp.col == 0 && vp.row == 2);  // Bottom-Left last
+      if (step == 0) assert(vp.col == 2 && vp.row == 0);  // Top-Right first (RTL manga)
+      if (step == 1) assert(vp.col == 1 && vp.row == 0);  // Top-Center (50% horizontal overlap)
+      if (step == 2) assert(vp.col == 0 && vp.row == 0);  // Top-Left
+      if (step == 3) assert(vp.col == 2 && vp.row == 1);  // Mid-Right (50% vertical overlap)
+      if (step == 4) assert(vp.col == 1 && vp.row == 1);  // Mid-Center (50% H & V overlap)
+      if (step == 8) assert(vp.col == 0 && vp.row == 2);  // Bottom-Left last
       const bool turned = neko::ZoomViewport::stepForward(z);
-      assert(turned == (step == 5));
+      assert(turned == (step == 8));
     }
     assert(z == 0);
-    // Stepping backward from 0 requests previous page and lands on zone 5 (Bottom-Left)
+    // Stepping backward from 0 requests previous page and lands on zone 8 (Bottom-Left)
     assert(neko::ZoomViewport::stepBack(z) == true);
-    assert(z == 5);
+    assert(z == 8);
     assert(neko::ZoomViewport::stepBack(z) == false);
-    assert(z == 4);
+    assert(z == 7);
   }
-  std::printf("PASS: MangaZoom 6-zone RTL viewport bounds & stepping\n");
+  std::printf("PASS: MangaZoom 9-zone (3x3) RTL viewport bounds, H+V overlap & stepping\n");
 }
 
 static void testLatestReadableAndProbeSax() {
@@ -846,13 +854,13 @@ static void testGuidedOneButtonZoomFlow() {
   st.enterZoom();
   assert(st.zoomed && st.autoZoomOnNext && st.zone == 0 && st.rtlControlsActive());
 
-  // One-button Forward cycle through all 6 RTL zones (0->1->2->3->4->5)
+  // One-button Forward cycle through all 9 RTL zones (0..8: Right -> Center -> Left per row)
   for (uint8_t expected = 1; expected < neko::ZoomViewport::kZoneCount; ++expected) {
     assert(st.stepForward() == R::RedrawSamePage);
     assert(st.zoomed && st.autoZoomOnNext && st.zone == expected);
   }
 
-  // Forward from Bottom-Left (zone 5) -> Next Page showing FULL 1x overview with autoZoomOnNext armed!
+  // Forward from Bottom-Left (zone 8) -> Next Page showing FULL 1x overview with autoZoomOnNext armed!
   assert(st.stepForward() == R::NextPage);
   assert(!st.zoomed && st.autoZoomOnNext && st.zone == 0 && st.rtlControlsActive());
 
@@ -864,9 +872,9 @@ static void testGuidedOneButtonZoomFlow() {
   assert(st.stepBack() == R::RedrawSamePage);
   assert(!st.zoomed && st.autoZoomOnNext && st.zone == 0);
 
-  // Back from full 1x overview -> Previous page Bottom-Left (zone 5)
+  // Back from full 1x overview -> Previous page Bottom-Left (zone 8)
   assert(st.stepBack() == R::PrevPage);
-  assert(st.zoomed && st.autoZoomOnNext && st.zone == 5);
+  assert(st.zoomed && st.autoZoomOnNext && st.zone == 8);
 
   // Blocked Back at page 0 restores clean overview state
   st.onPrevPageBlocked();

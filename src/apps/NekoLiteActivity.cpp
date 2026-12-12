@@ -2190,7 +2190,7 @@ void NekoLiteActivity::drawStreamOverlays(const bool isGrayDifferentialPass) con
       renderer.drawRect(x0, y0, boxW, boxH, true);
       const int subW = boxW / 2;
       const int subH = boxH / 2;
-      const int sx = x0 + (vp.col == 1 ? (boxW - subW) : 0);
+      const int sx = x0 + (vp.col == 0 ? 0 : (vp.col == 1 ? (boxW - subW) / 2 : (boxW - subW)));
       const int sy = y0 + (vp.row == 0 ? 0 : (vp.row == 1 ? (boxH - subH) / 2 : (boxH - subH)));
       renderer.fillRect(sx + 1, sy + 1, subW - 2, subH - 2, true);
     }
@@ -2217,10 +2217,10 @@ void NekoLiteActivity::drawStreamOverlays(const bool isGrayDifferentialPass) con
   if (SETTINGS.mangaReadingLabels) {
     const char* backLabel = isZoomed ? "1x" : "Back";
     const char* confirmLabel = isZoomed ? "1x" : "2x Zoom";
-    const char* leftLabel = isZoomed ? "< Next" : (isAutoZoomOverview ? "< Zoom" : "Prev");
-    const char* rightLabel = rtlActive ? "Prev >" : "Next";
-    const char* sideLeft = isZoomed ? "Next" : (isAutoZoomOverview ? "Zoom" : "<");
-    const char* sideRight = rtlActive ? "Prev" : ">";
+    const char* leftLabel = rtlActive ? "<" : "Prev";
+    const char* rightLabel = rtlActive ? ">" : "Next";
+    const char* sideLeft = "<";
+    const char* sideRight = ">";
     const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
     const auto hints = mappedInput.mapMenuHints(backLabel, confirmLabel, sideHoriz ? leftLabel : sideLeft,
                                                 sideHoriz ? rightLabel : sideRight, sideHoriz ? sideLeft : leftLabel,

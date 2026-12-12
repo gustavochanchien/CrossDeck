@@ -114,7 +114,7 @@ void XtcReaderActivity::drawZoomMinimap(const bool isZoomed, const uint8_t activ
   renderer.drawRect(x0, y0, boxW, boxH, true);
   const int subW = boxW / 2;
   const int subH = boxH / 2;
-  const int sx = x0 + (vp.col == 1 ? (boxW - subW) : 0);
+  const int sx = x0 + (vp.col == 0 ? 0 : (vp.col == 1 ? (boxW - subW) / 2 : (boxW - subW)));
   const int sy = y0 + (vp.row == 0 ? 0 : (vp.row == 1 ? (boxH - subH) / 2 : (boxH - subH)));
   renderer.fillRect(sx + 1, sy + 1, subW - 2, subH - 2, true);
 }
@@ -125,13 +125,13 @@ void XtcReaderActivity::drawReadingButtonHints(const bool isZoomed, const bool i
   const bool rtlActive = isZoomed || isAutoZoomOverview;
   const char* backLabel = isZoomed ? "1x" : "Back";
   const char* confirmLabel = isZoomed ? "1x" : ((hasToc && !isAutoZoomOverview) ? "Chapters" : "2x Zoom");
-  const char* prevLabel = isZoomed ? "< Next" : (isAutoZoomOverview ? "< Zoom" : "Prev");
-  const char* nextLabel = rtlActive ? "Prev >" : "Next";
+  const char* prevLabel = rtlActive ? "<" : "Prev";
+  const char* nextLabel = rtlActive ? ">" : "Next";
   const auto labels = mappedInput.mapLabels(backLabel, confirmLabel, prevLabel, nextLabel);
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 
-  const char* fwdPill = isZoomed ? "Next" : (isAutoZoomOverview ? "Zoom" : ">");
-  const char* backPill = rtlActive ? "Prev" : "<";
+  const char* fwdPill = rtlActive ? "<" : ">";
+  const char* backPill = rtlActive ? ">" : "<";
   const char* sideTop = "";
   const char* sideBottom = "";
   switch (SETTINGS.sideButtonLayout) {
