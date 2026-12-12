@@ -55,8 +55,8 @@ void TicTacToeActivity::loop() {
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
   if (screen == Screen::ModePicker) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      finishAfterBackPress();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      finish();
       return;
     }
     if (mappedInput.wasPressed(navUp)) {
@@ -65,7 +65,7 @@ void TicTacToeActivity::loop() {
     } else if (mappedInput.wasPressed(navDown)) {
       modeCursor = (modeCursor + 1) % 3;
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       playMode = static_cast<p2p::PlayMode>(modeCursor);
       if (playMode == p2p::PlayMode::EspNowP2p) {
         link.begin(p2p::GameId::TicTacToe);
@@ -78,7 +78,7 @@ void TicTacToeActivity::loop() {
       dirty = true;
     }
   } else if (screen == Screen::P2pLobby) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       link.end();
       screen = Screen::ModePicker;
       dirty = true;
@@ -108,7 +108,7 @@ void TicTacToeActivity::loop() {
       }
     }
 
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       link.end();
       screen = Screen::ModePicker;
       dirty = true;
@@ -124,7 +124,7 @@ void TicTacToeActivity::loop() {
     } else if (mappedInput.wasPressed(navRight)) {
       GridNav::stepRight(curX, curY, 3, 3);
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (game.getStatus() != 0) {
         if (playMode == p2p::PlayMode::EspNowP2p) {
           link.sendControl(p2p::MsgType::Rematch);

@@ -101,6 +101,11 @@ class MappedInputManager {
   bool usesHorizontalSideButtonsInMenus() const;
   Button menuButton(Button button) const;
   void suppressNextBackRelease() const { suppressNextRelease(Button::Back); }
+  // Called on every screen change: buttons still held belong to the screen
+  // that just closed, so their releases are swallowed instead of reaching the
+  // new screen. Lets press-acting and release-acting screens sit next to each
+  // other without a launch press "bleeding through" (issue #37).
+  void quarantineHeldButtons() const;
   bool consumeSuppressedRelease() const;
   bool isPressed(Button button) const;
   bool hasTouch() const;
