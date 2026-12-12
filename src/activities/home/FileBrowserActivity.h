@@ -13,13 +13,22 @@ class FileBrowserActivity final : public UiListActivity {
   enum class Mode { Books, PickFirmware };
 
  private:
-  // File actions
+  // File actions. The hold menu lists only the actions that apply to the
+  // selected entry, so its rows map back through this id.
+  enum class EntryAction : uint8_t { Open, Delete, Rename, SleepImage };
+  static constexpr int MAX_ENTRY_ACTIONS = 6;
   bool removeDirFile(const std::string& fullPath);
   void showEntryActions();
+  void runEntryAction(EntryAction action);
   void startRename();
   void renameSelectedFile(const std::string& oldPath, const std::string& oldEntry, const std::string& newStem,
                           const std::string& extension);
   void deleteSelected();
+  // Converts the selected JPEG/PNG (or copies a BMP) to /sleep.bmp after a confirmation.
+  void startSetSleepImage();
+  void installSleepImage(const std::string& fullPath);
+  // basepath + "/" + entry, for the selected row.
+  std::string selectedPath() const;
 
   Mode mode = Mode::Books;
 

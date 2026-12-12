@@ -9,6 +9,7 @@
 #include <Utf8.h>
 
 #include <algorithm>
+#include <array>
 #include <functional>
 
 #include "ClippingStore.h"
@@ -23,6 +24,7 @@
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
 #include "util/BookmarkUtil.h"
+#include "util/SleepImageInstaller.h"
 
 namespace fui = freeink::ui;
 
@@ -394,20 +396,89 @@ void FileBrowserActivity::showEntryActions() {
   snprintf(fileNameBuffer.get(), NAME_BUFFER_SIZE, "%.*s", nameLength, entry.c_str());
   utf8ComposeNfcInPlace(fileNameBuffer.get());
 
-  const char* fileActionOptions[] = {tr(STR_OPEN), tr(STR_DELETE), tr(STR_RENAME)};
+  std::array<EntryAction, MAX_ENTRY_ACTIONS> actions{};
+  const char* labels[MAX_ENTRY_ACTIONS] = {};
+  int actionCount = 0;
+  const auto add = [&](const EntryAction action, const char* label) {
+    actions[actionCount] = action;
+    labels[actionCount++] = label;
+  };
+  add(EntryAction::Open, tr(STR_OPEN));
+  add(EntryAction::Delete, tr(STR_DELETE));
+  if (!isDirectory) {
+    add(EntryAction::Rename, tr(STR_RENAME));
+    if (SleepImageInstaller::canInstall(entry)) add(EntryAction::SleepImage, tr(STR_SET_AS_SLEEP_IMAGE));
+  }
+
   RenderLock lock(*this);
-  optionPopup.show("", fileNameBuffer.get(), fileActionOptions, isDirectory ? 2 : 3, /*currentIndex=*/0,
-                   [this](const int index) {
-                     if (index == 0) {
-                       activateSelected();
-                     } else if (index == 1) {
-                       deleteSelected();
-                     } else if (index == 2) {
-                       startRename();
-                     }
+  optionPopup.show("", fileNameBuffer.get(), labels, actionCount, /*currentIndex=*/0,
+                   [this, actions, actionCount](const int index) {
+                     if (index >= 0 && index < actionCount) runEntryAction(actions[index]);
                    });
   lock.unlock();
   requestUpdate();
+}
+
+void FileBrowserActivity::runEntryAction(const EntryAction action) {
+  switch (action) {
+    case EntryAction::Open:
+      activateSelected();
+      break;
+    case EntryAction::Delete:
+      deleteSelected();
+      break;
+    case EntryAction::Rename:
+      startRename();
+      break;
+    case EntryAction::SleepImage:
+      startSetSleepImage();
+      break;
+  }
+}
+
+std::string FileBrowserActivity::selectedPath() const {
+  std::string path = basepath;
+  if (path.back() != '/') path += '/';
+  return path + files[nav.selected];
+}
+
+void FileBrowserActivity::startSetSleepImage() {
+  if (files.empty() || nav.selected < 0 || nav.selected >= listCount()) return;
+  const std::string entry = files[nav.selected];
+  if (entry.back() == '/' || !SleepImageInstaller::canInstall(entry)) return;
+
+  const std::string fullPath = selectedPath();
+  auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_SET_SLEEP_COVER_CONFIRM),
+                                                              utf8ComposeNfc(entry));
+  if (!confirmation) {
+    LOG_ERR("FileBrowser", "OOM: sleep image confirmation");
+    return;
+  }
+  startActivityForResult(std::move(confirmation), [this, fullPath](const ActivityResult& result) {
+    if (result.isCancelled) return;
+    installSleepImage(fullPath);
+  });
+}
+
+void FileBrowserActivity::installSleepImage(const std::string& fullPath) {
+  // Held across the conversion and the result popup: the list repaint that
+  // follows the confirmation must not cover either.
+  RenderLock lock(*this);
+  GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+  const bool crop = SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP;
+  const bool installed = SleepImageInstaller::install(fullPath, crop);
+  if (installed) {
+    // Custom and Cover + Custom read /sleep.bmp first; any other mode would
+    // never show the new image, so switch to Custom as the image viewer does.
+    const uint8_t mode = SETTINGS.sleepScreen;
+    if (mode != CrossPointSettings::SLEEP_SCREEN_MODE::CUSTOM &&
+        mode != CrossPointSettings::SLEEP_SCREEN_MODE::COVER_CUSTOM) {
+      SETTINGS.sleepScreen = CrossPointSettings::SLEEP_SCREEN_MODE::CUSTOM;
+      if (!SETTINGS.saveToFile()) LOG_ERR("FileBrowser", "Failed to save sleep screen mode");
+    }
+  }
+  GUI.drawPopup(renderer, installed ? tr(STR_SLEEP_IMAGE_SET) : tr(STR_SLEEP_IMAGE_FAILED));
+  delay(1000);
 }
 
 void FileBrowserActivity::deleteSelected() {

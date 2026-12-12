@@ -38,6 +38,7 @@
 #include "util/AnkiStore.h"
 #include "util/BookProgress.h"
 #include "util/DailySnippetStore.h"
+#include "util/SleepImageInstaller.h"
 #include "util/WeatherStore.h"
 
 namespace {
@@ -873,7 +874,9 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
 
 void SleepActivity::renderCustomSleepScreen() const {
   // /sleep.bmp on the SD root takes priority over both custom sleep directories.
-  if (renderCustomSleepBmp("/sleep.bmp")) return;
+  // Installs publish it through replaceFile(); restore it if a swap was cut short.
+  SleepImageInstaller::recoverInterruptedInstall();
+  if (renderCustomSleepBmp(SleepImageInstaller::INSTALLED_IMAGE_PATH)) return;
 
   std::string selectedPath;
   selectRandomSleepFile("/.sleep", "/sleep", SleepRecentKind::Standard, selectedPath);
