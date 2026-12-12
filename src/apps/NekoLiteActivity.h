@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "activities/Activity.h"
+#include "activities/reader/ReaderIdleClean.h"
 #include "components/UITheme.h"
 #include "util/MangaDexClient.h"
 #include "util/MangaZoom.h"
@@ -141,6 +142,8 @@ class NekoLiteActivity final : public Activity {
   neko::GuidedZoomState streamZoom;
   bool streamPageReady = false;
   bool streamIgnoreConfirmRelease = false;
+  mutable reader::IdleCleanState streamIdleClean;
+  mutable bool streamIdleCleanRefresh = false;
 
   std::vector<SavedSeries> savedLibrary;
   neko::NekoReadStore readStore;

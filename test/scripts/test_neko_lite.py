@@ -213,6 +213,7 @@ HARNESS_CPP = r"""
 #include <string>
 #include <vector>
 
+#include "activities/reader/ReaderIdleClean.h"
 #include "util/LibrarySeriesHelper.h"
 #include "util/MangaDexClient.h"
 #include "util/MangaXtcBuilder.h"
@@ -1097,7 +1098,38 @@ static void testLibrarySeriesAndProgressHelpers() {
   // All chapters read falls back cleanly to active or 0
   assert(library::pickContinueChapterIndex({true, true, true}, 1, 100) == 1);
   assert(library::pickContinueChapterIndex({true, true, true}, -1, -1) == 0);
-  std::printf("PASS: Library series grouping, natural chapter order, progress badges & auto-continue\n");
+  // 7. Reader idle settle clean-refresh state machine
+  {
+    reader::IdleCleanState idle;
+    assert(!idle.pending);
+    assert(!idle.pollTrigger(5000, false));
+
+    // Clean refresh already ran -> never schedules redundant idle clean
+    idle.onPageRendered(1000, /*usedCleanRefresh=*/true);
+    assert(!idle.pending);
+    assert(!idle.pollTrigger(10000, false));
+
+    // Fast refresh -> schedules one-shot idle clean after 4000 ms
+    idle.onPageRendered(1000, /*usedCleanRefresh=*/false);
+    assert(idle.pending);
+    assert(!idle.pollTrigger(4999, false));
+    // User interaction pushes the settle window forward (no flash while flipping)
+    idle.noteUserActivity(3000);
+    assert(!idle.pollTrigger(5500, false));
+    // Blocked while overlay/menu is open (does not consume pending state)
+    assert(!idle.pollTrigger(7500, /*blocked=*/true));
+    assert(idle.pending);
+    // Unblocked past settle delay -> triggers ONCE and disarms
+    assert(idle.pollTrigger(7500, /*blocked=*/false));
+    assert(!idle.pending);
+    assert(!idle.pollTrigger(20000, false));
+
+    // uint32_t millis() wraparound safety
+    idle.onPageRendered(0xFFFFFF00u, false);
+    assert(!idle.pollTrigger(0x00000500u, false));  // elapsed = 0x600 = 1536 ms
+    assert(idle.pollTrigger(0x00001000u, false));   // elapsed = 0x1100 = 4352 ms
+  }
+  std::printf("PASS: Library series grouping, natural chapter order, progress badges, auto-continue & idle clean\n");
 }
 
 int main() {

@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "EndOfBookOptions.h"
+#include "ReaderIdleClean.h"
 #include "ReaderSession.h"
 #include "activities/Activity.h"
 
@@ -16,6 +17,8 @@ class ReaderActivity : public Activity {
   std::string bookPath;
   int pagesUntilFullRefresh = 0;
   bool forcedRefreshPending = false;
+  bool idleCleanRefreshPending = false;
+  reader::IdleCleanState idleClean;
 
   std::unique_ptr<EndOfBookOptions> endOfBookOptions;
   std::atomic<bool> endOfBookOptionsReady{false};
@@ -71,6 +74,8 @@ class ReaderActivity : public Activity {
   bool handleEndOfBookPageTurn(bool prevTriggered, bool nextTriggered);
   void clearEndOfBookOptionsIfNeeded();
   void disableFastInitialRefresh();
+  bool consumeIdleCleanRefresh();
+  bool pollIdleCleanRefresh(bool extraBlocked = false);
   void notePageTurn(bool forward, bool succeeded);
   void flushReaderSession();
 

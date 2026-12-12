@@ -1567,8 +1567,10 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
   props.labelText.maxLines = inSeriesFolder ? 1 : 2;
   props.rowGap = std::max<int16_t>(screen.theme().listRowGap, 6);
   props.headerUnderline = false;
-  // Compact progress badges ("47%", "2/9") should not squeeze wrapped book titles.
+  // Compact progress badges ("47%", "2/9") should not squeeze wrapped book titles
+  // and need extra right clearance from edge side-button hint pills on X3.
   props.balanceWrappedLabelWithValue = false;
+  props.valueInset = mappedInput.hasEdgeSideButtons() ? 18 : 6;
   syncTabListViewport(screen, props);
 
   const size_t cap = static_cast<size_t>(nav.visibleRows > 0 ? nav.visibleRows : 1) + 1;
