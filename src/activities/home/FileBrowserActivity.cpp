@@ -15,6 +15,7 @@
 #include "ClippingStore.h"
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
+#include "FavoriteBooksStore.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
 #include "activities/util/ConfirmationActivity.h"
@@ -31,6 +32,12 @@ namespace fui = freeink::ui;
 namespace {
 constexpr unsigned long GO_HOME_MS = 1000;
 constexpr size_t NAME_BUFFER_SIZE = 500;
+// How long a favorites result popup stays up before the list repaints.
+constexpr unsigned long FAVORITE_POPUP_MS = 800;
+
+bool isBookFile(const std::string& name) {
+  return FsHelpers::hasReflowableBookExtension(name) || FsHelpers::hasXtcExtension(name);
+}
 
 std::string getBookCachePath(const std::string& path, const std::string& identitySourcePath) {
   const char* prefix = nullptr;
@@ -237,6 +244,8 @@ void FileBrowserActivity::onExit() {
   Activity::onExit();
   files.clear();
   fileNameBuffer.reset();
+  // Loaded on demand by the hold menu; not kept while a book is open.
+  FAVORITE_BOOKS.releaseMemory();
 }
 
 // To avoid traversing directories twice (once for cache clearing, once for deletion),
@@ -407,6 +416,10 @@ void FileBrowserActivity::showEntryActions() {
   add(EntryAction::Delete, tr(STR_DELETE));
   if (!isDirectory) {
     add(EntryAction::Rename, tr(STR_RENAME));
+    if (isBookFile(entry)) {
+      add(EntryAction::Favorite,
+          FAVORITE_BOOKS.contains(selectedPath()) ? tr(STR_REMOVE_FAVORITE) : tr(STR_ADD_FAVORITE));
+    }
     if (SleepImageInstaller::canInstall(entry)) add(EntryAction::SleepImage, tr(STR_SET_AS_SLEEP_IMAGE));
   }
 
@@ -430,6 +443,9 @@ void FileBrowserActivity::runEntryAction(const EntryAction action) {
     case EntryAction::Rename:
       startRename();
       break;
+    case EntryAction::Favorite:
+      toggleFavoriteSelected();
+      break;
     case EntryAction::SleepImage:
       startSetSleepImage();
       break;
@@ -440,6 +456,41 @@ std::string FileBrowserActivity::selectedPath() const {
   std::string path = basepath;
   if (path.back() != '/') path += '/';
   return path + files[nav.selected];
+}
+
+void FileBrowserActivity::toggleFavoriteSelected() {
+  if (files.empty() || nav.selected < 0 || nav.selected >= listCount()) return;
+  const std::string entry = files[nav.selected];
+  if (entry.back() == '/' || !isBookFile(entry)) return;
+
+  const std::string fullPath = selectedPath();
+  // The File Browser has no metadata: use the recents entry when the book was
+  // opened before, else the file name. The Library shows whichever is stored.
+  std::string title = utf8ComposeNfc(FsHelpers::getFileNameWithoutExtension(entry));
+  std::string author;
+  for (const auto& book : RECENT_BOOKS.getBooks()) {
+    if (book.path != fullPath) continue;
+    if (!book.title.empty()) title = book.title;
+    author = book.author;
+    break;
+  }
+
+  const auto result = FAVORITE_BOOKS.toggle(fullPath, title, author);
+  const char* message = tr(STR_FAVORITE_ADDED);
+  if (result == FavoriteBooksStore::ToggleResult::Removed) {
+    message = tr(STR_FAVORITE_REMOVED);
+  } else if (result == FavoriteBooksStore::ToggleResult::Full) {
+    message = tr(STR_FAVORITES_FULL);
+  } else if (result == FavoriteBooksStore::ToggleResult::Failed) {
+    message = tr(STR_FAILED_LOWER);
+  }
+  {
+    // Nothing on the list changes, so say what happened before it repaints.
+    RenderLock lock(*this);
+    GUI.drawPopup(renderer, message);
+    delay(FAVORITE_POPUP_MS);
+  }
+  requestUpdate();
 }
 
 void FileBrowserActivity::startSetSleepImage() {
@@ -502,6 +553,8 @@ void FileBrowserActivity::deleteSelected() {
     }
 
     LOG_DBG("FileBrowser", "Deleted successfully");
+    // A reload prunes missing books anyway; keep a resident list in step.
+    if (FAVORITE_BOOKS.isLoaded()) FAVORITE_BOOKS.remove(fullPath);
     {
       RenderLock lock(*this);
       loadFiles();
@@ -585,6 +638,7 @@ void FileBrowserActivity::renameSelectedFile(const std::string& oldPath, const s
 
   sleepImageChanged(newPath.c_str());
   RECENT_BOOKS.updatePath(oldPath, newPath, oldCachePath, newCachePath);
+  FAVORITE_BOOKS.updatePath(oldPath, newPath);
   if (APP_STATE.openEpubPath == oldPath) {
     APP_STATE.openEpubPath = newPath;
     if (!APP_STATE.saveToFile()) LOG_ERR("FileBrowser", "Failed to save renamed open-book path");
