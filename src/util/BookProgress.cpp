@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <functional>
 
+#include "activities/reader/EpubProgressMath.h"
+
 namespace {
 uint32_t readLe32(const uint8_t* p) {
   return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
@@ -32,13 +34,18 @@ int loadBookProgress(const std::string& path) {
     if (size != 4 && size != 6 && size != 10) return -1;
     if (!epub->load(false, true)) return -1;
     const int spine = data[0] | (data[1] << 8);
-    const int page = data[2] | (data[3] << 8);
+    const int savedPage = data[2] | (data[3] << 8);
     const int total = size >= 6 ? data[4] | (data[5] << 8) : 0;
-    if (epub->getSpineItemsCount() <= 0 || epub->getBookSize() == 0) return -1;
-    if (spine == epub->getSpineItemsCount()) return 100;
-    if (spine > epub->getSpineItemsCount()) return -1;
-    const float fraction = total > 0 && page != UINT16_MAX ? std::clamp(float(page) / total, 0.0f, 1.0f) : 0;
-    return std::clamp(static_cast<int>(epub->calculateProgress(spine, fraction) * 100 + 0.5f), 0, 100);
+    const int spineCount = epub->getSpineItemsCount();
+    if (spineCount <= 0 || epub->getBookSize() == 0) return -1;
+    if (spine == spineCount) return 100;
+    if (spine > spineCount) return -1;
+    // The reader reopens a stale last-page sentinel at the chapter's first page.
+    const int page = savedPage == UINT16_MAX ? 0 : savedPage;
+    // The saved page is the one on screen and counts as read, as in the status bar.
+    const float chapter = EpubProgressMath::visibleChapterFraction(page, total);
+    return EpubProgressMath::displayPercent(epub->calculateProgress(spine, chapter),
+                                            EpubProgressMath::isFinalPage(spine, spineCount, page, total));
   }
   if (FsHelpers::hasXtcExtension(path)) {
     const std::string cachePath = "/.crosspoint/xtc_" + std::to_string(std::hash<std::string>{}(path));
