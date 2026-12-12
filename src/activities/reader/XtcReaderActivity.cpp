@@ -17,6 +17,7 @@
 #include "activities/RenderLock.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/MangaLabelMode.h"
 #include "util/MangaZoom.h"
 #include "util/NekoReadStore.h"
 
@@ -63,13 +64,12 @@ bool XtcReaderActivity::handleFormatInput() {
     return true;
   }
 
-  // Long-press Confirm toggles reading control labels on/off (for chapterless manga XTCs).
+  // Long-press Confirm cycles reading control label modes (Off / Compact / Bottom Row / Full).
   const bool hasToc = xtc->hasChapters() && !xtc->getChapters().empty();
   if (!hasToc && mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, ReaderUtils::SKIP_HOLD_MS)) {
     {
       RenderLock lock(*this);
-      SETTINGS.mangaReadingLabels = SETTINGS.mangaReadingLabels ? 0 : 1;
-      SETTINGS.saveToFile();
+      neko::cycleAndSaveMangaLabelMode(1);
     }
     requestUpdate();
     return true;
@@ -120,8 +120,19 @@ void XtcReaderActivity::drawZoomMinimap(const bool isZoomed, const uint8_t activ
 }
 
 void XtcReaderActivity::drawReadingButtonHints(const bool isZoomed, const bool isAutoZoomOverview) const {
-  if (!SETTINGS.mangaReadingLabels || !xtc) return;
+  if (!xtc) return;
+  const auto labelMode = neko::getMangaLabelMode();
+  if (labelMode == neko::MangaLabelMode::OFF) return;
   const bool hasToc = xtc->hasChapters() && !xtc->getChapters().empty();
+  const bool diffGray = renderer.getRenderMode() != GfxRenderer::BW && !renderer.grayPlanesAreAbsolute();
+  if (labelMode == neko::MangaLabelMode::COMPACT || labelMode == neko::MangaLabelMode::BOTTOM_ROW) {
+    const auto confirmIcon = isZoomed ? neko::MangaConfirmIcon::ZOOM_OUT
+                                      : ((hasToc && !isAutoZoomOverview) ? neko::MangaConfirmIcon::MENU
+                                                                         : neko::MangaConfirmIcon::ZOOM_IN);
+    neko::drawCompactOrAlignedMangaGuides(renderer, mappedInput, labelMode, confirmIcon, diffGray);
+    return;
+  }
+
   const bool rtlActive = isZoomed || isAutoZoomOverview;
   const char* backLabel = isZoomed ? "1x" : "Back";
   const char* confirmLabel = isZoomed ? "1x" : ((hasToc && !isAutoZoomOverview) ? "Chapters" : "2x Zoom");
@@ -192,9 +203,10 @@ void XtcReaderActivity::drawOverlays(const bool isGrayDifferentialPass, const ui
     if (sb.xtcMode != CrossPointSettings::XTC_STATUS_BAR_MODE::XTC_STATUS_BAR_HIDE) {
       const int statusBarHeight = UITheme::getInstance().getStatusBarHeight();
       if (statusBarHeight > 0) {
-        const int hintsPad = (SETTINGS.mangaReadingLabels && !BaseTheme::buttonHintsHidden())
-                                 ? (UITheme::getInstance().getMetrics().buttonHintsHeight + 4)
-                                 : 0;
+        const int hintsPad =
+            !BaseTheme::buttonHintsHidden()
+                ? neko::mangaLabelLiftPx(neko::getMangaLabelMode(), UITheme::getInstance().getMetrics().buttonHintsHeight)
+                : 0;
         if (sb.xtcMode == CrossPointSettings::XTC_STATUS_BAR_MODE::XTC_STATUS_BAR_BOTTOM) {
           const int clearY = std::max(0, renderer.getScreenHeight() - statusBarHeight - hintsPad - 6);
           renderer.fillRect(0, clearY, renderer.getScreenWidth(), statusBarHeight + 8, true);
@@ -285,9 +297,10 @@ void XtcReaderActivity::renderStatusBarOverlay(GfxRenderer& renderer, const Stat
 
   int clearY;
   int paddingBottom = 0;
-  const int hintsLift = (SETTINGS.mangaReadingLabels && !BaseTheme::buttonHintsHidden())
-                            ? (UITheme::getInstance().getMetrics().buttonHintsHeight + 4)
-                            : 0;
+  const int hintsLift =
+      !BaseTheme::buttonHintsHidden()
+          ? neko::mangaLabelLiftPx(neko::getMangaLabelMode(), UITheme::getInstance().getMetrics().buttonHintsHeight)
+          : 0;
   if (position == StatusBarOverlayPosition::Bottom) {
     paddingBottom = hintsLift;
     clearY = renderer.getScreenHeight() - orientedMarginBottom - statusBarHeight - paddingBottom - 4;

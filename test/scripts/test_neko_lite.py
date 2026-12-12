@@ -215,6 +215,7 @@ HARNESS_CPP = r"""
 
 #include "util/LibrarySeriesHelper.h"
 #include "util/MangaDexClient.h"
+#include "util/MangaLabelMode.h"
 #include "util/MangaXtcBuilder.h"
 #include "util/MangaZoom.h"
 #include "util/NekoReadStore.h"
@@ -1100,6 +1101,65 @@ static void testLibrarySeriesAndProgressHelpers() {
   std::printf("PASS: Library series grouping, natural chapter order, progress badges & auto-continue\n");
 }
 
+static void testMangaLabelModes() {
+  using neko::MangaConfirmIcon;
+  using neko::MangaLabelMode;
+
+  // Legacy migration defaults
+  assert(neko::legacyDefaultMangaLabelMode(0) == MangaLabelMode::OFF);
+  assert(neko::legacyDefaultMangaLabelMode(1) == MangaLabelMode::FULL_LABELS);
+
+  // Cycling forward & backward across all 4 modes
+  assert(neko::cycleMangaLabelMode(MangaLabelMode::OFF, 1) == MangaLabelMode::COMPACT);
+  assert(neko::cycleMangaLabelMode(MangaLabelMode::COMPACT, 1) == MangaLabelMode::BOTTOM_ROW);
+  assert(neko::cycleMangaLabelMode(MangaLabelMode::BOTTOM_ROW, 1) == MangaLabelMode::FULL_LABELS);
+  assert(neko::cycleMangaLabelMode(MangaLabelMode::FULL_LABELS, 1) == MangaLabelMode::OFF);
+  assert(neko::cycleMangaLabelMode(MangaLabelMode::OFF, -1) == MangaLabelMode::FULL_LABELS);
+  assert(neko::cycleMangaLabelMode(MangaLabelMode::BOTTOM_ROW, -1) == MangaLabelMode::COMPACT);
+
+  // Names, subtitles, lift heights
+  assert(std::string(neko::mangaLabelModeName(MangaLabelMode::OFF)) == "Off");
+  assert(std::string(neko::mangaLabelModeName(MangaLabelMode::COMPACT)) == "Compact");
+  assert(std::string(neko::mangaLabelModeName(MangaLabelMode::BOTTOM_ROW)) == "Bottom Row");
+  assert(std::string(neko::mangaLabelModeName(MangaLabelMode::FULL_LABELS)) == "Full");
+  assert(neko::mangaLabelLiftPx(MangaLabelMode::OFF, 36) == 0);
+  assert(neko::mangaLabelLiftPx(MangaLabelMode::COMPACT, 36) == 22);
+  assert(neko::mangaLabelLiftPx(MangaLabelMode::BOTTOM_ROW, 36) == statusBarHints::kAlignedRowHeight + 4);
+  assert(neko::mangaLabelLiftPx(MangaLabelMode::FULL_LABELS, 36) == 40);
+
+  // JSON round-trip and malformed input rejection
+  for (uint8_t m = 0; m < static_cast<uint8_t>(MangaLabelMode::COUNT); ++m) {
+    const auto mode = static_cast<MangaLabelMode>(m);
+    MangaLabelMode parsed = MangaLabelMode::OFF;
+    assert(neko::parseMangaLabelModeJson(neko::serializeMangaLabelModeJson(mode), parsed));
+    assert(parsed == mode);
+  }
+  {
+    MangaLabelMode parsed = MangaLabelMode::COMPACT;
+    assert(!neko::parseMangaLabelModeJson("{\"mode\":99}", parsed));
+    assert(!neko::parseMangaLabelModeJson("{\"other\":1}", parsed));
+    assert(!neko::parseMangaLabelModeJson("{}", parsed));
+    assert(parsed == MangaLabelMode::COMPACT);  // unchanged on parse failure
+  }
+
+  // Icon sprite selection (Prev/Next/Back/Menu/ZoomIn/ZoomOut)
+  assert(neko::mangaButtonIconRows(statusBarHints::ReaderButtonRole::Prev, MangaConfirmIcon::ZOOM_IN) ==
+         statusBarHints::kIconRows[0]);
+  assert(neko::mangaButtonIconRows(statusBarHints::ReaderButtonRole::Next, MangaConfirmIcon::ZOOM_IN) ==
+         statusBarHints::kIconRows[1]);
+  assert(neko::mangaButtonIconRows(statusBarHints::ReaderButtonRole::Back, MangaConfirmIcon::ZOOM_IN) ==
+         statusBarHints::kIconRows[3]);
+  assert(neko::mangaButtonIconRows(statusBarHints::ReaderButtonRole::Menu, MangaConfirmIcon::MENU) ==
+         statusBarHints::kIconRows[2]);
+  assert(neko::mangaButtonIconRows(statusBarHints::ReaderButtonRole::Menu, MangaConfirmIcon::ZOOM_IN) ==
+         neko::kMangaZoomInIcon);
+  assert(neko::mangaButtonIconRows(statusBarHints::ReaderButtonRole::Menu, MangaConfirmIcon::ZOOM_OUT) ==
+         neko::kMangaZoomOutIcon);
+  assert(neko::mangaButtonIconRows(statusBarHints::ReaderButtonRole::None, MangaConfirmIcon::MENU) == nullptr);
+
+  std::printf("PASS: MangaLabelMode (Off/Compact/Bottom Row/Full), JSON persistence & icon sprites\n");
+}
+
 int main() {
   testValidatorsAndPaths();
   testMangaSearchSax();
@@ -1112,6 +1172,7 @@ int main() {
   testReadStoreAndStorageEstimator();
   testGuidedOneButtonZoomFlow();
   testLibrarySeriesAndProgressHelpers();
+  testMangaLabelModes();
   std::printf("ALL NEKO-LITE TESTS PASSED\n");
   return 0;
 }

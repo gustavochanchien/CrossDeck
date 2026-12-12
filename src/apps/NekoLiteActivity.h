@@ -23,6 +23,11 @@ class NekoLiteActivity final : public Activity {
 
   void onEnter() override;
   void onExit() override;
+  void prepareForSleep() override { enteringSleep = true; }
+  bool handleHomeGesture() override {
+    onGoHome();
+    return true;
+  }
   void loop() override;
   void render(RenderLock&&) override;
 
@@ -170,6 +175,8 @@ class NekoLiteActivity final : public Activity {
   std::string cachedWifiPass;
   bool wifiUsed = false;
   bool restartingToReader = false;
+  bool enteringSleep = false;
+  bool cancelByPowerOrHome = false;
   unsigned long lastCancelPollMs = 0;
 
   // SD-card-only persistence (/.crossink/neko/library.json, read_state.txt, /Manga/*/*.xtc)

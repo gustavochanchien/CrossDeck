@@ -115,7 +115,7 @@ void MappedInputManager::update(const bool deferHomeButtonAction) const {
     }
   }
   if (deferHomeButtonAction) {
-    deferredPowerSleepFrame = deferredPowerSleepFrame || powerSleepFrame;
+    deferredPowerSleepFrame = deferredPowerSleepFrame || powerSleepFrame || powerButtonInput.shouldSleep();
   } else {
     powerSleepFrame = powerSleepFrame || deferredPowerSleepFrame;
     deferredPowerSleepFrame = false;

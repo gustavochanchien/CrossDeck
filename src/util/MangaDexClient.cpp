@@ -1458,7 +1458,7 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
 }
 
 bool fetchMangaList(const std::string& query, int limit, int offset, std::vector<MangaSummary>& outManga, int& outTotal,
-                    std::string& outError) {
+                    std::string& outError, const std::function<bool()>& shouldCancel) {
   outManga.clear();
   outTotal = 0;
   outError.clear();
@@ -1473,11 +1473,11 @@ bool fetchMangaList(const std::string& query, int limit, int offset, std::vector
         outTotal = 0;
         return std::unique_ptr<MangaSearchSax>(new (std::nothrow) MangaSearchSax(outManga, outTotal));
       },
-      outError);
+      outError, shouldCancel);
 }
 
 bool fetchLatestReadable(int limit, int offset, std::vector<MangaSummary>& outManga, int& outTotal,
-                         std::string& outError) {
+                         std::string& outError, const std::function<bool()>& shouldCancel) {
   outManga.clear();
   outTotal = 0;
   outError.clear();
@@ -1492,7 +1492,7 @@ bool fetchLatestReadable(int limit, int offset, std::vector<MangaSummary>& outMa
         outTotal = 0;
         return std::unique_ptr<LatestReadableSax>(new (std::nothrow) LatestReadableSax(outManga, outTotal));
       },
-      outError);
+      outError, shouldCancel);
 }
 
 ChapterFeedStatus fetchChapterList(const std::string& mangaId, int limit, int offset,

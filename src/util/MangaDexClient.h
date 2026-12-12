@@ -103,9 +103,9 @@ class PageSession {
 
 // Live network operations over HTTPS (streamed directly into SAX parsers or SD files)
 bool fetchMangaList(const std::string& query, int limit, int offset, std::vector<MangaSummary>& outManga, int& outTotal,
-                    std::string& outError);
+                    std::string& outError, const std::function<bool()>& shouldCancel = {});
 bool fetchLatestReadable(int limit, int offset, std::vector<MangaSummary>& outManga, int& outTotal,
-                         std::string& outError);
+                         std::string& outError, const std::function<bool()>& shouldCancel = {});
 ChapterFeedStatus fetchChapterList(const std::string& mangaId, int limit, int offset,
                                    std::vector<MangaChapter>& outChapters, int& outTotal, std::string& outError,
                                    const std::function<bool()>& shouldCancel = {});
