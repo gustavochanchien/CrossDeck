@@ -2020,6 +2020,17 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode) const {
   display.displayBuffer(refreshMode, fadingFix);
 }
 
+void GfxRenderer::displayBufferScrub() const {
+  auto elapsed = millis() - start_ms;
+  LOG_DBG("GFX", "Time = %lu ms from clearScreen to displayBufferScrub", elapsed);
+  if (promotedRefreshPending_) {
+    const auto mode = applyPromotedRefresh(HalDisplay::FAST_REFRESH);
+    display.displayBuffer(mode, fadingFix);
+    return;
+  }
+  display.displayBufferScrub(fadingFix);
+}
+
 void GfxRenderer::displayBufferAsync(HalDisplay::RefreshMode refreshMode) const {
   refreshMode = applyPromotedRefresh(refreshMode);
   // The async path has no turn-off-screen hook, which the sunlight fading fix

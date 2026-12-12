@@ -64,6 +64,15 @@ void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen)
   einkDisplay.displayBuffer(convertRefreshMode(mode), turnOffScreen);
 }
 
+void HalDisplay::displayBufferScrub(bool turnOffScreen) {
+  // On X3 UC8253, HALF_REFRESH without requestResync() runs the non-flashing
+  // _half scrub LUT (WW==BW, WB==BB), clearing dense ink without a full flash.
+  // Other controllers map HALF_REFRESH to a flashing GC/full refresh, so keep
+  // them on FAST_REFRESH here.
+  const bool useDirectHalfScrub = gpio.deviceIsX3() && getController() == Controller::UC8253;
+  einkDisplay.displayBuffer(useDirectHalfScrub ? EInkDisplay::HALF_REFRESH : EInkDisplay::FAST_REFRESH, turnOffScreen);
+}
+
 void HalDisplay::displayBufferAsync(HalDisplay::RefreshMode mode) {
   if (gpio.deviceIsX3() && mode == RefreshMode::HALF_REFRESH) {
     einkDisplay.requestResync(1);
@@ -101,7 +110,7 @@ uint8_t* HalDisplay::lendFrameBufferStorage(uint32_t* sizeOut) { return einkDisp
 void HalDisplay::returnFrameBufferStorage() { einkDisplay.returnBuildStorage(); }
 
 bool HalDisplay::displayGrayscaleBase(GrayscaleMode mode, RefreshMode fallback, bool turnOffScreen) {
-  if (gpio.deviceIsX3() && fallback == HALF_REFRESH) einkDisplay.requestResync();
+  if (gpio.deviceIsX3() && mode != GrayscaleMode::Direct && fallback == HALF_REFRESH) einkDisplay.requestResync();
   return einkDisplay.displayGrayscaleBase(mode, static_cast<EInkDisplay::RefreshMode>(fallback), turnOffScreen);
 }
 

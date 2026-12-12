@@ -393,7 +393,7 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint32_t pageIndex, const bo
     }
     xtc->closePageStream();
     drawOverlays(false, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
-    ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+    ReaderUtils::displayScrubWithRefreshCycle(renderer, pagesUntilFullRefresh);
     LOG_DBG("XTR", "Rendered high-res page %lu/%lu (native 2x zoom zone %u)", pageIndex + 1, xtc->getPageCount(),
             activeZone);
     markPageRendered();
@@ -421,7 +421,8 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint32_t pageIndex, const bo
     padY = std::max(0, (static_cast<int>(screenH) - fitH) / 2);
   }
 
-  const bool absolute = renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported();
+  const bool directGray = renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Direct).supported();
+  const bool absolute = directGray || renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported();
 
   auto drawDownsampledPass = [&](const GfxRenderer::RenderMode mode) {
     const bool isBw = (mode == GfxRenderer::BW);
@@ -506,6 +507,30 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint32_t pageIndex, const bo
     }
   };
 
+  // Single-pass stock Direct 4-gray (e.g. X3 UC8253): clears and paints all 4 shades
+  // directly from scratch without a B&W flash or differential baseline ghosting.
+  if (directGray && renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Direct, HalDisplay::FAST_REFRESH)) {
+    for (const auto mode : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
+      renderer.clearScreen(0xFF);
+      renderer.setRenderMode(mode);
+      drawDownsampledPass(mode);
+      drawOverlays(false, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
+      if (mode == GfxRenderer::GRAYSCALE_LSB) {
+        renderer.copyGrayscaleLsbBuffers();
+      } else {
+        renderer.copyGrayscaleMsbBuffers();
+      }
+    }
+    renderer.displayGrayBuffer();
+    renderer.setRenderMode(GfxRenderer::BW);
+    pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+    xtc->closePageStream();
+    LOG_DBG("XTR", "Rendered high-res page %lu/%lu (1x direct 4-level grayscale from %ux%u)", pageIndex + 1,
+            xtc->getPageCount(), srcW, srcH);
+    markPageRendered();
+    return true;
+  }
+
   // Pass 1: BW base + UI overlays
   renderer.setRenderMode(GfxRenderer::BW);
   renderer.clearScreen();
@@ -514,12 +539,6 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint32_t pageIndex, const bo
 
   const bool needCleanBase = (pagesUntilFullRefresh <= 1);
   if (absolute) {
-    if (needCleanBase) {
-      // displayGrayscaleBase() only uses its fallback mode when controller RAM is
-      // unsynced; invoke displayBuffer(HALF_REFRESH) first so scheduled turn-time
-      // cleanups actually scrub ghosting before grayscale preconditioning.
-      renderer.displayBuffer(HalDisplay::HALF_REFRESH);
-    }
     const auto baseMode = needCleanBase ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;
     if (!renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute, baseMode)) {
       xtc->closePageStream();
@@ -655,6 +674,38 @@ void XtcReaderActivity::renderPage() {
     const uint16_t drawW = isZoomed ? screenW : pageWidth;
     const uint16_t drawH = isZoomed ? screenH : pageHeight;
 
+    if (renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Direct).supported() &&
+        renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Direct, HalDisplay::FAST_REFRESH)) {
+      static constexpr uint8_t kXtc2BitToLevel[4] = {3, 1, 2, 0};
+      for (const auto mode : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
+        const bool isMsb = (mode == GfxRenderer::GRAYSCALE_MSB);
+        renderer.clearScreen(0xFF);
+        renderer.setRenderMode(mode);
+        for (uint16_t y = 0; y < drawH; y++) {
+          for (uint16_t x = 0; x < drawW; x++) {
+            const uint8_t pv = sampleValue(x, y);
+            if (pv == 0) continue;
+            const auto px = grayPlanePixel(kXtc2BitToLevel[pv], isMsb, true);
+            if (px.write && px.black) renderer.drawPixel(x, y, true);
+          }
+        }
+        drawOverlays(false, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
+        if (mode == GfxRenderer::GRAYSCALE_LSB) {
+          renderer.copyGrayscaleLsbBuffers();
+        } else {
+          renderer.copyGrayscaleMsbBuffers();
+        }
+      }
+      renderer.displayGrayBuffer();
+      renderer.setRenderMode(GfxRenderer::BW);
+      pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+      free(pageBuffer);
+      LOG_DBG("XTR", "Rendered page %lu/%lu (direct 2-bit grayscale, zoom=%d)", pageIndex + 1, xtc->getPageCount(),
+              isZoomed);
+      markPageRendered();
+      return;
+    }
+
     for (uint16_t y = 0; y < drawH; y++) {
       for (uint16_t x = 0; x < drawW; x++) {
         if (sampleValue(x, y) >= 1) {
@@ -759,7 +810,7 @@ void XtcReaderActivity::renderPage() {
 
   drawOverlays(false, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
 
-  ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
+  ReaderUtils::displayScrubWithRefreshCycle(renderer, pagesUntilFullRefresh);
 
   LOG_DBG("XTR", "Rendered page %lu/%lu (%u-bit)", pageIndex + 1, xtc->getPageCount(), bitDepth);
   markPageRendered();

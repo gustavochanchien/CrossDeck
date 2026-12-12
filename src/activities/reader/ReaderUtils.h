@@ -204,6 +204,19 @@ inline void displayWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntil
   }
 }
 
+// Clean-first-load B&W refresh cycle for dense-ink pages (e.g. zoomed manga):
+// scheduled cleanup turns run HALF_REFRESH, while normal turns use a
+// non-flashing full-pixel scrub on X3 UC8253 (FAST_REFRESH elsewhere).
+inline void displayScrubWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntilFullRefresh) {
+  if (pagesUntilFullRefresh <= 1) {
+    renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+    pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+  } else {
+    renderer.displayBufferScrub();
+    pagesUntilFullRefresh--;
+  }
+}
+
 // Display the B/W base of a page whose grayscale pass follows. Panels that
 // combine the base (Paper Mono) defer the activation so base + gray planes go
 // out as one waveform — displaying the base separately makes the gray pass

@@ -2658,7 +2658,7 @@ void NekoLiteActivity::renderStreamedBmpPage() const {
       }
       bmp.close();
       drawStreamOverlays(false);
-      renderer.displayBuffer();
+      renderer.displayBufferScrub();
       return;
     }
 
@@ -2671,7 +2671,8 @@ void NekoLiteActivity::renderStreamedBmpPage() const {
     }
     uint8_t* row0 = twoRows.get();
     uint8_t* row1 = row0 + bmpRowBytes;
-    const bool absolute = renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported();
+    const bool directGray = renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Direct).supported();
+    const bool absolute = directGray || renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported();
 
     auto readBmpRow = [&](int sy, uint8_t* dst) -> bool {
       if (sy < 0 || sy >= bmpH) return false;
@@ -2712,6 +2713,24 @@ void NekoLiteActivity::renderStreamedBmpPage() const {
         }
       }
     };
+
+    if (directGray && renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Direct, HalDisplay::FAST_REFRESH)) {
+      for (const auto mode : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
+        renderer.clearScreen(0xFF);
+        renderer.setRenderMode(mode);
+        drawDownsampledPass(mode);
+        drawStreamOverlays(false);
+        if (mode == GfxRenderer::GRAYSCALE_LSB) {
+          renderer.copyGrayscaleLsbBuffers();
+        } else {
+          renderer.copyGrayscaleMsbBuffers();
+        }
+      }
+      renderer.displayGrayBuffer();
+      renderer.setRenderMode(GfxRenderer::BW);
+      bmp.close();
+      return;
+    }
 
     renderer.setRenderMode(GfxRenderer::BW);
     renderer.clearScreen();
@@ -2812,7 +2831,7 @@ void NekoLiteActivity::renderStreamedBmpPage() const {
   bmp.close();
 
   drawStreamOverlays(false);
-  renderer.displayBuffer();
+  renderer.displayBufferScrub();
 }
 
 void NekoLiteActivity::drawHeader(const Rect& safe, const char* title, const std::string& rightBadge) const {
