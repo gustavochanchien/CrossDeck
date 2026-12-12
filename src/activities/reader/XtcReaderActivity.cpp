@@ -229,13 +229,9 @@ void XtcReaderActivity::renderBook() {
     return;
   }
 
-  const bool isIdleClean = consumeIdleCleanRefresh();
-  const auto cleanMode = isIdleClean ? HalDisplay::FULL_REFRESH : HalDisplay::HALF_REFRESH;
-  renderPage(cleanMode);
-  if (!isIdleClean) {
-    saveProgress();
-    markMangaReadIfFinished(false);
-  }
+  renderPage();
+  saveProgress();
+  markMangaReadIfFinished(false);
 }
 
 void XtcReaderActivity::onEndOfBookRendered() { markMangaReadIfFinished(true); }
@@ -318,7 +314,7 @@ void XtcReaderActivity::renderStatusBarOverlay(GfxRenderer& renderer, const Stat
 
 bool XtcReaderActivity::renderHighRes1BitPage(const uint32_t pageIndex, const bool isZoomed, const uint8_t activeZone,
                                               const bool isAutoZoomOverview, const uint16_t screenW,
-                                              const uint16_t screenH, const HalDisplay::RefreshMode cleanMode) {
+                                              const uint16_t screenH) {
   uint64_t dataOffset = 0;
   uint16_t srcW = 0;
   uint16_t srcH = 0;
@@ -397,7 +393,7 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint32_t pageIndex, const bo
     }
     xtc->closePageStream();
     drawOverlays(false, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
-    ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh, false, cleanMode);
+    ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
     LOG_DBG("XTR", "Rendered high-res page %lu/%lu (native 2x zoom zone %u)", pageIndex + 1, xtc->getPageCount(),
             activeZone);
     markPageRendered();
@@ -520,23 +516,23 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint32_t pageIndex, const bo
   if (absolute) {
     if (needCleanBase) {
       // displayGrayscaleBase() only uses its fallback mode when controller RAM is
-      // unsynced; invoke displayBuffer(cleanMode) first so scheduled HALF and idle
-      // FULL refreshes actually scrub ghosting before grayscale preconditioning.
-      renderer.displayBuffer(cleanMode);
+      // unsynced; invoke displayBuffer(HALF_REFRESH) first so scheduled turn-time
+      // cleanups actually scrub ghosting before grayscale preconditioning.
+      renderer.displayBuffer(HalDisplay::HALF_REFRESH);
     }
-    const auto baseMode = needCleanBase ? cleanMode : HalDisplay::FAST_REFRESH;
+    const auto baseMode = needCleanBase ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;
     if (!renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute, baseMode)) {
       xtc->closePageStream();
-      ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh, false, cleanMode);
+      ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
       markPageRendered();
       return true;
     }
     pagesUntilFullRefresh = needCleanBase ? SETTINGS.getRefreshFrequency() : (pagesUntilFullRefresh - 1);
   } else if (needCleanBase) {
     if (renderer.grayscaleCapabilities().base == HalDisplay::GrayscaleBase::Combined) {
-      renderer.displayGrayscaleBase(cleanMode);
+      renderer.displayGrayscaleBase(HalDisplay::HALF_REFRESH);
     } else {
-      renderer.displayBuffer(cleanMode);
+      renderer.displayBuffer(HalDisplay::HALF_REFRESH);
       renderer.preconditionGrayscale();
     }
     pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
@@ -581,7 +577,7 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint32_t pageIndex, const bo
   return true;
 }
 
-void XtcReaderActivity::renderPage(const HalDisplay::RefreshMode cleanMode) {
+void XtcReaderActivity::renderPage() {
   const ReaderUtils::ReaderRefreshScope readerRefresh;
   const uint32_t pageIndex = currentPage;
   const bool isZoomed = zoomState.zoomed;
@@ -595,7 +591,7 @@ void XtcReaderActivity::renderPage(const HalDisplay::RefreshMode cleanMode) {
 
   // Stream high-resolution 1-bit XTC pages (e.g. 2x Neko-Lite manga) without a >60 KB heap alloc.
   if (bitDepth == 1 && (pageWidth > screenW || pageHeight > screenH)) {
-    if (renderHighRes1BitPage(pageIndex, isZoomed, activeZone, isAutoZoomOverview, screenW, screenH, cleanMode)) {
+    if (renderHighRes1BitPage(pageIndex, isZoomed, activeZone, isAutoZoomOverview, screenW, screenH)) {
       return;
     }
   }
@@ -670,9 +666,9 @@ void XtcReaderActivity::renderPage(const HalDisplay::RefreshMode cleanMode) {
 
     if (pagesUntilFullRefresh <= 1) {
       if (renderer.grayscaleCapabilities().base == HalDisplay::GrayscaleBase::Combined) {
-        renderer.displayGrayscaleBase(cleanMode);
+        renderer.displayGrayscaleBase(HalDisplay::HALF_REFRESH);
       } else {
-        renderer.displayBuffer(cleanMode);
+        renderer.displayBuffer(HalDisplay::HALF_REFRESH);
         renderer.preconditionGrayscale();
       }
       pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
@@ -763,7 +759,7 @@ void XtcReaderActivity::renderPage(const HalDisplay::RefreshMode cleanMode) {
 
   drawOverlays(false, pageIndex, isZoomed, activeZone, isAutoZoomOverview);
 
-  ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh, false, cleanMode);
+  ReaderUtils::displayWithRefreshCycle(renderer, pagesUntilFullRefresh);
 
   LOG_DBG("XTR", "Rendered page %lu/%lu (%u-bit)", pageIndex + 1, xtc->getPageCount(), bitDepth);
   markPageRendered();

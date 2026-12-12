@@ -104,8 +104,6 @@ void ReaderActivity::rememberBookOnceRendered() {
 
 void ReaderActivity::onExit() {
   Activity::onExit();
-  idleClean.cancel();
-  idleCleanRefreshPending = false;
 
   // The first page can finish rendering after the last reader loop.
   rememberBookOnceRendered();
@@ -139,11 +137,7 @@ void ReaderActivity::onExit() {
   endOfBookOptionsReady.store(false, std::memory_order_release);
 }
 
-void ReaderActivity::prepareForSleep() {
-  idleClean.cancel();
-  idleCleanRefreshPending = false;
-  flushReaderSession();
-}
+void ReaderActivity::prepareForSleep() { flushReaderSession(); }
 
 void ReaderActivity::flushReaderSession() {
   if (!readerSession.isEmitWorthy()) {
@@ -255,10 +249,7 @@ void ReaderActivity::loop() {
   auto [prevTriggered, nextTriggered, fromTilt] = ReaderUtils::detectPageTurn(mappedInput);
   prevTriggered = prevTriggered || touch.prev;
   nextTriggered = nextTriggered || touch.next;
-  if (!prevTriggered && !nextTriggered) {
-    pollIdleCleanRefresh();
-    return;
-  }
+  if (!prevTriggered && !nextTriggered) return;
   if (reversePageTurnButtons()) {
     std::swap(prevTriggered, nextTriggered);
   }
@@ -298,47 +289,15 @@ void ReaderActivity::render(RenderLock&&) {
     return;
   }
 
-  const bool startedClean = forcedRefreshPending || idleCleanRefreshPending || (pagesUntilFullRefresh <= 1);
   renderBook();
-  const bool alreadyClean = startedClean || isAtEndOfBook() || inputOverPage();
-  idleClean.onPageRendered(static_cast<uint32_t>(millis()), alreadyClean);
   bool fromChip = false;
   const int64_t epoch = readingSessionLog::clockNow(&fromChip);
   readerSession.onRenderComplete(millis(), epoch, fromChip, getProgressBasisPoints());
 }
 
-bool ReaderActivity::consumeIdleCleanRefresh() {
-  const bool pending = idleCleanRefreshPending;
-  idleCleanRefreshPending = false;
-  return pending;
-}
-
-bool ReaderActivity::pollIdleCleanRefresh(const bool extraBlocked) {
-  if (SETTINGS.refreshFrequency == CrossPointSettings::REFRESH_NEVER) return false;
-  RenderLock lock(RenderLock::Mode::Try);
-  if (!lock.ownsLock()) return false;
-  if (!idleClean.pending) return false;
-  const uint32_t nowMs = static_cast<uint32_t>(millis());
-  if (gpio.rawInputActive() || mappedInput.hasRemoteClick()) {
-    idleClean.noteUserActivity(nowMs);
-    return false;
-  }
-  const bool blocked =
-      extraBlocked || isAtEndOfBook() || inputOverPage() || !pageRendered.load(std::memory_order_acquire);
-  if (!idleClean.pollTrigger(nowMs, blocked)) {
-    return false;
-  }
-  idleCleanRefreshPending = true;
-  pagesUntilFullRefresh = 1;
-  requestUpdate();
-  return true;
-}
-
 bool ReaderActivity::handleForcedRefresh() {
   {
     RenderLock lock(*this);
-    idleClean.cancel();
-    idleCleanRefreshPending = false;
     pagesUntilFullRefresh = 1;
     forcedRefreshPending = true;
   }

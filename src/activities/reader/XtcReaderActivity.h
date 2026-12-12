@@ -21,9 +21,9 @@ class XtcReaderActivity final : public ReaderActivity {
     std::string title;
   };
 
-  void renderPage(HalDisplay::RefreshMode cleanMode);
+  void renderPage();
   bool renderHighRes1BitPage(uint32_t pageIndex, bool isZoomed, uint8_t activeZone, bool isAutoZoomOverview,
-                             uint16_t screenW, uint16_t screenH, HalDisplay::RefreshMode cleanMode);
+                             uint16_t screenW, uint16_t screenH);
   void drawZoomMinimap(bool isZoomed, uint8_t activeZone) const;
   void drawReadingButtonHints(bool isZoomed, bool isAutoZoomOverview) const;
   void drawOverlays(bool isGrayDifferentialPass, uint32_t pageIndex, bool isZoomed, uint8_t activeZone,

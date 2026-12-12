@@ -1867,8 +1867,6 @@ void NekoLiteActivity::loop() {
         RenderLock lock(*this);
         streamPageReady = false;
         streamZoom.exitZoom();
-        streamIdleClean.cancel();
-        streamIdleCleanRefresh = false;
         state = State::CHAPTER_LIST;
       }
       requestUpdate();
@@ -1959,20 +1957,6 @@ void NekoLiteActivity::loop() {
           streamZoom.onPrevPageBlocked();
         }
         requestUpdate();
-      }
-      return;
-    }
-
-    if (streamZoom.zoomed && streamPageReady && SETTINGS.refreshFrequency != CrossPointSettings::REFRESH_NEVER) {
-      RenderLock lock(RenderLock::Mode::Try);
-      if (lock.ownsLock() && streamIdleClean.pending) {
-        const uint32_t nowMs = static_cast<uint32_t>(millis());
-        if (gpio.rawInputActive() || mappedInput.hasRemoteClick()) {
-          streamIdleClean.noteUserActivity(nowMs);
-        } else if (streamIdleClean.pollTrigger(nowMs, false)) {
-          streamIdleCleanRefresh = true;
-          requestUpdate();
-        }
       }
     }
     return;
@@ -2674,10 +2658,7 @@ void NekoLiteActivity::renderStreamedBmpPage() const {
       }
       bmp.close();
       drawStreamOverlays(false);
-      const bool fullClean = streamIdleCleanRefresh;
-      streamIdleCleanRefresh = false;
-      renderer.displayBuffer(fullClean ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH);
-      streamIdleClean.onPageRendered(static_cast<uint32_t>(millis()), fullClean);
+      renderer.displayBuffer();
       return;
     }
 
@@ -2774,8 +2755,6 @@ void NekoLiteActivity::renderStreamedBmpPage() const {
       renderer.cleanupGrayscaleWithFrameBuffer();
     }
     bmp.close();
-    streamIdleClean.cancel();
-    streamIdleCleanRefresh = false;
     return;
   }
 
