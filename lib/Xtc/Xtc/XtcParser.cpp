@@ -539,12 +539,15 @@ XtcError XtcParser::loadPageStreaming(uint32_t pageIndex,
 
   while (totalRead < bitmapSize) {
     size_t toRead = std::min(chunkSize, bitmapSize - totalRead);
-    size_t bytesRead = m_file.read(chunk.data(), toRead);
+    // read() returns -1 on an SD error; as a size_t that would hand the
+    // callback SIZE_MAX bytes of a chunkSize buffer.
+    const int result = m_file.read(chunk.data(), toRead);
 
-    if (bytesRead == 0) {
+    if (result <= 0) {
       return XtcError::READ_ERROR;
     }
 
+    const size_t bytesRead = static_cast<size_t>(result);
     callback(chunk.data(), bytesRead, totalRead);
     totalRead += bytesRead;
   }
@@ -596,7 +599,8 @@ bool XtcParser::openPageStream(uint32_t pageIndex, uint64_t& outPixelDataOffset,
 size_t XtcParser::readPageStreamAt(uint64_t fileOffset, uint8_t* dst, size_t len) {
   if (!m_isOpen || !dst || len == 0 || !ensureFileOpen()) return 0;
   if (!m_file.seek64(fileOffset)) return 0;
-  return static_cast<size_t>(m_file.read(dst, len));
+  const int result = m_file.read(dst, len);
+  return result > 0 ? static_cast<size_t>(result) : 0;  // -1 (SD error) must not become SIZE_MAX
 }
 
 void XtcParser::closePageStream() { closeFile(); }

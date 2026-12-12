@@ -119,9 +119,8 @@ class ZipFile {
     char itemName[256];
 
     while (file.available()) {
-      file.read(&sig, 4);
-      if (sig != 0x02014b50) {
-        break;
+      if (file.read(&sig, 4) != 4 || sig != 0x02014b50) {
+        break;  // end of list or read error
       }
 
       file.seekCur(12);

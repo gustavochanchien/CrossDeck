@@ -2,6 +2,7 @@
 #include <XtcParser.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 #include <vector>
@@ -122,6 +123,45 @@ TEST(XtcParser, OutOfRangeFirstPageOffsetKeepsContainerDepth) {
     uint8_t buffer[64]{};
     EXPECT_EQ(parser.loadPage(0, buffer, sizeof(buffer)), 0u);
   }
+}
+
+// Found by test/format_fuzz: read() returns -1 on an SD error, and stored in a
+// size_t that handed the streaming callback SIZE_MAX bytes of a 3-byte chunk.
+TEST(XtcParser, StreamingReportsReadErrorsInsteadOfAHugeChunk) {
+  Storage.setFile(kPath, buildBook(XTC_MAGIC, XTG_MAGIC));
+  XtcParser parser;
+  ASSERT_EQ(parser.open(kPath), XtcError::OK);
+  const uint64_t pixels = sizeof(XtcHeader) + sizeof(PageTableEntry) + sizeof(XtgPageHeader);
+  HalFile::failReadsFrom = pixels + 3;  // the second 3-byte chunk fails
+
+  size_t largestChunk = 0;
+  size_t streamed = 0;
+  const XtcError status = parser.loadPageStreaming(
+      0,
+      [&](const uint8_t*, size_t size, size_t) {
+        largestChunk = std::max(largestChunk, size);
+        streamed += size;
+      },
+      3);
+  EXPECT_EQ(status, XtcError::READ_ERROR);
+  EXPECT_EQ(largestChunk, 3u);
+  EXPECT_EQ(streamed, 3u);
+}
+
+// Same -1, through the row-streaming reads the reader uses for large pages.
+TEST(XtcParser, PageStreamReadErrorReturnsZeroBytes) {
+  Storage.setFile(kPath, buildBook(XTC_MAGIC, XTG_MAGIC));
+  XtcParser parser;
+  ASSERT_EQ(parser.open(kPath), XtcError::OK);
+  uint64_t pixels = 0;
+  uint16_t width = 0;
+  uint16_t height = 0;
+  ASSERT_TRUE(parser.openPageStream(0, pixels, width, height));
+  uint8_t row[1]{};
+  ASSERT_EQ(parser.readPageStreamAt(pixels, row, sizeof(row)), 1u);
+  HalFile::failReadsFrom = pixels;
+  EXPECT_EQ(parser.readPageStreamAt(pixels, row, sizeof(row)), 0u);
+  parser.closePageStream();
 }
 
 // A first page cut off inside its magic is ignored the same way.
