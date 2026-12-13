@@ -96,6 +96,27 @@ TEST(BmpStreamWriter, CalculatesFitAndCropDimensions) {
   EXPECT_EQ(height, 800);
 }
 
+TEST(BmpStreamWriter, CapsExtremeAspectCropOutputs) {
+  int width = 0;
+  int height = 0;
+  // IMG-04: 1x3072 cover in crop mode must NOT blow up to 480x1474560 (169 MB BMP)
+  ASSERT_TRUE(calculateBmpOutputSize(1, 3072, 480, 800, true, width, height));
+  EXPECT_LE(width, 3072);
+  EXPECT_LE(height, 3072);
+  EXPECT_LE(static_cast<int64_t>(width) * height, 4LL * 1024LL * 1024LL);
+
+  // IMG-04: 2048x1 divider in crop mode must stay bounded too
+  ASSERT_TRUE(calculateBmpOutputSize(2048, 1, 480, 800, true, width, height));
+  EXPECT_LE(width, 3072);
+  EXPECT_LE(height, 3072);
+  EXPECT_LE(static_cast<int64_t>(width) * height, 4LL * 1024LL * 1024LL);
+
+  // BmpStreamWriter::begin refuses oversized dimensions directly as defense in depth
+  VectorPrint output;
+  BmpStreamWriter writer;
+  EXPECT_FALSE(writer.begin(output, 480, 1474560, false));
+}
+
 TEST(BmpStreamWriter, BatchesRowWritesIntoCoalescedChunks) {
   VectorPrint output;
   {

@@ -105,20 +105,43 @@ bool writeBmpHeader(Print& bmpOut, const int width, const int height, const bool
 
 bool calculateBmpOutputSize(const int sourceWidth, const int sourceHeight, const int targetWidth,
                             const int targetHeight, const bool crop, int& outputWidth, int& outputHeight) {
+  // Match Bitmap::parseHeaders max dimension (3072) and cap total output pixels (~1 MB at 2-bit)
+  // so extreme-aspect covers (e.g. 1x3072 or 2048x1) in Crop mode never blow up into 100+ MB BMPs.
+  constexpr int kMaxBmpOutputDim = 3072;
+  constexpr int64_t kMaxBmpOutputPixels = 4LL * 1024LL * 1024LL;
+
   if (sourceWidth <= 0 || sourceHeight <= 0) return false;
 
   outputWidth = sourceWidth;
   outputHeight = sourceHeight;
-  if (targetWidth <= 0 || targetHeight <= 0 || (sourceWidth == targetWidth && sourceHeight == targetHeight)) {
-    return true;
+  if (targetWidth > 0 && targetHeight > 0 && (sourceWidth != targetWidth || sourceHeight != targetHeight)) {
+    const float scaleToFitWidth = static_cast<float>(targetWidth) / sourceWidth;
+    const float scaleToFitHeight = static_cast<float>(targetHeight) / sourceHeight;
+    const float fitScale = std::min(scaleToFitWidth, scaleToFitHeight);
+    float scale = crop ? std::max(scaleToFitWidth, scaleToFitHeight) : fitScale;
+
+    int w = std::max(1, static_cast<int>(sourceWidth * scale));
+    int h = std::max(1, static_cast<int>(sourceHeight * scale));
+    if (crop && (w > kMaxBmpOutputDim || h > kMaxBmpOutputDim ||
+                 static_cast<int64_t>(w) * static_cast<int64_t>(h) > kMaxBmpOutputPixels)) {
+      // Extreme aspect ratio in crop mode: fall back to fit scale so output stays bounded and displayable.
+      scale = fitScale;
+      w = std::max(1, static_cast<int>(sourceWidth * scale));
+      h = std::max(1, static_cast<int>(sourceHeight * scale));
+    }
+    outputWidth = w;
+    outputHeight = h;
   }
 
-  const float scaleToFitWidth = static_cast<float>(targetWidth) / sourceWidth;
-  const float scaleToFitHeight = static_cast<float>(targetHeight) / sourceHeight;
-  const float scale = crop ? std::max(scaleToFitWidth, scaleToFitHeight) : std::min(scaleToFitWidth, scaleToFitHeight);
-  outputWidth = std::max(1, static_cast<int>(sourceWidth * scale));
-  outputHeight = std::max(1, static_cast<int>(sourceHeight * scale));
-  return true;
+  // Final hard ceiling (covers targetWidth/targetHeight == 0 pass-through too)
+  if (outputWidth > kMaxBmpOutputDim || outputHeight > kMaxBmpOutputDim) {
+    const float capScale = std::min(static_cast<float>(kMaxBmpOutputDim) / outputWidth,
+                                    static_cast<float>(kMaxBmpOutputDim) / outputHeight);
+    outputWidth = std::max(1, static_cast<int>(outputWidth * capScale));
+    outputHeight = std::max(1, static_cast<int>(outputHeight * capScale));
+  }
+  return outputWidth > 0 && outputHeight > 0 &&
+         static_cast<int64_t>(outputWidth) * static_cast<int64_t>(outputHeight) <= kMaxBmpOutputPixels;
 }
 
 BmpStreamWriter::BmpStreamWriter() = default;
@@ -139,7 +162,13 @@ bool BmpStreamWriter::flush() {
 
 bool BmpStreamWriter::begin(Print& output, const int width, const int height, const bool oneBit,
                             const bool originalThresholds, const BmpProcessMode mode) {
-  if (width <= 0 || height <= 0) return false;
+  constexpr int kMaxBmpDim = 3072;
+  constexpr uint64_t kMaxBmpPixels = 4ULL * 1024ULL * 1024ULL;
+  if (width <= 0 || height <= 0 || width > kMaxBmpDim || height > kMaxBmpDim ||
+      static_cast<uint64_t>(width) * static_cast<uint64_t>(height) > kMaxBmpPixels) {
+    LOG_ERR("BMP", "Rejecting out-of-bounds BMP output size: %dx%d", width, height);
+    return false;
+  }
 
   this->output = &output;
   this->width = width;

@@ -422,8 +422,13 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
     return false;
   }
 
-  // Initialize decode context
-  PngDecodeContext ctx = {};
+  // Heap-allocate decode context (~2.9 KB: 2 KB readBuf + 768 B palette) off the task stack (IMG-08).
+  auto ctxStorage = makeUniqueNoThrow<PngDecodeContext>();
+  if (!ctxStorage) {
+    LOG_ERR("PNG", "OOM: PNG decode context (%u bytes)", static_cast<unsigned>(sizeof(PngDecodeContext)));
+    return false;
+  }
+  PngDecodeContext& ctx = *ctxStorage;
   ctx.file = &pngFile;
   ctx.width = width;
   ctx.height = height;

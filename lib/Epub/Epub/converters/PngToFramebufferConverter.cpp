@@ -190,7 +190,11 @@ void preparePortraitRow(PngContext& ctx, const DirectPixelWriter& pixels, Direct
 // File I/O callbacks use pFile->fHandle to access the HalFile*,
 // avoiding the need for global file state.
 void* pngOpenWithHandle(const char* filename, int32_t* size) {
-  HalFile* f = new HalFile();
+  HalFile* f = new (std::nothrow) HalFile();
+  if (!f) {
+    LOG_ERR("PNG", "OOM: HalFile handle");
+    return nullptr;
+  }
   if (!Storage.openFileForRead("PNG", std::string(filename), *f)) {
     delete f;
     return nullptr;
@@ -219,12 +223,10 @@ int32_t pngSeekWithHandle(PNGFILE* pFile, int32_t pos) {
   return f->seek(pos);
 }
 
-// The PNG decoder (PNGdec) is ~42 KB due to internal zlib decompression buffers.
-// We heap-allocate it on demand rather than using a static instance, so this memory
-// is only consumed while actually decoding/querying PNG images. This is critical on
-// the ESP32-C3 where total RAM is ~320 KB.
-constexpr size_t PNG_DECODER_APPROX_SIZE = 44 * 1024;                          // ~42 KB + overhead
-constexpr size_t MIN_FREE_HEAP_FOR_PNG = PNG_DECODER_APPROX_SIZE + 16 * 1024;  // decoder + 16 KB headroom
+// The PNG decoder (PNGdec) size depends on PNG_MAX_BUFFERED_PIXELS (~59.5 KB
+// with 16416). Derive the heap gate directly from sizeof(PNG) so it never drifts
+// stale when PNG_MAX_BUFFERED_PIXELS changes.
+constexpr size_t MIN_FREE_HEAP_FOR_PNG = sizeof(PNG) + 16 * 1024;  // decoder + 16 KB headroom
 
 // PNGdec keeps TWO scanlines in its internal ucPixels buffer (current + previous)
 // and each scanline includes a leading filter byte.
@@ -457,7 +459,7 @@ int pngDrawCallback(PNGDRAW* pDraw) {
   for (int dstY = firstDstY; dstY < endDstY; dstY++) {
     ctx->lastDstY = dstY;
     int outY = ctx->config->y + dstY;
-    if (outY >= ctx->screenHeight) continue;
+    if (outY < 0 || outY >= ctx->screenHeight) continue;
 
     pw.beginRow(outY);
 
@@ -489,7 +491,7 @@ int pngDrawCallback(PNGDRAW* pDraw) {
 
     for (int dstX = 0; dstX < dstWidth; dstX++) {
       int outX = outXBase + dstX;
-      if (outX < screenWidth) {
+      if (outX >= 0 && outX < screenWidth) {
         const uint8_t alpha = ctx->alphaLineBuffer ? ctx->alphaLineBuffer[srcX] : 255;
         if (alpha >= 8 && alpha > alphaThreshold4x4(outX, outY)) {
           uint8_t gray = ctx->grayLineBuffer[srcX];
@@ -605,6 +607,10 @@ bool PngToFramebufferConverter::decodeToFramebuffer(const std::string& imagePath
 
     ctx.dstWidth = (int)(ctx.visibleWidth * ctx.scale);
     ctx.dstHeight = (int)(ctx.visibleHeight * ctx.scale);
+  }
+  if (ctx.dstWidth <= 0 || ctx.dstHeight <= 0) {
+    LOG_ERR("PNG", "Degenerate PNG output dimensions (%dx%d)", ctx.dstWidth, ctx.dstHeight);
+    return false;
   }
   ctx.lastDstY = -1;  // Reset row tracking
 

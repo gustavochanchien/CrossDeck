@@ -544,36 +544,44 @@ bool SdCardFont::buildMiniKernMatrix(PerStyle& s, const uint32_t* codepoints, ui
   }
   s.kernBlockIndexReady = s.kernBlockIndex != nullptr;
 
-  // Step 1: mark used left/right classes and count the page's kerned codepoints.
-  bool usedLeft[256] = {};
-  bool usedRight[256] = {};
+  // Step 1: mark used left/right classes using compact 32-byte bitsets (64 B on stack
+  // instead of 1.5 KB of stack arrays, IMG-08).
+  uint8_t usedLeftBits[32] = {};
+  uint8_t usedRightBits[32] = {};
   uint16_t miniLeftCount = 0;
   uint16_t miniRightCount = 0;
   for (uint32_t i = 0; i < cpCount; i++) {
     if (leftClasses[i]) {
-      usedLeft[leftClasses[i]] = true;
+      usedLeftBits[leftClasses[i] >> 3] |= static_cast<uint8_t>(1u << (leftClasses[i] & 7u));
       miniLeftCount++;
     }
     if (rightClasses[i]) {
-      usedRight[rightClasses[i]] = true;
+      usedRightBits[rightClasses[i] >> 3] |= static_cast<uint8_t>(1u << (rightClasses[i] & 7u));
       miniRightCount++;
     }
   }
 
   // Step 2: build renumber maps (oldClassId -> newClassId, 1-based) and
-  // reverse maps (newClassId -> oldClassId) for the SD read step.
-  uint8_t leftRenumber[256] = {};
-  uint8_t rightRenumber[256] = {};
-  uint8_t newToOldLeft[256] = {};
-  uint8_t newToOldRight[256] = {};
+  // reverse maps (newClassId -> oldClassId) in one heap scratch block.
+  auto renumberBuf = makeUniqueNoThrow<uint8_t[]>(1024);
+  if (!renumberBuf) {
+    LOG_ERR("SDCF", "OOM allocating mini kern renumber tables");
+    freeStyleMiniKern(s);
+    return false;
+  }
+  memset(renumberBuf.get(), 0, 1024);
+  uint8_t* leftRenumber = renumberBuf.get();
+  uint8_t* rightRenumber = renumberBuf.get() + 256;
+  uint8_t* newToOldLeft = renumberBuf.get() + 512;
+  uint8_t* newToOldRight = renumberBuf.get() + 768;
   uint16_t numLeft = 0, numRight = 0;  // up to 255: a uint8_t loop counter would never end
   for (int i = 1; i < 256; i++) {
-    if (usedLeft[i]) {
+    if (usedLeftBits[i >> 3] & (1u << (i & 7))) {
       numLeft++;
       leftRenumber[i] = static_cast<uint8_t>(numLeft);
       newToOldLeft[numLeft] = static_cast<uint8_t>(i);
     }
-    if (usedRight[i]) {
+    if (usedRightBits[i >> 3] & (1u << (i & 7))) {
       numRight++;
       rightRenumber[i] = static_cast<uint8_t>(numRight);
       newToOldRight[numRight] = static_cast<uint8_t>(i);
@@ -977,18 +985,20 @@ bool SdCardFont::load(const char* path) {
         freeAll();
         return false;
       }
-      const uint32_t span = iv.last - iv.first + 1;
+      // Compute span in 64 bits so [0, 0xFFFFFFFF] does not wrap to 0 (IMG-12).
+      const uint64_t span64 = static_cast<uint64_t>(iv.last) - static_cast<uint64_t>(iv.first) + 1ULL;
       const bool overlapsPrev = (j > 0 && iv.first <= prevLast);
-      const bool spanTooBig = (span > s.header.glyphCount);
+      const bool spanTooBig = (span64 > s.header.glyphCount);
       const bool offsetMismatch = (iv.offset != expectedOffset);
-      const bool offsetOverruns = (iv.offset > s.header.glyphCount - span);
+      const bool offsetOverruns = (!spanTooBig && iv.offset > s.header.glyphCount - static_cast<uint32_t>(span64));
       if (overlapsPrev || spanTooBig || offsetMismatch || offsetOverruns) {
-        LOG_ERR("SDCF", "Style %u: invalid interval layout at %u (overlap=%d span=%u offMis=%d offOver=%d)", i, j,
-                overlapsPrev, span, offsetMismatch, offsetOverruns);
+        LOG_ERR("SDCF", "Style %u: invalid interval layout at %u (overlap=%d span=%llu offMis=%d offOver=%d)", i, j,
+                overlapsPrev, static_cast<unsigned long long>(span64), offsetMismatch, offsetOverruns);
         file.close();
         freeAll();
         return false;
       }
+      const uint32_t span = static_cast<uint32_t>(span64);
       if (iv.first > UINT16_MAX || iv.last > UINT16_MAX || iv.offset > UINT16_MAX) {
         canUseBmp16 = false;
       }
