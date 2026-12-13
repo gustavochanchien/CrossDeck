@@ -11,12 +11,15 @@ import {
   PARTITION_TABLE_SIZE,
   SPI_FLASH_SEC_SIZE,
   buildNextOtaDataSector,
+  decodeFlashSizeMbFromId,
   formatBytes,
   formatHexOffset,
   inspectFirmwareImage,
+  md5Hex,
   parseOtaData,
   parsePartitionTable,
   validateFirmwareForTarget,
+  validateFullBackupForTarget,
 } from "./esp-partition.js";
 
 const REPO = "gustavochanchien/CrossDeck";
@@ -83,6 +86,7 @@ const state = {
   firmwareBytes: null,
   firmwareName: null,
   firmwareInfo: null,
+  allowBoardOverride: false,
 
   // WebSerial / esptool-js live connection
   esptoolModule: null,
@@ -204,22 +208,14 @@ function hasWebSerial() {
 
 async function loadEspToolJs() {
   if (state.esptoolModule) return state.esptoolModule;
-  const cdns = [
-    "https://esm.sh/esptool-js@0.7.1",
-    "https://cdn.jsdelivr.net/npm/esptool-js@0.7.1/+esm",
-  ];
-  let lastErr = null;
-  for (const url of cdns) {
-    try {
-      logLine(`Loading esptool-js from ${url}…`);
-      state.esptoolModule = await import(url);
-      return state.esptoolModule;
-    } catch (err) {
-      lastErr = err;
-      logLine(`CDN fallback (${url}): ${err.message}`);
-    }
+  const vendorUrl = "./vendor/esptool-js.bundle.js";
+  try {
+    logLine(`Loading vendored esptool-js (${vendorUrl})…`);
+    state.esptoolModule = await import(vendorUrl);
+    return state.esptoolModule;
+  } catch (err) {
+    throw new Error(`Could not load vendored esptool-js from ${vendorUrl}: ${err?.message || "unknown error"}`);
   }
-  throw new Error(`Could not load esptool-js from CDN: ${lastErr?.message || "unknown error"}`);
 }
 
 // --- Device Picker ---
@@ -240,6 +236,7 @@ function renderDevices() {
     `;
     btn.addEventListener("click", () => {
       state.selectedDevice = dev;
+      state.allowBoardOverride = false;
       renderDevices();
       if (state.sourceTab === "official") {
         syncSelectedReleaseAsset();
@@ -411,8 +408,9 @@ function setLoadedBinary(name, bytes) {
   state.firmwareName = name;
   state.firmwareBytes = bytes;
   state.firmwareInfo = inspectFirmwareImage(bytes);
+  state.allowBoardOverride = false;
   logLine(
-    `Loaded ${name} (${formatBytes(bytes.length)}, chip=${state.firmwareInfo.chipName || "unknown"}, board=${state.firmwareInfo.boardTag || "untagged"})`
+    `Loaded ${name} (${formatBytes(bytes.length)}, chip=${state.firmwareInfo.chipName || "unknown"}, board=${state.firmwareInfo.boardTag || "untagged"}, valid=${state.firmwareInfo.validAppImage})`
   );
   renderInspection();
   refreshValidationAndControls();
@@ -427,7 +425,7 @@ function renderInspection() {
   el.inspName.textContent = state.firmwareName || "—";
   el.inspSize.textContent = formatBytes(state.firmwareInfo.sizeBytes);
   el.inspChip.textContent = state.firmwareInfo.chipName || "Not an ESP app image";
-  el.inspBoard.textContent = state.firmwareInfo.boardTag || "(none — generic)";
+  el.inspBoard.textContent = state.firmwareInfo.boardTag || "(untagged — custom build)";
 }
 
 function refreshValidationAndControls() {
@@ -445,17 +443,34 @@ function refreshValidationAndControls() {
     const check = validateFirmwareForTarget(
       state.firmwareInfo,
       state.connectedChip,
-      state.selectedDevice
+      state.selectedDevice,
+      { allowBoardMismatchOverride: state.allowBoardOverride }
     );
+    const canOfferBoardOverride =
+      check.boardMismatch &&
+      state.firmwareInfo.validAppImage &&
+      ((!check.ok && check.errors.length === 1) || (check.ok && state.allowBoardOverride));
+    const overrideHtml = canOfferBoardOverride
+      ? `<label style="display:flex;align-items:center;gap:8px;margin-top:8px;cursor:pointer;"><input type="checkbox" id="overrideBoardMismatch"${state.allowBoardOverride ? " checked" : ""} /> <span>I know this binary is tagged for another board — flash anyway</span></label>`
+      : "";
+
     if (!check.ok) {
       el.validationAlert.className = "notice error";
-      el.validationAlert.innerHTML = `<div><strong>Cannot flash this binary:</strong><br/>${check.errors.map(escapeHtml).join("<br/>")}</div>`;
+      el.validationAlert.innerHTML = `<div><strong>Cannot flash this binary:</strong><br/>${check.errors.map(escapeHtml).join("<br/>")}${overrideHtml}</div>`;
+      el.validationAlert.querySelector("#overrideBoardMismatch")?.addEventListener("change", (ev) => {
+        state.allowBoardOverride = Boolean(ev.target.checked);
+        refreshValidationAndControls();
+      });
       el.flashBtn.disabled = true;
       return;
     }
     if (check.warnings.length > 0) {
       el.validationAlert.className = "notice warn";
-      el.validationAlert.innerHTML = `<div><strong>Heads up:</strong> ${check.warnings.map(escapeHtml).join(" ")}</div>`;
+      el.validationAlert.innerHTML = `<div><strong>Heads up:</strong> ${check.warnings.map(escapeHtml).join(" ")}${overrideHtml}</div>`;
+      el.validationAlert.querySelector("#overrideBoardMismatch")?.addEventListener("change", (ev) => {
+        state.allowBoardOverride = Boolean(ev.target.checked);
+        refreshValidationAndControls();
+      });
     } else {
       el.validationAlert.className = "notice hidden";
       el.validationAlert.innerHTML = "";
@@ -519,9 +534,13 @@ async function readDevicePartitionsAndOta() {
   try {
     logLine(`Reading partition table at ${formatHexOffset(PARTITION_TABLE_OFFSET)}…`);
     const ptBytes = await state.loader.readFlash(PARTITION_TABLE_OFFSET, PARTITION_TABLE_SIZE);
-    state.partitions = parsePartitionTable(ptBytes);
+    const parsedPt = parsePartitionTable(ptBytes, state.flashSizeMb * 1024 * 1024);
+    if (!parsedPt.valid) {
+      throw new Error(parsedPt.error || "No valid partition table entries found");
+    }
+    state.partitions = parsedPt;
     logLine(
-      `Found ${state.partitions.partitions.length} partitions (app0=${state.partitions.app0 ? formatHexOffset(state.partitions.app0.offset) : "none"}, app1=${state.partitions.app1 ? formatHexOffset(state.partitions.app1.offset) : "none"}).`
+      `Found ${state.partitions.partitions.length} partitions (MD5=${state.partitions.md5Present ? (state.partitions.md5Valid ? "ok" : "bad") : "absent"}, app0=${state.partitions.app0 ? formatHexOffset(state.partitions.app0.offset) : "none"}, app1=${state.partitions.app1 ? formatHexOffset(state.partitions.app1.offset) : "none"}).`
     );
 
     const otaOffset = state.partitions.otadata?.offset ?? DEFAULT_OTADATA_OFFSET;
@@ -534,7 +553,7 @@ async function readDevicePartitionsAndOta() {
       `Active OTA partition: ota_${state.otaData.activeOtaPartitionIndex} (slot=${state.otaData.activeSlotIdx}, seq=${state.otaData.activeSeq}).`
     );
   } catch (err) {
-    logLine(`Warning: could not parse partition/otadata (${err.message}). Falling back to default Xteink layout.`);
+    logLine(`Warning: could not parse partition/otadata (${err.message}). Dual-slot switching disabled.`);
     state.partitions = null;
     state.otaData = null;
   }
@@ -565,10 +584,11 @@ async function connectDevice() {
     const mac = await loader.chip.readMac(loader).catch(() => null);
     let flashMb = 16;
     try {
-      const flashId = await loader.flashId();
-      const sizeId = (flashId >> 16) & 0xff;
-      const sizeMap = { 0x15: 2, 0x16: 4, 0x17: 8, 0x18: 16, 0x19: 32 };
-      if (sizeMap[sizeId]) flashMb = sizeMap[sizeId];
+      const flashId = typeof loader.readFlashId === "function"
+        ? await loader.readFlashId()
+        : await loader.flashId();
+      const detectedMb = decodeFlashSizeMbFromId(flashId);
+      if (detectedMb) flashMb = detectedMb;
     } catch (_) {}
 
     state.port = port;
@@ -632,7 +652,8 @@ async function flashFirmware() {
   const check = validateFirmwareForTarget(
     state.firmwareInfo,
     state.connectedChip,
-    state.selectedDevice
+    state.selectedDevice,
+    { allowBoardMismatchOverride: state.allowBoardOverride }
   );
   if (!check.ok) {
     showStatus("error", check.errors.map(escapeHtml).join(" "));
@@ -649,12 +670,18 @@ async function flashFirmware() {
     const otaCount = Math.max(1, state.partitions?.otaApps?.length || 2);
     const otaDataOffset = state.partitions?.otadata?.offset ?? DEFAULT_OTADATA_OFFSET;
 
+    if (mode === "dual_inactive" && (!state.partitions?.app0 || !state.partitions?.app1 || !state.otaData)) {
+      throw new Error(
+        "Safe Dual-Slot mode requires a valid partition table and readable otadata. Reconnect your device or choose Direct app0 mode."
+      );
+    }
+
     let targetOtaIdx = 0;
     let targetOffset = state.partitions?.app0?.offset ?? DEFAULT_APP0_OFFSET;
     let targetMaxSize = state.partitions?.app0?.size ?? 0x640000;
     let targetLabel = state.partitions?.app0?.label || "app0";
 
-    if (mode === "dual_inactive" && state.partitions?.app0 && state.partitions?.app1 && state.otaData) {
+    if (mode === "dual_inactive") {
       targetOtaIdx = state.otaData.activeOtaPartitionIndex === 0 ? 1 : 0;
       const part = targetOtaIdx === 0 ? state.partitions.app0 : state.partitions.app1;
       targetOffset = part.offset;
@@ -705,6 +732,7 @@ async function flashFirmware() {
       flashFreq: "keep",
       eraseAll: false,
       compress: true,
+      calculateMD5Hash: (image) => md5Hex(image),
       reportProgress: (fileIndex, written, total) => {
         if (fileIndex !== lastFileIdx) {
           completedPrior += fileArray[lastFileIdx].data.byteLength;
@@ -720,10 +748,17 @@ async function flashFirmware() {
     logLine("Flash complete! Issuing hard reset…");
     await state.loader.after("hard_reset");
 
-    showStatus(
-      "ok",
-      `<strong>CrossDeck flashed successfully!</strong> Your ${escapeHtml(state.selectedDevice.name)} is rebooting into <code>${escapeHtml(targetLabel)}</code>.`
-    );
+    if (otaPlan) {
+      showStatus(
+        "ok",
+        `<strong>CrossDeck flashed &amp; verified!</strong> Your ${escapeHtml(state.selectedDevice.name)} is rebooting into <code>${escapeHtml(targetLabel)}</code>.`
+      );
+    } else {
+      showStatus(
+        "warn",
+        `<strong>Wrote <code>${escapeHtml(targetLabel)}</code>, but <code>otadata</code> could not be updated.</strong> If your device previously booted from another slot, switch slots in Recovery Tools after reconnecting.`
+      );
+    }
     await disconnectDevice(true);
   } catch (err) {
     logLine(`Flash error: ${err.message}`);
@@ -767,6 +802,7 @@ async function switchBootSlot() {
       flashFreq: "keep",
       eraseAll: false,
       compress: true,
+      calculateMD5Hash: (image) => md5Hex(image),
     });
     setProgress("Rebooting…", 100);
     await state.loader.after("hard_reset");
@@ -836,14 +872,13 @@ async function restoreFullBackup(file) {
   }
   const bytes = new Uint8Array(await file.arrayBuffer());
   const info = inspectFirmwareImage(bytes);
-  if (!info.isFullFlashBackup) {
-    showStatus(
-      "error",
-      "This file does not look like a full flash backup (expected >= 4 MB with a valid partition table at 0x8000)."
-    );
+  const backupCheck = validateFullBackupForTarget(info, state.connectedChip, state.flashSizeMb);
+  if (!backupCheck.ok) {
+    showStatus("error", backupCheck.errors.map(escapeHtml).join(" "));
     return;
   }
-  if (!confirm(`Overwrite ENTIRE flash starting at 0x0 with ${file.name} (${formatBytes(bytes.byteLength)})?`)) {
+  const warnSuffix = backupCheck.warnings.length > 0 ? `\n\nWarning: ${backupCheck.warnings.join(" ")}` : "";
+  if (!confirm(`Overwrite ENTIRE flash starting at 0x0 with ${file.name} (${formatBytes(bytes.byteLength)})?${warnSuffix}`)) {
     return;
   }
 
@@ -860,6 +895,7 @@ async function restoreFullBackup(file) {
       flashFreq: "keep",
       eraseAll: false,
       compress: true,
+      calculateMD5Hash: (image) => md5Hex(image),
       reportProgress: (_, written, total) => {
         setProgress(`Restoring backup (${formatBytes(written)} / ${formatBytes(total)})…`, (written / total) * 100);
       },

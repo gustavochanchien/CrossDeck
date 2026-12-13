@@ -10,6 +10,7 @@ Usage:
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import shutil
@@ -112,6 +113,29 @@ def download_file(url, dst: Path):
         shutil.copyfileobj(resp, out)
 
 
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def parse_sha256sums(text: str) -> dict[str, str]:
+    sums: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) >= 2 and len(parts[0]) == 64:
+            digest = parts[0].lower()
+            filename = parts[-1].lstrip("*").split("/")[-1]
+            if all(c in "0123456789abcdef" for c in digest):
+                sums[filename] = digest
+    return sums
+
+
 def safe_tag_dir(tag: str) -> str:
     return "".join(ch if (ch.isalnum() or ch in "._-") else "-" for ch in tag).strip(".-") or "release"
 
@@ -125,6 +149,10 @@ def build_site(out_dir: Path, repo: str, offline: bool = False):
     shutil.copytree(FLASHER_SRC, out_dir)
     # Prevent Jekyll from ignoring files/folders.
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
+
+    vendored_esptool = out_dir / "vendor" / "esptool-js.bundle.js"
+    if not vendored_esptool.is_file() or vendored_esptool.stat().st_size < 1024:
+        raise FileNotFoundError(f"Missing vendored esptool-js bundle: {vendored_esptool}")
 
     manifest_releases = []
     if not offline:
@@ -145,6 +173,19 @@ def build_site(out_dir: Path, repo: str, offline: bool = False):
             if not tag:
                 continue
             tag_slug = safe_tag_dir(tag)
+
+            # Download SHA256SUMS.txt if published with the release so mirrored .bin files are verified.
+            expected_sums: dict[str, str] = {}
+            for asset in rel.get("assets", []):
+                if asset.get("name") == "SHA256SUMS.txt" and asset.get("browser_download_url"):
+                    sums_path = out_dir / f"firmware/{tag_slug}/SHA256SUMS.txt"
+                    try:
+                        download_file(asset["browser_download_url"], sums_path)
+                        expected_sums = parse_sha256sums(sums_path.read_text(encoding="utf-8", errors="replace"))
+                    except Exception as exc:
+                        print(f"Warning: failed to download {tag}/SHA256SUMS.txt: {exc}", file=sys.stderr)
+                    break
+
             assets_out = []
             for asset in rel.get("assets", []):
                 name = asset.get("name", "")
@@ -157,13 +198,20 @@ def build_site(out_dir: Path, repo: str, offline: bool = False):
                 dst = out_dir / rel_path
                 try:
                     download_file(dl_url, dst)
+                    actual_sha = sha256_file(dst)
+                    if expected_sums and name in expected_sums and actual_sha != expected_sums[name]:
+                        dst.unlink(missing_ok=True)
+                        raise RuntimeError(
+                            f"SHA-256 mismatch for {tag}/{name}: expected {expected_sums[name]}, got {actual_sha}"
+                        )
                     assets_out.append({
                         "name": name,
                         "size": dst.stat().st_size,
+                        "sha256": actual_sha,
                         "url": f"./{rel_path}",
                         "download_url": dl_url,
                     })
-                    print(f"Mirrored {tag}/{name} ({dst.stat().st_size} bytes)")
+                    print(f"Mirrored {tag}/{name} ({dst.stat().st_size} bytes, sha256={actual_sha[:12]}...)")
                 except Exception as exc:
                     print(f"Warning: failed to mirror {tag}/{name}: {exc}", file=sys.stderr)
                     assets_out.append({
