@@ -36,17 +36,22 @@ void confirm(const char* reason) {
 }  // namespace
 
 void begin() {
+  const esp_partition_t* running = esp_ota_get_running_partition();
+  if (running == nullptr) return;
+  esp_ota_img_states_t state;
+
   // A rollback is otherwise silent: the device just comes back on the old
   // version. The bootloader leaves the failed slot marked ABORTED/INVALID in
   // otadata until the next update overwrites it, so this repeats each boot.
-  const esp_partition_t* failed = esp_ota_get_last_invalid_partition();
-  if (failed != nullptr) {
-    LOG_INF("OTA", "Update in %s did not boot cleanly and was rolled back", failed->label);
+  // Read that slot's otadata entry directly: esp_ota_get_last_invalid_partition()
+  // also hashes the whole failed image, which added ~700 ms to every C3 boot.
+  const esp_partition_t* other = esp_ota_get_next_update_partition(running);
+  if (other != nullptr && other != running && esp_ota_get_state_partition(other, &state) == ESP_OK &&
+      (state == ESP_OTA_IMG_ABORTED || state == ESP_OTA_IMG_INVALID)) {
+    LOG_INF("OTA", "Update in %s did not boot cleanly and was rolled back", other->label);
   }
 
-  const esp_partition_t* running = esp_ota_get_running_partition();
-  esp_ota_img_states_t state;
-  if (running == nullptr || esp_ota_get_state_partition(running, &state) != ESP_OK) return;
+  if (esp_ota_get_state_partition(running, &state) != ESP_OK) return;
   if (state == ESP_OTA_IMG_PENDING_VERIFY) {
     pending = true;
     LOG_INF("OTA", "New firmware in %s is on probation until it boots cleanly", running->label);
