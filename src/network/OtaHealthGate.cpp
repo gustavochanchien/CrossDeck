@@ -36,6 +36,14 @@ void confirm(const char* reason) {
 }  // namespace
 
 void begin() {
+  // A rollback is otherwise silent: the device just comes back on the old
+  // version. The bootloader leaves the failed slot marked ABORTED/INVALID in
+  // otadata until the next update overwrites it, so this repeats each boot.
+  const esp_partition_t* failed = esp_ota_get_last_invalid_partition();
+  if (failed != nullptr) {
+    LOG_INF("OTA", "Update in %s did not boot cleanly and was rolled back", failed->label);
+  }
+
   const esp_partition_t* running = esp_ota_get_running_partition();
   esp_ota_img_states_t state;
   if (running == nullptr || esp_ota_get_state_partition(running, &state) != ESP_OK) return;
