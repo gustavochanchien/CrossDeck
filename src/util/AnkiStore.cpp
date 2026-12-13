@@ -672,6 +672,10 @@ bool deleteDeck(const std::string& rawId) {
   if (Storage.exists(path.c_str())) {
     Storage.remove(path.c_str());
   }
+  const std::string partPath = path + ".part";
+  if (Storage.exists(partPath.c_str())) {
+    Storage.remove(partPath.c_str());
+  }
   std::map<std::string, SdImportRecord> imports;
   loadSdImports(imports);
   bool touchedImports = false;

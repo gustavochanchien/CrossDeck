@@ -8,8 +8,57 @@
  *   - Offline / Local Preview mode (graceful local file download fallback)
  */
 
-const WS_CHUNK_BYTES = 16 * 1024;       // 16 KB binary chunks keep ESP32-C3 TCP smooth
-const WS_MAX_BUFFERED = 64 * 1024;      // Backpressure ceiling
+export const WS_CHUNK_BYTES = 4 * 1024; // 4 KB binary chunks stay well below device WEBSOCKETS_MAX_DATA_SIZE (15 KB)
+const WS_MAX_BUFFERED = 16 * 1024;      // Backpressure ceiling
+const DEFAULT_FETCH_TIMEOUT_MS = 8000;
+const WS_STALL_TIMEOUT_MS = 20000;
+const HTTP_UPLOAD_STALL_MS = 30000;
+
+function makeAbortError(msg = 'Upload cancelled') {
+  try {
+    return new DOMException(msg, 'AbortError');
+  } catch {
+    const err = new Error(msg);
+    err.name = 'AbortError';
+    return err;
+  }
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS, signal = null) {
+  if (signal && signal.aborted) {
+    throw makeAbortError();
+  }
+  const ctrl = new AbortController();
+  let abortedByUser = false;
+  let timedOut = false;
+  const onUserAbort = () => {
+    abortedByUser = true;
+    ctrl.abort();
+  };
+  if (signal) {
+    signal.addEventListener('abort', onUserAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: ctrl.signal });
+  } catch (err) {
+    if (abortedByUser || (signal && signal.aborted)) {
+      throw makeAbortError();
+    }
+    if (timedOut) {
+      throw new Error('Device did not respond in time');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onUserAbort);
+    }
+  }
+}
 
 export function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
@@ -38,8 +87,19 @@ export function normalizeFolder(path) {
  * Query GET /api/status to auto-detect device model, portrait screen dimensions,
  * and active WebSocket port. Returns null if not talking to a CrossInk device.
  */
-export async function fetchDeviceStatus(timeoutMs = 2500) {
+export async function fetchDeviceStatus(timeoutMs = 2500, signal = null) {
+  if (signal && signal.aborted) {
+    throw makeAbortError();
+  }
   const ctrl = new AbortController();
+  let abortedByUser = false;
+  const onUserAbort = () => {
+    abortedByUser = true;
+    ctrl.abort();
+  };
+  if (signal) {
+    signal.addEventListener('abort', onUserAbort, { once: true });
+  }
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch('/api/status', {
@@ -54,42 +114,54 @@ export async function fetchDeviceStatus(timeoutMs = 2500) {
     const dev = String(data.device || '');
     const defaultW = dev === 'X3' ? 528 : 480;
     const defaultH = dev === 'X3' ? 792 : 800;
+    const loc = typeof window !== 'undefined' && window.location ? window.location : { hostname: '192.168.4.1', port: '' };
     return {
       connected: true,
       device: dev || 'CrossInk',
       version: data.version || '',
       mode: data.mode || '',
-      ip: data.ip || window.location.hostname,
+      ip: data.ip || loc.hostname,
       freeHeap: data.freeHeap || 0,
       screenWidth: Number(data.screenWidth) || defaultW,
       screenHeight: Number(data.screenHeight) || defaultH,
-      wsPort: Number(data.wsPort) || (window.location.port === '8080' ? 8081 : 81),
+      wsPort: Number(data.wsPort) || (loc.port === '8080' ? 8081 : 81),
     };
-  } catch {
+  } catch (err) {
+    if (abortedByUser || (signal && signal.aborted)) {
+      throw makeAbortError();
+    }
     return null;
   } finally {
     clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onUserAbort);
+    }
   }
 }
 
-export async function listDirectory(path = '/') {
+export async function listDirectory(path = '/', { signal = null, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {}) {
   const norm = normalizeFolder(path);
-  const res = await fetch(`/api/files?path=${encodeURIComponent(norm)}`, { cache: 'no-store' });
+  const res = await fetchWithTimeout(`/api/files?path=${encodeURIComponent(norm)}`, { cache: 'no-store' }, timeoutMs, signal);
   if (!res.ok) throw new Error(`Could not list ${norm} (${res.status})`);
   const items = await res.json();
   return Array.isArray(items) ? items : [];
 }
 
-export async function createFolder(parentPath, folderName) {
+export async function createFolder(parentPath, folderName, { signal = null, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {}) {
   const body = new URLSearchParams({
     path: normalizeFolder(parentPath),
     name: sanitizeFilename(folderName),
   });
-  const res = await fetch('/mkdir', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
+  const res = await fetchWithTimeout(
+    '/mkdir',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    },
+    timeoutMs,
+    signal
+  );
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
     if (txt.toLowerCase().includes('already exists')) return true;
@@ -101,34 +173,45 @@ export async function createFolder(parentPath, folderName) {
 /**
  * Ensure every segment of a target folder path (e.g. "/Manga" or "/sleep") exists on SD.
  */
-export async function ensureFolderPath(folderPath) {
+export async function ensureFolderPath(folderPath, { signal = null, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {}) {
   const norm = normalizeFolder(folderPath);
   if (norm === '/') return '/';
   const segments = norm.split('/').filter(Boolean);
   let current = '/';
   for (const seg of segments) {
+    if (signal && signal.aborted) throw makeAbortError();
     try {
-      const items = await listDirectory(current);
+      const items = await listDirectory(current, { signal, timeoutMs });
       const exists = items.some((it) => it.isDirectory && it.name.toLowerCase() === seg.toLowerCase());
       if (!exists) {
-        await createFolder(current, seg);
+        await createFolder(current, seg, { signal, timeoutMs });
       }
-    } catch {
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw err;
       // Attempt mkdir anyway in case parent listing failed
-      await createFolder(current, seg).catch(() => {});
+      try {
+        await createFolder(current, seg, { signal, timeoutMs });
+      } catch (mkErr) {
+        if (mkErr && mkErr.name === 'AbortError') throw mkErr;
+      }
     }
     current = current === '/' ? `/${seg}` : `${current}/${seg}`;
   }
   return norm;
 }
 
-export async function deleteDeviceItem(fullPath) {
+export async function deleteDeviceItem(fullPath, { signal = null, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = {}) {
   const body = new URLSearchParams({ path: normalizeFolder(fullPath) });
-  const res = await fetch('/delete', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
-  });
+  const res = await fetchWithTimeout(
+    '/delete',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    },
+    timeoutMs,
+    signal
+  );
   if (!res.ok) {
     const txt = await res.text().catch(() => '');
     throw new Error(txt || `Delete failed (${res.status})`);
@@ -161,67 +244,106 @@ export async function uploadToDevice({
   onProgress = null,
   signal = null,
 }) {
+  if (signal && signal.aborted) {
+    throw makeAbortError();
+  }
   const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(await bytes.arrayBuffer());
-  const targetFolder = await ensureFolderPath(folder);
+  const targetFolder = await ensureFolderPath(folder, { signal });
   let cleanName = sanitizeFilename(filename);
+  let replaceExisting = false;
 
-  // Resolve file collision cleanly before starting transfer
+  // Check for existing files without ever pre-deleting them.
+  // Replacements go through POST /upload?overwrite=1 so the device stages into .part
+  // and swaps atomically only after the full file lands on SD.
   try {
-    const existing = await listDirectory(targetFolder);
+    const existing = await listDirectory(targetFolder, { signal });
     const match = existing.find((it) => !it.isDirectory && it.name.toLowerCase() === cleanName.toLowerCase());
     if (match) {
       if (overwrite) {
-        const fullPath = targetFolder === '/' ? `/${match.name}` : `${targetFolder}/${match.name}`;
-        await deleteDeviceItem(fullPath);
+        cleanName = match.name;
+        replaceExisting = true;
       } else {
         const set = new Set(existing.map((it) => it.name.toLowerCase()));
         cleanName = makeUniqueFilename(cleanName, set);
       }
     }
-  } catch {
-    // Non-fatal; upload itself will report any conflict
+  } catch (err) {
+    if (err && err.name === 'AbortError') throw err;
+    // Non-fatal; upload itself will report any conflict or trigger fallback
+  }
+
+  if (replaceExisting) {
+    await uploadViaHttp({ data, filename: cleanName, folder: targetFolder, overwrite: true, onProgress, signal });
+    return { filename: cleanName, folder: targetFolder, transport: 'http' };
   }
 
   try {
-    await uploadViaWebSocket({ data, filename: cleanName, folder: targetFolder, wsPort, onProgress, signal });
+    await uploadViaWebSocket({ data, filename: cleanName, folder: targetFolder, overwrite, wsPort, onProgress, signal });
     return { filename: cleanName, folder: targetFolder, transport: 'websocket' };
   } catch (wsErr) {
     if (wsErr && wsErr.name === 'AbortError') throw wsErr;
-    // Fallback to HTTP multipart POST if WebSocket couldn't connect
-    if (wsErr && wsErr.isConnectFailure) {
-      await uploadViaHttp({ data, filename: cleanName, folder: targetFolder, onProgress, signal });
+    // Fallback to HTTP multipart POST if WebSocket couldn't connect, closed before
+    // any PROGRESS frame (e.g. code 1009), or hit a race with an existing file when overwrite=true.
+    if (wsErr && (wsErr.isConnectFailure || wsErr.canFallbackHttp)) {
+      await uploadViaHttp({ data, filename: cleanName, folder: targetFolder, overwrite, onProgress, signal });
       return { filename: cleanName, folder: targetFolder, transport: 'http' };
     }
     throw wsErr;
   }
 }
 
-function uploadViaWebSocket({ data, filename, folder, wsPort, onProgress, signal }) {
+function uploadViaWebSocket({ data, filename, folder, overwrite = false, wsPort, onProgress, signal }) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) {
-      reject(new DOMException('Upload cancelled', 'AbortError'));
+      reject(makeAbortError());
       return;
     }
 
-    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${proto}//${window.location.hostname}:${wsPort}`;
+    const loc = typeof window !== 'undefined' && window.location
+      ? window.location
+      : { protocol: 'http:', hostname: '192.168.4.1' };
+    const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${loc.hostname}:${wsPort}`;
     let ws;
     try {
       ws = new WebSocket(wsUrl);
     } catch (err) {
       err.isConnectFailure = true;
+      err.canFallbackHttp = true;
       reject(err);
       return;
     }
 
     let opened = false;
+    let receivedProgress = false;
     let settled = false;
     let pumpActive = false;
+    let stallTimer = null;
     const startMs = performance.now();
+
+    const clearTimers = () => {
+      clearTimeout(connectTimer);
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+    };
+
+    const resetStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        if (!settled) {
+          const err = new Error('WebSocket upload stalled');
+          if (!receivedProgress) err.canFallbackHttp = true;
+          finish(err);
+        }
+      }, WS_STALL_TIMEOUT_MS);
+    };
 
     const finish = (err) => {
       if (settled) return;
       settled = true;
+      clearTimers();
       if (signal) signal.removeEventListener('abort', onAbort);
       try {
         if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
@@ -234,13 +356,14 @@ function uploadViaWebSocket({ data, filename, folder, wsPort, onProgress, signal
       else resolve();
     };
 
-    const onAbort = () => finish(new DOMException('Upload cancelled', 'AbortError'));
+    const onAbort = () => finish(makeAbortError());
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
 
     const connectTimer = setTimeout(() => {
       if (!opened) {
         const err = new Error('WebSocket connection timed out');
         err.isConnectFailure = true;
+        err.canFallbackHttp = true;
         finish(err);
       }
     }, 4500);
@@ -268,7 +391,9 @@ function uploadViaWebSocket({ data, filename, folder, wsPort, onProgress, signal
       try {
         while (offset < data.byteLength && !settled) {
           if (ws.readyState !== WebSocket.OPEN) {
-            throw new Error('Connection lost during upload');
+            const err = new Error('Connection lost during upload');
+            if (!receivedProgress) err.canFallbackHttp = true;
+            throw err;
           }
           if (ws.bufferedAmount > WS_MAX_BUFFERED) {
             await new Promise((r) => setTimeout(r, 12));
@@ -277,6 +402,7 @@ function uploadViaWebSocket({ data, filename, folder, wsPort, onProgress, signal
           const end = Math.min(data.byteLength, offset + WS_CHUNK_BYTES);
           ws.send(data.subarray(offset, end));
           offset = end;
+          resetStallTimer();
           emitProgress(Math.max(0, offset - ws.bufferedAmount));
           // Yield periodically so Safari UI stays responsive
           await new Promise((r) => setTimeout(r, 0));
@@ -289,89 +415,137 @@ function uploadViaWebSocket({ data, filename, folder, wsPort, onProgress, signal
     ws.onopen = () => {
       opened = true;
       clearTimeout(connectTimer);
+      resetStallTimer();
       emitProgress(0);
       ws.send(`START:${filename}:${data.byteLength}:${folder}`);
     };
 
     ws.onmessage = (ev) => {
+      resetStallTimer();
       const msg = typeof ev.data === 'string' ? ev.data : '';
       if (msg === 'READY') {
         pumpChunks();
       } else if (msg.startsWith('PROGRESS:')) {
+        receivedProgress = true;
         const parts = msg.split(':');
         const received = Number(parts[1]) || 0;
         emitProgress(received);
       } else if (msg === 'DONE') {
+        receivedProgress = true;
         emitProgress(data.byteLength);
         finish(null);
       } else if (msg.startsWith('ERROR:')) {
-        finish(new Error(msg.slice(6) || 'Device rejected upload'));
+        const errMsg = msg.slice(6) || 'Device rejected upload';
+        const err = new Error(errMsg);
+        if (overwrite && /already exists/i.test(errMsg)) {
+          err.canFallbackHttp = true;
+        }
+        finish(err);
       }
     };
 
     ws.onerror = () => {
-      clearTimeout(connectTimer);
       const err = new Error('WebSocket transfer failed');
       if (!opened) err.isConnectFailure = true;
+      if (!receivedProgress) err.canFallbackHttp = true;
       finish(err);
     };
 
     ws.onclose = () => {
-      clearTimeout(connectTimer);
       if (!settled) {
         const err = new Error(opened ? 'Connection closed before upload finished' : 'Could not open WebSocket');
         if (!opened) err.isConnectFailure = true;
+        if (!receivedProgress) err.canFallbackHttp = true;
         finish(err);
       }
     };
   });
 }
 
-function uploadViaHttp({ data, filename, folder, onProgress, signal }) {
+function uploadViaHttp({ data, filename, folder, overwrite = false, onProgress, signal }) {
   return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      reject(makeAbortError());
+      return;
+    }
+
     const xhr = new XMLHttpRequest();
     const startMs = performance.now();
     const form = new FormData();
     form.append('file', new Blob([data], { type: 'application/octet-stream' }), filename);
+    let settled = false;
+    let stallTimer = null;
+
+    const cleanup = () => {
+      if (stallTimer) {
+        clearTimeout(stallTimer);
+        stallTimer = null;
+      }
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+
+    const done = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) reject(err);
+      else resolve();
+    };
+
+    const resetStallTimer = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = setTimeout(() => {
+        if (!settled) {
+          try {
+            xhr.abort();
+          } catch {
+            // ignore
+          }
+          done(new Error('HTTP upload timed out'));
+        }
+      }, HTTP_UPLOAD_STALL_MS);
+    };
 
     const onAbort = () => {
-      xhr.abort();
-      reject(new DOMException('Upload cancelled', 'AbortError'));
+      try {
+        xhr.abort();
+      } catch {
+        // ignore
+      }
+      done(makeAbortError());
     };
     if (signal) {
-      if (signal.aborted) {
-        reject(new DOMException('Upload cancelled', 'AbortError'));
-        return;
-      }
       signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    xhr.upload.onprogress = (ev) => {
-      if (!onProgress || !ev.lengthComputable) return;
-      const elapsedSec = Math.max(0.05, (performance.now() - startMs) / 1000);
-      const kbps = (ev.loaded / 1024) / elapsedSec;
-      const etaSec = kbps > 1 ? Math.max(0, ev.total - ev.loaded) / (kbps * 1024) : 0;
-      onProgress({
-        phase: 'upload',
-        sent: ev.loaded,
-        total: ev.total,
-        percent: Math.round((ev.loaded / ev.total) * 100),
-        kbps,
-        etaSec,
-      });
-    };
+    if (xhr.upload) {
+      xhr.upload.onprogress = (ev) => {
+        resetStallTimer();
+        if (!onProgress || !ev.lengthComputable) return;
+        const elapsedSec = Math.max(0.05, (performance.now() - startMs) / 1000);
+        const kbps = (ev.loaded / 1024) / elapsedSec;
+        const etaSec = kbps > 1 ? Math.max(0, ev.total - ev.loaded) / (kbps * 1024) : 0;
+        onProgress({
+          phase: 'upload',
+          sent: ev.loaded,
+          total: ev.total,
+          percent: ev.total > 0 ? Math.round((ev.loaded / ev.total) * 100) : 100,
+          kbps,
+          etaSec,
+        });
+      };
+    }
 
     xhr.onload = () => {
-      if (signal) signal.removeEventListener('abort', onAbort);
-      if (xhr.status >= 200 && xhr.status < 300) resolve();
-      else reject(new Error(xhr.responseText || `HTTP upload failed (${xhr.status})`));
+      if (xhr.status >= 200 && xhr.status < 300) done(null);
+      else done(new Error(xhr.responseText || `HTTP upload failed (${xhr.status})`));
     };
-    xhr.onerror = () => {
-      if (signal) signal.removeEventListener('abort', onAbort);
-      reject(new Error('Network error during HTTP upload'));
-    };
+    xhr.onerror = () => done(new Error('Network error during HTTP upload'));
+    xhr.onabort = () => done(signal && signal.aborted ? makeAbortError() : new Error('HTTP upload aborted'));
 
-    xhr.open('POST', `/upload?path=${encodeURIComponent(folder)}`);
+    resetStallTimer();
+    const overwriteSuffix = overwrite ? '&overwrite=1' : '';
+    xhr.open('POST', `/upload?path=${encodeURIComponent(folder)}${overwriteSuffix}`);
     xhr.send(form);
   });
 }

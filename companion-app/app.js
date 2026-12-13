@@ -419,12 +419,25 @@ function getActivePreset() {
   return list.find((p) => p.id === state.presetId) || list[0] || null;
 }
 
-function showBanner(msg, type = 'info') {
+function showBanner(msg, type = 'info', action = null) {
   if (!msg) {
+    els.bannerBox.textContent = '';
     els.bannerBox.classList.add('hidden');
     return;
   }
-  els.bannerBox.textContent = msg;
+  els.bannerBox.textContent = '';
+  const textEl = document.createElement('span');
+  textEl.textContent = msg;
+  els.bannerBox.appendChild(textEl);
+  if (action && action.label && typeof action.onClick === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-sm';
+    btn.style.marginLeft = '10px';
+    btn.textContent = action.label;
+    btn.addEventListener('click', action.onClick);
+    els.bannerBox.appendChild(btn);
+  }
   els.bannerBox.className = `banner ${type}`;
 }
 
@@ -976,11 +989,26 @@ async function runWorkflow(sendToDevice) {
   const startTime = performance.now();
   const folder = normalizeFolder(els.folderInput.value || preset.folder || '/Books');
   const overwrite = els.overwriteToggle.checked;
-  const wsPort = (state.device && state.device.wsPort) || 81;
+  let wsPort = (state.device && state.device.wsPort) || 81;
   const { w: targetW, h: targetH } = getTargetDims();
+  const outputs = []; // Array of { bytes: Uint8Array, filename: string, summary?: string }
 
   try {
-    const outputs = []; // Array of { bytes: Uint8Array, filename: string, summary?: string }
+    // Re-check device reachability with a short timeout before starting a potentially long conversion.
+    if (sendToDevice && state.device && state.device.connected) {
+      setProgress(true, 'Checking reader connection…', 1, 'Verifying device is awake');
+      const liveStatus = await fetchDeviceStatus(2500, signal);
+      if (!liveStatus || !liveStatus.connected) {
+        state.device = null;
+        els.statusPill.className = 'status-pill offline';
+        els.statusText.textContent = 'Offline · Tap to Retry';
+        setOfflineBannerVisible(true);
+        updatePrimaryButtonLabel();
+        throw new Error('Reader is unreachable or asleep. Wake File Transfer on your reader and retry, or tap Save Converted File.');
+      }
+      state.device = liveStatus;
+      wsPort = liveStatus.wsPort || wsPort;
+    }
 
     // Case 1: Direct passthrough
     if (preset.id === 'file-direct' || preset.id === 'epub-direct') {
@@ -1171,6 +1199,7 @@ async function runWorkflow(sendToDevice) {
     // Deliver outputs (either upload via WebSocket to device, or download locally)
     const shouldUpload = sendToDevice && state.device && state.device.connected;
     if (shouldUpload) {
+      setProgress(true, `Connecting to ${state.device.device}…`, 0, folder);
       let lastResult = null;
       for (let i = 0; i < outputs.length; i++) {
         const item = outputs[i];
@@ -1217,11 +1246,32 @@ async function runWorkflow(sendToDevice) {
       );
     }
   } catch (err) {
+    const saveAction = outputs.length > 0
+      ? {
+          label: outputs.length === 1
+            ? `Save "${outputs[0].filename}" Locally`
+            : `Save ${outputs.length} Converted Files`,
+          onClick: () => {
+            for (const item of outputs) {
+              triggerBrowserDownload(item.bytes, item.filename);
+            }
+          },
+        }
+      : null;
     if (err && err.name === 'AbortError') {
-      showBanner('Cancelled.', 'info');
+      showBanner(
+        saveAction ? 'Upload cancelled — converted file is still ready to save.' : 'Cancelled.',
+        'info',
+        saveAction
+      );
     } else {
       console.error(err);
-      showBanner(err.message || 'Operation failed', 'error');
+      const baseMsg = (err && err.message) || 'Operation failed';
+      showBanner(
+        saveAction ? `${baseMsg} — converted file kept ready to save locally.` : baseMsg,
+        'error',
+        saveAction
+      );
     }
   } finally {
     state.busy = false;

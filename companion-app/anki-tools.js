@@ -296,7 +296,7 @@ export function cardsToJsonlChunks(cards, maxChunkBytes = 14000) {
   return chunks;
 }
 
-export async function uploadDeckToReader(deckId, deckName, cards, onProgress = null) {
+export async function uploadDeckToReader(deckId, deckName, cards, onProgress = null, { timeoutMs = 20000 } = {}) {
   const safeId = sanitizeDeckId(deckId || deckName);
   const chunks = cardsToJsonlChunks(cards, 14000);
   if (chunks.length === 0) throw new Error('Deck has no valid cards.');
@@ -311,11 +311,24 @@ export async function uploadDeckToReader(deckId, deckName, cards, onProgress = n
       append: isFirst ? '0' : '1',
       finalize: isLast ? '1' : '0',
     });
-    const res = await fetch(`/api/anki/deck?${params.toString()}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-ndjson' },
-      body: chunks[i],
-    });
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    let res;
+    try {
+      res = await fetch(`/api/anki/deck?${params.toString()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-ndjson' },
+        body: chunks[i],
+        signal: ctrl.signal,
+      });
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error(`Upload timed out on chunk ${i + 1}/${chunks.length}`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
     if (!res.ok) {
       const txt = await res.text();
       throw new Error(`Upload failed (${res.status}): ${txt}`);

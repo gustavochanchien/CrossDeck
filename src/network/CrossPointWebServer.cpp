@@ -156,6 +156,7 @@ CrossPointWebServer* wsInstance = nullptr;
 HalFile wsUploadFile;
 String wsUploadFileName;
 String wsUploadPath;
+String wsUploadPartPath;
 size_t wsUploadSize = 0;
 size_t wsUploadReceived = 0;
 unsigned long wsUploadStartTime = 0;
@@ -701,15 +702,19 @@ bool CrossPointWebServer::dropUploadIfCancelled() const {
 void CrossPointWebServer::abortWsUpload(const char* tag) {
   // Explicit close() required: file-scope global persists beyond function scope
   wsUploadFile.close();
-  String filePath = wsUploadPath;
-  if (!filePath.endsWith("/")) filePath += "/";
-  filePath += wsUploadFileName;
-  const String partPath = filePath + ".part";
-  if (Storage.remove(partPath.c_str())) {
-    LOG_DBG(tag, "Deleted incomplete upload: %s", partPath.c_str());
-  } else {
-    LOG_DBG(tag, "Failed to delete incomplete upload: %s", partPath.c_str());
+  String removePath = wsUploadPartPath;
+  if (removePath.isEmpty()) {
+    removePath = wsUploadPath;
+    if (!removePath.endsWith("/")) removePath += "/";
+    removePath += wsUploadFileName;
+    removePath += ".part";
   }
+  if (Storage.remove(removePath.c_str())) {
+    LOG_DBG(tag, "Deleted incomplete upload: %s", removePath.c_str());
+  } else {
+    LOG_DBG(tag, "Failed to delete incomplete upload: %s", removePath.c_str());
+  }
+  wsUploadPartPath = "";
   wsUploadInProgress = false;
   wsUploadClientNum = 255;
   wsLastProgressSent = 0;
@@ -3583,12 +3588,15 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
           LOG_DBG("WS", "Starting upload: %s (%d bytes) to %s", wsUploadFileName.c_str(), wsUploadSize,
                   filePath.c_str());
 
-          // Stage into <filePath>.part so a mid-transfer disconnect or power cut
-          // never leaves a truncated book under its final name.
-          const String partPath = filePath + ".part";
-          Storage.remove(partPath.c_str());
+          // Stage into a .part file so an interrupted upload or sudden power loss
+          // never leaves a truncated book at the destination path.
+          wsUploadPartPath = filePath + ".part";
+          Storage.remove(wsUploadPartPath.c_str());
+
+          // Open staged file for writing
           resetTaskWatchdogIfSubscribed();
-          if (!Storage.openFileForWrite("WS", partPath, wsUploadFile)) {
+          if (!Storage.openFileForWrite("WS", wsUploadPartPath, wsUploadFile)) {
+            wsUploadPartPath = "";
             wsServer->sendTXT(num, "ERROR:Failed to create file");
             wsUploadInProgress = false;
             wsUploadClientNum = 255;
@@ -3599,12 +3607,15 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
           // Zero-byte upload: complete immediately without waiting for BIN frames
           if (wsUploadSize == 0) {
             // Explicit close() required: file-scope global persists beyond function scope
-            wsUploadFile.close();
-            if (!Storage.replaceFile(partPath.c_str(), filePath.c_str())) {
-              Storage.remove(partPath.c_str());
+            const bool closed = wsUploadFile.close();
+            const bool promoted = closed && Storage.replaceFile(wsUploadPartPath.c_str(), filePath.c_str());
+            if (!promoted) {
+              Storage.remove(wsUploadPartPath.c_str());
+              wsUploadPartPath = "";
               wsServer->sendTXT(num, "ERROR:Failed to finalize file");
-              return;
+              break;
             }
+            wsUploadPartPath = "";
             wsLastCompleteName = wsUploadFileName;
             wsLastCompleteSize = 0;
             wsLastCompleteAt = millis();
@@ -3661,20 +3672,24 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
       // Check if upload complete
       if (wsUploadReceived >= wsUploadSize) {
         // Explicit close() required: file-scope global persists beyond function scope
-        const bool closedOk = wsUploadFile.close();
+        const bool closed = wsUploadFile.close();
         wsUploadInProgress = false;
         wsUploadClientNum = 255;
 
         String filePath = wsUploadPath;
         if (!filePath.endsWith("/")) filePath += "/";
         filePath += wsUploadFileName;
-        const String partPath = filePath + ".part";
-        if (!closedOk || !Storage.replaceFile(partPath.c_str(), filePath.c_str())) {
-          Storage.remove(partPath.c_str());
+        const bool promoted = closed && !wsUploadPartPath.isEmpty() &&
+                              Storage.replaceFile(wsUploadPartPath.c_str(), filePath.c_str());
+        if (!promoted) {
+          if (!wsUploadPartPath.isEmpty()) Storage.remove(wsUploadPartPath.c_str());
+          wsUploadPartPath = "";
           wsLastProgressSent = 0;
+          LOG_ERR("WS", "Failed to finalize upload: %s", filePath.c_str());
           wsServer->sendTXT(num, "ERROR:Failed to finalize file");
-          return;
+          break;
         }
+        wsUploadPartPath = "";
 
         wsLastCompleteName = wsUploadFileName;
         wsLastCompleteSize = wsUploadSize;
@@ -4119,7 +4134,7 @@ void CrossPointWebServer::handlePostAnkiDeck() {
   const String rawId = server->arg("id");
   const String rawName = server->arg("name");
   const bool append = server->arg("append") == "1";
-  const bool finalize = !append || server->arg("finalize") == "1";
+  const bool finalize = server->hasArg("finalize") ? (server->arg("finalize") == "1") : !append;
   const String body = server->arg("plain");
   if (rawName.isEmpty() && rawId.isEmpty()) {
     server->send(400, "application/json", "{\"error\":\"Missing deck id or name\"}");
@@ -4134,28 +4149,56 @@ void CrossPointWebServer::handlePostAnkiDeck() {
 
   const std::string deckId = anki::sanitizeDeckId(rawId.isEmpty() ? rawName.c_str() : rawId.c_str());
   const std::string deckName = rawName.isEmpty() ? deckId : std::string(rawName.c_str());
+  const std::string finalPath = anki::deckFilePath(deckId);
+  const std::string partPath = finalPath + ".part";
 
   anki::DeckInfo info;
   bool ok = false;
-  if (!append) {
+  if (!append && finalize) {
+    // Single-chunk upload: saveUploadedDeck already writes to .tmp and atomically replaces finalPath.
+    Storage.remove(partPath.c_str());
     ok = anki::saveUploadedDeck(deckId, deckName, std::string(body.c_str(), body.length()), &info);
   } else {
+    // Multi-chunk upload: stage all chunks into <deck>.jsonl.part and swap into place only on finalize=1,
+    // so a dropped connection or 413 mid-upload leaves any existing deck and decks.json intact.
     Storage.ensureDirectoryExists("/.crossink");
     Storage.ensureDirectoryExists(anki::ANKI_DIR);
-    const std::string path = anki::deckFilePath(deckId);
-    HalFile f = Storage.open(path.c_str(), O_RDWR | O_CREAT | O_APPEND);
-    if (f) {
-      if (f.size() + body.length() > MAX_ANKI_DECK_BYTES) {
-        f.close();
-        server->send(413, "application/json", "{\"error\":\"Anki deck exceeds 512 KB limit\"}");
+    if (!append) {
+      Storage.remove(partPath.c_str());
+      HalFile f;
+      if (Storage.openFileForWrite("WEB", partPath, f)) {
+        const size_t w = f.write(reinterpret_cast<const uint8_t*>(body.c_str()), body.length());
+        const bool closed = f.close();
+        ok = (w == body.length()) && closed;
+        if (!ok) Storage.remove(partPath.c_str());
+      }
+    } else {
+      if (!Storage.exists(partPath.c_str())) {
+        server->send(409, "application/json",
+                     "{\"error\":\"No staged Anki upload in progress; restart from chunk 0\"}");
         return;
       }
-      const size_t w = f.write(reinterpret_cast<const uint8_t*>(body.c_str()), body.length());
-      f.close();
-      ok = (w == body.length());
+      HalFile f = Storage.open(partPath.c_str(), O_RDWR | O_APPEND);
+      if (f) {
+        if (f.size() + body.length() > MAX_ANKI_DECK_BYTES) {
+          f.close();
+          Storage.remove(partPath.c_str());
+          server->send(413, "application/json", "{\"error\":\"Anki deck exceeds 512 KB limit\"}");
+          return;
+        }
+        const size_t w = f.write(reinterpret_cast<const uint8_t*>(body.c_str()), body.length());
+        const bool closed = f.close();
+        ok = (w == body.length()) && closed;
+        if (!ok) Storage.remove(partPath.c_str());
+      }
     }
     if (ok && finalize) {
-      ok = anki::recountDeck(deckId, deckName, &info);
+      if (!Storage.replaceFile(partPath.c_str(), finalPath.c_str())) {
+        Storage.remove(partPath.c_str());
+        ok = false;
+      } else {
+        ok = anki::recountDeck(deckId, deckName, &info);
+      }
     }
   }
 
