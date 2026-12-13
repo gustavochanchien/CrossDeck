@@ -18,9 +18,20 @@ void m3_Abort(const char* message) {
     abort();
 }
 
+static M3YieldCallback g_m3YieldCallback = NULL;
+static void * g_m3YieldUserdata = NULL;
+
+void m3_SetYieldCallback (M3YieldCallback i_callback, void * i_userdata)
+{
+    g_m3YieldCallback = i_callback;
+    g_m3YieldUserdata = i_userdata;
+}
+
 M3_WEAK
 M3Result m3_Yield ()
 {
+    if (g_m3YieldCallback)
+        return g_m3YieldCallback (g_m3YieldUserdata);
     return m3Err_none;
 }
 

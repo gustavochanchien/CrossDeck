@@ -27,6 +27,7 @@ void drawChevronTriangle(GfxRenderer& renderer, const int cx, const int cy, cons
 void AppManagerActivity::reload() {
   auto& reg = AppRegistry::instance();
   reg.reloadAll();
+  seenGeneration = reg.generation();
   allItems = reg.allApps();
   const int totalRows = static_cast<int>(allItems.size()) + 1;  // row 0 = Drawer Layout toggle
   if (selectedIdx >= totalRows) {
@@ -43,6 +44,14 @@ void AppManagerActivity::onEnter() {
 }
 
 void AppManagerActivity::loop() {
+  if (AppRegistry::instance().generation() != seenGeneration) {
+    auto& reg = AppRegistry::instance();
+    seenGeneration = reg.generation();
+    allItems = reg.allApps();
+    const int totalRows = static_cast<int>(allItems.size()) + 1;
+    if (selectedIdx >= totalRows) selectedIdx = std::max(0, totalRows - 1);
+    requestUpdate();
+  }
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
     if (!pendingDeleteId.empty()) {
       pendingDeleteId.clear();

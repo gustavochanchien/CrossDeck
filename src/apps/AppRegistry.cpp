@@ -178,7 +178,17 @@ void AppRegistry::registerNativeApps() {
 void AppRegistry::loadWasmApps() {
   wasmApps.clear();
   wasmManifests.clear();
+  ++generation_;
   if (!scanInstalledWasmApps(wasmManifests)) return;
+
+  // Drop any WASM app whose id collides with a built-in native app (APP-12).
+  wasmManifests.erase(
+      std::remove_if(wasmManifests.begin(), wasmManifests.end(),
+                     [this](const WasmAppManifest& m) {
+                       return std::any_of(nativeApps.begin(), nativeApps.end(),
+                                          [&](const AppDescriptor& n) { return n.id == m.id; });
+                     }),
+      wasmManifests.end());
 
   wasmApps.reserve(wasmManifests.size());
   for (const auto& m : wasmManifests) {

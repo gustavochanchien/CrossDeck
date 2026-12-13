@@ -296,9 +296,34 @@ bool installWasmApp(const std::string& rawId, const std::string& manifestJson, c
 
 bool deleteWasmApp(const std::string& rawId) {
   const std::string cleanId = sanitizeAppId(rawId);
-  const std::string dir = wasmAppDir(cleanId);
-  if (!Storage.exists(dir.c_str())) return false;
-  return Storage.removeDir(dir.c_str());
+  const std::string canonicalDir = wasmAppDir(cleanId);
+  if (Storage.exists(canonicalDir.c_str())) {
+    return Storage.removeDir(canonicalDir.c_str());
+  }
+  // Fallback for manually-copied folders whose real name on disk differs in case
+  // or punctuation from sanitizeAppId(name).
+  HalFile dir = Storage.open(APPS_DIR, O_RDONLY);
+  if (!dir || !dir.isDirectory()) {
+    if (dir) dir.close();
+    return false;
+  }
+  std::string matchedDir;
+  HalFile entry;
+  char nameBuf[64] = {};
+  while ((entry = dir.openNextFile())) {
+    if (entry.isDirectory()) {
+      entry.getName(nameBuf, sizeof(nameBuf));
+      if (nameBuf[0] && nameBuf[0] != '.' && sanitizeAppId(nameBuf) == cleanId) {
+        matchedDir = std::string(APPS_DIR) + "/" + nameBuf;
+        entry.close();
+        break;
+      }
+    }
+    entry.close();
+  }
+  dir.close();
+  if (matchedDir.empty()) return false;
+  return Storage.removeDir(matchedDir.c_str());
 }
 
 }  // namespace apps

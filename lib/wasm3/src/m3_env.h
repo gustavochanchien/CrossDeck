@@ -172,9 +172,7 @@ typedef struct M3Runtime
     M3Memory                memory;
     u32                     memoryLimit;
 
-#if d_m3EnableStrace >= 2
     u32                     callDepth;
-#endif
 
     M3ErrorInfo             error;
 #if d_m3VerboseErrorMessages

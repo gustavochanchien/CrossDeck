@@ -23,6 +23,10 @@ class AppRegistry final {
   // Re-read /.crossink/apps.json and re-scan /.crossink/apps/ (e.g. after web install/delete).
   void reloadAll();
 
+  // Monotonically increases whenever wasmApps is rebuilt, so UI activities can
+  // detect external reloads and drop stale AppDescriptor* pointers (APP-17).
+  uint32_t generation() const { return generation_; }
+
   // Filter: categoryFilter < 0 returns all enabled apps; >= 0 filters to that AppCategory.
   // Pinned apps appear first in pinned order, followed by remaining enabled apps.
   std::vector<const AppDescriptor*> visibleApps(int categoryFilter = -1) const;
@@ -55,6 +59,7 @@ class AppRegistry final {
   void loadWasmApps();
 
   bool initialized = false;
+  uint32_t generation_ = 0;
   std::vector<AppDescriptor> nativeApps;
   std::vector<AppDescriptor> wasmApps;
   std::vector<WasmAppManifest> wasmManifests;

@@ -369,3 +369,124 @@ TEST(Wasm3RuntimeTest, TrapsCleanlyOnUnreachableOpcode) {
   m3_FreeRuntime(runtime);
   m3_FreeEnvironment(env);
 }
+
+TEST(Wasm3RuntimeTest, InfiniteLoopTrapsViaYieldHook) {
+  // spin() -> (): (loop (br 0))
+  const uint8_t spinWasm[] = {
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,              // magic + version
+      0x01, 0x04, 0x01, 0x60, 0x00, 0x00,                          // type 0: () -> ()
+      0x03, 0x02, 0x01, 0x00,                                      // func 0 = type 0
+      0x07, 0x08, 0x01, 0x04, 's',  'p',  'i',  'n',  0x00, 0x00,  // export "spin"
+      0x0a, 0x09, 0x01, 0x07, 0x00, 0x03, 0x40, 0x0c, 0x00, 0x0b, 0x0b,  // loop void; br 0; end; end
+  };
+
+  struct Budget {
+    uint32_t ticks = 0;
+  } budget;
+  m3_SetYieldCallback(
+      [](void* ud) -> M3Result {
+        auto* b = static_cast<Budget*>(ud);
+        return (++b->ticks >= 5000) ? "Execution budget exceeded" : m3Err_none;
+      },
+      &budget);
+
+  IM3Environment env = m3_NewEnvironment();
+  IM3Runtime runtime = m3_NewRuntime(env, 2048, nullptr);
+  IM3Module mod = nullptr;
+  ASSERT_EQ(m3_ParseModule(env, &mod, spinWasm, sizeof(spinWasm)), m3Err_none);
+  ASSERT_EQ(m3_LoadModule(runtime, mod), m3Err_none);
+
+  IM3Function fn = nullptr;
+  ASSERT_EQ(m3_FindFunction(&fn, runtime, "spin"), m3Err_none);
+  const M3Result res = m3_CallV(fn);
+  m3_SetYieldCallback(nullptr, nullptr);
+
+  EXPECT_NE(res, m3Err_none);
+  EXPECT_EQ(budget.ticks, 5000u);
+
+  m3_FreeRuntime(runtime);
+  m3_FreeEnvironment(env);
+}
+
+TEST(Wasm3RuntimeTest, InfiniteRecursionTrapsBeforeNativeStackOverflow) {
+  // rec() -> (): (call 0)
+  const uint8_t recurseWasm[] = {
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,          // magic + version
+      0x01, 0x04, 0x01, 0x60, 0x00, 0x00,                      // type 0: () -> ()
+      0x03, 0x02, 0x01, 0x00,                                  // func 0 = type 0
+      0x07, 0x07, 0x01, 0x03, 'r',  'e',  'c',  0x00, 0x00,    // export "rec"
+      0x0a, 0x06, 0x01, 0x04, 0x00, 0x10, 0x00, 0x0b,          // call 0; end
+  };
+
+  IM3Environment env = m3_NewEnvironment();
+  IM3Runtime runtime = m3_NewRuntime(env, 2048, nullptr);
+  IM3Module mod = nullptr;
+  ASSERT_EQ(m3_ParseModule(env, &mod, recurseWasm, sizeof(recurseWasm)), m3Err_none);
+  ASSERT_EQ(m3_LoadModule(runtime, mod), m3Err_none);
+
+  IM3Function fn = nullptr;
+  ASSERT_EQ(m3_FindFunction(&fn, runtime, "rec"), m3Err_none);
+  const M3Result res = m3_CallV(fn);
+  EXPECT_EQ(res, m3Err_trapStackOverflow);
+
+  m3_FreeRuntime(runtime);
+  m3_FreeEnvironment(env);
+}
+
+TEST(Wasm3RuntimeTest, DeeplyNestedBlocksRejectedAtCompileTime) {
+  // Build nested20000.wasm: 20,000 nested `block void ... end` inside exported `deep()`.
+  constexpr uint32_t DEPTH = 20000;
+  std::vector<uint8_t> body;
+  body.reserve(1 + DEPTH * 3 + 1);
+  body.push_back(0x00);  // 0 locals
+  for (uint32_t i = 0; i < DEPTH; ++i) {
+    body.push_back(0x02);  // block
+    body.push_back(0x40);  // void
+  }
+  for (uint32_t i = 0; i < DEPTH; ++i) {
+    body.push_back(0x0b);  // end block
+  }
+  body.push_back(0x0b);  // end func
+
+  auto appendLeb = [](std::vector<uint8_t>& dst, uint32_t v) {
+    do {
+      uint8_t b = static_cast<uint8_t>(v & 0x7Fu);
+      v >>= 7;
+      if (v) b |= 0x80u;
+      dst.push_back(b);
+    } while (v);
+  };
+
+  std::vector<uint8_t> codeSection;
+  codeSection.push_back(0x01);  // 1 function body
+  appendLeb(codeSection, static_cast<uint32_t>(body.size()));
+  codeSection.insert(codeSection.end(), body.begin(), body.end());
+
+  std::vector<uint8_t> wasm = {
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,              // magic + version
+      0x01, 0x04, 0x01, 0x60, 0x00, 0x00,                          // type 0: () -> ()
+      0x03, 0x02, 0x01, 0x00,                                      // func 0 = type 0
+      0x07, 0x08, 0x01, 0x04, 'd',  'e',  'e',  'p',  0x00, 0x00,  // export "deep"
+      0x0a,                                                        // code section id
+  };
+  appendLeb(wasm, static_cast<uint32_t>(codeSection.size()));
+  wasm.insert(wasm.end(), codeSection.begin(), codeSection.end());
+
+  IM3Environment env = m3_NewEnvironment();
+  IM3Runtime runtime = m3_NewRuntime(env, 2048, nullptr);
+  IM3Module mod = nullptr;
+  ASSERT_EQ(m3_ParseModule(env, &mod, wasm.data(), static_cast<uint32_t>(wasm.size())), m3Err_none);
+  ASSERT_EQ(m3_LoadModule(runtime, mod), m3Err_none);
+
+  IM3Function fn = nullptr;
+  const M3Result res = m3_FindFunction(&fn, runtime, "deep");
+  // Compile happens either on FindFunction or CallV; whichever runs must reject with stack overflow error.
+  M3Result finalRes = res;
+  if (finalRes == m3Err_none) {
+    finalRes = m3_CallV(fn);
+  }
+  EXPECT_NE(finalRes, m3Err_none);
+
+  m3_FreeRuntime(runtime);
+  m3_FreeEnvironment(env);
+}

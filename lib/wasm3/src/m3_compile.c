@@ -2542,6 +2542,10 @@ _           (PushAllocatedSlot (o, type));
 
 
 
+#ifndef d_m3MaxBlockDepth
+#define d_m3MaxBlockDepth 32
+#endif
+
 M3Result  CompileBlock  (IM3Compilation o, IM3FuncType i_blockType, m3opcode_t i_blockOpcode)
 {
     M3Result result = m3Err_none;                                                       d_m3Assert (not IsRegisterAllocated (o, 0));
@@ -2555,6 +2559,12 @@ M3Result  CompileBlock  (IM3Compilation o, IM3FuncType i_blockType, m3opcode_t i
     block->type             = i_blockType;
     block->depth            ++;
     block->opcode           = i_blockOpcode;
+
+    if (block->depth > d_m3MaxBlockDepth)
+    {
+        o->block = outerScope;
+        return m3Err_functionStackOverflow;
+    }
 
     /*
      The block stack frame is a little strange but for good reasons.  Because blocks need to be restarted to
