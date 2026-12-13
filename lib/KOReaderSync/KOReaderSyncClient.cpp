@@ -4,6 +4,7 @@
 #include <HalMemory.h>
 #include <Logging.h>
 #include <SecureHttpClient.h>
+#include <TlsTrust.h>
 
 #include <string>
 
@@ -24,12 +25,15 @@ constexpr uint32_t MIN_FREE_FOR_TLS = 35000;
 constexpr uint32_t MIN_BLOCK_FOR_TLS = 20000;
 
 // Apply the shared KOSync auth headers after begin(). x-auth-* is the native
-// KOSync scheme; Basic auth is added for Calibre-Web-Automated compatibility.
-void applyAuthHeaders(freeink::SecureHttpClient& http) {
+// KOSync scheme; Basic auth (for Calibre-Web-Automated compatibility) is only
+// attached over verified HTTPS so the plain password never traverses clear HTTP.
+void applyAuthHeaders(freeink::SecureHttpClient& http, const std::string& url) {
   http.addHeader("Accept", "application/vnd.koreader.v1+json");
   http.addHeader("x-auth-user", KOREADER_STORE.getUsername());
   http.addHeader("x-auth-key", KOREADER_STORE.getMd5Password());
-  http.addHeader("Authorization", KOREADER_STORE.getBasicAuthorization());
+  if (KOReaderCredentialStore::isHttpsUrl(url)) {
+    http.addHeader("Authorization", KOREADER_STORE.getBasicAuthorization());
+  }
 }
 
 // Caller-configured headers (e.g. a Cloudflare Access service token) applied
@@ -66,13 +70,13 @@ KOReaderSyncClient::Error KOReaderSyncClient::authenticate() {
   if (insufficientHeap()) return LOW_MEMORY;
 
   freeink::SecureHttpClient http;
-  http.setInsecure();
+  tlstrust::configureClient(http);
   if (!http.begin(url)) {
     LOG_ERR("KOSync", "Bad URL: %s", url.c_str());
     return NETWORK_ERROR;
   }
   applyCustomHeaders(http);
-  applyAuthHeaders(http);
+  applyAuthHeaders(http, url);
   const int httpCode = http.GET();
   http.end();
   lastHttpCode = httpCode;
@@ -106,7 +110,7 @@ KOReaderSyncClient::Error KOReaderSyncClient::createUser() {
   serializeJson(doc, body);
 
   freeink::SecureHttpClient http;
-  http.setInsecure();
+  tlstrust::configureClient(http);
   if (!http.begin(url)) {
     LOG_ERR("KOSync", "Bad URL: %s", url.c_str());
     return NETWORK_ERROR;
@@ -140,13 +144,13 @@ KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& doc
   if (insufficientHeap()) return LOW_MEMORY;
 
   freeink::SecureHttpClient http;
-  http.setInsecure();
+  tlstrust::configureClient(http);
   if (!http.begin(url)) {
     LOG_ERR("KOSync", "Bad URL: %s", url.c_str());
     return NETWORK_ERROR;
   }
   applyCustomHeaders(http);
-  applyAuthHeaders(http);
+  applyAuthHeaders(http, url);
   const int httpCode = http.GET();
   lastHttpCode = httpCode;
 
@@ -276,13 +280,13 @@ KOReaderSyncClient::Error KOReaderSyncClient::updateProgress(const KOReaderProgr
   LOG_DBG("KOSync", "Request body: %s", body.c_str());
 
   freeink::SecureHttpClient http;
-  http.setInsecure();
+  tlstrust::configureClient(http);
   if (!http.begin(url)) {
     LOG_ERR("KOSync", "Bad URL: %s", url.c_str());
     return NETWORK_ERROR;
   }
   applyCustomHeaders(http);
-  applyAuthHeaders(http);
+  applyAuthHeaders(http, url);
   http.addHeader("Content-Type", "application/json");
   const int httpCode = http.sendRequest("PUT", body);
   http.end();

@@ -6,6 +6,11 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 
 ## [CrossDeck v0.1.0] — Initial Distro Release (based on CrossInk v2.0.0)
 
+### Security — Verified TLS, OTA & Sync Authentication
+- **Enabled TLS certificate & hostname verification for all HTTPS requests:** Removed `http.setInsecure()` across `HttpDownloader`, `OtaUpdater`, `WeatherSync`, `MangaDexClient`, `PluginHttp`, `CrossPointWebServer`, `SyncRequest`, `KOReaderSyncClient`, and (via build middleware `scripts/patch_opds_tls.py` without touching the `freeink-sdk` submodule) `OpdsImplicitAuth`. All HTTPS connections now verify peer certificates and hostnames via wolfSSL against a curated 16-root Mozilla NSS CA bundle (`lib/TlsTrust/`), automatically syncing the clock via `TrustedTime` SNTP when unset on RTC-less boards.
+- **Hardened OTA updates:** OTA manifest and asset URLs must use `https://` on allow-listed GitHub release hosts (`api.github.com`, `github.com`, `objects/release-assets/releases.githubusercontent.com`), and a valid SHA-256 digest from the release manifest is now mandatory before flashing.
+- **Hardened sync credentials:** Scheme-less sync server URLs now default to `https://` instead of `http://`, and HTTP Basic authentication is suppressed on plain `http://` connections.
+
 ### Changed — Home Screen
 - **Apps in every theme:** Classic, Lyra, Lyra Extended, RoundedRaff and Cover Grid now have an **Apps** entry on Home (after Library) that opens the App Drawer, so Anki, Reading Stats, games and WASM apps are reachable without switching to the CrossDeck home. Leaving the App Drawer returns to that entry.
 - **The CrossDeck home theme is now called "Deck"** in `Settings > Display > UI Theme` (it was "Hub").

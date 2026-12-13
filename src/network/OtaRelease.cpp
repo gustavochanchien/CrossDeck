@@ -96,4 +96,54 @@ bool parseSha256Digest(const char* digest, uint8_t out[32]) {
   return true;
 }
 
+bool isAllowedOtaUrl(const char* url) {
+  if (url == nullptr) return false;
+  // Require https:// (case-insensitive scheme)
+  static constexpr char kScheme[] = "https://";
+  for (size_t i = 0; i < sizeof(kScheme) - 1; ++i) {
+    char c = url[i];
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+    if (c != kScheme[i]) return false;
+  }
+
+  const char* hostStart = url + sizeof(kScheme) - 1;
+  const char* p = hostStart;
+  while (*p != '\0' && *p != '/' && *p != '?' && *p != '#') {
+    const unsigned char uc = static_cast<unsigned char>(*p);
+    // Reject userinfo ('@'), explicit ports (':'), backslashes, whitespace, and control chars.
+    if (uc <= 0x20 || uc >= 0x7F || *p == '@' || *p == ':' || *p == '\\') {
+      return false;
+    }
+    ++p;
+  }
+  const size_t hostLen = static_cast<size_t>(p - hostStart);
+  if (hostLen == 0 || hostLen >= 64) return false;
+
+  // Also reject control characters or backslashes anywhere in the remainder of the URL.
+  for (const char* q = p; *q != '\0'; ++q) {
+    const unsigned char uc = static_cast<unsigned char>(*q);
+    if (uc <= 0x20 || uc >= 0x7F || *q == '\\') return false;
+  }
+
+  char host[64];
+  for (size_t i = 0; i < hostLen; ++i) {
+    char c = hostStart[i];
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+    host[i] = c;
+  }
+  host[hostLen] = '\0';
+
+  static constexpr const char* kAllowedHosts[] = {
+      "api.github.com",
+      "github.com",
+      "objects.githubusercontent.com",
+      "release-assets.githubusercontent.com",
+      "releases.githubusercontent.com",
+  };
+  for (const char* allowed : kAllowedHosts) {
+    if (strcmp(host, allowed) == 0) return true;
+  }
+  return false;
+}
+
 }  // namespace ota_release

@@ -25,6 +25,7 @@ CPP_HARNESS = r"""
 #include <cstring>
 #include <string>
 
+#include "network/OtaRelease.h"
 #include "network/ProtectedPaths.h"
 #include "network/WebServerSecurity.h"
 #include "apps/P2pLink.h"
@@ -177,12 +178,26 @@ static void testP2pReplayAndSpoofingGuards() {
   assert(!board.receiveShot(250, 250).valid);
 }
 
+static void testOtaUrlAllowlist() {
+  assert(ota_release::isAllowedOtaUrl(
+      "https://github.com/gustavochanchien/CrossDeck/releases/download/v2.0.0/crossdeck-x3-x4-v2.0.0.bin"));
+  assert(ota_release::isAllowedOtaUrl("https://objects.githubusercontent.com/github-production-release-asset/123"));
+  assert(ota_release::isAllowedOtaUrl("https://release-assets.githubusercontent.com/asset.bin"));
+  assert(!ota_release::isAllowedOtaUrl("http://github.com/gustavochanchien/CrossDeck/releases/download/v2.0.0/fw.bin"));
+  assert(!ota_release::isAllowedOtaUrl("https://evil.example/fw.bin"));
+  assert(!ota_release::isAllowedOtaUrl("https://github.com.evil.example/fw.bin"));
+  assert(!ota_release::isAllowedOtaUrl("https://github.com@evil.example/fw.bin"));
+  assert(!ota_release::isAllowedOtaUrl("https://github.com:8443/fw.bin"));
+  assert(!ota_release::isAllowedOtaUrl("https://github.com\\@evil.example/fw.bin"));
+}
+
 int main() {
   testHostAllowlist();
   testOriginAndCrossSiteGuards();
   testHeaderAndFilenameSanitizers();
   testProtectedPathsHardening();
   testP2pReplayAndSpoofingGuards();
+  testOtaUrlAllowlist();
   std::puts("C++ security hardening harness (ASan/UBSan) passed.");
   return 0;
 }
@@ -190,9 +205,9 @@ int main() {
 
 
 def strip_cpp_comments(src: str) -> str:
-    src = re.sub(r"/\*[\s\S]*?\*/", "", src)
-    src = re.sub(r"//[^\n]*", "", src)
-    return src
+    # Preserve string literals (e.g. "https://...") while stripping // and /* */ comments.
+    pattern = re.compile(r'"(?:\\.|[^"\\])*"|/\*[\s\S]*?\*/|//[^\n]*')
+    return pattern.sub(lambda m: m.group(0) if m.group(0).startswith('"') else "", src)
 
 
 def run_cpp_harness() -> None:
@@ -213,6 +228,7 @@ def run_cpp_harness() -> None:
                 "-I" + str(ROOT / "src"),
                 str(harness),
                 str(ROOT / "src/apps/P2pLink.cpp"),
+                str(ROOT / "src/network/OtaRelease.cpp"),
                 "-o",
                 str(exe),
             ],
@@ -283,6 +299,67 @@ def check_static_security_invariants() -> None:
         "Unescaped err.message in flasher/flasher.js showStatus HTML."
     )
     assert "<code>${file.name}</code>" not in flasher_js, "Unescaped file.name in flasher/flasher.js HTML."
+
+    # TLS certificate verification: no setInsecure() anywhere in first-party src/ or lib/
+    for root_dir in ("src", "lib"):
+        for path in sorted((ROOT / root_dir).rglob("*")):
+            if path.suffix not in (".h", ".hpp", ".c", ".cpp"):
+                continue
+            code = strip_cpp_comments(path.read_text(encoding="utf-8", errors="ignore"))
+            assert "setInsecure(" not in code, f"Disallowed setInsecure() call found in {path.relative_to(ROOT)}"
+
+    # Submodule OpdsImplicitAuth.cpp must be patched at build time to use tlstrust::configureClient
+    pio_ini = (ROOT / "platformio.ini").read_text(encoding="utf-8")
+    assert "pre:scripts/patch_opds_tls.py" in pio_ini, "platformio.ini must register pre:scripts/patch_opds_tls.py."
+    opds_auth = ROOT / "freeink-sdk/libs/network/Opds/src/OpdsImplicitAuth.cpp"
+    if opds_auth.is_file():
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("patch_opds_tls", ROOT / "scripts/patch_opds_tls.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        patched_opds = strip_cpp_comments(mod.patch_source(opds_auth.read_text(encoding="utf-8")))
+        assert "setInsecure(" not in patched_opds, "Patched OpdsImplicitAuth.cpp must not call setInsecure()."
+        assert "tlstrust::configureClient(http);" in patched_opds, (
+            "Patched OpdsImplicitAuth.cpp must configure TLS via tlstrust::configureClient(http)."
+        )
+
+    # Curated root CA bundle must exist and every embedded PEM cert must parse and be unexpired
+    tls_cpp = (ROOT / "lib/TlsTrust/TlsTrust.cpp").read_text(encoding="utf-8")
+    raw_pems = re.findall(
+        r"-----BEGIN CERTIFICATE-----\\n.*?-----END CERTIFICATE-----\\n",
+        tls_cpp,
+        flags=re.DOTALL,
+    )
+    assert len(raw_pems) >= 10, f"Expected >= 10 root CAs in lib/TlsTrust/TlsTrust.cpp, got {len(raw_pems)}"
+    for idx, chunk in enumerate(raw_pems):
+        pem = "".join(re.findall(r'"([^"]*)"', '"' + chunk + '"')).replace("\\n", "\n")
+        res = subprocess.run(
+            ["openssl", "x509", "-noout", "-checkend", "0"],
+            input=pem,
+            text=True,
+            capture_output=True,
+        )
+        assert res.returncode == 0, f"Root CA #{idx + 1} in lib/TlsTrust/TlsTrust.cpp failed openssl validation: {res.stderr}"
+
+    # OTA updater must enforce GitHub host allow-list and mandatory SHA-256 verification
+    ota_cpp = strip_cpp_comments((ROOT / "src/network/OtaUpdater.cpp").read_text(encoding="utf-8"))
+    assert "ota_release::isAllowedOtaUrl(" in ota_cpp, "OtaUpdater must enforce ota_release::isAllowedOtaUrl."
+    assert "if (!hasExpectedSha256)" in ota_cpp, "OtaUpdater must refuse OTA assets without a SHA-256 digest."
+
+    # KOReader sync must default scheme-less URLs to https:// and withhold Basic auth on plain http://
+    kr_store = strip_cpp_comments(
+        (ROOT / "lib/KOReaderSync/KOReaderCredentialStore.cpp").read_text(encoding="utf-8")
+    )
+    assert 'url = "https://" + serverUrl;' in kr_store, (
+        "KOReaderCredentialStore must default scheme-less server URLs to https://."
+    )
+    kr_client = strip_cpp_comments((ROOT / "lib/KOReaderSync/KOReaderSyncClient.cpp").read_text(encoding="utf-8"))
+    assert "isHttpsUrl(" in kr_client, "KOReaderSyncClient must guard Basic auth with isHttpsUrl()."
+    sync_req = strip_cpp_comments((ROOT / "src/sync/SyncRequest.cpp").read_text(encoding="utf-8"))
+    assert "KOReaderCredentialStore::isHttpsUrl(" in sync_req, (
+        "SyncRequest must not send Basic auth over plain http://."
+    )
 
 
 def main() -> None:

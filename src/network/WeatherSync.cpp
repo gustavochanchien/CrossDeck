@@ -5,6 +5,7 @@
 #include <HalPowerManager.h>
 #include <Logging.h>
 #include <SecureHttpClient.h>
+#include <TlsTrust.h>
 #include <WiFi.h>
 
 #include <algorithm>
@@ -37,7 +38,7 @@ bool httpGetBody(const char* url, const size_t maxBytes, std::string& body) {
   WifiPowerSaveGuard psGuard;
   freeink::SecureHttpClient http;
   http.setUserAgent("CrossDeck");
-  http.setInsecure();
+  tlstrust::configureClient(http);
   http.setTimeout(HTTP_TIMEOUT_MS);
 
   const uint32_t started = millis();

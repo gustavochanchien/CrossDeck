@@ -142,6 +142,17 @@ std::string KOReaderCredentialStore::getBasicAuthorization() const {
   return std::string("Basic ") + base64::encode(credentials.c_str()).c_str();
 }
 
+bool KOReaderCredentialStore::isHttpsUrl(const std::string& url) {
+  static constexpr char kScheme[] = "https://";
+  if (url.size() < sizeof(kScheme) - 1) return false;
+  for (size_t i = 0; i < sizeof(kScheme) - 1; ++i) {
+    char c = url[i];
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
+    if (c != kScheme[i]) return false;
+  }
+  return true;
+}
+
 bool KOReaderCredentialStore::hasCredentials() const { return !username.empty() && !password.empty(); }
 
 void KOReaderCredentialStore::setServerUrl(const std::string& url) {
@@ -154,8 +165,8 @@ std::string KOReaderCredentialStore::getBaseUrl() const {
   if (serverUrl.empty()) {
     url = DEFAULT_SERVER_URL;
   } else if (serverUrl.find("://") == std::string::npos) {
-    // Normalize URL: add http:// if no protocol specified (local servers typically don't have SSL)
-    url = "http://" + serverUrl;
+    // Default scheme-less URLs to verified HTTPS so credentials never traverse clear text by accident.
+    url = "https://" + serverUrl;
   } else {
     url = serverUrl;
   }

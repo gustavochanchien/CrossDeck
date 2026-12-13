@@ -16,6 +16,7 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <SecureHttpClient.h>
+#include <TlsTrust.h>
 
 #include "network/HttpDownloader.h"
 #include "network/WifiPowerSaveGuard.h"
@@ -1215,7 +1216,7 @@ std::string httpErrorString(const char* op, int status) {
 
 void configureClient(freeink::SecureHttpClient& http) {
   http.setTimeout(kNekoHttpTimeoutMs);
-  http.setInsecure();
+  tlstrust::configureClient(http);
   http.setUserAgent("CrossDeck-ESP32-" CROSSPOINT_VERSION);
   http.setReuse(true);
   http.setReserveFullRecord(true);

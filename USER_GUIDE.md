@@ -457,7 +457,7 @@ When **Sync Server URL** is left empty, CrossPoint uses the free CrossPoint sync
 
    - Go to **Settings -> Connectivity -> CrossPoint Sync**.
 
-   - Set **Username** and **Password** (enter the plain password; CrossPoint computes MD5 internally, and use the same values on all devices).
+   - Set **Username** and **Password** (enter the plain password; CrossPoint sends the MD5 `x-auth-key` hash for KOSync and only attaches HTTP Basic auth over verified `https://` connections for Calibre-Web-Automated compatibility — use the same credentials on all devices).
 
    - Leave **Sync Server URL** empty (or set it to `https://sync.crosspointreader.com`).
 
@@ -563,7 +563,7 @@ If this returns `HTTP 402` with `{"code":2002,"message":"Username is already reg
    
    - Go to **Settings -> Connectivity -> CrossPoint Sync**.
    
-   - Set **Username** and **Password** (enter the plain password; CrossPoint computes MD5 internally, and use the same values on all devices).
+   - Set **Username** and **Password** (enter the plain password; CrossPoint sends the MD5 `x-auth-key` hash for KOSync and only attaches HTTP Basic auth over verified `https://` connections for Calibre-Web-Automated compatibility — use the same credentials on all devices).
    
    - Set **Sync Server URL** to `http://<server-ip>:17200`.
 

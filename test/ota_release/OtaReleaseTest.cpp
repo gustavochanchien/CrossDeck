@@ -5,6 +5,7 @@
 #include "OtaRelease.h"
 
 using ota_release::firmwareAssetName;
+using ota_release::isAllowedOtaUrl;
 using ota_release::isNewer;
 using ota_release::parseSha256Digest;
 using ota_release::parseVersion;
@@ -141,4 +142,31 @@ TEST(OtaRelease, RejectsMalformedDigest) {
       parseSha256Digest("sha256:000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fff", out));
   // A failed parse leaves the output untouched.
   for (const uint8_t b : out) EXPECT_EQ(b, 0xAB);
+}
+
+TEST(OtaRelease, AllowsOnlyHttpsGitHubReleaseHosts) {
+  EXPECT_TRUE(isAllowedOtaUrl(ota_release::kLatestReleaseUrl));
+  EXPECT_TRUE(isAllowedOtaUrl("https://github.com/gustavochanchien/CrossDeck/releases/download/v2.2.0/fw.bin"));
+  EXPECT_TRUE(isAllowedOtaUrl("https://objects.githubusercontent.com/github-production-release-asset/123"));
+  EXPECT_TRUE(isAllowedOtaUrl("https://release-assets.githubusercontent.com/github-production-release-asset/123"));
+  EXPECT_TRUE(isAllowedOtaUrl("https://releases.githubusercontent.com/asset.bin"));
+  EXPECT_TRUE(isAllowedOtaUrl("HTTPS://API.GITHUB.COM/repos/gustavochanchien/CrossDeck/releases/latest"));
+
+  // Plain HTTP and non-HTTPS schemes must be refused.
+  EXPECT_FALSE(isAllowedOtaUrl("http://github.com/gustavochanchien/CrossDeck/releases/download/v2.2.0/fw.bin"));
+  EXPECT_FALSE(isAllowedOtaUrl("http://objects.githubusercontent.com/asset.bin"));
+  EXPECT_FALSE(isAllowedOtaUrl("ftp://github.com/asset.bin"));
+  EXPECT_FALSE(isAllowedOtaUrl("//github.com/asset.bin"));
+
+  // Foreign hosts, lookalikes, userinfo, explicit ports, and malformed URLs must be refused.
+  EXPECT_FALSE(isAllowedOtaUrl(nullptr));
+  EXPECT_FALSE(isAllowedOtaUrl(""));
+  EXPECT_FALSE(isAllowedOtaUrl("https://"));
+  EXPECT_FALSE(isAllowedOtaUrl("https://evil.example/fw.bin"));
+  EXPECT_FALSE(isAllowedOtaUrl("https://github.com.evil.example/fw.bin"));
+  EXPECT_FALSE(isAllowedOtaUrl("https://evil-github.com/fw.bin"));
+  EXPECT_FALSE(isAllowedOtaUrl("https://github.com@evil.example/fw.bin"));
+  EXPECT_FALSE(isAllowedOtaUrl("https://github.com:8443/fw.bin"));
+  EXPECT_FALSE(isAllowedOtaUrl("https://github.com\\@evil.example/fw.bin"));
+  EXPECT_FALSE(isAllowedOtaUrl("https://github.com/fw.bin\r\nX-Inject: 1"));
 }
