@@ -273,14 +273,65 @@ inline bool isSafeFileNameComponent(const char* name) {
   return len > 0;
 }
 
-// Generate an 8-character readable WPA2-PSK passphrase from random bytes using
-// an unambiguous 32-character alphabet (no 0/O/1/I/l confusion on e-ink).
-inline std::string formatHotspotPassphrase(const uint8_t randomBytes[8]) {
+inline constexpr size_t HOTSPOT_PASSPHRASE_LEN = 12;
+
+// Generate a 12-character readable WPA2-PSK passphrase (60 bits of entropy)
+// from random bytes using an unambiguous 32-character alphabet (no 0/O/1/I/l
+// confusion on e-ink).
+inline std::string formatHotspotPassphrase(const uint8_t randomBytes[HOTSPOT_PASSPHRASE_LEN]) {
   static constexpr char ALPHABET[33] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
   std::string out;
-  out.reserve(8);
-  for (size_t i = 0; i < 8; ++i) {
+  out.reserve(HOTSPOT_PASSPHRASE_LEN);
+  for (size_t i = 0; i < HOTSPOT_PASSPHRASE_LEN; ++i) {
     out.push_back(ALPHABET[randomBytes[i] & 0x1Fu]);
+  }
+  return out;
+}
+
+// Redact the password field (P:...) of a WIFI: QR payload before returning it
+// over HTTP (GET/POST /api/qr), while preserving SSID/type metadata for UI lists.
+// Handles ZXing backslash-escaped semicolons (\;) and backslashes (\\).
+inline std::string redactQrPayload(const std::string& payload) {
+  if (payload.size() < 5 || strncasecmp(payload.c_str(), "WIFI:", 5) != 0) {
+    return payload;
+  }
+  std::string out;
+  out.reserve(payload.size() + 16);
+  out.append(payload, 0, 5);
+  size_t i = 5;
+  while (i < payload.size()) {
+    // Parse one field "KEY:VALUE;" (terminated by an unescaped ';').
+    const size_t fieldStart = i;
+    size_t colon = std::string::npos;
+    bool escaped = false;
+    while (i < payload.size()) {
+      const char c = payload[i];
+      if (escaped) {
+        escaped = false;
+      } else if (c == '\\') {
+        escaped = true;
+      } else if (c == ':' && colon == std::string::npos) {
+        colon = i;
+      } else if (c == ';') {
+        break;
+      }
+      ++i;
+    }
+    const size_t fieldEnd = i;
+    const bool hasSemi = (i < payload.size() && payload[i] == ';');
+    if (hasSemi) ++i;
+
+    if (colon != std::string::npos && colon == fieldStart + 1 &&
+        (payload[fieldStart] == 'P' || payload[fieldStart] == 'p')) {
+      out.push_back(payload[fieldStart]);
+      out.push_back(':');
+      if (fieldEnd > colon + 1) {
+        out.append("[redacted]");
+      }
+    } else {
+      out.append(payload, fieldStart, fieldEnd - fieldStart);
+    }
+    if (hasSemi) out.push_back(';');
   }
   return out;
 }

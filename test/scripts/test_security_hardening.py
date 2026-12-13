@@ -153,25 +153,43 @@ static void testHeaderAndFilenameSanitizers() {
   assert(!websec::isSafeFileNameComponent("a\\b.txt"));
   assert(!websec::isSafeFileNameComponent("bad\nname.txt"));
 
-  const uint8_t rnd[8] = {0, 1, 2, 31, 32, 33, 254, 255};
+  const uint8_t rnd[websec::HOTSPOT_PASSPHRASE_LEN] = {0, 1, 2, 31, 32, 33, 64, 65, 127, 128, 254, 255};
   const std::string pass = websec::formatHotspotPassphrase(rnd);
-  assert(pass.size() == 8);
+  assert(pass.size() == 12);
   for (char c : pass) {
     assert(c != '0' && c != 'O' && c != '1' && c != 'I' && c != 'l');
   }
+
+  // /api/qr redaction must scrub WIFI passwords while preserving SSID and non-WIFI payloads
+  assert(websec::redactQrPayload("WIFI:T:WPA;S:MyHomeNet;P:SuperSecret123;;") ==
+         "WIFI:T:WPA;S:MyHomeNet;P:[redacted];;");
+  assert(websec::redactQrPayload("WIFI:T:WPA;S:Net;P:pa\\;ss\\:word;H:false;;") ==
+         "WIFI:T:WPA;S:Net;P:[redacted];H:false;;");
+  assert(websec::redactQrPayload("WIFI:T:nopass;S:Guest;P:;;") == "WIFI:T:nopass;S:Guest;P:;;");
+  assert(websec::redactQrPayload("https://example.com/P:notwifi") == "https://example.com/P:notwifi");
 }
 
 static void testProtectedPathsHardening() {
   assert(protectedpaths::isSensitivePath("/.crosspoint/wifi.json"));
+  assert(protectedpaths::isSensitivePath("/.crosspoint/opds_tokens.json"));
+  assert(protectedpaths::isSensitivePath("/.crosspoint/lcp_passphrases.json"));
+  assert(protectedpaths::isSensitivePath("/.crosspoint/lcp_device.json"));
   assert(protectedpaths::isSensitivePath("/.crossink/qr_wallet.json"));
   assert(protectedpaths::isSensitivePath("/.CROSSINK/QR_WALLET.JSON.tmp"));
   assert(protectedpaths::isSensitivePath("/.crossink/app"));
   assert(protectedpaths::isSensitivePath("/.crossink/app/app.js"));
   assert(protectedpaths::isSensitivePath("/.crossink/app/../app/index.html"));
+  assert(!protectedpaths::isPluginPath("/.crosspoint/opds_tokens.json"));
+  assert(!protectedpaths::isPluginPath("/.crosspoint/lcp_passphrases.json"));
+  assert(!protectedpaths::isPluginPath("/.crosspoint/lcp_device.json"));
   assert(!protectedpaths::isPluginPath("/.crossink/qr_wallet.json"));
   assert(!protectedpaths::isPluginPath("/.crossink/app/app.js"));
+  assert(protectedpaths::isProtectedUserPath("/.crosspoint/anything"));
+  assert(protectedpaths::isProtectedUserPath("/system volume information/foo"));
+  assert(protectedpaths::isProtectedUserPath("/xtcache/bar"));
   // Regular user books and decks stay accessible
   assert(!protectedpaths::isSensitivePath("/Books/novel.epub"));
+  assert(!protectedpaths::isProtectedUserPath("/Books/novel.epub"));
 }
 
 static void testP2pReplayAndSpoofingGuards() {
@@ -302,6 +320,16 @@ def check_static_security_invariants() -> None:
         "Web server must collect Referer and Sec-Fetch-Mode headers for CSRF checks."
     )
     assert "String((char*)payload)" not in ws_cpp, "Unsafe NUL-dependent WebSocket payload cast found."
+    assert "websec::redactQrPayload(" in ws_cpp, "/api/qr must redact WIFI passwords."
+    assert ws_cpp.count("protectedpaths::isProtectedUserPath(") >= 8, (
+        "All file endpoints (/api/files, /download, /upload, /mkdir, /rename, /move, /delete, WS) must use "
+        "protectedpaths::isProtectedUserPath()."
+    )
+
+    obf_cpp = strip_cpp_comments((ROOT / "lib/Serialization/ObfuscationUtils.cpp").read_text(encoding="utf-8"))
+    assert "deviceSecret(" in obf_cpp and "esp_fill_random(" in obf_cpp, (
+        "ObfuscationUtils must derive credential obfuscation keys from DeviceSecret with per-entry random nonces."
+    )
 
     # Verify Host/Origin/CSRF check precedes SD writes in canUpload and all 3 upload START handlers (L-04, NET-01)
     can_upload = re.search(r"bool\s+canUpload\([^)]*\)\s*override\s*\{[\s\S]*?\}", ws_cpp)

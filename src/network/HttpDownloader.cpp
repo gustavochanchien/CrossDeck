@@ -210,6 +210,8 @@ HttpDownloader::DownloadError HttpDownloader::postToFile(const std::string& url,
   freeink::SecureHttpClient http;
   if (!http.begin(url)) {
     LOG_ERR("HTTP", "bad URL: %s", url.c_str());
+    file.close();
+    Storage.remove(partPath.c_str());
     return HTTP_ERROR;
   }
   applyCommonClientSetup(http);

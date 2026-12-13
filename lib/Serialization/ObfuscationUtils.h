@@ -7,19 +7,30 @@
 #include <string>
 
 /**
- * Credential obfuscation utilities using the ESP32's unique hardware MAC address.
+ * Credential obfuscation utilities backed by the per-device NVS DeviceSecret.
  *
- * XOR-based obfuscation with the 6-byte eFuse MAC as key. Not cryptographically
- * secure, but prevents casual reading of credentials on the SD card and ties
- * obfuscated data to the specific device (cannot be decoded on another chip or PC).
+ * Current ("v2:") format derives a 32-byte key via SHA-256("crossdeck-obf-v2:" ||
+ * deviceSecret), generates a fresh 12-byte random nonce per saved secret, and
+ * XORs with a SHA-256 counter keystream so neither the public Wi-Fi MAC address
+ * nor known plaintext (e.g. JWT prefixes) reveals stored credentials.
  *
+ * Legacy entries written without the "v2:" prefix still decode via the legacy
+ * 6-byte MAC XOR key so existing SD cards upgrade transparently on next save.
  */
 namespace obfuscation {
 
-// XOR obfuscate/deobfuscate in-place using hardware MAC key (symmetric operation)
+inline constexpr const char* V2_PREFIX = "v2:";
+inline constexpr size_t V2_NONCE_LEN = 12;
+
+// True when `encoded` uses the current DeviceSecret-backed "v2:" format.
+inline bool isCurrentFormat(const char* encoded) {
+  return encoded != nullptr && encoded[0] == 'v' && encoded[1] == '2' && encoded[2] == ':';
+}
+
+// XOR obfuscate/deobfuscate in-place using legacy hardware MAC key (symmetric).
 void xorTransform(std::string& data);
 
-// Obfuscate a plaintext string: XOR with hardware key, then base64-encode for JSON storage
+// Obfuscate a plaintext string using DeviceSecret ("v2:" + base64(nonce || ct)).
 String obfuscateToBase64(const std::string& plaintext);
 
 // Decode base64 and de-obfuscate back to plaintext.

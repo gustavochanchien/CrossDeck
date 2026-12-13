@@ -34,7 +34,7 @@ constexpr int QR_CODE_WIDTH = 198;
 constexpr int QR_CODE_HEIGHT = 198;
 
 std::string generateSessionApPassword() {
-  uint8_t rnd[8] = {};
+  uint8_t rnd[websec::HOTSPOT_PASSPHRASE_LEN] = {};
   esp_fill_random(rnd, sizeof(rnd));
   return websec::formatHotspotPassphrase(rnd);
 }
@@ -522,8 +522,8 @@ void CrossPointWebServerActivity::renderServerRunning() const {
     const int labelX = metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing;
     renderer.drawText(UI_10_FONT_ID, labelX, startY + 68, connectedSSID.c_str());
     if (!apPassword.empty()) {
-      const std::string passLine = std::string("Pass: ") + apPassword;
-      renderer.drawText(UI_10_FONT_ID, labelX, startY + 96, passLine.c_str(), true, EpdFontFamily::BOLD);
+      renderer.drawText(UI_10_FONT_ID, labelX, startY + 94, "Pass:", true);
+      renderer.drawText(UI_10_FONT_ID, labelX, startY + 114, apPassword.c_str(), true, EpdFontFamily::BOLD);
     }
 
     startY += QR_CODE_HEIGHT + 2 * metrics.verticalSpacing;

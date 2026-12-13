@@ -50,10 +50,15 @@ std::string PersistableStoreBase::extractPassword(JsonVariantConst doc, bool& ne
   valid = true;
   bool ok = false;
   bool tooLong = false;
-  std::string pass = obfuscation::deobfuscateFromBase64(doc["password_obf"] | "", maxLength, &ok, &tooLong);
+  const char* obf = doc["password_obf"] | "";
+  std::string pass = obfuscation::deobfuscateFromBase64(obf, maxLength, &ok, &tooLong);
   if (tooLong) {
     valid = false;
     return "";
+  }
+  if (ok && obf[0] != '\0' && !obfuscation::isCurrentFormat(obf)) {
+    // One-time upgrade from legacy MAC-XOR obfuscation to DeviceSecret v2 format.
+    needsResave = true;
   }
   if (!ok) {
     // Deobfuscation failed — fall back to legacy plaintext password.
