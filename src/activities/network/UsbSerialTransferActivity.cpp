@@ -41,6 +41,10 @@ const char* currentDeviceModel() {
 #endif
 }
 
+// Hosted CrossDeck Web Studio (flasher/, published by .github/workflows/pages.yml).
+// A web address, not prose, so it is not translated.
+constexpr const char* WEB_STUDIO_URL = "gustavochanchien.github.io/CrossDeck";
+
 const char* currentFirmwareVersion() {
 #ifdef CROSSPOINT_VERSION
   return CROSSPOINT_VERSION;
@@ -559,6 +563,7 @@ void UsbSerialTransferActivity::transferScreen(UiScreen& screen, void* user) {
 void UsbSerialTransferActivity::buildTransferScreen(UiScreen& screen) const {
   const char* message = nullptr;
   const char* detail = nullptr;
+  const char* link = nullptr;
   char statsLine[96] = {};
 
   auto formatStats = [&]() {
@@ -572,6 +577,7 @@ void UsbSerialTransferActivity::buildTransferScreen(UiScreen& screen) const {
     case UiState::Waiting:
       message = tr(STR_USB_TRANSFER_WAITING);
       detail = tr(STR_USB_TRANSFER_HINT);
+      link = WEB_STUDIO_URL;
       if (ui_.filesWritten > 0 || ui_.totalKbWritten > 0) {
         formatStats();
       }
@@ -607,22 +613,30 @@ void UsbSerialTransferActivity::buildTransferScreen(UiScreen& screen) const {
   auto detailStyle = screen.theme().smallText;
   detailStyle.align = fui::TextAlign::Center;
   detailStyle.maxLines = 3;
+  auto linkStyle = detailStyle;
+  linkStyle.bold = true;
+  linkStyle.maxLines = 2;
 
   const fui::Rect body = screen.body();
   const int16_t messageHeight = fui::measureWrappedText(screen.target(), message, messageStyle, body.width).height;
   const int16_t detailHeight =
       detail ? fui::measureWrappedText(screen.target(), detail, detailStyle, body.width).height : 0;
+  const int16_t linkHeight = link ? fui::measureWrappedText(screen.target(), link, linkStyle, body.width).height : 0;
   const int16_t secondaryHeight =
       secondaryDetail ? fui::measureWrappedText(screen.target(), secondaryDetail, detailStyle, body.width).height : 0;
   const int16_t gap = detail ? screen.theme().spaceMd : 0;
+  const int16_t linkGap = link ? screen.theme().spaceSm : 0;
   const int16_t secondaryGap = secondaryDetail ? screen.theme().spaceMd : 0;
-  const int16_t totalHeight =
-      static_cast<int16_t>(messageHeight + gap + detailHeight + secondaryGap + secondaryHeight);
+  const int16_t totalHeight = static_cast<int16_t>(messageHeight + gap + detailHeight + linkGap + linkHeight +
+                                                   secondaryGap + secondaryHeight);
   if (body.height > totalHeight) screen.spacer(static_cast<int16_t>((body.height - totalHeight) / 2));
 
   screen.target().text(screen.takeTop(messageHeight, gap), message, messageStyle);
   if (detail) {
-    screen.target().text(screen.takeTop(detailHeight, secondaryGap), detail, detailStyle);
+    screen.target().text(screen.takeTop(detailHeight, link ? linkGap : secondaryGap), detail, detailStyle);
+  }
+  if (link) {
+    screen.target().text(screen.takeTop(linkHeight, secondaryGap), link, linkStyle);
   }
   if (secondaryDetail) {
     screen.target().text(screen.takeTop(secondaryHeight), secondaryDetail, detailStyle);
