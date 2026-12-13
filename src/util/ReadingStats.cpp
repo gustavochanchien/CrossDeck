@@ -169,8 +169,9 @@ void Accumulator::finish(Summary& out) const {
   }
 }
 
-size_t feedLines(Accumulator& accumulator, const ReadFn read, void* context, char* buffer, const size_t bufferSize) {
-  if (bufferSize < 2) return 0;
+size_t feedLines(const LineFn onLine, void* sink, const ReadFn read, void* context, char* buffer,
+                 const size_t bufferSize) {
+  if (bufferSize < 2 || !onLine) return 0;
   size_t lines = 0;
   size_t used = 0;
   bool overlong = false;  // dropping the rest of a line longer than the buffer
@@ -183,10 +184,10 @@ size_t feedLines(Accumulator& accumulator, const ReadFn read, void* context, cha
       const size_t length = static_cast<const char*>(newline) - (buffer + begin);
       ++lines;
       if (overlong) {
-        accumulator.noteSkipped();
+        onLine(sink, nullptr, 0);
         overlong = false;
       } else {
-        accumulator.addLine(buffer + begin, length);
+        onLine(sink, buffer + begin, length);
       }
       begin += length + 1;
     }
@@ -200,12 +201,24 @@ size_t feedLines(Accumulator& accumulator, const ReadFn read, void* context, cha
   if (used > 0) {
     ++lines;
     if (overlong) {
-      accumulator.noteSkipped();
+      onLine(sink, nullptr, 0);
     } else {
-      accumulator.addLine(buffer, used);
+      onLine(sink, buffer, used);
     }
   }
   return lines;
+}
+
+size_t feedLines(Accumulator& accumulator, const ReadFn read, void* context, char* buffer, const size_t bufferSize) {
+  const auto toAccumulator = [](void* sink, const char* line, const size_t length) {
+    auto* target = static_cast<Accumulator*>(sink);
+    if (line) {
+      target->addLine(line, length);
+    } else {
+      target->noteSkipped();
+    }
+  };
+  return feedLines(toAccumulator, &accumulator, read, context, buffer, bufferSize);
 }
 
 }  // namespace readingstats

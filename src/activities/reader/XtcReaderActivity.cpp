@@ -17,6 +17,7 @@
 #include "activities/RenderLock.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/LibrarySeriesHelper.h"
 #include "util/MangaLabelMode.h"
 #include "util/MangaZoom.h"
 #include "util/NekoReadStore.h"
@@ -34,6 +35,16 @@ bool XtcReaderActivity::loadBook() {
   xtc = std::move(loadedXtc);
   xtc->setupCacheDir();
   loadProgress();
+
+  // Always empty the hand-over slot, so a carry meant for this path can't outlive
+  // the hand-over; only a manga chapter uses it.
+  const chapterend::SessionCarry handedOver = chapterend::takeCarry(bookPath);
+  mangaChapter = library::isMangaSeriesFolderPath(FsHelpers::extractFolderPath(bookPath));
+  if (mangaChapter) {
+    carry = handedOver;
+    // Earlier sittings are read now, before this one can be flushed into the log.
+    chapterend::loadChapterHistory(bookPath, history);
+  }
   return true;
 }
 
@@ -42,7 +53,12 @@ void XtcReaderActivity::openChapterSelection() {
     startActivityForResult(std::make_unique<XtcReaderChapterSelectionActivity>(renderer, mappedInput, xtc, currentPage),
                            [this](const ActivityResult& result) {
                              if (!result.isCancelled) {
-                               currentPage = std::get<PageResult>(result.data).page;
+                               {
+                                 RenderLock lock(*this);
+                                 currentPage = std::get<PageResult>(result.data).page;
+                                 // A jump is navigation, not reading.
+                                 dwell.leavePage(millis(), false);
+                               }
                                requestUpdate();
                              }
                            });
@@ -233,7 +249,13 @@ void XtcReaderActivity::markMangaReadIfFinished(const bool reachedEndOfBook) {
     return;
   }
   markedMangaRead = true;
-  neko::NekoReadStore::markReadAndSave(bookPath);
+  if (mangaChapter) {
+    // Same read mark, plus the series count the end-of-chapter summary shows; the read
+    // list is loaded once for both.
+    chapterend::markReadAndCountSeries(bookPath, seriesRead, seriesTotal);
+  } else {
+    neko::NekoReadStore::markReadAndSave(bookPath);
+  }
 }
 
 void XtcReaderActivity::renderBook() {
@@ -242,11 +264,30 @@ void XtcReaderActivity::renderBook() {
   }
 
   renderPage();
+  dwell.pageShown(millis());
   saveProgress();
   markMangaReadIfFinished(false);
 }
 
 void XtcReaderActivity::onEndOfBookRendered() { markMangaReadIfFinished(true); }
+
+bool XtcReaderActivity::prepareChapterEndStats(chapterend::Stats& out) {
+  if (!mangaChapter || !xtc) return false;
+  // A 1-page chapter is marked read only on reaching this screen: mark it (and count
+  // the series) before the summary is drawn.
+  markMangaReadIfFinished(true);
+  out = chapterend::compose(history, dwell, carry,
+                            static_cast<uint16_t>(std::min<uint32_t>(xtc->getPageCount(), 0xFFFF)));
+  out.seriesRead = seriesRead;
+  out.seriesTotal = seriesTotal;
+  return true;
+}
+
+void XtcReaderActivity::onOpenFromEndOfBook(const std::string& path) {
+  if (!mangaChapter) return;
+  RenderLock lock(*this);
+  chapterend::stashCarry(path, chapterend::carryForward(carry, dwell));
+}
 
 XtcReaderActivity::StatusBarInfo XtcReaderActivity::getStatusBarInfo(const uint32_t pageIndex) const {
   const auto sb = SETTINGS.statusBarSpec();
@@ -856,6 +897,8 @@ bool XtcReaderActivity::pageTurn(bool isForward) {
   if (step == neko::GuidedZoomState::StepResult::NextPage) {
     if (currentPage < xtc->getPageCount()) {
       currentPage++;
+      // Zoom steps above return early: a page's dwell runs across all its panels.
+      dwell.leavePage(millis(), true);
       if (currentPage >= xtc->getPageCount()) {
         zoomState.exitZoom();
       }
@@ -865,6 +908,7 @@ bool XtcReaderActivity::pageTurn(bool isForward) {
   }
   if (currentPage > 0) {
     currentPage--;
+    dwell.leavePage(millis(), false);
     return true;
   }
   zoomState.onPrevPageBlocked();
@@ -881,6 +925,8 @@ bool XtcReaderActivity::skipPages(int amount) {
   if (newPage > static_cast<int>(xtc->getPageCount())) newPage = static_cast<int>(xtc->getPageCount());
   if (newPage != static_cast<int>(currentPage)) {
     currentPage = static_cast<uint32_t>(newPage);
+    // A skip is navigation, not reading (as in ReaderActivity's session).
+    dwell.leavePage(millis(), false);
     if (currentPage >= xtc->getPageCount()) {
       zoomState.exitZoom();
     }
@@ -893,6 +939,8 @@ bool XtcReaderActivity::isAtEndOfBook() const { return xtc && currentPage >= xtc
 
 void XtcReaderActivity::onReturnFromEndOfBook() {
   RenderLock lock(*this);
+  // The end screen's time is not reading; the last page starts a fresh dwell.
+  dwell.leavePage(millis(), false);
   if (xtc && xtc->getPageCount() > 0) {
     currentPage = xtc->getPageCount() - 1;
   } else {

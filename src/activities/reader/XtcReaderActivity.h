@@ -6,6 +6,7 @@
 #include <string>
 
 #include "ReaderActivity.h"
+#include "util/ChapterEndStats.h"
 #include "util/MangaZoom.h"
 
 class XtcReaderActivity final : public ReaderActivity {
@@ -13,6 +14,16 @@ class XtcReaderActivity final : public ReaderActivity {
   uint32_t currentPage = 0;
   neko::GuidedZoomState zoomState;
   bool markedMangaRead = false;
+
+  // End-of-chapter summary for a chapter in a /Manga/<series>/ folder (mangaChapter).
+  // dwell is shared between pageTurn() (main task) and render (render task); both hold
+  // the RenderLock. history and carry are set once in loadBook().
+  bool mangaChapter = false;
+  chapterend::DwellTimer dwell;
+  chapterend::History history;
+  chapterend::SessionCarry carry;
+  uint16_t seriesRead = 0;
+  uint16_t seriesTotal = 0;
 
   enum class StatusBarOverlayPosition { Bottom, Top };
   struct StatusBarInfo {
@@ -43,6 +54,8 @@ class XtcReaderActivity final : public ReaderActivity {
   bool reversePageTurnButtons() const override { return !isAtEndOfBook() && zoomState.rtlControlsActive(); }
   void renderBook() override;
   void onEndOfBookRendered() override;
+  bool prepareChapterEndStats(chapterend::Stats& out) override;
+  void onOpenFromEndOfBook(const std::string& path) override;
   void applyInitialOrientation() override;
 
  public:

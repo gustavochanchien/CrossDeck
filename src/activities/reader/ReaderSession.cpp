@@ -2,11 +2,6 @@
 
 #include <algorithm>
 
-namespace {
-constexpr uint32_t MIN_DWELL_SECONDS = 2;
-constexpr uint32_t MAX_DWELL_SECONDS = 1800;
-}  // namespace
-
 uint16_t ReaderSession::clampProgress(const int progressBp) {
   return static_cast<uint16_t>(std::clamp(progressBp, 0, 10000));
 }

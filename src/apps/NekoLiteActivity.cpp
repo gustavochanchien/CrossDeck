@@ -7,6 +7,7 @@
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
+#include <I18n.h>
 #include <LibraryBuilder.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -526,6 +527,8 @@ void NekoLiteActivity::openXtcInReader(const std::string& xtcPath) {
 }
 
 void NekoLiteActivity::setError(const std::string& msg, State backTarget) {
+  // A failed step ends any Continue in flight, so a later chapter fetch can't stream on its own.
+  autoStreamAfterFetch = false;
   {
     RenderLock lock(*this);
     errorMsg = msg;
@@ -759,6 +762,9 @@ void NekoLiteActivity::doFetchMangaList() {
 }
 
 void NekoLiteActivity::doFetchChapters() {
+  // Continue from an end-of-chapter screen whose next chapter is on this page.
+  const bool autoStream = autoStreamAfterFetch;
+  autoStreamAfterFetch = false;
   chapterList.clear();
   chapterList.shrink_to_fit();
   streamAtHome = neko::AtHomeInfo{};
@@ -812,15 +818,122 @@ void NekoLiteActivity::doFetchChapters() {
     }
   }
 
+  // The first chapter after the one just finished (the page can start with more groups' copies of it).
+  size_t autoIndex = 0;
+  if (autoStream && !streamFinishedChapter.empty()) {
+    while (autoIndex < results.size() && results[autoIndex].chapter == streamFinishedChapter) ++autoIndex;
+  }
+  const bool startNext = autoStream && autoIndex < results.size();
+
   {
     RenderLock lock(*this);
     chapterList = std::move(results);
     chapterTotal = total;
     // Row 0 is the "Download All Chapters" action; default highlight to first chapter (row 1) when present.
     chapterSelected = chapterList.empty() ? 0 : 1;
+    if (startNext) {
+      chapterSelected = static_cast<int>(autoIndex) + 1;
+      selectedChapter = chapterList[autoIndex];
+      statusDetail = "Connecting to page server...";
+    }
+    state = startNext ? State::LOADING : State::CHAPTER_LIST;
+  }
+  if (startNext) {
+    // Wi-Fi is already up inside this pending action: stream straight on.
+    doStartStream();
+    return;
+  }
+  requestUpdate();
+}
+
+void NekoLiteActivity::enterStreamChapterEnd() {
+  // Find the finished chapter by id (the list highlight may have moved), then the next
+  // distinct chapter number after it.
+  size_t current = chapterList.size();
+  for (size_t i = 0; i < chapterList.size(); ++i) {
+    if (chapterList[i].id == selectedChapter.id) {
+      current = i;
+      break;
+    }
+  }
+  const auto numberAt = [](const void* list, const size_t index) {
+    return (*static_cast<const std::vector<neko::MangaChapter>*>(list))[index].chapter.c_str();
+  };
+  streamNextIndex = current < chapterList.size()
+                        ? chapterend::nextDistinctChapter(&chapterList, chapterList.size(), current, numberAt)
+                        : chapterList.size();
+  streamNextOnNextPage = streamNextIndex >= chapterList.size() && current < chapterList.size() &&
+                         chapterOffset + static_cast<int>(chapterList.size()) < chapterTotal;
+
+  const auto pageCount = static_cast<uint32_t>(streamAtHome.preferredPages().size());
+  chapterend::Stats stats;
+  {
+    RenderLock lock(*this);
+    stats = chapterend::compose(chapterend::History{}, streamDwell, streamCarry,
+                                static_cast<uint16_t>(std::min<uint32_t>(pageCount, 0xFFFF)));
+  }
+  // Series progress against the whole MangaDex feed, as the chapter list counts it.
+  const size_t readInSeries = readStore.countReadInSeries(neko::sanitizePathComponent(selectedManga.title, 44));
+  if (chapterTotal > 0) {
+    stats.seriesTotal = static_cast<uint16_t>(std::min(chapterTotal, 0xFFFF));
+    stats.seriesRead = static_cast<uint16_t>(std::min<size_t>(readInSeries, 0xFFFF));
+  }
+
+  {
+    RenderLock lock(*this);
+    chapterend::formatSummary(stats, streamEndLines);
+    streamEndSelected = 0;
+    // The press that turned the final page must not continue straight away.
+    streamEndContinueArmed = false;
+    streamZoom.exitZoom();
+    state = State::STREAM_CHAPTER_END;
+  }
+  requestUpdate();
+}
+
+void NekoLiteActivity::leaveStreamToChapterList() {
+  Storage.remove(kNekoStreamBmp);
+  {
+    RenderLock lock(*this);
+    streamPageReady = false;
+    streamZoom.exitZoom();
+    // Highlight the next chapter when it is on this page, else keep the finished one.
+    if (streamNextIndex < chapterList.size()) chapterSelected = static_cast<int>(streamNextIndex) + 1;
     state = State::CHAPTER_LIST;
   }
   requestUpdate();
+}
+
+void NekoLiteActivity::continueToNextChapter() {
+  {
+    RenderLock lock(*this);
+    streamCarry = chapterend::carryForward(streamCarry, streamDwell);
+  }
+  Storage.remove(kNekoStreamBmp);
+  streamPageReady = false;
+
+  if (streamNextIndex < chapterList.size()) {
+    selectedChapter = chapterList[streamNextIndex];
+    chapterSelected = static_cast<int>(streamNextIndex) + 1;
+    const std::string localXtc =
+        neko::buildChapterXtcPath(selectedManga.title, selectedChapter.chapter, selectedChapter.id);
+    const uint16_t hdMinW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
+    if (neko::isOfflineChapterComplete(localXtc, selectedChapter.pages, hdMinW)) {
+      // Same rule as the chapter list: a chapter already on the card opens offline.
+      openXtcInReader(localXtc);
+      return;
+    }
+    ensureWifiThen(PendingAction::START_STREAM, selectedManga.title.c_str(), "Connecting to page server...");
+    return;
+  }
+  if (streamNextOnNextPage) {
+    streamFinishedChapter = selectedChapter.chapter;
+    autoStreamAfterFetch = true;
+    chapterOffset += kChapterPageSize;
+    ensureWifiThen(PendingAction::FETCH_CHAPTERS, selectedManga.title.c_str(), "Fetching next chapters...");
+    return;
+  }
+  leaveStreamToChapterList();
 }
 
 bool NekoLiteActivity::pollDownloadCancel(bool& cancelled) {
@@ -1013,6 +1126,10 @@ void NekoLiteActivity::doStartStream() {
   streamPageIdx = 0;
   streamZoom.exitZoom();
   streamPageReady = false;
+  {
+    RenderLock lock(*this);
+    streamDwell.reset();
+  }
   doFetchStreamPage();
 }
 
@@ -2020,24 +2137,23 @@ void NekoLiteActivity::loop() {
         requestUpdate();
         return;
       }
+      {
+        // Zoom steps returned above: a page's dwell runs across its panels, and it ends
+        // here, before the next page downloads.
+        RenderLock lock(*this);
+        streamDwell.leavePage(millis(), true);
+      }
       if (streamPageIdx + 1 < totalPages) {
         streamPageIdx++;
         ensureWifiThen(PendingAction::FETCH_STREAM_PAGE, selectedManga.title.c_str(), "Loading next page...");
       } else {
-        // End of chapter -> auto-mark read & return cleanly to Chapter list
+        // End of chapter -> auto-mark read & show the end-of-chapter summary
         const std::string chPath =
             neko::buildChapterXtcPath(selectedManga.title, selectedChapter.chapter, selectedChapter.id);
         if (readStore.setReadPath(chPath, true)) {
           readStore.save();
         }
-        Storage.remove(kNekoStreamBmp);
-        {
-          RenderLock lock(*this);
-          streamPageReady = false;
-          streamZoom.exitZoom();
-          state = State::CHAPTER_LIST;
-        }
-        requestUpdate();
+        enterStreamChapterEnd();
       }
       return;
     }
@@ -2053,6 +2169,10 @@ void NekoLiteActivity::loop() {
       }
       if (streamPageIdx > 0) {
         streamPageIdx--;
+        {
+          RenderLock lock(*this);
+          streamDwell.leavePage(millis(), false);
+        }
         ensureWifiThen(PendingAction::FETCH_STREAM_PAGE, selectedManga.title.c_str(), "Loading previous page...");
       } else {
         {
@@ -2061,6 +2181,46 @@ void NekoLiteActivity::loop() {
         }
         requestUpdate();
       }
+    }
+    return;
+  }
+
+  if (state == State::STREAM_CHAPTER_END) {
+    chapterend::KeyFrame frame;
+    frame.confirmReleased = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
+    frame.continuePressed = mappedInput.wasPressed(navRight);
+    frame.continueReleased = mappedInput.wasReleased(navRight);
+    frame.previousTriggered = mappedInput.wasPressed(navUp) || mappedInput.wasPressed(navLeft);
+    frame.nextTriggered = mappedInput.wasPressed(navDown);
+    frame.backShortReleased = mappedInput.wasReleased(MappedInputManager::Button::Back);
+    const int optionCount = streamEndHasNext() ? 2 : 1;
+    switch (chapterend::routeMenuKeys(frame, streamEndContinueArmed)) {
+      case chapterend::MenuKey::Activate:
+        if (streamEndHasNext() && streamEndSelected == 0) {
+          continueToNextChapter();
+        } else {
+          leaveStreamToChapterList();
+        }
+        return;
+      case chapterend::MenuKey::LastPage:
+        // The final page is still decoded on SD: back to it without a download.
+        {
+          RenderLock lock(*this);
+          streamZoom.exitZoom();
+          state = State::STREAM_READER;
+        }
+        requestUpdate();
+        return;
+      case chapterend::MenuKey::Previous:
+        streamEndSelected = (streamEndSelected + optionCount - 1) % optionCount;
+        requestUpdate();
+        return;
+      case chapterend::MenuKey::Next:
+        streamEndSelected = (streamEndSelected + 1) % optionCount;
+        requestUpdate();
+        return;
+      case chapterend::MenuKey::None:
+        return;
     }
     return;
   }
@@ -2086,6 +2246,9 @@ void NekoLiteActivity::loop() {
     }
     if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
       if (actionSelected == 0) {
+        // Streaming picked from the list starts a new session; Continue on the
+        // end-of-chapter screen carries it instead.
+        streamCarry = chapterend::SessionCarry{};
         ensureWifiThen(PendingAction::START_STREAM, selectedManga.title.c_str(), "Connecting to page server...");
       } else if (actionSelected == 1) {
         ensureWifiThen(PendingAction::DOWNLOAD_CHAPTER, selectedManga.title.c_str(), "Preparing offline download...");
@@ -2977,6 +3140,7 @@ void NekoLiteActivity::drawMenuButtonHints(const char* backLabel, const char* co
 void NekoLiteActivity::render(RenderLock&&) {
   if (state == State::STREAM_READER) {
     renderStreamedBmpPage();
+    streamDwell.pageShown(millis());
     return;
   }
 
@@ -2985,6 +3149,46 @@ void NekoLiteActivity::render(RenderLock&&) {
   const int contentW = safe.width - kOuterX * 2;
   const int bodyTop = safe.y + 8 + renderer.getLineHeight(UI_12_FONT_ID) + 22;
   const int bodyBottom = safe.y + safe.height - 54;
+
+  if (state == State::STREAM_CHAPTER_END) {
+    drawHeader(safe, selectedManga.title.c_str(), "");
+    int y = bodyTop;
+    UITheme::drawCenteredText(renderer, safe, UI_12_FONT_ID, y, tr(STR_EOB_END_OF_CHAPTER), true, EpdFontFamily::BOLD);
+    y += renderer.getLineHeight(UI_12_FONT_ID) + 4;
+    const std::string finished =
+        renderer.truncatedText(UI_10_FONT_ID, formatChapterRowLabel(selectedChapter).c_str(), contentW);
+    UITheme::drawCenteredText(renderer, safe, UI_10_FONT_ID, y, finished.c_str());
+    y += renderer.getLineHeight(UI_10_FONT_ID) + 18;
+    chapterend::drawSummary(renderer, safe, y, streamEndLines);
+    y += chapterend::summaryHeight(renderer, streamEndLines) + 24;
+
+    const bool hasNext = streamEndHasNext();
+    const int optionCount = hasNext ? 2 : 1;
+    const int rowH = 58;
+    for (int i = 0; i < optionCount && y + rowH <= bodyBottom + 6; ++i) {
+      const bool sel = i == streamEndSelected;
+      const bool isNext = hasNext && i == 0;
+      if (sel) {
+        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 8, Color::Black);
+      } else {
+        renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 2, 8, true);
+      }
+      const char* title = isNext ? tr(STR_CHAPTER_END_NEXT_CHAPTER) : tr(STR_CHAPTER_END_BACK_TO_CHAPTERS);
+      const std::string label = renderer.truncatedText(UI_10_FONT_ID, title, contentW - 24, EpdFontFamily::BOLD);
+      renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, label.c_str(), !sel, EpdFontFamily::BOLD);
+      if (isNext && streamNextIndex < chapterList.size()) {
+        const std::string next = renderer.truncatedText(
+            SMALL_FONT_ID, formatChapterRowLabel(chapterList[streamNextIndex]).c_str(), contentW - 24);
+        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, next.c_str(), !sel);
+      }
+      y += rowH;
+    }
+
+    const bool onNext = hasNext && streamEndSelected == 0;
+    drawMenuButtonHints(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), onNext ? tr(STR_EOB_CONTINUE) : tr(STR_SELECT));
+    renderer.displayBuffer();
+    return;
+  }
 
   if (state == State::HOME) {
     char badge[32];

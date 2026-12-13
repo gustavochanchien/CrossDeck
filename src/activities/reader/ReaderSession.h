@@ -6,6 +6,10 @@
 // render and completed pages after render; no allocation or I/O occurs here.
 class ReaderSession {
  public:
+  // A page counts once it was on screen this long; longer dwells are capped (idle device).
+  static constexpr uint32_t MIN_DWELL_SECONDS = 2;
+  static constexpr uint32_t MAX_DWELL_SECONDS = 1800;
+
   void noteTurn(bool forward, bool succeeded);
   // epochFromChip: sessionEpoch came from the clock chip rather than the trusted clock.
   void onRenderComplete(uint32_t monotonicMs, int64_t sessionEpoch, bool epochFromChip, int progressBp);

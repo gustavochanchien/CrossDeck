@@ -61,6 +61,11 @@ class ReaderActivity : public Activity {
   virtual void renderBook() = 0;
   virtual void applyInitialOrientation();
   virtual void onEndOfBookRendered() {}
+  // Chapter-mode end screen (EndOfBookOptions::chapterMode()): fills its reading summary
+  // on the render task, before it draws. False shows no summary.
+  virtual bool prepareChapterEndStats(chapterend::Stats& /*out*/) { return false; }
+  // The end screen is about to open path, straight from this book.
+  virtual void onOpenFromEndOfBook(const std::string& /*path*/) {}
 
   bool handleBackNavigation();
   /** True while the end-of-book suggestion menu is on screen and owning input. */

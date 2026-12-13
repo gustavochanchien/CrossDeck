@@ -38,6 +38,8 @@ void EndOfBookOptions::loadOnce(const std::string& currentBookPath) {
   folder = FsHelpers::extractFolderPath(currentBookPath);
   names = NextBookFinder::findNextBooks(currentBookPath, MAX_SUGGESTIONS);
   selector.store(0, std::memory_order_relaxed);
+  chapterEnd = FsHelpers::hasXtcExtension(currentBookPath) && library::isMangaSeriesFolderPath(folder);
+  continueArmed = false;
   if (!names.empty()) {
     // One-time app setup on the render task, before the first render/route.
     resetUi();
@@ -77,6 +79,30 @@ void EndOfBookOptions::buildRowItems() {
 
 bool EndOfBookOptions::menuActive() const { return isLoaded.load(std::memory_order_acquire) && !names.empty(); }
 
+void EndOfBookOptions::setChapterStats(const chapterend::Stats& stats) { chapterend::formatSummary(stats, statsLines); }
+
+EndOfBookOptions::Layout EndOfBookOptions::layout(const Rect& safe) const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  Layout out{};
+  // The summary needs the room: chapter mode starts the title higher.
+  out.titleY = safe.y + (chapterEnd ? safe.height / 16 : safe.height / 8);
+  out.statsY = out.titleY + renderer.getLineHeight(UI_12_FONT_ID) + metrics.verticalSpacing;
+  const int statsHeight = chapterEnd ? chapterend::summaryHeight(renderer, statsLines) : 0;
+  out.subtitleY = out.statsY + (statsHeight > 0 ? statsHeight + metrics.verticalSpacing * 2 : 0);
+  out.listTop = out.subtitleY + renderer.getLineHeight(UI_10_FONT_ID) + metrics.verticalSpacing * 2;
+  return out;
+}
+
+EndOfBookOptions::Action EndOfBookOptions::activateSelection(const int selectedIndex, std::string* openPath) const {
+  if (selectedIndex < static_cast<int>(names.size())) {
+    if (openPath) {
+      *openPath = fullPath(selectedIndex);
+    }
+    return Action::OpenBook;
+  }
+  return Action::GoHome;  // "Home" entry selected
+}
+
 std::string EndOfBookOptions::fullPath(const size_t index) const {
   if (index >= names.size()) {
     return {};
@@ -103,27 +129,53 @@ EndOfBookOptions::Action EndOfBookOptions::handleMenuInput(const MappedInputMana
   // app.on(ACTION_ROW, ...)), which sets tappedRow, so it flags this as always false.
   // cppcheck-suppress knownConditionTrueFalse
   if (route && tappedRow >= 0) {
-    if (tappedRow < static_cast<int>(names.size())) {
-      if (openPath) {
-        *openPath = fullPath(tappedRow);
-      }
-      return Action::OpenBook;
-    }
-    return Action::GoHome;  // "Home" row tapped
+    return activateSelection(tappedRow, openPath);
   }
   if (route.routed && app.invalidated()) {
     return Action::Redraw;
   }
 
   const int selectedIndex = selector.load(std::memory_order_relaxed);
-  if (input.wasReleased(MappedInputManager::Button::Confirm)) {
-    if (selectedIndex < static_cast<int>(names.size())) {
-      if (openPath) {
-        *openPath = fullPath(selectedIndex);
-      }
-      return Action::OpenBook;
+  const int itemCount = static_cast<int>(names.size()) + 1;  // + "Home" entry
+  const bool usePress = SETTINGS.longPressButtonBehavior == CrossPointSettings::OFF;
+  const auto triggered = [&](const MappedInputManager::Button button) {
+    return usePress ? input.wasPressed(button) : input.wasReleased(button);
+  };
+
+  if (chapterEnd) {
+    // Chapter mode: the front page-forward button (the one that turned the final page)
+    // opens the selection on release; side Up/Down and the front page-back button move
+    // it. Selection moves keep the reader's press/release rule below.
+    const auto front = ReaderUtils::getFrontPageTurnButtons(input);
+    const bool swapped = input.isNavDirectionSwapped();
+    chapterend::KeyFrame frame;
+    frame.confirmReleased = input.wasReleased(MappedInputManager::Button::Confirm);
+    frame.continuePressed = input.wasPressed(front.next);
+    frame.continueReleased = input.wasReleased(front.next);
+    frame.previousTriggered = triggered(front.previous) ||
+                              triggered(swapped ? MappedInputManager::Button::Down : MappedInputManager::Button::Up);
+    frame.nextTriggered = triggered(swapped ? MappedInputManager::Button::Up : MappedInputManager::Button::Down);
+    frame.backShortReleased =
+        input.wasReleased(MappedInputManager::Button::Back) && input.getHeldTime() < ReaderUtils::GO_HOME_MS;
+    switch (chapterend::routeMenuKeys(frame, continueArmed)) {
+      case chapterend::MenuKey::Activate:
+        return activateSelection(selectedIndex, openPath);
+      case chapterend::MenuKey::LastPage:
+        return Action::LastPage;
+      case chapterend::MenuKey::Previous:
+        selector.store(ButtonNavigator::previousIndex(selectedIndex, itemCount), std::memory_order_relaxed);
+        return Action::Redraw;
+      case chapterend::MenuKey::Next:
+        selector.store(ButtonNavigator::nextIndex(selectedIndex, itemCount), std::memory_order_relaxed);
+        return Action::Redraw;
+      case chapterend::MenuKey::None:
+        return Action::None;
     }
-    return Action::GoHome;  // "Home" entry selected
+    return Action::None;
+  }
+
+  if (input.wasReleased(MappedInputManager::Button::Confirm)) {
+    return activateSelection(selectedIndex, openPath);
   }
 
   // Short-press Back returns to the last page; a long press falls through to the
@@ -138,11 +190,6 @@ EndOfBookOptions::Action EndOfBookOptions::handleMenuInput(const MappedInputMana
   // configured, same rule as ReaderUtils::detectPageTurn). This matters on entry: with
   // press-triggered turns, the press that turned the final page already fired in the
   // reader, and its release must not double-fire into this menu.
-  const bool usePress = SETTINGS.longPressButtonBehavior == CrossPointSettings::OFF;
-  const auto triggered = [&](const MappedInputManager::Button button) {
-    return usePress ? input.wasPressed(button) : input.wasReleased(button);
-  };
-  const int itemCount = static_cast<int>(names.size()) + 1;  // + "Home" entry
   if (triggered(MappedInputManager::Button::NavPrevious)) {
     selector.store(ButtonNavigator::previousIndex(selectedIndex, itemCount), std::memory_order_relaxed);
     return Action::Redraw;
@@ -160,12 +207,10 @@ void EndOfBookOptions::listScreen(UiScreen& screen, void* user) {
 
 void EndOfBookOptions::buildListScreen(UiScreen& screen) {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  // Same layout math as render(): the list band starts under the title/subtitle it
+  // Same layout as render(): the list band starts under the title/summary/subtitle it
   // draws, and stops above the button hints (the safe-area bottom edge).
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  const int titleY = safe.y + safe.height / 8;
-  const int subtitleY = titleY + renderer.getLineHeight(UI_12_FONT_ID) + metrics.verticalSpacing;
-  const int listTop = subtitleY + renderer.getLineHeight(UI_10_FONT_ID) + metrics.verticalSpacing * 2;
+  const int listTop = layout(safe).listTop;
   screen.setContentMarginFromScreen(fui::Insets{
       static_cast<int16_t>(listTop), static_cast<int16_t>(renderer.getScreenWidth() - (safe.x + safe.width)),
       static_cast<int16_t>(renderer.getScreenHeight() - (safe.y + safe.height) + metrics.verticalSpacing),
@@ -188,8 +233,15 @@ void EndOfBookOptions::render(GfxRenderer& renderer, const MappedInputManager& i
   if (!menuActive()) {
     // No suggestions: the historical plain end screen. 3/8 of the screen height matches
     // the previous fixed position on the 480x800 panel and scales to other resolutions.
-    renderer.drawCenteredText(UI_12_FONT_ID, renderer.getScreenHeight() * 3 / 8, tr(STR_END_OF_BOOK), true,
-                              EpdFontFamily::BOLD);
+    // A manga chapter (the last one on the card) adds its summary underneath.
+    const int titleY = renderer.getScreenHeight() * 3 / 8;
+    renderer.drawCenteredText(UI_12_FONT_ID, titleY, chapterMode() ? tr(STR_EOB_END_OF_CHAPTER) : tr(STR_END_OF_BOOK),
+                              true, EpdFontFamily::BOLD);
+    if (chapterMode()) {
+      const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+      chapterend::drawSummary(renderer, safe,
+                              titleY + renderer.getLineHeight(UI_12_FONT_ID) + metrics.verticalSpacing * 2, statsLines);
+    }
     return;
   }
 
@@ -199,17 +251,29 @@ void EndOfBookOptions::render(GfxRenderer& renderer, const MappedInputManager& i
   // positions derive from the safe-area height and font line heights so other panel
   // resolutions scale (review request on #2532).
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  const int titleY = safe.y + safe.height / 8;
-  const int subtitleY = titleY + renderer.getLineHeight(UI_12_FONT_ID) + metrics.verticalSpacing;
+  const Layout lay = layout(safe);
 
-  UITheme::drawCenteredText(renderer, safe, UI_12_FONT_ID, titleY, tr(STR_END_OF_BOOK), true, EpdFontFamily::BOLD);
-  UITheme::drawCenteredText(renderer, safe, UI_10_FONT_ID, subtitleY, tr(STR_EOB_CONTINUE_WITH));
+  UITheme::drawCenteredText(renderer, safe, UI_12_FONT_ID, lay.titleY,
+                            chapterEnd ? tr(STR_EOB_END_OF_CHAPTER) : tr(STR_END_OF_BOOK), true, EpdFontFamily::BOLD);
+  if (chapterEnd) {
+    chapterend::drawSummary(renderer, safe, lay.statsY, statsLines);
+  }
+  UITheme::drawCenteredText(renderer, safe, UI_10_FONT_ID, lay.subtitleY, tr(STR_EOB_CONTINUE_WITH));
 
   // The list renders through the FreeInkApp so its rows register touch hit
   // rects; renderUi re-derives the device context, picking up any rotation
   // since construction (reader menu rotate).
   renderUi();
 
+  if (chapterEnd) {
+    // The page-forward button opens the selection: "Continue" into the next chapter, or
+    // "Select" once the selection was moved to Home.
+    const bool onChapter = selector.load(std::memory_order_relaxed) < static_cast<int>(names.size());
+    const auto labels =
+        input.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), onChapter ? tr(STR_EOB_CONTINUE) : tr(STR_SELECT));
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    return;
+  }
   const auto labels = input.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }

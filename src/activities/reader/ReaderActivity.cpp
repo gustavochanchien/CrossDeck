@@ -204,6 +204,7 @@ bool ReaderActivity::handleEndOfBookMenu(const bool suppressConfirmRelease) {
   std::string openPath;
   switch (endOfBookOptions->handleMenuInput(mappedInput, &openPath)) {
     case EndOfBookOptions::Action::OpenBook:
+      onOpenFromEndOfBook(openPath);
       activityManager.goToReader(openPath);
       return true;
     case EndOfBookOptions::Action::GoHome:
@@ -275,6 +276,10 @@ void ReaderActivity::render(RenderLock&&) {
     renderer.clearScreen();
     if (endOfBookOptions) {
       endOfBookOptions->loadOnce(bookPath);
+      if (endOfBookOptions->chapterMode()) {
+        chapterend::Stats stats;
+        if (prepareChapterEndStats(stats)) endOfBookOptions->setChapterStats(stats);
+      }
       // Release-publish AFTER loadOnce() so the main task's acquire load can't
       // observe an object whose names/selector are still being populated.
       endOfBookOptionsReady.store(true, std::memory_order_release);
