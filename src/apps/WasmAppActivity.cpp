@@ -17,6 +17,7 @@
 #include "QrExportActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/QrCapacity.h"
 #include "util/QrUtils.h"
 #include "util/BootDiag.h"
 
@@ -186,7 +187,8 @@ struct WasmHostBridge {
     const int32_t maxQr = static_cast<int32_t>(
         std::min(st->owner->renderer.getScreenWidth(), st->owner->renderer.getScreenHeight()));
     std::string payload;
-    if (st->inRender && size >= 64 && size <= maxQr && readGuestSlice(runtime, ptr, len, payload, 512)) {
+    if (st->inRender && size >= 64 && size <= maxQr && len > 0 && len <= QrUtils::MAX_WASM_QR_BYTES &&
+        readGuestSlice(runtime, ptr, len, payload, QrUtils::MAX_WASM_QR_BYTES)) {
       QrUtils::drawQrCode(st->owner->renderer, Rect(x, y, size, size), payload);
     }
     m3ApiSuccess();

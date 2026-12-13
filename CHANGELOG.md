@@ -11,6 +11,9 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 - **Hardened OTA updates:** OTA manifest and asset URLs must use `https://` on allow-listed GitHub release hosts (`api.github.com`, `github.com`, `objects/release-assets/releases.githubusercontent.com`), and a valid SHA-256 digest from the release manifest is now mandatory before flashing.
 - **Hardened sync credentials:** Scheme-less sync server URLs now default to `https://` instead of `http://`, and HTTP Basic authentication is suppressed on plain `http://` connections.
 
+### Fixed — QR Code Reliability & Safety
+- **QR codes no longer overflow memory or draw unscannable codes:** `QrUtils::drawQrCode()` now picks the smallest QR version (1–40) using exact ISO 18004 byte-mode capacities instead of alphanumeric capacities (fixing unscannable codes and stack-buffer overwrites for 79–114 B, 272–395 B, and other payload ranges), refuses payloads above 2,953 bytes instead of silently corrupting them, and allocates module buffers with `makeUniqueNoThrow`. Patched `ricmoo/QRCode` (`scripts/patch_qrcode.py`) to add explicit bit-capacity validation and move its temporary work buffers off the 8 KB render-task stack onto the heap. Lowered `QrExportChunker` default page size from 320 B to 256 B (fits cleanly in Version 10) and validated WASM `host_qr` payload length up to 512 B.
+
 ### Changed — Home Screen
 - **Apps in every theme:** Classic, Lyra, Lyra Extended, RoundedRaff and Cover Grid now have an **Apps** entry on Home (after Library) that opens the App Drawer, so Anki, Reading Stats, games and WASM apps are reachable without switching to the CrossDeck home. Leaving the App Drawer returns to that entry.
 - **The CrossDeck home theme is now called "Deck"** in `Settings > Display > UI Theme` (it was "Hub").

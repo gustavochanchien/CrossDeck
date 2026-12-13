@@ -9,6 +9,7 @@
 
 #include "apps/AppStore.h"
 #include "apps/QrExportChunker.h"
+#include "util/QrCapacity.h"
 #include <HalStorage.h>
 
 namespace {
@@ -154,18 +155,52 @@ TEST(QrExportChunkerTest, ShortPayloadIsRawVerbatim) {
   EXPECT_EQ(pages[0], msg);
 }
 
+TEST(QrExportChunkerTest, DefaultChunkSizeFitsVersion10ByteCapacity) {
+  EXPECT_LE(QrUtils::DEFAULT_QR_EXPORT_CHUNK_BYTES, QrUtils::maxBytesForVersion(10));
+  EXPECT_EQ(QrUtils::selectVersionForBytes(QrUtils::DEFAULT_QR_EXPORT_CHUNK_BYTES), 10u);
+
+  std::string payload(1200, 'a');
+  const auto pages = apps::chunkQrPayload(payload);
+  ASSERT_GT(pages.size(), 1u);
+  for (const auto& page : pages) {
+    EXPECT_LE(page.size(), QrUtils::maxBytesForVersion(10));
+    EXPECT_LE(QrUtils::selectVersionForBytes(page.size()), 10u);
+  }
+}
+
+TEST(QrCapacityTest, ByteModeVersionSelectionAndBounds) {
+  EXPECT_EQ(QrUtils::selectVersionForBytes(0), 0u);
+  EXPECT_EQ(QrUtils::selectVersionForBytes(1), 1u);
+  EXPECT_EQ(QrUtils::selectVersionForBytes(17), 1u);
+  EXPECT_EQ(QrUtils::selectVersionForBytes(18), 2u);
+  EXPECT_EQ(QrUtils::selectVersionForBytes(78), 4u);
+  EXPECT_EQ(QrUtils::selectVersionForBytes(79), 5u);
+  EXPECT_EQ(QrUtils::selectVersionForBytes(105), 5u);  // L-26: previously picked v4 and overflowed
+  EXPECT_EQ(QrUtils::selectVersionForBytes(114), 6u);
+  EXPECT_EQ(QrUtils::selectVersionForBytes(271), 10u);
+  EXPECT_EQ(QrUtils::selectVersionForBytes(272), 11u);
+  EXPECT_EQ(QrUtils::selectVersionForBytes(395), 13u);  // APP-04: previously picked v10 and overflowed
+  EXPECT_EQ(QrUtils::selectVersionForBytes(QrUtils::MAX_WASM_QR_BYTES), 15u);
+  EXPECT_EQ(QrUtils::selectVersionForBytes(858), 20u);
+  EXPECT_EQ(QrUtils::selectVersionForBytes(1732), 30u);
+  EXPECT_EQ(QrUtils::selectVersionForBytes(2953), 40u);
+  EXPECT_EQ(QrUtils::selectVersionForBytes(2954), 0u);
+  EXPECT_EQ(QrUtils::selectVersionForBytes(3000), 0u);
+}
+
 TEST(QrExportChunkerTest, LongUtf8PayloadChunksCleanlyWithoutSplittingCodepoints) {
   // Build a ~750-byte string made of 3-byte UTF-8 CJK characters.
   std::string payload;
   for (int i = 0; i < 250; ++i) payload += "\xE6\x97\xA5";  // "日" (3 bytes)
-  const auto pages = apps::chunkQrPayload(payload, 320);
-  ASSERT_EQ(pages.size(), 3u);
+  const auto pages = apps::chunkQrPayload(payload);
+  ASSERT_EQ(pages.size(), 4u);
 
   std::string reassembled;
   for (size_t i = 0; i < pages.size(); ++i) {
     const std::string expectedPrefix =
         "CIQR:" + std::to_string(i + 1) + "/" + std::to_string(pages.size()) + "\n";
     ASSERT_EQ(pages[i].rfind(expectedPrefix, 0), 0u);
+    EXPECT_LE(pages[i].size(), QrUtils::maxBytesForVersion(10));
     const std::string body = pages[i].substr(expectedPrefix.size());
     EXPECT_EQ(body.size() % 3u, 0u) << "Page " << i << " split a 3-byte UTF-8 sequence!";
     reassembled += body;

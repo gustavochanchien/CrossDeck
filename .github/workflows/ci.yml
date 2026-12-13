@@ -46,6 +46,7 @@ jobs:
           python3 test/scripts/test_sd_persistence_policy.py
           python3 test/test_button_remap_release.py
           python3 test/test_side_button_orientation.py
+          python3 test/test_patch_qrcode.py
 
       - name: Run security hardening audit (ASan/UBSan + static invariants)
         run: python3 test/scripts/test_security_hardening.py

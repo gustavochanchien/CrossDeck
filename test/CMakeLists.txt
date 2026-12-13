@@ -169,5 +169,6 @@ add_test(NAME WebSettingsStreamingRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_web_settings_streaming.py)
 add_subdirectory(weather_anki_store)
 add_subdirectory(app_platform)
+add_test(NAME PatchQrCode COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_patch_qrcode.py)
 add_subdirectory(phase3_apps)
 add_subdirectory(phase4_p2p)
