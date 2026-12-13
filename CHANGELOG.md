@@ -6,6 +6,12 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 
 ## [CrossDeck v0.1.0] — Initial Distro Release (based on CrossInk v2.0.0)
 
+### Fixed — Firmware Updates
+- **Check for Updates now follows CrossDeck releases:** The over-the-air updater still pointed at upstream CrossPoint Reader's releases, so once upstream published a higher version number, a CrossDeck device would have been offered (and installed) stock CrossPoint firmware. It now checks `gustavochanchien/CrossDeck` and matches the `crossdeck-<board>-v<version>.bin` assets the release workflow publishes. Version tags with a leading `v` (such as `v2.2.0`) are now compared correctly too.
+- **Broken updates roll back on their own:** A newly installed firmware stays on probation until it mounts the SD card, draws its first screen, and runs the main loop. If it crashes or restarts before then, the device returns to the previous firmware.
+- **Safer downloads:** Updates check for enough free memory before connecting, and each download is verified against the release's published size and SHA-256 before it can boot. The update screen explains low-memory and failed-check errors.
+- **Stock microSD recovery:** Releases now include an `update.bin` copy of the X3/X4 image for installing CrossDeck from a stock unit's microSD recovery.
+
 ### Fixed — X3 Display Reliability
 - **Cleaner refreshes on newer X3 units (UC8279):** Fast page turns no longer reuse a narrow refresh window left behind by grayscale image passes, and an interrupted grayscale pass can no longer leave the next page refreshing against stale data.
 - **No more silent refresh failures on slow panels:** The X3 now waits up to 3 seconds for the panel to start a refresh, retries once, and resets the display controller if it never starts. Previously it gave up after 50 ms, and on some units that left the screen out of sync.

@@ -56,6 +56,8 @@ class BufferedFileWriter {
     return okFlag;
   }
 
+  bool ok() const { return okFlag; }
+
  private:
   void flushBuffer() {
     if (fill == 0) return;
@@ -146,7 +148,9 @@ void readPod(BufferedFileReader& in, T& value) {
 inline void writeString(BufferedFileWriter& out, const std::string& s) {
   const uint32_t len = s.size();
   writePod(out, len);
-  out.write(s.data(), len);
+  if (len > 0) {
+    out.write(s.data(), len);
+  }
 }
 
 inline void readString(BufferedFileReader& in, std::string& s) {

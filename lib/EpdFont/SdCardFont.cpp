@@ -155,6 +155,65 @@ bool ensureArrayCapacity(T*& buf, CapT& capacity, const uint32_t needed) {
   return buf != nullptr;
 }
 
+// Transient sliding read window for sorted fixed-size SD record reads.
+// Falls back to direct single-record reads when the optional window buffer cannot be allocated.
+class CoalescedReadWindow {
+ public:
+  using OffsetFn = uint32_t (*)(const void* ctx, uint32_t index);
+
+  CoalescedReadWindow(HalFile& file, const uint32_t capacity, const uint32_t gapMax, const bool enable,
+                      uint32_t* const seekCount = nullptr)
+      : file_(file),
+        cap_(capacity),
+        gapMax_(gapMax),
+        seekCount_(seekCount),
+        buf_(enable ? makeUniqueNoThrow<uint8_t[]>(capacity) : nullptr) {}
+
+  void release() { buf_.reset(); }
+
+  const uint8_t* readRecord(const uint32_t index, const uint32_t total, const uint32_t recSize,
+                            uint8_t* const fallbackDst, const OffsetFn offsetAt, const void* const ctx) {
+    const uint32_t fileOff = offsetAt(ctx, index);
+    uint8_t* const data = buf_.get();
+    if (data && recSize <= cap_) {
+      if (fileOff < winStart_ || fileOff + recSize > winEnd_) {
+        winStart_ = fileOff;
+        winEnd_ = fileOff + recSize;
+        for (uint32_t next = index + 1; next < total; ++next) {
+          const uint32_t nextOff = offsetAt(ctx, next);
+          if (nextOff > winEnd_ + gapMax_ || nextOff + recSize > winStart_ + cap_) break;
+          winEnd_ = std::max(winEnd_, nextOff + recSize);
+        }
+        if (winStart_ != lastFileEnd_) {
+          if (!file_.seekSet(winStart_)) return nullptr;
+          if (seekCount_) ++(*seekCount_);
+        }
+        const size_t bytes = winEnd_ - winStart_;
+        if (file_.read(data, bytes) != static_cast<int>(bytes)) return nullptr;
+        lastFileEnd_ = winEnd_;
+      }
+      return data + (fileOff - winStart_);
+    }
+    if (fileOff != lastFileEnd_) {
+      if (!file_.seekSet(fileOff)) return nullptr;
+      if (seekCount_) ++(*seekCount_);
+    }
+    if (file_.read(fallbackDst, recSize) != static_cast<int>(recSize)) return nullptr;
+    lastFileEnd_ = fileOff + recSize;
+    return fallbackDst;
+  }
+
+ private:
+  HalFile& file_;
+  uint32_t cap_;
+  uint32_t gapMax_;
+  uint32_t* seekCount_;
+  std::unique_ptr<uint8_t[]> buf_;
+  uint32_t winStart_ = 0;
+  uint32_t winEnd_ = 0;
+  uint32_t lastFileEnd_ = UINT32_MAX;
+};
+
 }  // namespace
 
 SdCardFont::~SdCardFont() { freeAll(); }
@@ -327,18 +386,23 @@ void SdCardFont::applyKernLigaturePointers(PerStyle& s, EpdFontData& data) const
   data.ligaturePairCount = s.header.ligaturePairCount;
 }
 
-bool SdCardFont::loadStyleLigatures(PerStyle& s) {
+bool SdCardFont::loadStyleLigatures(PerStyle& s, HalFile* openFile) {
   if (s.ligaturesLoaded) return true;
   if (s.header.ligaturePairCount == 0) {
     s.ligaturesLoaded = true;
     return true;
   }
 
-  HalFile file;
-  if (!Storage.openFileForRead("SDCF", filePath_, file)) {
-    LOG_ERR("SDCF", "Failed to open .cpfont for ligatures: %s", filePath_);
-    return false;
+  HalFile ownedFile;
+  HalFile* filePtr = openFile;
+  if (!filePtr) {
+    if (!Storage.openFileForRead("SDCF", filePath_, ownedFile)) {
+      LOG_ERR("SDCF", "Failed to open .cpfont for ligatures: %s", filePath_);
+      return false;
+    }
+    filePtr = &ownedFile;
   }
+  HalFile& file = *filePtr;
   s.ligaturePairs = psramNewArray<EpdLigaturePair>(s.header.ligaturePairCount);
   if (!s.ligaturePairs) {
     LOG_ERR("SDCF", "Failed to allocate ligature pairs");
@@ -428,14 +492,9 @@ bool readKernClasses(HalFile& file, const uint32_t offset, const uint16_t entryC
 // the mini versions together in applyKernLigaturePointers, so a codepoint not
 // on this page simply returns class 0 (no kerning), which was the pre-existing
 // behavior for any codepoint outside the kern classes.
-bool SdCardFont::buildMiniKernMatrix(PerStyle& s, const uint32_t* codepoints, uint32_t cpCount) {
-  // No freeStyleMiniKern here: it zeroed the capacities, which forced the
-  // ensureArrayCapacity calls below to reallocate every page and defeated the
-  // buffer reuse. prewarmStyle is the only caller and the success path
-  // overwrites the contents and all four counts, so keeping the buffers is
-  // safe. The early returns zero the counts (buffers kept) so a page with no
-  // applicable kern pairs kerns as none instead of through the previous
-  // page's tables.
+bool SdCardFont::buildMiniKernMatrix(PerStyle& s, const uint32_t* codepoints, uint32_t cpCount, HalFile* openFile) {
+  // Keep any existing mini-kern allocations so Step 3 can reuse their capacities across
+  // pages without free+realloc heap churn; early no-kern returns zero counts instead.
   const auto resetMiniKernCounts = [&s]() {
     s.miniKernLeftEntryCount = 0;
     s.miniKernRightEntryCount = 0;
@@ -447,12 +506,17 @@ bool SdCardFont::buildMiniKernMatrix(PerStyle& s, const uint32_t* codepoints, ui
     return true;  // font has no kern classes — nothing to build
   }
 
-  HalFile file;
-  if (!Storage.openFileForRead("SDCF", filePath_, file)) {
-    LOG_ERR("SDCF", "Failed to open .cpfont for mini kern: %s", filePath_);
-    freeStyleMiniKern(s);
-    return false;
+  HalFile ownedFile;
+  HalFile* filePtr = openFile;
+  if (!filePtr) {
+    if (!Storage.openFileForRead("SDCF", filePath_, ownedFile)) {
+      LOG_ERR("SDCF", "Failed to open .cpfont for mini kern: %s", filePath_);
+      freeStyleMiniKern(s);
+      return false;
+    }
+    filePtr = &ownedFile;
   }
+  HalFile& file = *filePtr;
 
   // Scratch: left and right class per page codepoint, then one buffer shared by
   // the class-table blocks and the matrix rows. Freed on return.
@@ -551,23 +615,28 @@ bool SdCardFont::buildMiniKernMatrix(PerStyle& s, const uint32_t* codepoints, ui
     }
   }
 
-  // Step 5: read the full matrix's rows for each used left class, keep only
-  // columns for used right classes. One SD seek + one read per used left class;
-  // a row is kernRightClassCount bytes (~200 for Literata).
-  const auto* row = reinterpret_cast<const int8_t*>(io);
+  // Step 5: read the full matrix's rows for each used left class (newToOldLeft is sorted).
+  constexpr uint32_t KERN_WIN_BYTES = 2048;
+  constexpr uint32_t KERN_GAP_MAX = 512;
+  const uint32_t rowLen = s.header.kernRightClassCount;
+  struct KernRowCtx {
+    uint32_t baseOffset;
+    uint32_t rowLen;
+    const uint8_t* newToOldLeft;
+  } kernCtx{s.kernMatrixFileOffset, rowLen, newToOldLeft};
+  const auto kernRowOffset = [](const void* raw, const uint32_t idx) -> uint32_t {
+    const auto* c = static_cast<const KernRowCtx*>(raw);
+    return c->baseOffset + (c->newToOldLeft[idx + 1u] - 1u) * c->rowLen;
+  };
+  CoalescedReadWindow win(file, KERN_WIN_BYTES, KERN_GAP_MAX, numLeft > 1 && rowLen <= KERN_WIN_BYTES);
   for (uint16_t newL = 1; newL <= numLeft; newL++) {
-    const uint8_t oldL = newToOldLeft[newL];
-    const uint32_t rowFileOff = s.kernMatrixFileOffset + (oldL - 1u) * s.header.kernRightClassCount;
-    if (!file.seekSet(rowFileOff)) {
-      LOG_ERR("SDCF", "Failed to seek to kern row %u", oldL);
+    const uint8_t* rowBytes = win.readRecord(newL - 1u, numLeft, rowLen, io, kernRowOffset, &kernCtx);
+    if (!rowBytes) {
+      LOG_ERR("SDCF", "Failed to read kern row %u", newToOldLeft[newL]);
       freeStyleMiniKern(s);
       return false;
     }
-    if (file.read(io, s.header.kernRightClassCount) != static_cast<int>(s.header.kernRightClassCount)) {
-      LOG_ERR("SDCF", "Failed to read kern row %u", oldL);
-      freeStyleMiniKern(s);
-      return false;
-    }
+    const auto* row = reinterpret_cast<const int8_t*>(rowBytes);
     int8_t* miniRow = s.miniKernMatrix + (newL - 1u) * numRight;
     for (uint16_t newR = 1; newR <= numRight; newR++) {
       miniRow[newR - 1] = row[newToOldRight[newR] - 1u];
@@ -876,8 +945,27 @@ bool SdCardFont::load(const char* path) {
         shareCandidates |= static_cast<uint16_t>(1u << k);
       }
     }
+    constexpr uint32_t IV_BATCH = 128;
+    const uint32_t ivCap = std::min<uint32_t>(IV_BATCH, s.header.intervalCount);
+    auto ivBuf = (ivCap > 1) ? makeUniqueNoThrow<EpdUnicodeInterval[]>(ivCap) : nullptr;
+    uint32_t ivPos = 0;
+    uint32_t ivAvail = 0;
+    const auto readNextInterval = [&](const uint32_t idx, EpdUnicodeInterval& out) -> bool {
+      if (ivBuf) {
+        if (ivPos == ivAvail) {
+          const uint32_t chunk = std::min<uint32_t>(ivCap, s.header.intervalCount - idx);
+          const size_t bytes = chunk * sizeof(EpdUnicodeInterval);
+          if (file.read(reinterpret_cast<uint8_t*>(ivBuf.get()), bytes) != static_cast<int>(bytes)) return false;
+          ivAvail = chunk;
+          ivPos = 0;
+        }
+        out = ivBuf[ivPos++];
+        return true;
+      }
+      return file.read(reinterpret_cast<uint8_t*>(&out), sizeof(out)) == sizeof(out);
+    };
     for (uint32_t j = 0; j < s.header.intervalCount; ++j) {
-      if (file.read(reinterpret_cast<uint8_t*>(&iv), sizeof(iv)) != sizeof(iv)) {
+      if (!readNextInterval(j, iv)) {
         LOG_ERR("SDCF", "Failed to read interval %u for style %u", j, i);
         freeAll();
         return false;
@@ -952,16 +1040,24 @@ bool SdCardFont::load(const char* path) {
     }
 
     if (shared) {
+      ivBuf.reset();
       // Aliased above; fall through to the stub/metadata setup without touching the table.
     } else if (canUseBmp16) {
       s.bmpIntervals = psramNewArray<PerStyle::BmpInterval16>(s.header.intervalCount);
+      if (!s.bmpIntervals && ivBuf) {
+        // Release transient read batch buffer and retry permanent table allocation unbuffered.
+        ivBuf.reset();
+        s.bmpIntervals = psramNewArray<PerStyle::BmpInterval16>(s.header.intervalCount);
+      }
       if (!s.bmpIntervals) {
         LOG_ERR("SDCF", "Failed to allocate compact intervals for style %u", i);
         freeAll();
         return false;
       }
+      ivPos = 0;
+      ivAvail = 0;
       for (uint32_t j = 0; j < s.header.intervalCount; ++j) {
-        if (file.read(reinterpret_cast<uint8_t*>(&iv), sizeof(iv)) != sizeof(iv)) {
+        if (!readNextInterval(j, iv)) {
           LOG_ERR("SDCF", "Failed to read compact interval %u for style %u", j, i);
           freeAll();
           return false;
@@ -969,8 +1065,10 @@ bool SdCardFont::load(const char* path) {
         s.bmpIntervals[j] = {static_cast<uint16_t>(iv.first), static_cast<uint16_t>(iv.last),
                              static_cast<uint16_t>(iv.offset)};
       }
+      ivBuf.reset();
       s.intervalsAreBmp16 = true;
     } else {
+      ivBuf.reset();
       s.fullIntervals = psramNewArray<EpdUnicodeInterval>(s.header.intervalCount);
       if (!s.fullIntervals) {
         LOG_ERR("SDCF", "Failed to allocate %u intervals for style %u", s.header.intervalCount, i);
@@ -1470,36 +1568,34 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
   unsigned long sdStart = millis();
   uint32_t seekCount = 0;
 
-  // Read glyph metadata. lastReadIndex tracks sequential reads to skip redundant
-  // seeks; INT32_MIN guarantees the first iteration always seeks to the correct
-  // offset (otherwise when gIdx == 0, the "gIdx != lastReadIndex + 1" check would
-  // be false and we'd read from the file's current position — the header — which
-  // decodes to a garbage EpdGlyph with a massive advanceX, inflating any word
-  // containing that codepoint beyond page width).
-  int32_t lastReadIndex = INT32_MIN;
+  // Coalesce sorted EpdGlyph metadata reads through a transient 2 KB window (falls back to unbuffered on OOM).
+  constexpr uint32_t GLYPH_WIN_BYTES = 2048;
+  constexpr uint32_t GLYPH_GAP_MAX = 512;
+  struct PrewarmGlyphCtx {
+    uint32_t baseOffset;
+    const uint32_t* readOrder;
+    const CpGlyphMapping* mappings;
+  } glyphCtx{s.glyphsFileOffset, readOrder.get(), mappings.get()};
+  const auto glyphOffset = [](const void* raw, const uint32_t idx) -> uint32_t {
+    const auto* c = static_cast<const PrewarmGlyphCtx*>(raw);
+    const uint32_t gIdx = static_cast<uint32_t>(c->mappings[c->readOrder[idx]].globalIndex);
+    return c->baseOffset + gIdx * sizeof(EpdGlyph);
+  };
+  CoalescedReadWindow glyphWin(file, GLYPH_WIN_BYTES, GLYPH_GAP_MAX, validCount > 1, &seekCount);
   for (uint32_t i = 0; i < validCount; i++) {
     uint32_t mapIdx = readOrder[i];
-    int32_t gIdx = mappings[mapIdx].globalIndex;
-
-    uint32_t fileOff = s.glyphsFileOffset + static_cast<uint32_t>(gIdx) * sizeof(EpdGlyph);
-    if (gIdx != lastReadIndex + 1) {
-      if (!file.seekSet(fileOff)) {
-        LOG_ERR("SDCF", "Prewarm: failed to seek to glyph %d (style %u)", gIdx, styleIdx);
-        file.close();
-        freeStyleMiniData(s);
-        return static_cast<int>(cpCount);
-      }
-      seekCount++;
-    }
-    if (file.read(reinterpret_cast<uint8_t*>(&s.miniGlyphs[mapIdx]), sizeof(EpdGlyph)) != sizeof(EpdGlyph)) {
-      LOG_ERR("SDCF", "Prewarm: short glyph read (style %u, glyph %d)", styleIdx, gIdx);
+    auto* dst = reinterpret_cast<uint8_t*>(&s.miniGlyphs[mapIdx]);
+    const uint8_t* rec = glyphWin.readRecord(i, validCount, sizeof(EpdGlyph), dst, glyphOffset, &glyphCtx);
+    if (!rec) {
+      LOG_ERR("SDCF", "Prewarm: failed to read glyph %d (style %u)", mappings[mapIdx].globalIndex, styleIdx);
       freeStyleMiniData(s);
       return static_cast<int>(cpCount);
     }
+    if (rec != dst) memcpy(dst, rec, sizeof(EpdGlyph));
     // A corrupt entry draws as nothing rather than reading its wrong bytes as pixels.
     if (!glyphEntryValid(s, s.miniGlyphs[mapIdx], mappings[mapIdx].codepoint)) s.miniGlyphs[mapIdx] = EpdGlyph{};
-    lastReadIndex = gIdx;
   }
+  glyphWin.release();
 
   // Mapping is no longer needed once glyph metadata has been read.
   mappings.reset();
@@ -1570,9 +1666,19 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
 
 #ifdef BOARD_HAS_PSRAM
     if (!bitmapReadBuffer_ && validCount > 1) bitmapReadBuffer_ = HalMemory::allocatePsram(BITMAP_READ_BYTES);
+    uint8_t* const bmpBatchBuf = bitmapReadBuffer_.get();
+    const size_t bmpBatchCap = bmpBatchBuf ? BITMAP_READ_BYTES : 0;
+    constexpr uint64_t bmpGapMax = 1024;
+#else
+    constexpr size_t NON_PSRAM_BITMAP_BATCH_BYTES = 2048;
+    auto nonPsramBmpBatch =
+        (validCount > 1) ? makeUniqueNoThrow<uint8_t[]>(NON_PSRAM_BITMAP_BATCH_BYTES) : nullptr;
+    uint8_t* const bmpBatchBuf = nonPsramBmpBatch.get();
+    const size_t bmpBatchCap = bmpBatchBuf ? NON_PSRAM_BITMAP_BATCH_BYTES : 0;
+    constexpr uint64_t bmpGapMax = 512;
+#endif
     uint32_t batchStart = 0;
     uint32_t batchEnd = 0;
-#endif
     uint32_t miniBitmapOffset = 0;
     uint32_t lastBitmapEnd = UINT32_MAX;
     for (uint32_t i = 0; i < validCount; i++) {
@@ -1585,8 +1691,7 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
       }
 
       uint32_t fileOff = s.bitmapFileOffset + glyph.dataOffset;
-#ifdef BOARD_HAS_PSRAM
-      if (bitmapReadBuffer_ && glyph.dataLength <= BITMAP_READ_BYTES) {
+      if (bmpBatchBuf && glyph.dataLength <= bmpBatchCap) {
         if (fileOff < batchStart || static_cast<uint64_t>(fileOff) + glyph.dataLength > batchEnd) {
           batchStart = fileOff;
           batchEnd = fileOff + glyph.dataLength;
@@ -1596,8 +1701,8 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
             if (!candidate.dataLength) continue;
             const uint64_t start = static_cast<uint64_t>(s.bitmapFileOffset) + candidate.dataOffset;
             const uint64_t end = start + candidate.dataLength;
-            if (start > static_cast<uint64_t>(batchEnd) + 1024 ||
-                end > static_cast<uint64_t>(batchStart) + BITMAP_READ_BYTES)
+            if (start > static_cast<uint64_t>(batchEnd) + bmpGapMax ||
+                end > static_cast<uint64_t>(batchStart) + bmpBatchCap)
               break;
             batchEnd = std::max(batchEnd, static_cast<uint32_t>(end));
           }
@@ -1610,17 +1715,15 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
             ++seekCount;
           }
           const size_t bytes = batchEnd - batchStart;
-          if (file.read(bitmapReadBuffer_.get(), bytes) != static_cast<int>(bytes)) {
+          if (file.read(bmpBatchBuf, bytes) != static_cast<int>(bytes)) {
             LOG_ERR("SDCF", "Prewarm: short bitmap batch (style %u)", styleIdx);
             freeStyleMiniData(s);
             return static_cast<int>(cpCount);
           }
           lastBitmapEnd = batchEnd;
         }
-        memcpy(s.miniBitmap + miniBitmapOffset, bitmapReadBuffer_.get() + (fileOff - batchStart), glyph.dataLength);
-      } else
-#endif
-      {
+        memcpy(s.miniBitmap + miniBitmapOffset, bmpBatchBuf + (fileOff - batchStart), glyph.dataLength);
+      } else {
         if (fileOff != lastBitmapEnd) {
           if (!file.seekSet(fileOff)) {
             LOG_ERR("SDCF", "Prewarm: failed to seek to bitmap (style %u)", styleIdx);
@@ -1653,8 +1756,8 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
   bool ligaturesOk = false;
   bool kernOk = false;
   if (!metadataOnly && loadKernLig) {
-    ligaturesOk = loadStyleLigatures(s);
-    if (ligaturesOk) kernOk = buildMiniKernMatrix(s, codepoints, cpCount);
+    ligaturesOk = loadStyleLigatures(s, &file);
+    if (ligaturesOk) kernOk = buildMiniKernMatrix(s, codepoints, cpCount, &file);
   }
 
   // Populate miniData and swap
@@ -1875,7 +1978,7 @@ int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCoun
     std::sort(mappings.get(), mappings.get() + needCount,
               [](const CpIdx& a, const CpIdx& b) { return a.glyphIndex < b.glyphIndex; });
 
-    // Open file once and read advanceX for each needed glyph.
+    // Open file once and read advanceX for each needed glyph via a 2 KB coalesced window.
     HalFile file;
     if (!Storage.openFileForRead("SDCF", filePath_, file)) {
       LOG_ERR("SDCF", "buildAdvanceTable: failed to open .cpfont for style %u", si);
@@ -1889,27 +1992,32 @@ int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCoun
       continue;
     }
 
+    constexpr uint32_t ADV_WIN_BYTES = 2048;
+    constexpr uint32_t ADV_GAP_MAX = 512;
+    struct AdvGlyphCtx {
+      uint32_t baseOffset;
+      const CpIdx* mappings;
+    } advCtx{s.glyphsFileOffset, mappings.get()};
+    const auto advOffset = [](const void* raw, const uint32_t idx) -> uint32_t {
+      const auto* c = static_cast<const AdvGlyphCtx*>(raw);
+      return c->baseOffset + static_cast<uint32_t>(c->mappings[idx].glyphIndex) * sizeof(EpdGlyph);
+    };
+    CoalescedReadWindow win(file, ADV_WIN_BYTES, ADV_GAP_MAX, needCount > 1);
     uint32_t fetched = 0;
     EpdGlyph tempGlyph;
-    int32_t lastReadIndex = INT32_MIN;
     for (uint32_t i = 0; i < needCount; i++) {
-      int32_t gIdx = mappings[i].glyphIndex;
-      uint32_t fileOff = s.glyphsFileOffset + static_cast<uint32_t>(gIdx) * sizeof(EpdGlyph);
-      if (gIdx != lastReadIndex + 1) {
-        if (!file.seekSet(fileOff)) {
-          LOG_ERR("SDCF", "buildAdvanceTable: failed to seek to glyph %d (style %u)", gIdx, si);
-          break;
-        }
-      }
-      if (file.read(reinterpret_cast<uint8_t*>(&tempGlyph), sizeof(EpdGlyph)) != sizeof(EpdGlyph)) {
-        LOG_ERR("SDCF", "buildAdvanceTable: short glyph read (style %u, glyph %d)", si, gIdx);
+      auto* dst = reinterpret_cast<uint8_t*>(&tempGlyph);
+      const uint8_t* rec = win.readRecord(i, needCount, sizeof(EpdGlyph), dst, advOffset, &advCtx);
+      if (!rec) {
+        LOG_ERR("SDCF", "buildAdvanceTable: failed to read glyph %d (style %u)", mappings[i].glyphIndex, si);
         break;
       }
-      lastReadIndex = gIdx;
+      if (rec != dst) memcpy(dst, rec, sizeof(EpdGlyph));
       staged[fetched].codepoint = mappings[i].codepoint;
       staged[fetched].advanceX = glyphEntryValid(s, tempGlyph, mappings[i].codepoint) ? tempGlyph.advanceX : 0;
       fetched++;
     }
+    win.release();
     file.close();
 
     if (fetched > 0) {

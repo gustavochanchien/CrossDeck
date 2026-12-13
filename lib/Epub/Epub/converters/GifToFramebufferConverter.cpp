@@ -148,7 +148,7 @@ void renderCanvasRow(const uint8_t* grayRow, int srcY, GifContext& ctx) {
     const bool caching = ctx.caching;
     DirectCacheWriter cw;
     if (caching) {
-      if (!ctx.cache.advanceTo(dstY)) {
+      if (!ctx.cache.ensureRange(dstY, dstY + 1)) {
         ctx.success = false;
         return;
       } else {

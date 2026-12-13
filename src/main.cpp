@@ -59,6 +59,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/CrossPointWebServer.h"
+#include "network/OtaHealthGate.h"
 #include "util/BootDiag.h"
 #include <HalEpdTrace.h>
 #include "network/WeatherSync.h"
@@ -241,6 +242,9 @@ static void idleDisplayWhileAwake() {
 // carry the live state across the reboot instead of re-deriving it from
 // settings. Cleared with the magic in setup().
 static void armSilentReboot(const uint32_t target) {
+  // ESP.restart() goes back through the bootloader, which would roll back an
+  // update still on probation.
+  ota_health::confirmBeforeReset(activityManager.hasPaintedFrame());
   BootDiag::markCleanShutdown(BootDiag::Shutdown::Restart);
   silentRebootTarget = target;
   silentRebootPayload = Frontlight.isOn() ? SILENT_REBOOT_LIGHT_ON : 0;
@@ -653,6 +657,9 @@ static bool holdSleepWhileUsbPowered() {
 // Enter deep sleep mode
 void enterDeepSleep(bool fromTimeout = false) {
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
+  // Waking from deep sleep goes back through the bootloader, which would roll
+  // back an update still on probation.
+  ota_health::confirmBeforeReset(activityManager.hasPaintedFrame());
   BootDiag::markCleanShutdown(fromTimeout ? BootDiag::Shutdown::IdleTimeout : BootDiag::Shutdown::PowerButton);
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
 
@@ -789,6 +796,9 @@ void setup() {
 
   gpio.begin();
   powerManager.begin();
+  // Before anything below can sleep or restart: note whether this boot is a
+  // new firmware image still on rollback probation.
+  ota_health::begin();
 
   // Board TX-power ceiling. It can only be set once WiFi has started, so it is
   // applied on every STA/AP start rather than at each place that brings WiFi up.
@@ -856,6 +866,7 @@ void setup() {
     activityManager.goToFullScreenMessage("SD card error", EpdFontFamily::BOLD);
     return;
   }
+  ota_health::noteStorageReady();
 
   HalSystem::checkPanic();
   // After checkPanic() so a crash dump lands first; before any setup-time sleep.
@@ -1115,6 +1126,7 @@ void loop() {
 
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   mappedInputManager.update();
+  ota_health::tick(activityManager.hasPaintedFrame());
 
   // Bluetooth page turner, before the USB drive's early return: a card handed to USB stops the radio
   // before anything else.

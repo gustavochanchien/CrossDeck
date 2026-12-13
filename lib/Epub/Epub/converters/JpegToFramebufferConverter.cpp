@@ -261,7 +261,7 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
   DirectCacheWriter cw;
   int cacheOriginY = 0;
   if (caching) {
-    if (!ctx->cache.advanceTo(dstYStart)) {
+    if (!ctx->cache.ensureRange(dstYStart, dstYEnd)) {
       caching = false;
       ctx->caching = false;
     } else {
