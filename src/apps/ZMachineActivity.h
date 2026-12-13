@@ -47,6 +47,7 @@ class ZMachineActivity final : public Activity {
   void ensureGamesSeeded();
   void scanStories();
   bool openStory(int idx);
+  void stepVmSlice();
   void flushVmOutput();
   void appendWrappedText(const std::string& raw);
   void submitCommand(const std::string& cmd);
@@ -67,6 +68,9 @@ class ZMachineActivity final : public Activity {
   int cmdIdx = 0;
   std::string lastTypedCmd;
   std::string bannerMsg;
+  uint32_t turnWorkUsed = 0;
+  bool workingBannerShown = false;
+  bool pendingSaveRefresh = false;
   bool dirty = true;
 };
 
