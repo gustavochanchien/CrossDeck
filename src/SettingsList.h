@@ -387,7 +387,7 @@ inline bool isHiddenOnDevice(const SettingInfo& s) {
     case StrId::STR_FAST_UI_REFRESH:
       return !CrossPointSettings::fastUiRefreshSupported();
     case StrId::STR_KEYBOARD_STYLE:
-      return BoardConfig::hasTouch();
+      return BoardConfig::hasTouch() || !BoardConfig::hasHorizontalKeys();
     default:
       return false;
   }

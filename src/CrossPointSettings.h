@@ -587,6 +587,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   static bool fastUiRefreshSupported() { return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3; }
   // Keyboard input style (Standard / 4-Key Huffman / D-Pad QWERTY) on non-touch boards.
   uint8_t keyboardStyle = KEYBOARD_STANDARD;
+  // First-boot on-device Setup Wizard completion flag (0 = run on first boot, 1 = completed).
+  // Persisted in /.crosspoint/settings.json on the SD card. Existing settings files without
+  // this key default to 1 on load so OTA updates do not interrupt existing setups.
+  uint8_t setupCompleted = 0;
   // Use book's embedded CSS styles for EPUB rendering (1 = enabled, 0 = disabled)
   uint8_t embeddedStyle = 1;
   // Book-embedded @font-face fonts (PublisherFonts); PSRAM boards only.

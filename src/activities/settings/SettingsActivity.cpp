@@ -32,6 +32,7 @@
 #include "SdCardFontSystem.h"
 #include "SdFirmwareUpdateActivity.h"
 #include "SettingsList.h"
+#include "SetupWizardActivity.h"
 #include "SilentRestart.h"
 #include "StatusBarSettingsActivity.h"
 #include "TextSettingsActivity.h"
@@ -109,7 +110,7 @@ bool belongsToControlsGroup(const SettingInfo& setting, ControlsGroup group) {
 }
 
 // Device-only action rows added per section, beyond the shared list.
-constexpr size_t EXTRA_ROWS_PER_SECTION = 6;
+constexpr size_t EXTRA_ROWS_PER_SECTION = 8;
 }  // namespace
 
 void SettingsActivity::rebuildSettings() {
@@ -139,6 +140,7 @@ void SettingsActivity::rebuildSettings() {
   // Language leads so a user stuck in an unfamiliar language finds it first.
   addAction(SettingsSection::General, StrId::STR_LANGUAGE, SettingAction::Language);
   addAction(SettingsSection::General, StrId::STR_KEYBOARD_LAYOUTS, SettingAction::KeyboardLayouts);
+  addAction(SettingsSection::General, StrId::STR_SETUP_WIZARD, SettingAction::SetupWizard);
   addAction(SettingsSection::Reader, StrId::STR_TEXT_SETTINGS, SettingAction::TextSettings);
   addAction(SettingsSection::Reader, StrId::STR_MANAGE_FONTS, SettingAction::DownloadFonts);
   const bool canRemapFront = !BoardConfig::hasTouch() && BoardConfig::hasHorizontalKeys();
@@ -615,6 +617,13 @@ void SettingsActivity::toggleSelectedSetting() {
           startActivityForResult(std::move(activity), nullptr);
         } else {
           LOG_ERR("SETTINGS", "OOM: KeyboardLayoutsActivity");
+        }
+        break;
+      case SettingAction::SetupWizard:
+        if (auto activity = makeUniqueNoThrow<SetupWizardActivity>(renderer, mappedInput, /*firstBoot=*/false)) {
+          startActivityForResult(std::move(activity), [this](const ActivityResult&) { rebuildSettings(); });
+        } else {
+          LOG_ERR("SETTINGS", "OOM: SetupWizardActivity");
         }
         break;
       case SettingAction::About:

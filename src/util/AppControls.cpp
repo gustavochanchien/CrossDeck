@@ -46,7 +46,7 @@ AppControlScope AppControlsStore::scopeForActivity(const char* name) {
   if (std::strcmp(name, "Chess") == 0 || std::strcmp(name, "Minesweeper") == 0 ||
       std::strcmp(name, "Battleship") == 0 || std::strcmp(name, "TicTacToe") == 0 ||
       std::strcmp(name, "Mastermind") == 0 || std::strcmp(name, "Calculator") == 0 ||
-      std::strcmp(name, "Todo") == 0 || std::strcmp(name, "FluidLab") == 0 || std::strcmp(name, "Magic8Ball") == 0 ||
+      std::strcmp(name, "Todo") == 0 || std::strcmp(name, "Benchmark") == 0 || std::strcmp(name, "Magic8Ball") == 0 ||
       std::strcmp(name, "DailyQuotes") == 0 || std::strcmp(name, "QrWallet") == 0 ||
       std::strcmp(name, "QrExport") == 0 || std::strcmp(name, "ZMachine") == 0 || std::strcmp(name, "WasmApp") == 0) {
     return AppControlScope::GamesAndApps;

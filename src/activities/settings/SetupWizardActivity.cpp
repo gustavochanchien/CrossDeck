@@ -1,0 +1,446 @@
+#include "SetupWizardActivity.h"
+
+#include <BoardConfig.h>
+#include <GfxRenderer.h>
+#include <I18n.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <iterator>
+
+#include "CrossPointSettings.h"
+#include "I18nKeys.h"
+#include "MappedInputManager.h"
+#include "components/UITheme.h"
+#include "fontIds.h"
+
+namespace fui = freeink::ui;
+
+namespace {
+
+constexpr int kPreviewPanelHeight = 148;
+constexpr int kPreviewBottomGap = 14;
+
+constexpr StrId kControlPresetLabels[5] = {
+    StrId::STR_FRONT_LAYOUT_LCBR, StrId::STR_FRONT_LAYOUT_LBCR, StrId::STR_FRONT_LAYOUT_BCLR,
+    StrId::STR_FRONT_LAYOUT_LRBC, StrId::STR_FRONT_LAYOUT_BCRL,
+};
+
+constexpr StrId kKeyboardStyleLabels[3] = {
+    StrId::STR_KB_STYLE_STANDARD,
+    StrId::STR_KB_STYLE_HUFFMAN,
+    StrId::STR_KB_STYLE_DPAD_QWERTY,
+};
+
+constexpr StrId kKeyboardStyleDescs[3] = {
+    StrId::STR_SETUP_KB_DESC_STANDARD,
+    StrId::STR_SETUP_KB_DESC_HUFFMAN,
+    StrId::STR_SETUP_KB_DESC_DPAD,
+};
+
+void drawFittedCenteredLabel(const GfxRenderer& renderer, const int x, const int y, const int w, const int h,
+                             const char* text, const int primaryFont, const int fallbackFont,
+                             const EpdFontFamily::Style style = EpdFontFamily::REGULAR) {
+  if (!text || text[0] == '\0') return;
+  const int maxW = std::max(8, w - 8);
+  int fontId = primaryFont;
+  int textW = renderer.getTextWidth(fontId, text, style);
+  if (textW > maxW && fallbackFont != primaryFont) {
+    fontId = fallbackFont;
+    textW = renderer.getTextWidth(fontId, text, style);
+  }
+  const int lineH = renderer.getLineHeight(fontId);
+  const int ty = y + (h - lineH) / 2;
+  if (textW <= maxW) {
+    renderer.drawText(fontId, x + (w - textW) / 2, ty, text, true, style);
+  } else {
+    const auto truncated = renderer.truncatedText(fontId, text, maxW, style);
+    const int truncW = renderer.getTextWidth(fontId, truncated.c_str(), style);
+    renderer.drawText(fontId, x + (w - truncW) / 2, ty, truncated.c_str(), true, style);
+  }
+}
+
+}  // namespace
+
+SetupWizardActivity::SetupWizardActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const bool firstBoot)
+    : UiListActivity("SetupWizard", renderer, mappedInput), firstBoot(firstBoot) {}
+
+bool SetupWizardActivity::hasButtonSteps() { return !BoardConfig::hasTouch() && BoardConfig::hasHorizontalKeys(); }
+
+bool SetupWizardActivity::isLastStep() const {
+  return !hasButtonSteps() || step == Step::Keyboard;
+}
+
+int SetupWizardActivity::listCount() const {
+  switch (step) {
+    case Step::Language:
+      return kLangCount;
+    case Step::Controls:
+      return kControlPresetCount;
+    case Step::Keyboard:
+      return kKeyboardStyleCount;
+  }
+  return kLangCount;
+}
+
+void SetupWizardActivity::onEnter() {
+  UiListActivity::onEnter();
+  step = Step::Language;
+  madeChanges = false;
+  enterStep(Step::Language);
+}
+
+bool SetupWizardActivity::handleHomeGesture() {
+  if (!firstBoot) return false;
+  finishWizard(/*saveSettings=*/true);
+  return true;
+}
+
+void SetupWizardActivity::enterStep(const Step nextStep) {
+  step = nextStep;
+  nav.reset();
+
+  switch (step) {
+    case Step::Language: {
+      const auto currentLang = static_cast<uint8_t>(I18N.getLanguage());
+      const auto* begin = std::begin(SORTED_LANGUAGE_INDICES);
+      const auto* end = std::end(SORTED_LANGUAGE_INDICES);
+      const auto* it = std::find(begin, end, currentLang);
+      nav.selected = (it != end) ? static_cast<int>(std::distance(begin, it)) : 0;
+      break;
+    }
+    case Step::Controls: {
+      const uint8_t preset = SETTINGS.frontButtonPresetIndex();
+      nav.selected = preset < kControlPresetCount ? static_cast<int>(preset) : 0;
+      break;
+    }
+    case Step::Keyboard: {
+      nav.selected = SETTINGS.keyboardStyle < kKeyboardStyleCount ? static_cast<int>(SETTINGS.keyboardStyle) : 0;
+      break;
+    }
+  }
+
+  rebuildRowsForCurrentStep();
+  closeRouting();
+}
+
+void SetupWizardActivity::rebuildRowsForCurrentStep() {
+  switch (step) {
+    case Step::Language: {
+      const auto currentLang = static_cast<uint8_t>(I18N.getLanguage());
+      for (int i = 0; i < kLangCount; ++i) {
+        fui::ListItem item;
+        item.label = I18N.getLanguageName(static_cast<Language>(SORTED_LANGUAGE_INDICES[i]));
+        if (SORTED_LANGUAGE_INDICES[i] == currentLang) {
+          item.value = tr(STR_SELECTED);
+        }
+        item.actionValue = static_cast<int16_t>(i);
+        rowItems[i] = item;
+      }
+      break;
+    }
+    case Step::Controls: {
+      const uint8_t activePreset = SETTINGS.frontButtonPresetIndex();
+      for (int i = 0; i < kControlPresetCount; ++i) {
+        fui::ListItem item;
+        item.label = I18N.get(kControlPresetLabels[i]);
+        if (activePreset == static_cast<uint8_t>(i)) {
+          item.value = tr(STR_SELECTED);
+        } else if (i == CrossPointSettings::PRESET_LEFT_CONFIRM_BACK_RIGHT) {
+          item.value = tr(STR_DEFAULT_VALUE);
+        }
+        item.actionValue = static_cast<int16_t>(i);
+        rowItems[i] = item;
+      }
+      break;
+    }
+    case Step::Keyboard: {
+      for (int i = 0; i < kKeyboardStyleCount; ++i) {
+        fui::ListItem item;
+        item.label = I18N.get(kKeyboardStyleLabels[i]);
+        if (SETTINGS.keyboardStyle == static_cast<uint8_t>(i)) {
+          item.value = tr(STR_SELECTED);
+        } else if (i == CrossPointSettings::KEYBOARD_STANDARD) {
+          item.value = tr(STR_DEFAULT_VALUE);
+        }
+        item.actionValue = static_cast<int16_t>(i);
+        rowItems[i] = item;
+      }
+      break;
+    }
+  }
+}
+
+void SetupWizardActivity::finishWizard(const bool saveSettings) {
+  if (firstBoot) {
+    SETTINGS.setupCompleted = 1;
+  }
+  if (firstBoot || saveSettings || madeChanges) {
+    SETTINGS.saveToFile();
+  }
+  if (firstBoot) {
+    onGoHome();
+  } else {
+    finish();
+  }
+}
+
+void SetupWizardActivity::activateIndex(const int index) {
+  if (index < 0 || index >= listCount()) return;
+  app.clearTapFlash();
+  nav.selected = index;
+
+  switch (step) {
+    case Step::Language: {
+      const uint8_t langIndex = SORTED_LANGUAGE_INDICES[index];
+      {
+        RenderLock lock(*this);
+        I18N.setLanguage(static_cast<Language>(langIndex));
+        SETTINGS.language = langIndex;
+        madeChanges = true;
+        if (hasButtonSteps()) {
+          enterStep(Step::Controls);
+        }
+      }
+      if (!hasButtonSteps()) {
+        finishWizard(/*saveSettings=*/true);
+        return;
+      }
+      requestUpdate();
+      break;
+    }
+    case Step::Controls: {
+      {
+        RenderLock lock(*this);
+        SETTINGS.applyFrontButtonPreset(static_cast<uint8_t>(index));
+        SETTINGS.crossdeckNavVersion = 2;
+        madeChanges = true;
+        enterStep(Step::Keyboard);
+      }
+      requestUpdate();
+      break;
+    }
+    case Step::Keyboard: {
+      SETTINGS.keyboardStyle = static_cast<uint8_t>(index);
+      madeChanges = true;
+      finishWizard(/*saveSettings=*/true);
+      break;
+    }
+  }
+}
+
+void SetupWizardActivity::onBackButton() {
+  app.clearTapFlash();
+  switch (step) {
+    case Step::Language:
+      finishWizard(/*saveSettings=*/false);
+      return;
+    case Step::Controls: {
+      RenderLock lock(*this);
+      enterStep(Step::Language);
+      break;
+    }
+    case Step::Keyboard: {
+      RenderLock lock(*this);
+      enterStep(Step::Controls);
+      break;
+    }
+  }
+  requestUpdate();
+}
+
+const char* SetupWizardActivity::stepSubtitle() const {
+  switch (step) {
+    case Step::Language:
+      return tr(STR_SETUP_CHOOSE_LANGUAGE);
+    case Step::Controls:
+      return tr(STR_SETUP_CHOOSE_CONTROLS);
+    case Step::Keyboard:
+      return tr(STR_SETUP_CHOOSE_KEYBOARD);
+  }
+  return tr(STR_SETUP_CHOOSE_LANGUAGE);
+}
+
+void SetupWizardActivity::drawChrome() {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int pageWidth = renderer.getScreenWidth();
+
+  char stepBadge[8] = {};
+  const char* subtitleTag = nullptr;
+  if (hasButtonSteps()) {
+    snprintf(stepBadge, sizeof(stepBadge), "%u/3", static_cast<unsigned>(step) + 1u);
+    subtitleTag = stepBadge;
+  }
+
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_SETUP_WELCOME),
+                 subtitleTag);
+  GUI.drawSubHeader(renderer, Rect{0, metrics.topPadding + metrics.headerHeight, pageWidth, metrics.tabBarHeight},
+                    stepSubtitle());
+}
+
+void SetupWizardActivity::buildScreen(UiScreen& screen) {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int topMargin = safe.y + metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight;
+  int bottomMargin = renderer.getScreenHeight() - (safe.y + safe.height);
+  if (step != Step::Language) {
+    bottomMargin += kPreviewPanelHeight + kPreviewBottomGap + metrics.verticalSpacing;
+  }
+
+  screen.setContentMarginFromScreen(fui::Insets{
+      static_cast<int16_t>(topMargin),
+      static_cast<int16_t>(renderer.getScreenWidth() - (safe.x + safe.width)),
+      static_cast<int16_t>(bottomMargin),
+      static_cast<int16_t>(safe.x),
+  });
+  screen.spacer(static_cast<int16_t>(metrics.verticalSpacing));
+
+  fui::ListProps props;
+  props.items = rowItems;
+  props.count = static_cast<uint16_t>(listCount());
+  props.action = ACTION_ROW;
+  props.inputMask = fui::InputTouch;  // physical buttons stay in loop()
+  props.valueInset = 8;
+  props.labelText = mappedInput.hasTouch() ? screen.theme().bodyText : screen.theme().smallText;
+  props.labelText.maxLines = 2;
+  syncListViewport(screen, props);
+  screen.list(props);
+}
+
+void SetupWizardActivity::drawControlsPreview(const Rect& card) const {
+  renderer.fillRoundedRect(card.x, card.y, card.width, card.height, 8, Color::White);
+  renderer.drawRoundedRect(card.x, card.y, card.width, card.height, 1, 8, true);
+
+  const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
+  drawFittedCenteredLabel(renderer, card.x + 8, card.y + 8, card.width - 16, smallH + 2, tr(STR_FRONT_BUTTONS_SHORT),
+                          SMALL_FONT_ID, SMALL_FONT_ID);
+
+  const int selected = nav.selected;
+  const uint8_t preset = (selected >= 0 && selected < kControlPresetCount)
+                             ? static_cast<uint8_t>(selected)
+                             : CrossPointSettings::PRESET_LEFT_CONFIRM_BACK_RIGHT;
+  uint8_t hwBack = 0, hwConfirm = 0, hwLeft = 0, hwRight = 0;
+  CrossPointSettings::frontButtonsForPreset(preset, hwBack, hwConfirm, hwLeft, hwRight);
+
+  const auto roleForHw = [&](const uint8_t hw) -> const char* {
+    if (hw == hwBack) return tr(STR_KB_BACK_SHORT);
+    if (hw == hwConfirm) return tr(STR_SELECT);
+    if (hw == hwLeft) return tr(STR_DIR_LEFT);
+    if (hw == hwRight) return tr(STR_DIR_RIGHT);
+    return "-";
+  };
+
+  const auto buttons = MappedInputManager::frontButtonsInPhysicalOrder();
+  constexpr int padX = 12;
+  constexpr int gap = 8;
+  const int keyW = (card.width - padX * 2 - gap * 3) / 4;
+  const int keyY = card.y + 14 + smallH + 8;
+  const int keyH = card.height - (keyY - card.y) - 14;
+
+  for (int i = 0; i < 4; ++i) {
+    const int kx = card.x + padX + i * (keyW + gap);
+    renderer.drawRoundedRect(kx, keyY, keyW, keyH, 2, 6, true);
+
+    char numBuf[2] = {static_cast<char>('1' + i), '\0'};
+    drawFittedCenteredLabel(renderer, kx, keyY + 5, keyW, smallH, numBuf, SMALL_FONT_ID, SMALL_FONT_ID);
+    renderer.drawLine(kx + 10, keyY + smallH + 8, kx + keyW - 10, keyY + smallH + 8, 1, true);
+
+    const int roleY = keyY + smallH + 10;
+    const int roleH = std::max(16, keyH - smallH - 14);
+    drawFittedCenteredLabel(renderer, kx + 2, roleY, keyW - 4, roleH, roleForHw(buttons[i]), UI_10_FONT_ID,
+                            SMALL_FONT_ID, EpdFontFamily::BOLD);
+  }
+}
+
+void SetupWizardActivity::drawKeyboardPreview(const Rect& card) const {
+  renderer.fillRoundedRect(card.x, card.y, card.width, card.height, 8, Color::White);
+  renderer.drawRoundedRect(card.x, card.y, card.width, card.height, 1, 8, true);
+
+  const int selected = nav.selected;
+  const int idx = (selected >= 0 && selected < kKeyboardStyleCount) ? selected : 0;
+
+  // Compact visual silhouette at the top of the card showing each keyboard's structure.
+  const int diagY = card.y + 12;
+  const int diagH = 38;
+  if (idx == CrossPointSettings::KEYBOARD_HUFFMAN) {
+    constexpr int gap = 8;
+    const int totalW = std::min(card.width - 32, 320);
+    const int startX = card.x + (card.width - totalW) / 2;
+    const int keyW = (totalW - gap * 3) / 4;
+    for (int i = 0; i < 4; ++i) {
+      const int kx = startX + i * (keyW + gap);
+      renderer.drawRoundedRect(kx, diagY + 4, keyW, diagH - 8, 2, 5, true);
+      char numBuf[2] = {static_cast<char>('1' + i), '\0'};
+      drawFittedCenteredLabel(renderer, kx, diagY + 4, keyW, diagH - 8, numBuf, SMALL_FONT_ID, SMALL_FONT_ID,
+                              EpdFontFamily::BOLD);
+    }
+  } else if (idx == CrossPointSettings::KEYBOARD_DPAD_QWERTY) {
+    const int totalW = std::min(card.width - 32, 320);
+    const int startX = card.x + (card.width - totalW) / 2;
+    const int dpadW = 72;
+    const int cx = startX + dpadW / 2;
+    const int cy = diagY + diagH / 2;
+    renderer.drawRoundedRect(cx - 10, diagY + 2, 20, diagH - 4, 1, 3, true);
+    renderer.drawRoundedRect(startX + 10, cy - 8, dpadW - 20, 16, 1, 3, true);
+
+    const int gridX = startX + dpadW + 14;
+    const int gridW = totalW - dpadW - 14;
+    constexpr int cols = 7;
+    constexpr int gap = 4;
+    const int kw = (gridW - gap * (cols - 1)) / cols;
+    for (int r = 0; r < 2; ++r) {
+      for (int c = 0; c < cols; ++c) {
+        const int kx = gridX + c * (kw + gap);
+        const int ky = diagY + 3 + r * 17;
+        const bool focus = (r == 0 && c == 2);
+        renderer.drawRoundedRect(kx, ky, kw, 13, focus ? 2 : 1, 3, true);
+      }
+    }
+  } else {
+    const int totalW = std::min(card.width - 32, 320);
+    const int startX = card.x + (card.width - totalW) / 2;
+    constexpr int cols = 9;
+    constexpr int gap = 4;
+    const int kw = (totalW - gap * (cols - 1)) / cols;
+    for (int r = 0; r < 2; ++r) {
+      for (int c = 0; c < cols; ++c) {
+        const int kx = startX + c * (kw + gap);
+        const int ky = diagY + 3 + r * 17;
+        const bool focus = (r == 0 && c == 0);
+        if (focus) {
+          renderer.fillRoundedRect(kx, ky, kw, 13, 3, Color::Black);
+        } else {
+          renderer.drawRoundedRect(kx, ky, kw, 13, 1, 3, true);
+        }
+      }
+    }
+  }
+
+  const int textTop = diagY + diagH + 8;
+  const Rect descBounds{card.x + 14, textTop, card.width - 28, std::max(24, card.y + card.height - textTop - 10)};
+  UITheme::drawCenteredWrappedText(renderer, descBounds, UI_10_FONT_ID, I18N.get(kKeyboardStyleDescs[idx]), 3, true,
+                                   EpdFontFamily::REGULAR, UITheme::TextVerticalAlignment::CENTER);
+}
+
+void SetupWizardActivity::drawFooter() {
+  if (step != Step::Language) {
+    const auto& metrics = UITheme::getInstance().getMetrics();
+    const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+    const int padX = metrics.contentSidePadding;
+    const Rect card{safe.x + padX, safe.y + safe.height - kPreviewBottomGap - kPreviewPanelHeight,
+                    safe.width - padX * 2, kPreviewPanelHeight};
+    if (step == Step::Controls) {
+      drawControlsPreview(card);
+    } else if (step == Step::Keyboard) {
+      drawKeyboardPreview(card);
+    }
+  }
+
+  const char* backLabel = (firstBoot && step == Step::Language) ? tr(STR_SETUP_SKIP) : tr(STR_BACK);
+  const char* confirmLabel = isLastStep() ? tr(STR_DONE) : tr(STR_SETUP_NEXT);
+  const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+  const auto hints = mappedInput.mapMenuHints(backLabel, confirmLabel, sideHoriz ? tr(STR_DIR_UP) : "^",
+                                              sideHoriz ? tr(STR_DIR_DOWN) : "v");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
+}

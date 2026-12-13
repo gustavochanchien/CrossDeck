@@ -34,6 +34,7 @@
 #include "reader/RemoteTurnGate.h"
 #include "settings/OpdsServerListActivity.h"
 #include "settings/SettingsListActivity.h"
+#include "settings/SetupWizardActivity.h"
 #include "util/AppControls.h"
 #include "util/BmpViewerActivity.h"
 #include "util/FrontlightPanelActivity.h"
@@ -439,6 +440,16 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
   replaceActivity(std::make_unique<HomeActivity>(renderer, mappedInput, initialMenuItem, cleanInitialRefresh));
 }
 void ActivityManager::goToCrashReport() { replaceActivity(std::make_unique<CrashActivity>(renderer, mappedInput)); }
+
+void ActivityManager::goToSetupWizard() {
+  auto activity = makeUniqueNoThrow<SetupWizardActivity>(renderer, mappedInput, /*firstBoot=*/true);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: SetupWizardActivity");
+    goHome();
+    return;
+  }
+  replaceActivity(std::move(activity));
+}
 
 void ActivityManager::pushActivity(std::unique_ptr<Activity>&& activity) {
   mappedInput.resetHomeButtonInput();

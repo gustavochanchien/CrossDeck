@@ -1060,6 +1060,10 @@ void setup() {
     // through to the sleep-wake "resume reader" logic, which fires on stale
     // openEpubPath + lastSleepFromReader from a prior session.
     activityManager.goHome();
+  } else if (SETTINGS.setupCompleted == 0) {
+    // First-boot setup on a fresh SD card (or explicitly reset in settings.json):
+    // let the user pick language, controls, and keyboard style before entering Home.
+    activityManager.goToSetupWizard();
   } else if (APP_STATE.openEpubPath.empty() || !APP_STATE.lastSleepFromReader ||
              (!isSharedBackPower && mappedInputManager.isPressed(MappedInputManager::Button::Back)) ||
              APP_STATE.readerActivityLoadCount > 0) {

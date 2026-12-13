@@ -31,7 +31,7 @@ enum class AppIconId : uint8_t {
   News = 4,
   Calc = 5,
   Dice = 6,
-  Fluid = 7,
+  Benchmark = 7,
   Minesweeper = 8,
   Book = 9,
   Gamepad = 10,

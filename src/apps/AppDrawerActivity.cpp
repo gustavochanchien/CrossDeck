@@ -8,6 +8,7 @@
 
 #include "AppManagerActivity.h"
 #include "AppRegistry.h"
+#include "ListScrollHelper.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 
@@ -95,14 +96,16 @@ void drawAppBadgeIcon(GfxRenderer& renderer, const AppIconId icon, const int x, 
       renderer.drawText(SMALL_FONT_ID, x + (36 - tw) / 2, y + 10, "8", fg, EpdFontFamily::BOLD);
       break;
     }
-    case AppIconId::Fluid: {
-      // Cluster of fluid droplets inside tilt beaker
-      renderer.drawRoundedRect(x + 7, y + 7, 22, 22, 2, 4, fg);
-      renderer.fillRoundedRect(x + 10, y + 20, 5, 5, 2, fgCol);
-      renderer.fillRoundedRect(x + 16, y + 21, 5, 5, 2, fgCol);
-      renderer.fillRoundedRect(x + 22, y + 19, 5, 5, 2, fgCol);
-      renderer.fillRoundedRect(x + 13, y + 14, 4, 4, 2, fgCol);
-      renderer.fillRoundedRect(x + 20, y + 13, 4, 4, 2, fgCol);
+    case AppIconId::Benchmark: {
+      // Diagnostic oscilloscope / gauge bars icon inside frame
+      renderer.drawRoundedRect(x + 6, y + 7, 24, 22, 2, 3, fg);
+      // 4 ascending calibration bars + pulse needle
+      renderer.fillRect(x + 10, y + 21, 3, 5, fg);
+      renderer.fillRect(x + 15, y + 17, 3, 9, fg);
+      renderer.fillRect(x + 20, y + 13, 3, 13, fg);
+      renderer.fillRect(x + 25, y + 10, 2, 16, fg);
+      renderer.drawLine(x + 10, y + 15, x + 16, y + 11, 2, fg);
+      renderer.drawLine(x + 16, y + 11, x + 22, y + 13, 2, fg);
       break;
     }
     case AppIconId::Minesweeper: {
@@ -146,6 +149,65 @@ void drawManagerGlyph(GfxRenderer& renderer, const int x, const int y, const boo
     renderer.drawLine(x + 8, ly, x + 28, ly, 2, fg);
     const int kx = (row == 1) ? (x + 20) : (x + 13);
     renderer.fillRect(kx, ly - 3, 5, 7, fg);
+  }
+}
+
+void drawChevronTriangle(GfxRenderer& renderer, const int cx, const int cy, const bool down, const bool black = true) {
+  // Crisp 10x6 geometric triangle so the cue never depends on Unicode font glyph coverage.
+  const int xs[3] = {cx - 5, cx + 5, cx};
+  const int ys[3] = {down ? (cy - 3) : (cy + 3), down ? (cy - 3) : (cy + 3), down ? (cy + 3) : (cy - 3)};
+  renderer.fillPolygon(xs, ys, 3, black);
+}
+
+void drawVerticalScrollbar(GfxRenderer& renderer, const int x, const int y, const int w, const int h,
+                           const ListScrollMetrics& scroll) {
+  if (!scroll.overflows || h < 12) return;
+  renderer.drawRoundedRect(x, y, w, h, 1, 2, true);
+  if (scroll.thumbH > 0) {
+    renderer.fillRoundedRect(x, scroll.thumbY, w, scroll.thumbH, 2, Color::Black);
+  }
+}
+
+void drawOverflowFooter(GfxRenderer& renderer, const int areaX, const int areaW, const int footerY, const int footerH,
+                        const ListScrollMetrics& scroll) {
+  if (!scroll.overflows) return;
+
+  char label[64];
+  if (scroll.hiddenBelow > 0 && scroll.hiddenAbove > 0) {
+    std::snprintf(label, sizeof(label), "%d above · %d more below · %d/%d", scroll.hiddenAbove, scroll.hiddenBelow,
+                  scroll.curPage, scroll.numPages);
+  } else if (scroll.hiddenBelow > 0) {
+    std::snprintf(label, sizeof(label), "%d more below · Page %d/%d", scroll.hiddenBelow, scroll.curPage,
+                  scroll.numPages);
+  } else {
+    std::snprintf(label, sizeof(label), "%d above · Page %d/%d", scroll.hiddenAbove, scroll.curPage, scroll.numPages);
+  }
+
+  const auto style = (scroll.hiddenBelow > 0) ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+  const int textW = renderer.getTextWidth(SMALL_FONT_ID, label, style);
+  const int chevronPad = 20;  // Left & right chevron margin inside pill
+  const int pillW = std::min(areaW, textW + chevronPad * 2 + 12);
+  const int pillX = areaX + (areaW - pillW) / 2;
+  const int midY = footerY + footerH / 2;
+
+  renderer.fillRoundedRect(pillX, footerY, pillW, footerH, 10, Color::White);
+  renderer.drawRoundedRect(pillX, footerY, pillW, footerH, (scroll.hiddenBelow > 0) ? 2 : 1, 10, true);
+
+  const int textH = renderer.getLineHeight(SMALL_FONT_ID);
+  const int textY = footerY + std::max(1, (footerH - textH) / 2);
+  const std::string clipped = renderer.truncatedText(SMALL_FONT_ID, label, std::max(40, pillW - chevronPad * 2), style);
+  const int clippedW = renderer.getTextWidth(SMALL_FONT_ID, clipped.c_str(), style);
+  renderer.drawText(SMALL_FONT_ID, pillX + (pillW - clippedW) / 2, textY, clipped.c_str(), true, style);
+
+  if (scroll.hiddenAbove > 0 && scroll.hiddenBelow > 0) {
+    drawChevronTriangle(renderer, pillX + 12, midY, false, true);
+    drawChevronTriangle(renderer, pillX + pillW - 13, midY, true, true);
+  } else if (scroll.hiddenBelow > 0) {
+    drawChevronTriangle(renderer, pillX + 12, midY, true, true);
+    drawChevronTriangle(renderer, pillX + pillW - 13, midY, true, true);
+  } else if (scroll.hiddenAbove > 0) {
+    drawChevronTriangle(renderer, pillX + 12, midY, false, true);
+    drawChevronTriangle(renderer, pillX + pillW - 13, midY, false, true);
   }
 }
 
@@ -301,16 +363,29 @@ void AppDrawerActivity::render(RenderLock&&) {
   }
 
   const int gridTop = tabY + tabH + 10;
-  const int gridBottom = safe.y + safe.height - metrics.buttonHintsHeight - 10;
+  const int safeBottom = safe.y + safe.height;
+  constexpr int FOOTER_H = 24;
+  constexpr int SCROLLBAR_W = 5;
+  constexpr int SCROLLBAR_GAP = 6;
+  const int footerY = safeBottom - FOOTER_H - 6;
+  const int gridBottomFull = safeBottom - 8;
+  const int gridBottomWithFooter = footerY - 6;
   const int totalSlots = static_cast<int>(items.size()) + 1;
   const bool compact = reg.isCompactDrawer();
+
+  ListScrollMetrics scroll{};
 
   if (compact) {
     // Compact single-column App List (default): fits ~12 apps cleanly on one screen!
     constexpr int ROW_H = 46;
     constexpr int ROW_GAP = 5;
-    const int perPage = std::max(1, (gridBottom - gridTop + ROW_GAP) / (ROW_H + ROW_GAP));
-    const int pageStart = (selectedIdx / perPage) * perPage;
+    const int fullPerPage = std::max(1, (gridBottomFull - gridTop + ROW_GAP) / (ROW_H + ROW_GAP));
+    const bool overflows = (totalSlots > fullPerPage);
+    const int activeBottom = overflows ? gridBottomWithFooter : gridBottomFull;
+    const int perPage = std::max(1, (activeBottom - gridTop + ROW_GAP) / (ROW_H + ROW_GAP));
+    const int trackH = std::max(ROW_H, perPage * ROW_H + (perPage - 1) * ROW_GAP);
+    scroll = computePagedScrollMetrics(totalSlots, selectedIdx, perPage, gridTop, trackH);
+    const int listW = scroll.overflows ? (contentW - SCROLLBAR_W - SCROLLBAR_GAP) : contentW;
 
     if (items.empty() && activeTab == 4) {
       const int hintY = gridTop + ROW_H + 30;
@@ -319,18 +394,18 @@ void AppDrawerActivity::render(RenderLock&&) {
       renderer.drawCenteredText(SMALL_FONT_ID, hintY + 52, "or install via Hotspot Companion App.", true);
     }
 
-    for (int slot = pageStart; slot < std::min(totalSlots, pageStart + perPage); ++slot) {
-      const int rel = slot - pageStart;
+    for (int slot = scroll.startIdx; slot < scroll.startIdx + scroll.visibleCount; ++slot) {
+      const int rel = slot - scroll.startIdx;
       const int cx = safe.x + OUTER_X;
       const int cy = gridTop + rel * (ROW_H + ROW_GAP);
       const bool selected = (slot == selectedIdx);
       const bool isManagerRow = (slot == static_cast<int>(items.size()));
 
       if (selected) {
-        renderer.fillRoundedRect(cx, cy, contentW, ROW_H, 8, Color::Black);
+        renderer.fillRoundedRect(cx, cy, listW, ROW_H, 8, Color::Black);
       } else {
-        renderer.fillRoundedRect(cx, cy, contentW, ROW_H, 8, Color::White);
-        renderer.drawRoundedRect(cx, cy, contentW, ROW_H, 1, 8, true);
+        renderer.fillRoundedRect(cx, cy, listW, ROW_H, 8, Color::White);
+        renderer.drawRoundedRect(cx, cy, listW, ROW_H, 1, 8, true);
       }
 
       const int iconX = cx + 6;
@@ -342,7 +417,7 @@ void AppDrawerActivity::render(RenderLock&&) {
         renderer.drawText(UI_10_FONT_ID, textX, cy + 13, "App Manager", !selected, EpdFontFamily::BOLD);
         const char* tag = "Layout & Manage";
         const int tw = renderer.getTextWidth(SMALL_FONT_ID, tag);
-        renderer.drawText(SMALL_FONT_ID, cx + contentW - 12 - tw, cy + 15, tag, !selected);
+        renderer.drawText(SMALL_FONT_ID, cx + listW - 12 - tw, cy + 15, tag, !selected);
       } else {
         const AppDescriptor* app = items[static_cast<size_t>(slot)];
         drawAppBadgeIcon(renderer, app->icon, iconX, iconY, selected);
@@ -350,9 +425,9 @@ void AppDrawerActivity::render(RenderLock&&) {
         std::string tag = (app->source == AppSource::Wasm) ? "WASM" : categoryLabel(app->category);
         if (reg.isPinned(app->id)) tag = "* " + tag;
         const int tagW = renderer.getTextWidth(SMALL_FONT_ID, tag.c_str());
-        renderer.drawText(SMALL_FONT_ID, cx + contentW - 12 - tagW, cy + 15, tag.c_str(), !selected);
+        renderer.drawText(SMALL_FONT_ID, cx + listW - 12 - tagW, cy + 15, tag.c_str(), !selected);
 
-        const int availW = contentW - (textX - cx) - tagW - 22;
+        const int availW = listW - (textX - cx) - tagW - 22;
         const std::string titleStr =
             renderer.truncatedText(UI_10_FONT_ID, app->name.c_str(), std::max(60, availW), EpdFontFamily::BOLD);
         renderer.drawText(UI_10_FONT_ID, textX, cy + 3, titleStr.c_str(), !selected, EpdFontFamily::BOLD);
@@ -361,24 +436,21 @@ void AppDrawerActivity::render(RenderLock&&) {
       }
     }
 
-    if (totalSlots > perPage) {
-      const int curPage = selectedIdx / perPage + 1;
-      const int numPages = (totalSlots + perPage - 1) / perPage;
-      char pgBuf[16];
-      std::snprintf(pgBuf, sizeof(pgBuf), "%d/%d", curPage, numPages);
-      const int pw = renderer.getTextWidth(SMALL_FONT_ID, pgBuf, EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 76, headerY + 6, pgBuf, true, EpdFontFamily::BOLD);
-      (void)pw;
-    }
+    drawVerticalScrollbar(renderer, safe.x + OUTER_X + contentW - SCROLLBAR_W, gridTop, SCROLLBAR_W, trackH, scroll);
   } else {
     constexpr int COLS = 2;
     constexpr int GAP_X = 12;
     constexpr int GAP_Y = 12;
-    const int cardW = (contentW - GAP_X) / COLS;
-    const int cardH = 104;
-    const int visibleRows = std::max(1, (gridBottom - gridTop + GAP_Y) / (cardH + GAP_Y));
+    constexpr int cardH = 104;
+    const int fullVisibleRows = std::max(1, (gridBottomFull - gridTop + GAP_Y) / (cardH + GAP_Y));
+    const bool overflows = (totalSlots > fullVisibleRows * COLS);
+    const int activeBottom = overflows ? gridBottomWithFooter : gridBottomFull;
+    const int visibleRows = std::max(1, (activeBottom - gridTop + GAP_Y) / (cardH + GAP_Y));
     const int perPage = visibleRows * COLS;
-    const int pageStart = (selectedIdx / perPage) * perPage;
+    const int trackH = std::max(cardH, visibleRows * cardH + (visibleRows - 1) * GAP_Y);
+    scroll = computePagedScrollMetrics(totalSlots, selectedIdx, perPage, gridTop, trackH);
+    const int gridW = scroll.overflows ? (contentW - SCROLLBAR_W - SCROLLBAR_GAP) : contentW;
+    const int cardW = (gridW - GAP_X) / COLS;
 
     if (items.empty() && activeTab == 4) {
       const int hintY = gridTop + cardH + 28;
@@ -387,8 +459,8 @@ void AppDrawerActivity::render(RenderLock&&) {
       renderer.drawCenteredText(SMALL_FONT_ID, hintY + 52, "or install via Hotspot Companion App.", true);
     }
 
-    for (int slot = pageStart; slot < std::min(totalSlots, pageStart + perPage); ++slot) {
-      const int rel = slot - pageStart;
+    for (int slot = scroll.startIdx; slot < scroll.startIdx + scroll.visibleCount; ++slot) {
+      const int rel = slot - scroll.startIdx;
       const int row = rel / COLS;
       const int col = rel % COLS;
       const int cx = safe.x + OUTER_X + col * (cardW + GAP_X);
@@ -427,7 +499,19 @@ void AppDrawerActivity::render(RenderLock&&) {
         renderer.drawText(SMALL_FONT_ID, cx + 12, cy + cardH - 24, sub.c_str(), !selected);
       }
     }
+
+    drawVerticalScrollbar(renderer, safe.x + OUTER_X + contentW - SCROLLBAR_W, gridTop, SCROLLBAR_W, trackH, scroll);
   }
+
+  if (scroll.overflows) {
+    char pgBuf[16];
+    std::snprintf(pgBuf, sizeof(pgBuf), "%d/%d", scroll.curPage, scroll.numPages);
+    const int titleW = renderer.getTextWidth(UI_12_FONT_ID, "Apps", EpdFontFamily::BOLD);
+    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + titleW + 10, headerY + 6, pgBuf, true, EpdFontFamily::BOLD);
+    drawOverflowFooter(renderer, safe.x + OUTER_X, contentW, footerY, FOOTER_H, scroll);
+  }
+
+  (void)metrics;
 
   const auto hints = mappedInput.mapDirectionalMenuHints("Back", "Open", "Up", "Down", "<", ">");
   GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
