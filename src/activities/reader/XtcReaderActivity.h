@@ -13,6 +13,9 @@ class XtcReaderActivity final : public ReaderActivity {
   std::shared_ptr<Xtc> xtc;
   uint32_t currentPage = 0;
   neko::GuidedZoomState zoomState;
+  // Zoom (right-to-left turns) was on when the last page was turned past; pageTurn()
+  // exits zoom there, so remember it for the chapter-end screen's Continue button.
+  bool endReachedZoomed = false;
   bool markedMangaRead = false;
 
   // End-of-chapter summary for a chapter in a /Manga/<series>/ folder (mangaChapter).
@@ -52,6 +55,7 @@ class XtcReaderActivity final : public ReaderActivity {
   std::string getBookThumbBmpPath() const override { return xtc ? xtc->getThumbBmpPath() : ""; }
   bool handleFormatInput() override;
   bool reversePageTurnButtons() const override { return !isAtEndOfBook() && zoomState.rtlControlsActive(); }
+  bool endedWithReversedTurns() const override { return endReachedZoomed; }
   void renderBook() override;
   void onEndOfBookRendered() override;
   bool prepareChapterEndStats(chapterend::Stats& out) override;

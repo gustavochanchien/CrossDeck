@@ -155,11 +155,13 @@ enum class MenuKey : uint8_t { None, Activate, Previous, Next, LastPage };
 // One frame of input, already resolved to the end screen's roles.
 struct KeyFrame {
   bool confirmReleased = false;
-  bool continuePressed = false;  // the front "next page" button: Right, or Left when the controls are swapped
+  // The side page-forward button (page-back when the chapter ended zoomed in), or a
+  // page turner's Next click.
+  bool continuePressed = false;
   bool continueReleased = false;
-  bool previousTriggered = false;  // side Up and the front "previous page" button
-  bool nextTriggered = false;      // side Down
-  bool backShortReleased = false;  // Back released before the go-home hold
+  bool previousTriggered = false;  // the front "previous page" button (Up)
+  bool nextTriggered = false;      // the front "next page" button (Down)
+  bool backShortReleased = false;  // Back released before the go-home hold, or the other side button
 };
 
 // Routes one frame. The Continue button activates on its release, and only after its

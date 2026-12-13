@@ -161,6 +161,8 @@ class NekoLiteActivity final : public Activity {
   bool streamNextOnNextPage = false;
   int streamEndSelected = 0;
   bool streamEndContinueArmed = false;
+  // Zoom (right-to-left turns, Up advancing) was on when the chapter ended: Up continues.
+  bool streamEndReversed = false;
   // Set by Continue when the next chapter is on the next chapter-feed page: the fetch
   // then streams the first chapter after streamFinishedChapter.
   bool autoStreamAfterFetch = false;

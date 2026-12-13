@@ -279,6 +279,7 @@ void ReaderActivity::render(RenderLock&&) {
       if (endOfBookOptions->chapterMode()) {
         chapterend::Stats stats;
         if (prepareChapterEndStats(stats)) endOfBookOptions->setChapterStats(stats);
+        endOfBookOptions->setContinueReversed(endedWithReversedTurns());
       }
       // Release-publish AFTER loadOnce() so the main task's acquire load can't
       // observe an object whose names/selector are still being populated.

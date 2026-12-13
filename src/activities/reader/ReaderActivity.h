@@ -64,6 +64,9 @@ class ReaderActivity : public Activity {
   // Chapter-mode end screen (EndOfBookOptions::chapterMode()): fills its reading summary
   // on the render task, before it draws. False shows no summary.
   virtual bool prepareChapterEndStats(chapterend::Stats& /*out*/) { return false; }
+  // The book ended with page turns reversed (manga zoom reads right to left), so the
+  // chapter-end screen continues on the side button that was turning pages forward.
+  virtual bool endedWithReversedTurns() const { return false; }
   // The end screen is about to open path, straight from this book.
   virtual void onOpenFromEndOfBook(const std::string& /*path*/) {}
 
