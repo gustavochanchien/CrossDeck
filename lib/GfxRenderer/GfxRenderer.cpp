@@ -22,6 +22,7 @@
 #include "../Memory/Memory.h"
 #include "FontCacheManager.h"
 #include "GlyphBitmap.h"
+#include "ImagePlane.h"
 #include "ScaledGlyph.h"
 
 #if CROSSPOINT_ACCELERATED_IMAGES
@@ -1629,6 +1630,76 @@ imagePacked::Writer makeImagePackedWriter(const GfxRenderer& renderer, int width
 }  // namespace
 #endif
 
+void GfxRenderer::blitScaledRowDirectFb(const uint8_t* outputRow, const int cropPixX, const int bmpXEnd, const int x,
+                                        const int screenY, const bool isScaled, const uint32_t scaleFp,
+                                        const int clipMinX, const int clipMaxX, const int8_t valAction[4]) const {
+  uint32_t sxFp = 0;
+  if (orientation == Portrait || orientation == PortraitInverted) {
+    const int phyX = (orientation == Portrait) ? screenY : (panelWidth - 1 - screenY);
+    const uint32_t colByte = static_cast<uint32_t>(phyX >> 3);
+    const uint8_t bitMask = static_cast<uint8_t>(0x80u >> (phyX & 7));
+    const uint8_t invMask = static_cast<uint8_t>(~bitMask);
+    for (int bmpX = cropPixX; bmpX < bmpXEnd; bmpX++) {
+      const int screenX = x + (isScaled ? static_cast<int>(sxFp >> 20) : (bmpX - cropPixX));
+      sxFp += scaleFp;
+      if (screenX >= clipMaxX) break;
+      if (screenX < clipMinX) continue;
+      const uint8_t val = (outputRow[bmpX >> 2] >> (6 - ((bmpX & 3) << 1))) & 0x3;
+      const int8_t act = valAction[val];
+      if (act < 0) continue;
+      const int phyY = (orientation == Portrait) ? (panelHeight - 1 - screenX) : screenX;
+      uint8_t& dst = frameBuffer[static_cast<uint32_t>(phyY) * panelWidthBytes + colByte];
+      if (act != 0)
+        dst &= invMask;
+      else
+        dst |= bitMask;
+    }
+    return;
+  }
+
+  const int phyY = (orientation == LandscapeClockwise) ? (panelHeight - 1 - screenY) : screenY;
+  uint8_t* const rowPtr = frameBuffer + static_cast<uint32_t>(phyY) * panelWidthBytes;
+  for (int bmpX = cropPixX; bmpX < bmpXEnd; bmpX++) {
+    const int screenX = x + (isScaled ? static_cast<int>(sxFp >> 20) : (bmpX - cropPixX));
+    sxFp += scaleFp;
+    if (screenX >= clipMaxX) break;
+    if (screenX < clipMinX) continue;
+    const uint8_t val = (outputRow[bmpX >> 2] >> (6 - ((bmpX & 3) << 1))) & 0x3;
+    const int8_t act = valAction[val];
+    if (act < 0) continue;
+    const int phyX = (orientation == LandscapeClockwise) ? (panelWidth - 1 - screenX) : screenX;
+    uint8_t& dst = rowPtr[phyX >> 3];
+    const uint8_t bitMask = static_cast<uint8_t>(0x80u >> (phyX & 7));
+    if (act != 0)
+      dst &= static_cast<uint8_t>(~bitMask);
+    else
+      dst |= bitMask;
+  }
+}
+
+bool GfxRenderer::drawXthPortraitPlane(const uint8_t* plane1, const uint8_t* plane2, const uint16_t pageWidth,
+                                       const uint16_t pageHeight, const RenderMode mode) const {
+  if (!plane1 || !plane2 || !frameBuffer || _stripActive || orientation != Portrait) return false;
+#ifdef BOARD_HAS_PSRAM
+  if (_grayPairMsb) return false;
+#endif
+  if (clipLeft_ > 0 || clipTop_ > 0 || clipRight_ < static_cast<int>(panelHeight) ||
+      clipBottom_ < static_cast<int>(panelWidth)) {
+    return false;
+  }
+  if (pageWidth != panelHeight || pageHeight != panelWidth || (pageHeight & 7) != 0) return false;
+  const size_t planeSize = static_cast<size_t>(pageWidth) * (static_cast<size_t>(pageHeight) >> 3);
+  if (planeSize != frameBufferSize) return false;
+
+  const auto plane = (mode == GRAYSCALE_LSB)   ? glyphBitmap::Plane::GrayLSB
+                     : (mode == GRAYSCALE_MSB) ? glyphBitmap::Plane::GrayMSB
+                                               : glyphBitmap::Plane::BW;
+  for (size_t i = 0; i < planeSize; ++i) {
+    frameBuffer[i] = imagePlane::xthPortraitPlaneByte(plane1[i], plane2[i], plane);
+  }
+  return true;
+}
+
 bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, const int maxWidth, const int maxHeight,
                              const float cropX, const float cropY, const bool whiteAsTransparent) const {
   if (fontCacheManager_ && fontCacheManager_->isScanning()) return false;
@@ -1680,6 +1751,29 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
   auto* outputRow = rowScratch.get();
   auto* rowBytes = rowScratch.get() + outputRowSize;
 
+  const int screenWidth = getScreenWidth();
+  const int screenHeight = getScreenHeight();
+  const int clipMinX = std::max(0, clipLeft_);
+  const int clipMaxX = std::min(screenWidth, clipRight_);
+  const int clipMinY = std::max(0, clipTop_);
+  const int clipMaxY = std::min(screenHeight, clipBottom_);
+  const uint32_t scaleFp = isScaled ? static_cast<uint32_t>(static_cast<double>(scale) * 1048576.0 + 0.5) : 0;
+  // Precompute per-2bpp action once per draw: -1 = skip, 0 = set white (bit=1), 1 = set black (bit=0).
+  int8_t valAction[4] = {-1, -1, -1, -1};
+  for (uint8_t v = 0; v < 4; ++v) {
+    if (whiteAsTransparent && v == 3) continue;
+    if (renderMode == BW) {
+      if (v < 3) valAction[v] = 1;
+    } else if (renderMode == GRAYSCALE_LSB || renderMode == GRAYSCALE_MSB) {
+      const auto pixel = grayPlanePixel(v, renderMode == GRAYSCALE_MSB, absoluteGrayPlanes);
+      if (pixel.write) valAction[v] = pixel.black ? 1 : 0;
+    }
+  }
+  bool directFb = frameBuffer != nullptr && !_stripActive;
+#ifdef BOARD_HAS_PSRAM
+  if (_grayPairMsb) directFb = false;
+#endif
+
 #if CROSSPOINT_ACCELERATED_IMAGES
   bool canPack = !isScaled;
 #ifdef BOARD_HAS_PSRAM
@@ -1688,6 +1782,7 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
   auto packed = makeImagePackedWriter(*this, bitmap.getWidth(), x - cropPixX, cropPixX, bitmap.getWidth() - cropPixX,
                                       false, whiteAsTransparent, canPack);
 #endif
+  const int bmpXEnd = bitmap.getWidth() - cropPixX;
   for (int bmpY = 0; bmpY < (bitmap.getHeight() - cropPixY); bmpY++) {
     // The BMP's (0, 0) is the bottom-left corner (if the height is positive, top-left if negative).
     // Screen's (0, 0) is the top-left corner.
@@ -1696,7 +1791,7 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
       screenY = std::floor(screenY * scale);
     }
     screenY += y;  // the offset should not be scaled
-    if (screenY >= getScreenHeight()) {
+    if (screenY >= screenHeight) {
       // Top-down: every later row is lower still. Bottom-up: later rows move up
       // onto the screen, so consume this one and keep going.
       if (bitmap.isTopDown()) break;
@@ -1710,7 +1805,7 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
       return false;
     }
 
-    if (screenY < 0) {
+    if (screenY < clipMinY || screenY >= clipMaxY) {
       continue;
     }
 
@@ -1722,27 +1817,28 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
 #if CROSSPOINT_ACCELERATED_IMAGES
     if (packed.writeRow(outputRow, screenY)) continue;
 #endif
-    for (int bmpX = cropPixX; bmpX < bitmap.getWidth() - cropPixX; bmpX++) {
-      int screenX = bmpX - cropPixX;
-      if (isScaled) {
-        screenX = std::floor(screenX * scale);
-      }
-      screenX += x;  // the offset should not be scaled
-      if (screenX >= getScreenWidth()) {
-        break;
-      }
-      if (screenX < 0) {
-        continue;
-      }
+    const bool useDirectRow = directFb && (!isScaled || (bmpXEnd - cropPixX) < 2048);
+    if (useDirectRow) {
+      blitScaledRowDirectFb(outputRow, cropPixX, bmpXEnd, x, screenY, isScaled, scaleFp, clipMinX, clipMaxX, valAction);
+    } else {
+      for (int bmpX = cropPixX; bmpX < bmpXEnd; bmpX++) {
+        int screenX = bmpX - cropPixX;
+        if (isScaled) {
+          screenX = std::floor(screenX * scale);
+        }
+        screenX += x;  // the offset should not be scaled
+        if (screenX >= screenWidth) {
+          break;
+        }
+        if (screenX < 0) {
+          continue;
+        }
 
-      const uint8_t val = outputRow[bmpX / 4] >> (6 - ((bmpX * 2) % 8)) & 0x3;
-      if (whiteAsTransparent && val == 3) continue;
-
-      if (renderMode == BW && val < 3) {
-        drawPixel(screenX, screenY);
-      } else if (renderMode == GRAYSCALE_LSB || renderMode == GRAYSCALE_MSB) {
-        const auto pixel = grayPlanePixel(val, renderMode == GRAYSCALE_MSB, absoluteGrayPlanes);
-        if (pixel.write) drawPixel(screenX, screenY, pixel.black);
+        const uint8_t val = outputRow[bmpX / 4] >> (6 - ((bmpX * 2) % 8)) & 0x3;
+        const int8_t act = valAction[val];
+        if (act >= 0) {
+          drawPixel(screenX, screenY, act != 0);
+        }
       }
     }
   }
@@ -1784,6 +1880,17 @@ bool GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y,
   auto* outputRow = rowScratch.get();
   auto* rowBytes = rowScratch.get() + outputRowSize;
 
+  const int screenWidth = getScreenWidth();
+  const int clipMinX = std::max(0, clipLeft_);
+  const int clipMaxX = std::min(screenWidth, clipRight_);
+  const int clipMinY = std::max(0, clipTop_);
+  const int clipMaxY = std::min(getScreenHeight(), clipBottom_);
+  const uint32_t scaleFp = isScaled ? static_cast<uint32_t>(static_cast<double>(scale) * 1048576.0 + 0.5) : 0;
+  bool directFb = frameBuffer != nullptr && !_stripActive && (!isScaled || bitmap.getWidth() < 2048);
+#ifdef BOARD_HAS_PSRAM
+  if (_grayPairMsb) directFb = false;
+#endif
+
 #if CROSSPOINT_ACCELERATED_IMAGES
   bool canPack = !isScaled;
 #ifdef BOARD_HAS_PSRAM
@@ -1791,6 +1898,8 @@ bool GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y,
 #endif
   auto packed = makeImagePackedWriter(*this, bitmap.getWidth(), x, 0, bitmap.getWidth(), true, true, canPack);
 #endif
+  static constexpr int8_t oneBitAction[4] = {1, 1, 1, -1};
+  const int bmpW = bitmap.getWidth();
   for (int bmpY = 0; bmpY < bitmap.getHeight(); bmpY++) {
     // Read rows sequentially using readNextRow
     if (bitmap.readNextRow(outputRow, rowBytes) != BmpReaderError::Ok) {
@@ -1802,34 +1911,29 @@ bool GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y,
     // Calculate screen Y based on whether BMP is top-down or bottom-up
     const int bmpYOffset = bitmap.isTopDown() ? bmpY : bitmap.getHeight() - 1 - bmpY;
     int screenY = y + (isScaled ? static_cast<int>(std::floor(bmpYOffset * scale)) : bmpYOffset);
-    if (screenY >= getScreenHeight()) {
+    if (screenY < clipMinY || screenY >= clipMaxY) {
       continue;  // Continue reading to keep row counter in sync
-    }
-    if (screenY < 0) {
-      continue;
     }
 
 #if CROSSPOINT_ACCELERATED_IMAGES
     if (packed.writeRow(outputRow, screenY)) continue;
 #endif
-    for (int bmpX = 0; bmpX < bitmap.getWidth(); bmpX++) {
-      int screenX = x + (isScaled ? static_cast<int>(std::floor(bmpX * scale)) : bmpX);
-      if (screenX >= getScreenWidth()) {
-        break;
+    if (directFb) {
+      blitScaledRowDirectFb(outputRow, 0, bmpW, x, screenY, isScaled, scaleFp, clipMinX, clipMaxX, oneBitAction);
+    } else {
+      for (int bmpX = 0; bmpX < bmpW; bmpX++) {
+        int screenX = x + (isScaled ? static_cast<int>(std::floor(bmpX * scale)) : bmpX);
+        if (screenX >= screenWidth) {
+          break;
+        }
+        if (screenX < 0) {
+          continue;
+        }
+        const uint8_t val = outputRow[bmpX / 4] >> (6 - ((bmpX * 2) % 8)) & 0x3;
+        if (val < 3) {
+          drawPixel(screenX, screenY, true);
+        }
       }
-      if (screenX < 0) {
-        continue;
-      }
-
-      // Get 2-bit value (result of readNextRow quantization)
-      const uint8_t val = outputRow[bmpX / 4] >> (6 - ((bmpX * 2) % 8)) & 0x3;
-
-      // For 1-bit source: 0 or 1 -> map to black (0,1,2) or white (3)
-      // val < 3 means black pixel (draw it)
-      if (val < 3) {
-        drawPixel(screenX, screenY, true);
-      }
-      // White pixels (val == 3) are not drawn (leave background)
     }
   }
 

@@ -14,11 +14,10 @@
 
 namespace {
 
-bool writeLE(Print& out, const uint32_t value, const int bytes) {
+void putLE(uint8_t* dst, const uint32_t value, const int bytes) {
   for (int i = 0; i < bytes; ++i) {
-    if (out.write(static_cast<uint8_t>(value >> (8 * i))) != 1) return false;
+    dst[i] = static_cast<uint8_t>(value >> (8 * i));
   }
-  return true;
 }
 
 bool writeBmpHeader(Print& out, const int width, const int height, const bool topDown, const int bits,
@@ -26,18 +25,26 @@ bool writeBmpHeader(Print& out, const int width, const int height, const bool to
   const uint32_t colors = 1u << bits;
   const uint32_t headerSize = 54 + colors * 4;
   const uint32_t imageSize = rowBytes * height;
-  if (out.write('B') != 1 || out.write('M') != 1 || !writeLE(out, headerSize + imageSize, 4) || !writeLE(out, 0, 4) ||
-      !writeLE(out, headerSize, 4) || !writeLE(out, 40, 4) || !writeLE(out, width, 4) ||
-      !writeLE(out, static_cast<uint32_t>(topDown ? -height : height), 4) || !writeLE(out, 1, 2) ||
-      !writeLE(out, bits, 2) || !writeLE(out, 0, 4) || !writeLE(out, imageSize, 4) || !writeLE(out, 2835, 4) ||
-      !writeLE(out, 2835, 4) || !writeLE(out, colors, 4) || !writeLE(out, colors, 4)) {
-    return false;
-  }
+  uint8_t header[70] = {};
+  header[0] = 'B';
+  header[1] = 'M';
+  putLE(header + 2, headerSize + imageSize, 4);
+  putLE(header + 10, headerSize, 4);
+  putLE(header + 14, 40, 4);
+  putLE(header + 18, static_cast<uint32_t>(width), 4);
+  putLE(header + 22, static_cast<uint32_t>(topDown ? -height : height), 4);
+  putLE(header + 26, 1, 2);
+  putLE(header + 28, static_cast<uint32_t>(bits), 2);
+  putLE(header + 34, imageSize, 4);
+  putLE(header + 38, 2835, 4);
+  putLE(header + 42, 2835, 4);
+  putLE(header + 46, colors, 4);
+  putLE(header + 50, colors, 4);
   for (uint32_t i = 0; i < colors; ++i) {
     const uint32_t gray = i * 255 / (colors - 1);
-    if (!writeLE(out, gray | gray << 8 | gray << 16, 4)) return false;
+    putLE(header + 54 + i * 4, gray | gray << 8 | gray << 16, 4);
   }
-  return true;
+  return out.write(header, headerSize) == headerSize;
 }
 
 // Source position of output index i in 8.8 fixed point, pixel centers aligned.
@@ -120,6 +127,11 @@ bool BmpToBmpConverter::bmpFileToBmpStream(HalFile& bmpFile, Print& bmpOut, cons
     return rows[slot];
   };
 
+  constexpr size_t OUT_BUF_SIZE = 2048;
+  auto outBuf = (outRowBytes <= OUT_BUF_SIZE) ? makeUniqueNoThrow<uint8_t[]>(OUT_BUF_SIZE) : nullptr;
+  size_t outBufUsed = 0;
+  uint32_t lastYieldMs = millis();
+
   for (int i = 0; i < dstH; ++i) {
     const int outY = topDown ? i : dstH - 1 - i;
     if (upscale) {
@@ -177,11 +189,30 @@ bool BmpToBmpConverter::bmpFileToBmpStream(HalFile& bmpFile, Print& bmpOut, cons
         dither2->nextRow();
     }
 
-    if (bmpOut.write(outRow.get(), outRowBytes) != outRowBytes) {
+    if (outBuf) {
+      if (outBufUsed + outRowBytes > OUT_BUF_SIZE) {
+        if (bmpOut.write(outBuf.get(), outBufUsed) != outBufUsed) {
+          LOG_ERR("BMP", "Short BMP batch write");
+          return false;
+        }
+        outBufUsed = 0;
+      }
+      uint8_t* const outPtr = outBuf.get();
+      memcpy(outPtr + outBufUsed, outRow.get(), outRowBytes);
+      outBufUsed += outRowBytes;
+    } else if (bmpOut.write(outRow.get(), outRowBytes) != outRowBytes) {
       LOG_ERR("BMP", "Short BMP row write");
       return false;
     }
-    if ((i & 63) == 63) vTaskDelay(1);
+    const uint32_t now = millis();
+    if (now - lastYieldMs >= 250) {
+      lastYieldMs = now;
+      vTaskDelay(1);
+    }
+  }
+  if (outBuf && outBufUsed > 0 && bmpOut.write(outBuf.get(), outBufUsed) != outBufUsed) {
+    LOG_ERR("BMP", "Short BMP final batch write");
+    return false;
   }
   return true;
 }

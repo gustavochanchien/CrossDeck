@@ -172,7 +172,8 @@ bool BookMetadataCache::endWrite() {
   return true;
 }
 
-bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMetadata& metadata) {
+bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMetadata& metadata,
+                                     const std::string& packageRoot) {
   // Open all three files, writing to meta, reading from spine and toc
   if (!Storage.openFileForWrite("BMC", cachePath + bookBinFile, bookFile)) {
     return false;
@@ -253,7 +254,8 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
     }
   }
 
-  const bool isZip = !FsHelpers::hasTxtExtension(epubPath) && !FsHelpers::hasMarkdownExtension(epubPath);
+  const bool isPackage = !packageRoot.empty();
+  const bool isZip = !isPackage && !FsHelpers::hasTxtExtension(epubPath) && !FsHelpers::hasMarkdownExtension(epubPath);
   ZipFile zip(epubPath);
   std::optional<std::deque<uint32_t>> spineSizes;
   size_t rawSize = 0;
@@ -303,7 +305,7 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
       }
       LOG_DBG("BMC", "Batch lookup matched %d/%d spine items", matched, spineCount);
     }
-  } else {
+  } else if (!isPackage) {
     HalFile rawFile;
     if (Storage.openFileForRead("BMC", epubPath, rawFile)) {
       rawSize = rawFile.size();
@@ -326,7 +328,16 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
     lastSpineTocIndex = spineEntry.tocIndex;
 
     size_t itemSize = rawSize;
-    if (isZip) {
+    if (isPackage) {
+      // Each spine item is its own file in the package directory.
+      const std::string path = FsHelpers::normalisePath(spineEntry.href);
+      HalFile item;
+      if (!path.empty() && Storage.openFileForRead("BMC", packageRoot + "/" + path, item)) {
+        itemSize = item.size();
+      } else {
+        LOG_ERR("BMC", "Warning: Could not get size for package item: %s", path.c_str());
+      }
+    } else if (isZip) {
       itemSize = spineSizes ? (*spineSizes)[i] : 0;
       if (itemSize == 0) {
         const std::string path = FsHelpers::normalisePath(spineEntry.href);

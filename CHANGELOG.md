@@ -6,6 +6,43 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 
 ## [CrossDeck v0.1.0] — Initial Distro Release (based on CrossInk v2.0.0)
 
+### Fixed — Firmware Updates
+- **Check for Updates now follows CrossDeck releases:** The over-the-air updater still pointed at upstream CrossPoint Reader's releases, so once upstream published a higher version number, a CrossDeck device would have been offered (and installed) stock CrossPoint firmware. It now checks `gustavochanchien/CrossDeck` and matches the `crossdeck-<board>-v<version>.bin` assets the release workflow publishes. Version tags with a leading `v` (such as `v2.2.0`) are now compared correctly too.
+- **Broken updates roll back on their own:** A newly installed firmware stays on probation until it mounts the SD card, draws its first screen, and runs the main loop. If it crashes or restarts before then, the device returns to the previous firmware.
+- **Safer downloads:** Updates check for enough free memory before connecting, and each download is verified against the release's published size and SHA-256 before it can boot. The update screen explains low-memory and failed-check errors.
+- **Stock microSD recovery:** Releases now include an `update.bin` copy of the X3/X4 image for installing CrossDeck from a stock unit's microSD recovery.
+
+### Fixed — X3 Display Reliability
+- **Cleaner refreshes on newer X3 units (UC8279):** Fast page turns no longer reuse a narrow refresh window left behind by grayscale image passes, and an interrupted grayscale pass can no longer leave the next page refreshing against stale data.
+- **No more silent refresh failures on slow panels:** The X3 now waits up to 3 seconds for the panel to start a refresh, retries once, and resets the display controller if it never starts. Previously it gave up after 50 ms, and on some units that left the screen out of sync.
+- **Night mode residue:** On UC8279 X3 units, fast refreshes in night mode now re-drive every pixel, so faint light trails no longer build up in the black background.
+- **Full refresh after idle (UC8253):** A requested full refresh after the screen has idled now runs as a full refresh instead of a lighter one.
+
+### Added — Field Diagnostics
+- **Boot diagnostics log:** Each boot appends one line to `/.crosspoint/diag.log` saying how the previous session ended: a normal sleep, a restart, or an unexpected shutdown (power loss, crash, or watchdog), along with the screen or WASM app that was open and the battery level.
+- **E-ink trace build (`device_qa`):** A QA-only firmware build logs one line per screen refresh (controller, mode, duration, and refresh-start timing) to serial and `/.crosspoint/epd.log`. Regular builds don't include it.
+
+### Changed — Consistent Button Behavior
+- **Apps respond when you let go:** Calculator, Chess, Battleship, Mastermind, Tic-Tac-Toe, To-Do, Daily Quotes, Magic 8-Ball, QR Wallet, QR Export and Interactive Fiction now act on button release, like the Home, Library, Settings and reader screens.
+- **No more "double presses" when opening or closing screens:** A button still held while a new screen opens is ignored when you release it. The press that opens an app or menu can no longer trigger an action on the new screen.
+
+### Added — Reading Stats
+- **Reading Stats app:** `Apps > Reading Stats` summarizes the reading sessions CrossDeck already records in `/.crosspoint/reading_sessions.jsonl`: time read today and this week (Monday to today, by the local day each session started), current and best daily streak, total time, sessions, pages read, the book you are reading with an estimate of the time left in it, and your most-read recent books. The log is read one line at a time, so long histories stay within ESP32-C3 memory; damaged lines are skipped. Ideas adapted from [InkPointX](https://github.com/yokki-vans/InkPointX) (MIT); its achievements are not included.
+- **Daily reading goal:** `Settings > Reader > Daily Reading Goal` (Off, 10, 20, 30, 45 or 60 minutes), also changed with Select on the Reading Stats screen. With a goal set, a streak counts the days that met it, and the Daily Dashboard sleep screen shows today's minutes against the goal and the streak.
+- **Pages read in the session log:** each new session line records the pages it read (`pages`); older lines show a dash until new sessions are logged.
+
+### Fixed — Book progress
+- **A finished book no longer stops one page short:** Home, Library, the Daily Dashboard and the reader menu measured EPUB progress from the top of the page on screen, so a short book's last page could read 99 % while the status bar read 100 %. Every percentage now counts the page on screen as read, reads 100 % exactly on the last page, and never rounds up to 100 % before it.
+
+### Added — Library & Sleep Screen
+- **Sleep Screen Refresh (Fast / Complete):** New `Settings > Display > Sleep Screen Refresh` option. **Fast** (default) keeps today's single-pass clean; **Complete** paints the sleep screen with the panel's full waveform so it lands on clean white without faint residue of the previous screen (battery indicator, last page). Offered on X4-class panels; hidden on the X3, whose sleep clean is already a full resync.
+- **Set as Sleep Image (on device):** Hold Confirm on a JPEG, PNG, or BMP in the File Browser and choose `Set as Sleep Image` to install it as `/sleep.bmp`. JPEG/PNG are converted on the device with the existing cover converters (Fit/Crop follows `Sleep Screen Cover Mode`), written beside the old image and swapped in atomically so a failed conversion keeps the previous one, and the sleep screen switches to `Custom` if it would not show the image. The image viewer's `Set Cover` now accepts PNG too.
+- **Favorites:** Star books from the File Browser (hold Confirm → `Add to Favorites`) or from the Library's options menu, and find them in a new **Favorites** tab next to Recent / Title / Author (newest first; hold the tab to flip the order). Up to 50 favorites are saved in `/.crosspoint/favorites.json` with crash-safe writes, follow a book when it is renamed or auto-moved to `/Read`, and drop out when the book is deleted. The list is only loaded while the Library or File Browser is open.
+- **Move to Folder (on device):** Hold Confirm on a file in the File Browser and choose `Move to Folder` to pick a destination in a folders-only browser (`Select This Folder` or open a subfolder; Back goes up, and cancels at the SD root). The move carries everything keyed by the book's path — reading cache and progress, bookmarks, clippings, DRM/metadata sidecars, Recents, Favorites, and the open-book pointer — and rolls back if any step fails. Rename now shares the same logic, so renamed books also keep their sidecars, and both mark the Library index for a rebuild on the next visit.
+
+### Added — FB2 Books
+- **Native FB2 (FictionBook 2) support:** `.fb2` books show up in the file browser and library and open in the regular reader. On first open the book is converted, streaming, into an EPUB package cached on the SD card (`.crosspoint/fb2_<hash>/`), so FB2 gets everything EPUB has: layout, SD fonts, images, cover thumbnails, table of contents, footnotes, bookmarks, progress, clippings and dictionary lookups. UTF-8, Windows-1251, KOI8-R, CP866, ISO-8859-5 and Windows-1252 books are supported. Replacing a book with an edited copy, even one of the same size, rebuilds its cache. FB2 conversion adapted from [InkPointX](https://github.com/yokki-vans/InkPointX) (MIT).
+
 ### Added — Personal Hub, App Platform & Companion PWA
 - **Reader Status Bar Presets & Compact Button Guides:** Accessible directly inside a book from the Reader Menu (`Status Bar`) and `Settings > Reader > Customise Status Bar` with live preview. Adds one-tap layout presets (**Standard**, **Button Guides**, **Clean** — battery, book %, and thin bottom progress bar, **Progress Bar**, and **Hide**) plus a **Button Guides** option (`Compact` single-row pill/aligned icons or `Bottom Row` directly above the 4 physical front buttons) that automatically follows your configured front-button mapping and orientation.
 - **CrossDeck Identity & Flat Chinese Junk Boat Icon:** New vector brand kit (`assets/branding/`), 120×120 1-bit monochrome boot/sleep splash (`Logo120.h`), light/dark web portal mark, and rounded PWA home screen icon.

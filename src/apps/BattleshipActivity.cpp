@@ -223,8 +223,8 @@ void BattleshipActivity::loop() {
   }
 
   if (screen == Screen::ModePicker) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      finishAfterBackPress();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      finish();
       return;
     }
     if (mappedInput.wasPressed(navUp)) {
@@ -233,7 +233,7 @@ void BattleshipActivity::loop() {
     } else if (mappedInput.wasPressed(navDown)) {
       modeCursor = (modeCursor + 1) % 3;
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       playMode = static_cast<p2p::PlayMode>(modeCursor);
       if (playMode == p2p::PlayMode::EspNowP2p) {
         link.begin(p2p::GameId::Battleship);
@@ -244,13 +244,13 @@ void BattleshipActivity::loop() {
       }
     }
   } else if (screen == Screen::P2pLobby || screen == Screen::WaitPeerReady) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       link.end();
       screen = Screen::ModePicker;
       dirty = true;
     }
   } else if (screen == Screen::DeployFleet) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       link.end();
       screen = Screen::ModePicker;
       dirty = true;
@@ -259,7 +259,7 @@ void BattleshipActivity::loop() {
       seedSeq = seedSeq * 1664525u + 1013904223u + static_cast<uint32_t>(millis());
       boards[deployPlayer].randomizeFleet(seedSeq);
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (playMode == p2p::PlayMode::PassAndPlay && deployPlayer == 0) {
         deployPlayer = 1;
         seedSeq += 7919u;
@@ -285,10 +285,10 @@ void BattleshipActivity::loop() {
       dirty = true;
     }
   } else if (screen == Screen::PassHandoff) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       screen = Screen::ModePicker;
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (deployPlayer == 1) {
         screen = Screen::DeployFleet;
       } else {
@@ -298,12 +298,12 @@ void BattleshipActivity::loop() {
     }
   } else {
     // Playing
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       link.end();
       screen = Screen::ModePicker;
       dirty = true;
     } else if (winner >= 0) {
-      if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
         if (playMode == p2p::PlayMode::EspNowP2p) link.sendControl(p2p::MsgType::Rematch);
         startNewMatch();
       }
@@ -319,7 +319,7 @@ void BattleshipActivity::loop() {
     } else if (mappedInput.wasPressed(navRight)) {
       GridNav::stepRight(curX, curY, battleship::SIZE, battleship::SIZE);
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       fireAtCursor();
     }
   }

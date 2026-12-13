@@ -52,6 +52,29 @@ TEST(AbsoluteGrayscale, FullPlanesIncludeBlackWhiteAndBothGrayLevels) {
   EXPECT_EQ(planes[1], 0x33);  // black/dark/light/white = 0/0/1/1
 }
 
+TEST(AbsoluteGrayscale, XthPortraitPlaneBitwiseIdentitiesMatchPerPixelReference) {
+  // Exhaustively verify the direct Portrait 2-bit XTH plane formulas across all 65,536 byte pairs.
+  for (unsigned p1 = 0; p1 < 256; ++p1) {
+    for (unsigned p2 = 0; p2 < 256; ++p2) {
+      uint8_t refBw = 0xFF;
+      uint8_t refLsb = 0x00;
+      uint8_t refMsb = 0x00;
+      for (int bit = 0; bit < 8; ++bit) {
+        const uint8_t mask = static_cast<uint8_t>(1u << bit);
+        const uint8_t b1 = (p1 & mask) ? 1u : 0u;
+        const uint8_t b2 = (p2 & mask) ? 1u : 0u;
+        const uint8_t pv = static_cast<uint8_t>((b1 << 1) | b2);
+        if (pv >= 1) refBw &= static_cast<uint8_t>(~mask);
+        if (pv == 1) refLsb |= mask;
+        if (pv == 1 || pv == 2) refMsb |= mask;
+      }
+      ASSERT_EQ(imagePlane::xthPortraitPlaneByte(p1, p2, glyphBitmap::Plane::BW), refBw);
+      ASSERT_EQ(imagePlane::xthPortraitPlaneByte(p1, p2, glyphBitmap::Plane::GrayLSB), refLsb);
+      ASSERT_EQ(imagePlane::xthPortraitPlaneByte(p1, p2, glyphBitmap::Plane::GrayMSB), refMsb);
+    }
+  }
+}
+
 TEST(AbsoluteGrayscale, OverlayStillLeavesBlackAndWhiteToTheBase) {
   uint8_t planes[2] = {0, 0};
   for (unsigned p = 0; p < 2; ++p) {

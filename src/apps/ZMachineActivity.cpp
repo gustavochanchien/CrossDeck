@@ -256,8 +256,8 @@ void ZMachineActivity::loop() {
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
   if (mode == Mode::StoryList) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      finishAfterBackPress();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      finish();
       return;
     }
     if (!stories.empty()) {
@@ -267,13 +267,13 @@ void ZMachineActivity::loop() {
       } else if (mappedInput.wasPressed(navDown)) {
         selectedStory = (selectedStory + 1) % static_cast<int>(stories.size());
         dirty = true;
-      } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
         openStory(selectedStory);
       }
     }
   } else {
     // Playing mode
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       vm.close();
       scanStories();
       mode = Mode::StoryList;
@@ -291,7 +291,7 @@ void ZMachineActivity::loop() {
     } else if (mappedInput.wasPressed(navDown)) {
       scrollFromBottom = std::max(0, scrollFromBottom - 6);
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (vm.state() == zmachine::RunState::Halted || vm.state() == zmachine::RunState::Error) {
         openStory(activeStory);
       } else if (cmdIdx == 0) {
