@@ -5,6 +5,7 @@
 #include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <esp_app_desc.h>
 #include <esp_system.h>
 
 #include <cstdio>
@@ -16,7 +17,7 @@ constexpr char kDir[] = "/.crosspoint";
 constexpr char kMarkerPath[] = "/.crosspoint/session.bin";
 constexpr char kLogPath[] = "/.crosspoint/diag.log";
 constexpr char kOldLogPath[] = "/.crosspoint/diag.old.log";
-constexpr uint32_t kMarkerMagic = 0x31444443;  // "CDD1"
+constexpr uint32_t kMarkerMagic = 0x32444443;  // "CDD2" (CDD1 had no buildId)
 // Rotate past this: field reports need the last few boots, not the device's whole life.
 constexpr size_t kLogMaxBytes = 4096;
 constexpr unsigned long kFlushIntervalMs = 2000;
@@ -24,13 +25,20 @@ constexpr unsigned long kFlushIntervalMs = 2000;
 struct Marker {
   uint32_t magic;
   uint32_t uptimeSec;
+  uint32_t buildId;  // first bytes of the firmware's ELF SHA-256: tells a reflash/OTA from a reset
   uint8_t shutdown;  // BootDiag::Shutdown
   uint8_t battery;
-  char screen[22];
+  char screen[18];
 };
 static_assert(sizeof(Marker) == 32, "marker layout is persisted on SD");
 
-Marker current{kMarkerMagic, 0, static_cast<uint8_t>(BootDiag::Shutdown::BootCheck), 0, "boot"};
+Marker current{kMarkerMagic, 0, 0, static_cast<uint8_t>(BootDiag::Shutdown::BootCheck), 0, "boot"};
+
+uint32_t thisBuildId() {
+  uint32_t id = 0;
+  memcpy(&id, esp_app_get_description()->app_elf_sha256, sizeof(id));
+  return id;
+}
 bool storageUp = false;
 bool running = false;
 bool dirty = false;
@@ -154,15 +162,22 @@ void BootDiag::begin() {
 
   const esp_reset_reason_t resetCode = esp_reset_reason();
   const char* reset = resetReasonName(resetCode);
-  // A USB reflash cannot leave a marker behind; without this every
-  // development flash would read as a crash.
-  const bool afterFlash = resetCode == ESP_RST_UNKNOWN || resetCode == ESP_RST_USB || resetCode == ESP_RST_JTAG;
+  const uint32_t buildId = thisBuildId();
+  // Neither a reflash nor a reset from the USB host (esptool, or a serial
+  // monitor opening the C3's USB-Serial/JTAG port) lets the old session mark
+  // itself clean; without these two cases each would read as a crash.
+  const bool newFirmware = havePrevious && previous.buildId != buildId;
+  const bool hostReset = resetCode == ESP_RST_USB || resetCode == ESP_RST_JTAG;
   char line[160];
   if (!havePrevious) {
     snprintf(line, sizeof(line), "boot: reset=%s, no previous session marker", reset);
     LOG_INF("DIAG", "%s", line);
-  } else if (afterFlash) {
-    snprintf(line, sizeof(line), "boot: reset=%s after a firmware flash (previous session on %s at %us)", reset,
+  } else if (newFirmware) {
+    snprintf(line, sizeof(line), "boot: reset=%s on new firmware (previous build's session: %s on %s at %us)", reset,
+             shutdownName(previous.shutdown), previous.screen, static_cast<unsigned>(previous.uptimeSec));
+    LOG_INF("DIAG", "%s", line);
+  } else if (hostReset) {
+    snprintf(line, sizeof(line), "boot: reset=%s by the USB host (previous session on %s at %us)", reset,
              previous.screen, static_cast<unsigned>(previous.uptimeSec));
     LOG_INF("DIAG", "%s", line);
   } else if (previous.shutdown != static_cast<uint8_t>(Shutdown::Unexpected)) {
@@ -180,6 +195,7 @@ void BootDiag::begin() {
   // Clean until the main loop runs: a setup()-time sleep (wake not held,
   // scheduled dashboard refresh) is not a failure.
   current.magic = kMarkerMagic;
+  current.buildId = buildId;
   current.uptimeSec = 0;
   current.shutdown = static_cast<uint8_t>(Shutdown::BootCheck);
   current.battery = static_cast<uint8_t>(powerManager.getBatteryPercentage());
