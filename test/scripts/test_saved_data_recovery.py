@@ -2,11 +2,28 @@
 """Host ASan/UBSan regression tests for saved-data recovery (PER-01..11, SET-14, APP-11)."""
 
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def find_arduinojson_include() -> Path:
+    """Locate ArduinoJson headers fetched by PlatformIO or by the CTest suite (test/CMakeLists.txt)."""
+    env = os.environ.get("ARDUINOJSON_INCLUDE")
+    candidates = [Path(env)] if env else []
+    candidates += sorted(ROOT.glob(".pio/libdeps/*/ArduinoJson/src"))
+    candidates += sorted(ROOT.glob("build/test/_deps/arduinojson-src/src"))
+    candidates += sorted(ROOT.glob("build/*/_deps/arduinojson-src/src"))
+    for candidate in candidates:
+        if (candidate / "ArduinoJson.h").is_file():
+            return candidate
+    raise SystemExit(
+        "ArduinoJson headers not found: run `pio pkg install -e default`, configure the CTest suite "
+        "(cmake -S test -B build/test), or set ARDUINOJSON_INCLUDE"
+    )
 
 STUB_HAL_STORAGE_H = r"""#pragma once
 #include <Arduino.h>
@@ -355,7 +372,7 @@ def main() -> None:
                 f"-I{ROOT / 'test/weather_anki_store/stubs'}",
                 f"-I{ROOT / 'lib/Serialization'}",
                 f"-I{ROOT / 'src'}",
-                f"-I{ROOT.parent / 'full-audit/build/test/_deps/arduinojson-src/src'}",
+                f"-I{find_arduinojson_include()}",
                 str(src),
                 str(ROOT / "lib/Serialization/PersistableStore.cpp"),
                 str(ROOT / "src/WifiCredentialStore.cpp"),

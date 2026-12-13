@@ -52,14 +52,12 @@ jobs:
       - name: Run security hardening audit (ASan/UBSan + static invariants)
         run: python3 test/scripts/test_security_hardening.py
 
-      - name: Run audit regression script tests (file safety, saved data, images, QR, Free Books, Home)
+      - name: Run audit regression script tests (file safety, images, Free Books, Home, weather)
         run: |
           python3 test/scripts/test_bounded_file_list.py
           python3 test/scripts/test_file_browser_safety.py
           python3 test/scripts/test_webdav_move_safety.py
-          python3 test/scripts/test_saved_data_recovery.py
           python3 test/scripts/test_image_edge_cases.py
-          python3 test/scripts/test_qr_encoding_asan.py
           python3 test/scripts/test_free_books.py
           python3 test/scripts/test_deck_home_file_transfer.py
           python3 test/scripts/test_weather_opt_in.py
@@ -182,6 +180,12 @@ jobs:
         run: |
           set -euo pipefail
           pio run -e ${{ matrix.env }} | tee pio-${{ matrix.env }}.log
+
+      - name: Run host tests that need PlatformIO libraries (ArduinoJson, QRCode)
+        if: matrix.env == 'default'
+        run: |
+          python3 test/scripts/test_saved_data_recovery.py
+          python3 test/scripts/test_qr_encoding_asan.py
 
       - name: Firmware size summary
         run: |
