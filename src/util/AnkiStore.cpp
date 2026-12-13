@@ -16,6 +16,7 @@ namespace anki {
 namespace {
 
 constexpr int32_t FALLBACK_EPOCH_DAY = 20429;  // 2025-12-07 fallback if RTC unset
+constexpr size_t MAX_PROGRESS_CACHE_ENTRIES = 512;
 
 void copyStr(char* dst, const size_t dstSize, const char* src) {
   if (!dst || dstSize == 0) return;
@@ -27,21 +28,123 @@ void copyStr(char* dst, const size_t dstSize, const char* src) {
   dst[dstSize - 1] = '\0';
 }
 
-bool readLine(HalFile& file, std::string& outLine) {
+uint32_t fnv1a32(const std::string& s) {
+  uint32_t h = 2166136261u;
+  for (unsigned char c : s) {
+    h ^= c;
+    h *= 16777619u;
+  }
+  return h;
+}
+
+uint64_t fnv1a64(const std::string& s) {
+  uint64_t h = 14695981039346656037ULL;
+  for (unsigned char c : s) {
+    h ^= c;
+    h *= 1099511628211ULL;
+  }
+  return h;
+}
+
+// Reads up to MAX_CARD_LINE_BYTES of one line (excluding \r and \n).
+// If the line exceeds MAX_CARD_LINE_BYTES, sets outTruncated = true and stores the
+// first overflow byte in outCarryByte without consuming the rest of the line.
+bool readLineHead(HalFile& file, std::string& outLine, bool& outTruncated, int& outCarryByte) {
   outLine.clear();
+  outTruncated = false;
+  outCarryByte = -1;
   if (!file.available()) return false;
-  char buf[128];
   while (file.available()) {
     const int c = file.read();
     if (c < 0) break;
     if (c == '\n') break;
     if (c == '\r') continue;
-    if (outLine.size() < 1536) {
+    if (outLine.size() < MAX_CARD_LINE_BYTES) {
       outLine.push_back(static_cast<char>(c));
+    } else {
+      outTruncated = true;
+      outCarryByte = c;
+      break;
     }
   }
-  (void)buf;
   return true;
+}
+
+void skipRestOfLine(HalFile& file) {
+  while (file.available()) {
+    const int c = file.read();
+    if (c < 0 || c == '\n') break;
+  }
+}
+
+bool streamRestOfLine(HalFile& in, HalFile& out, const int carryByte) {
+  uint8_t buf[256];
+  size_t n = 0;
+  if (carryByte >= 0 && carryByte != '\r' && carryByte != '\n') {
+    buf[n++] = static_cast<uint8_t>(carryByte);
+  }
+  while (in.available()) {
+    const int c = in.read();
+    if (c < 0 || c == '\n') break;
+    if (c == '\r') continue;
+    buf[n++] = static_cast<uint8_t>(c);
+    if (n == sizeof(buf)) {
+      if (out.write(buf, n) != n) return false;
+      n = 0;
+    }
+  }
+  if (n > 0 && out.write(buf, n) != n) return false;
+  return out.write('\n') == 1;
+}
+
+bool readLine(HalFile& file, std::string& outLine, bool* outTruncated = nullptr) {
+  bool truncated = false;
+  int carry = -1;
+  if (!readLineHead(file, outLine, truncated, carry)) {
+    if (outTruncated) *outTruncated = false;
+    return false;
+  }
+  if (truncated) {
+    skipRestOfLine(file);
+  }
+  if (outTruncated) *outTruncated = truncated;
+  return true;
+}
+
+bool hasOversizedLine(const std::string& body) {
+  size_t lineLen = 0;
+  for (char ch : body) {
+    if (ch == '\n') {
+      lineLen = 0;
+    } else if (ch != '\r') {
+      if (++lineLen > MAX_CARD_LINE_BYTES) return true;
+    }
+  }
+  return false;
+}
+
+bool fileHasOversizedLine(const std::string& path) {
+  HalFile file;
+  if (!Storage.openFileForRead("ANKI", path, file)) return true;
+  size_t lineLen = 0;
+  uint8_t buf[256];
+  while (file.available()) {
+    const int n = file.read(buf, sizeof(buf));
+    if (n <= 0) break;
+    for (int i = 0; i < n; ++i) {
+      const uint8_t b = buf[i];
+      if (b == '\n') {
+        lineLen = 0;
+      } else if (b != '\r') {
+        if (++lineLen > MAX_CARD_LINE_BYTES) {
+          file.close();
+          return true;
+        }
+      }
+    }
+  }
+  file.close();
+  return false;
 }
 
 bool parseCardLine(const std::string& line, Card& out) {
@@ -236,7 +339,17 @@ void recoverBackupIfNeeded(const std::string& path) {
   }
 }
 
-void loadExistingProgressByFront(const std::string& deckId, std::map<std::string, Card>& out) {
+struct CompactProgress {
+  uint64_t frontHash = 0;
+  int64_t ankiCardId = 0;
+  int32_t dueDay = 0;
+  uint16_t interval = 0;
+  uint16_t ease = 250;
+  uint16_t reps = 0;
+  uint16_t lapses = 0;
+};
+
+void loadExistingProgressByFront(const std::string& deckId, std::vector<CompactProgress>& out) {
   out.clear();
   const std::string path = deckFilePath(deckId);
   recoverBackupIfNeeded(path);
@@ -244,13 +357,36 @@ void loadExistingProgressByFront(const std::string& deckId, std::map<std::string
   if (!Storage.openFileForRead("ANKI", path, file)) return;
   std::string line;
   Card c;
-  while (out.size() < 400 && readLine(file, line)) {
-    if (!parseCardLine(line, c)) continue;
+  bool truncated = false;
+  while (out.size() < MAX_PROGRESS_CACHE_ENTRIES && readLine(file, line, &truncated)) {
+    if (truncated || !parseCardLine(line, c)) continue;
     if (c.dueDay > 0 || c.reps > 0 || c.lapses > 0) {
-      out[c.front] = c;
+      if (out.empty()) out.reserve(64);
+      CompactProgress p;
+      p.frontHash = fnv1a64(c.front);
+      p.ankiCardId = c.ankiCardId;
+      p.dueDay = c.dueDay;
+      p.interval = c.interval;
+      p.ease = c.ease;
+      p.reps = c.reps;
+      p.lapses = c.lapses;
+      out.push_back(p);
     }
   }
   file.close();
+  std::sort(out.begin(), out.end(),
+            [](const CompactProgress& a, const CompactProgress& b) { return a.frontHash < b.frontHash; });
+}
+
+const CompactProgress* findProgressByFront(const std::vector<CompactProgress>& entries, const std::string& front) {
+  if (entries.empty()) return nullptr;
+  const uint64_t h = fnv1a64(front);
+  auto it = std::lower_bound(entries.begin(), entries.end(), h,
+                             [](const CompactProgress& e, const uint64_t key) { return e.frontHash < key; });
+  if (it != entries.end() && it->frontHash == h) {
+    return &(*it);
+  }
+  return nullptr;
 }
 
 bool publishAtomicFile(const std::string& tmpPath, const std::string& dstPath) {
@@ -266,7 +402,7 @@ bool importTextDeckFile(const std::string& srcPath, const std::string& deckId, c
   HalFile in;
   if (!Storage.openFileForRead("ANKI", srcPath, in)) return false;
 
-  std::map<std::string, Card> prevProgress;
+  std::vector<CompactProgress> prevProgress;
   loadExistingProgressByFront(deckId, prevProgress);
 
   Storage.ensureDirectoryExists("/.crossink");
@@ -310,14 +446,13 @@ bool importTextDeckFile(const std::string& srcPath, const std::string& deckId, c
       card.id = nextId++;
       card.front = std::move(front);
       card.back = std::move(back);
-      auto it = prevProgress.find(card.front);
-      if (it != prevProgress.end()) {
-        card.dueDay = it->second.dueDay;
-        card.interval = it->second.interval;
-        card.ease = it->second.ease;
-        card.reps = it->second.reps;
-        card.lapses = it->second.lapses;
-        card.ankiCardId = it->second.ankiCardId;
+      if (const CompactProgress* prev = findProgressByFront(prevProgress, card.front)) {
+        card.dueDay = prev->dueDay;
+        card.interval = prev->interval;
+        card.ease = prev->ease;
+        card.reps = prev->reps;
+        card.lapses = prev->lapses;
+        card.ankiCardId = prev->ankiCardId;
       }
     }
 
@@ -350,24 +485,44 @@ bool importTextDeckFile(const std::string& srcPath, const std::string& deckId, c
 }  // namespace
 
 std::string sanitizeDeckId(const std::string& raw) {
-  std::string out;
-  out.reserve(std::min<size_t>(raw.size(), 32));
-  for (char ch : raw) {
+  const std::string trimmed = trimAscii(raw);
+  if (trimmed.empty()) return "deck";
+
+  bool hasNonAscii = false;
+  std::string cleaned;
+  cleaned.reserve(trimmed.size());
+  for (char ch : trimmed) {
     const unsigned char c = static_cast<unsigned char>(ch);
-    if (std::isalnum(c) || c == '-') {
-      out.push_back(static_cast<char>(std::tolower(c)));
+    if (c >= 0x80) {
+      hasNonAscii = true;
+      if (!cleaned.empty() && cleaned.back() != '_') cleaned.push_back('_');
+    } else if (std::isalnum(c) || c == '-') {
+      cleaned.push_back(static_cast<char>(std::tolower(c)));
     } else {
-      if (!out.empty() && out.back() != '_') out.push_back('_');
+      if (!cleaned.empty() && cleaned.back() != '_') cleaned.push_back('_');
     }
-    if (out.size() >= 32) break;
   }
-  while (!out.empty() && out.back() == '_') out.pop_back();
-  if (out.empty()) out = "deck";
-  return out;
+  while (!cleaned.empty() && cleaned.back() == '_') cleaned.pop_back();
+
+  const bool wasTruncated = cleaned.size() > 32;
+  if (!hasNonAscii && !wasTruncated) {
+    return cleaned.empty() ? "deck" : cleaned;
+  }
+
+  char hex[9];
+  std::snprintf(hex, sizeof(hex), "%08lx", static_cast<unsigned long>(fnv1a32(trimmed)));
+  std::string prefix = cleaned.substr(0, std::min<size_t>(cleaned.size(), 23));
+  while (!prefix.empty() && prefix.back() == '_') prefix.pop_back();
+  if (prefix.empty()) prefix = "deck";
+  return prefix + "_" + hex;
 }
 
 std::string deckFilePath(const std::string& deckId) {
   return std::string(ANKI_DIR) + "/deck_" + sanitizeDeckId(deckId) + ".jsonl";
+}
+
+std::string deckPartFilePath(const std::string& deckId) {
+  return deckFilePath(deckId) + ".part";
 }
 
 int32_t currentEpochDay() {
@@ -592,7 +747,7 @@ Summary loadSummary() {
   return s;
 }
 
-bool recountDeck(const std::string& rawId, const std::string& deckNameHint, DeckInfo* outInfo) {
+bool recountDeck(const std::string& rawId, const std::string& deckNameHint, DeckInfo* outInfo, size_t* outSkipped) {
   const std::string id = sanitizeDeckId(rawId);
   const std::string path = deckFilePath(id);
   recoverBackupIfNeeded(path);
@@ -608,8 +763,14 @@ bool recountDeck(const std::string& rawId, const std::string& deckNameHint, Deck
 
   std::string line;
   Card card;
-  while (readLine(file, line)) {
-    if (!parseCardLine(line, card)) continue;
+  bool truncated = false;
+  size_t skipped = 0;
+  while (readLine(file, line, &truncated)) {
+    if (!truncated && line.empty()) continue;
+    if (truncated || !parseCardLine(line, card)) {
+      skipped++;
+      continue;
+    }
     info.total++;
     if (card.dueDay == 0) {
       info.newCount++;
@@ -638,44 +799,94 @@ bool recountDeck(const std::string& rawId, const std::string& deckNameHint, Deck
   }
   const bool saved = saveDecks(decks);
   if (outInfo) *outInfo = info;
+  if (outSkipped) *outSkipped = skipped;
   return saved;
+}
+
+ChunkUploadResult uploadDeckChunk(const std::string& rawId, const std::string& name, const std::string& body,
+                                  const bool append, const bool finalize, DeckInfo* outInfo, size_t* outSkipped) {
+  const std::string id = sanitizeDeckId(rawId.empty() ? name : rawId);
+  const std::string deckName = name.empty() ? id : name;
+  Storage.ensureDirectoryExists("/.crossink");
+  Storage.ensureDirectoryExists(ANKI_DIR);
+
+  const std::string finalPath = deckFilePath(id);
+  const std::string partPath = deckPartFilePath(id);
+
+  if (hasOversizedLine(body)) {
+    if (append) Storage.remove(partPath.c_str());
+    return ChunkUploadResult::LineTooLong;
+  }
+
+  if (!append) {
+    if (body.size() > MAX_ANKI_DECK_BYTES) {
+      return ChunkUploadResult::DeckTooLarge;
+    }
+    HalFile out;
+    if (!Storage.openFileForWrite("ANKI", partPath, out)) {
+      return ChunkUploadResult::IoError;
+    }
+    const size_t written = out.write(reinterpret_cast<const uint8_t*>(body.data()), body.size());
+    out.flush();
+    const bool closed = out.close();
+    if (written != body.size() || !closed) {
+      Storage.remove(partPath.c_str());
+      return ChunkUploadResult::IoError;
+    }
+  } else {
+    if (!Storage.exists(partPath.c_str())) {
+      return ChunkUploadResult::IoError;
+    }
+    HalFile f = Storage.open(partPath.c_str(), O_RDWR | O_APPEND);
+    if (!f) {
+      return ChunkUploadResult::IoError;
+    }
+    if (static_cast<size_t>(f.size()) + body.size() > MAX_ANKI_DECK_BYTES) {
+      f.close();
+      Storage.remove(partPath.c_str());
+      return ChunkUploadResult::DeckTooLarge;
+    }
+    const size_t written = f.write(reinterpret_cast<const uint8_t*>(body.data()), body.size());
+    f.flush();
+    const bool closed = f.close();
+    if (written != body.size() || !closed) {
+      Storage.remove(partPath.c_str());
+      return ChunkUploadResult::IoError;
+    }
+  }
+
+  if (!finalize) {
+    return ChunkUploadResult::Ok;
+  }
+
+  // Catch any line spanning across chunk boundaries that exceeds MAX_CARD_LINE_BYTES.
+  if (fileHasOversizedLine(partPath)) {
+    Storage.remove(partPath.c_str());
+    return ChunkUploadResult::LineTooLong;
+  }
+
+  if (!publishAtomicFile(partPath, finalPath)) {
+    return ChunkUploadResult::IoError;
+  }
+  return recountDeck(id, deckName, outInfo, outSkipped) ? ChunkUploadResult::Ok : ChunkUploadResult::IoError;
 }
 
 bool saveUploadedDeck(const std::string& rawId, const std::string& name, const std::string& jsonlBody,
                       DeckInfo* outInfo) {
-  const std::string id = sanitizeDeckId(rawId.empty() ? name : rawId);
-  Storage.ensureDirectoryExists("/.crossink");
-  Storage.ensureDirectoryExists(ANKI_DIR);
-
-  const std::string path = deckFilePath(id);
-  const std::string tmpPath = path + ".tmp";
-  HalFile out;
-  if (!Storage.openFileForWrite("ANKI", tmpPath, out)) {
-    return false;
-  }
-  const size_t written = out.write(reinterpret_cast<const uint8_t*>(jsonlBody.data()), jsonlBody.size());
-  out.flush();
-  const bool closed = out.close();
-  if (written != jsonlBody.size() || !closed) {
-    Storage.remove(tmpPath.c_str());
-    return false;
-  }
-  if (!publishAtomicFile(tmpPath, path)) {
-    return false;
-  }
-  return recountDeck(id, name.empty() ? id : name, outInfo);
+  return uploadDeckChunk(rawId, name, jsonlBody, /*append=*/false, /*finalize=*/true, outInfo, nullptr) ==
+         ChunkUploadResult::Ok;
 }
 
 bool deleteDeck(const std::string& rawId) {
   const std::string id = sanitizeDeckId(rawId);
   const std::string path = deckFilePath(id);
-  if (Storage.exists(path.c_str())) {
-    Storage.remove(path.c_str());
-  }
-  const std::string partPath = path + ".part";
-  if (Storage.exists(partPath.c_str())) {
-    Storage.remove(partPath.c_str());
-  }
+  const std::string partPath = deckPartFilePath(id);
+  const std::string tmpPath = path + ".tmp";
+  const std::string bakPath = path + ".bak";
+  if (Storage.exists(path.c_str())) Storage.remove(path.c_str());
+  if (Storage.exists(partPath.c_str())) Storage.remove(partPath.c_str());
+  if (Storage.exists(tmpPath.c_str())) Storage.remove(tmpPath.c_str());
+  if (Storage.exists(bakPath.c_str())) Storage.remove(bakPath.c_str());
   std::map<std::string, SdImportRecord> imports;
   loadSdImports(imports);
   bool touchedImports = false;
@@ -735,11 +946,35 @@ bool loadSessionQueue(const std::string& deckId, std::vector<Card>& outQueue, co
   return true;
 }
 
-bool recordReview(const std::string& rawId, const std::string& deckName, const Card& updatedCard, const Rating rating) {
+bool recordReviews(const std::string& rawId, const std::string& deckName, const std::vector<ReviewUpdate>& reviews) {
+  if (reviews.empty()) return true;
+
   const std::string id = sanitizeDeckId(rawId);
   const std::string path = deckFilePath(id);
   const std::string tmpPath = path + ".tmp";
   recoverBackupIfNeeded(path);
+
+  // Deduplicate card updates keeping the latest scheduled state per card id.
+  struct PendingCard {
+    uint32_t id = 0;
+    const Card* card = nullptr;
+    bool applied = false;
+  };
+  std::vector<PendingCard> pending;
+  pending.reserve(reviews.size());
+  for (const auto& rev : reviews) {
+    bool merged = false;
+    for (auto& p : pending) {
+      if (p.id == rev.updatedCard.id) {
+        p.card = &rev.updatedCard;
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) {
+      pending.push_back(PendingCard{rev.updatedCard.id, &rev.updatedCard, false});
+    }
+  }
 
   HalFile in;
   if (!Storage.openFileForRead("ANKI", path, in)) {
@@ -758,23 +993,58 @@ bool recordReview(const std::string& rawId, const std::string& deckName, const C
 
   std::string line;
   Card cur;
-  bool replaced = false;
   bool writeOk = true;
-  while (readLine(in, line)) {
-    if (line.empty()) continue;
-    if (parseCardLine(line, cur)) {
-      const Card& toWrite = (!replaced && cur.id == updatedCard.id) ? updatedCard : cur;
-      if (!replaced && cur.id == updatedCard.id) replaced = true;
-
-      info.total++;
-      if (toWrite.dueDay == 0) {
-        info.newCount++;
-      } else if (toWrite.dueDay <= today) {
-        info.due++;
+  bool truncated = false;
+  int carryByte = -1;
+  while (readLineHead(in, line, truncated, carryByte)) {
+    if (truncated) {
+      // Preserve over-long lines byte-for-byte instead of deleting them.
+      if (out.write(reinterpret_cast<const uint8_t*>(line.data()), line.size()) != line.size() ||
+          !streamRestOfLine(in, out, carryByte)) {
+        writeOk = false;
+        break;
       }
+      continue;
+    }
+    if (line.empty()) continue;
 
-      const std::string serialized = serializeCardLine(toWrite);
+    if (!parseCardLine(line, cur)) {
+      // Preserve unparsable lines verbatim so rating another card never deletes them.
+      if (out.write(reinterpret_cast<const uint8_t*>(line.data()), line.size()) != line.size() ||
+          out.write('\n') != 1) {
+        writeOk = false;
+        break;
+      }
+      continue;
+    }
+
+    const Card* replacement = nullptr;
+    for (auto& p : pending) {
+      if (!p.applied && p.id == cur.id) {
+        p.applied = true;
+        replacement = p.card;
+        break;
+      }
+    }
+
+    const Card& counted = replacement ? *replacement : cur;
+    info.total++;
+    if (counted.dueDay == 0) {
+      info.newCount++;
+    } else if (counted.dueDay <= today) {
+      info.due++;
+    }
+
+    if (replacement) {
+      const std::string serialized = serializeCardLine(*replacement);
       if (out.write(reinterpret_cast<const uint8_t*>(serialized.data()), serialized.size()) != serialized.size() ||
+          out.write('\n') != 1) {
+        writeOk = false;
+        break;
+      }
+    } else {
+      // Untouched cards are copied verbatim to avoid unnecessary re-serialization.
+      if (out.write(reinterpret_cast<const uint8_t*>(line.data()), line.size()) != line.size() ||
           out.write('\n') != 1) {
         writeOk = false;
         break;
@@ -811,19 +1081,23 @@ bool recordReview(const std::string& rawId, const std::string& deckName, const C
   {
     HalFile logFile = Storage.open(REVIEWS_LOG_FILE, O_RDWR | O_CREAT | O_APPEND);
     if (logFile) {
-      JsonDocument rev;
-      rev["deck"] = id;
-      rev["id"] = updatedCard.id;
-      if (updatedCard.ankiCardId != 0) rev["cid"] = updatedCard.ankiCardId;
-      rev["rating"] = static_cast<uint8_t>(rating);
-      rev["epoch"] = static_cast<int64_t>(time(nullptr));
+      const int64_t nowEpoch = static_cast<int64_t>(time(nullptr));
       char ymd[11] = {0};
-      if (weather::currentLocalDateYmd(ymd)) rev["day"] = ymd;
-      rev["ivl"] = updatedCard.interval;
-      std::string revLine;
-      serializeJson(rev, revLine);
-      revLine.push_back('\n');
-      logFile.write(reinterpret_cast<const uint8_t*>(revLine.data()), revLine.size());
+      const bool hasYmd = weather::currentLocalDateYmd(ymd);
+      for (const auto& r : reviews) {
+        JsonDocument rev;
+        rev["deck"] = id;
+        rev["id"] = r.updatedCard.id;
+        if (r.updatedCard.ankiCardId != 0) rev["cid"] = r.updatedCard.ankiCardId;
+        rev["rating"] = static_cast<uint8_t>(r.rating);
+        rev["epoch"] = nowEpoch;
+        if (hasYmd) rev["day"] = ymd;
+        rev["ivl"] = r.updatedCard.interval;
+        std::string revLine;
+        serializeJson(rev, revLine);
+        revLine.push_back('\n');
+        logFile.write(reinterpret_cast<const uint8_t*>(revLine.data()), revLine.size());
+      }
       logFile.close();
     }
   }
@@ -831,31 +1105,38 @@ bool recordReview(const std::string& rawId, const std::string& deckName, const C
   // Update daily progress & streak in stats.json
   Stats stats;
   loadStats(stats);
+  const uint16_t count = static_cast<uint16_t>(std::min<size_t>(reviews.size(), 65535u));
   char todayYmd[11] = {0};
   if (weather::currentLocalDateYmd(todayYmd)) {
     if (stats.lastStudyDay[0] == '\0') {
       stats.streakDays = 1;
-      stats.doneToday = 1;
+      stats.doneToday = count;
     } else if (strcmp(stats.lastStudyDay, todayYmd) == 0) {
-      stats.doneToday++;
+      stats.doneToday = static_cast<uint16_t>(std::min<uint32_t>(65535u, stats.doneToday + count));
       if (stats.streakDays == 0) stats.streakDays = 1;
     } else {
       const int32_t lastEd = weather::parseYmdToEpochDay(stats.lastStudyDay);
       const int32_t curEd = weather::parseYmdToEpochDay(todayYmd);
       stats.streakDays = (lastEd > 0 && curEd == lastEd + 1) ? static_cast<uint16_t>(stats.streakDays + 1) : 1;
-      stats.doneToday = 1;
+      stats.doneToday = count;
     }
     copyStr(stats.lastStudyDay, sizeof(stats.lastStudyDay), todayYmd);
   } else {
-    stats.doneToday++;
+    stats.doneToday = static_cast<uint16_t>(std::min<uint32_t>(65535u, stats.doneToday + count));
     if (stats.streakDays == 0) stats.streakDays = 1;
   }
-  stats.totalReviews++;
+  stats.totalReviews += count;
   stats.activeDeckId = id;
   stats.activeDeckName = info.name;
   saveStats(stats);
 
   return true;
+}
+
+bool recordReview(const std::string& rawId, const std::string& deckName, const Card& updatedCard, const Rating rating) {
+  std::vector<ReviewUpdate> single;
+  single.push_back(ReviewUpdate{updatedCard, rating});
+  return recordReviews(rawId, deckName, single);
 }
 
 bool clearReviewsLog() {

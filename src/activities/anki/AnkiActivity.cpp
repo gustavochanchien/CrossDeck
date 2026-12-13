@@ -146,8 +146,26 @@ void AnkiActivity::onEnter() {
   mode = Mode::DeckList;
   selectedDeck = 0;
   partialFlipPending = false;
+  pendingReviews.clear();
   reloadDecks();
   requestUpdate();
+}
+
+void AnkiActivity::onExit() {
+  flushPendingReviews();
+  Activity::onExit();
+}
+
+void AnkiActivity::prepareForSleep() {
+  flushPendingReviews();
+}
+
+void AnkiActivity::flushPendingReviews() {
+  if (pendingReviews.empty() || activeDeck.id.empty()) return;
+  if (anki::recordReviews(activeDeck.id, activeDeck.name, pendingReviews)) {
+    pendingReviews.clear();
+    anki::loadStats(stats);
+  }
 }
 
 void AnkiActivity::reloadDecks() {
@@ -161,8 +179,10 @@ void AnkiActivity::reloadDecks() {
 
 void AnkiActivity::startDeck(const int index) {
   if (index < 0 || index >= static_cast<int>(decks.size())) return;
+  flushPendingReviews();
   activeDeck = decks[index];
   queue.clear();
+  pendingReviews.clear();
   anki::loadSessionQueue(activeDeck.id, queue);
   currentIndex = 0;
   answerRevealed = false;
@@ -176,8 +196,10 @@ void AnkiActivity::applyRating(const anki::Rating rating) {
   if (currentIndex >= queue.size()) return;
   const int32_t today = anki::currentEpochDay();
   const anki::Card updated = anki::computeNextSchedule(queue[currentIndex], rating, today);
-  anki::recordReview(activeDeck.id, activeDeck.name, updated, rating);
-  anki::loadStats(stats);
+  pendingReviews.push_back(anki::ReviewUpdate{updated, rating});
+  stats.doneToday = static_cast<uint16_t>(std::min<uint32_t>(65535u, stats.doneToday + 1u));
+  stats.totalReviews++;
+  if (stats.streakDays == 0) stats.streakDays = 1;
   sessionReviewed++;
 
   if (rating == anki::Rating::Again && queue.size() < anki::MAX_SESSION_CARDS + 10) {
@@ -190,8 +212,12 @@ void AnkiActivity::applyRating(const anki::Rating rating) {
   answerRevealed = false;
   partialFlipPending = false;
   if (currentIndex >= queue.size()) {
+    flushPendingReviews();
     reloadDecks();
     mode = Mode::SessionDone;
+  } else if (pendingReviews.size() >= 10) {
+    // Periodic checkpoint on long study sessions without rewriting on every single rating.
+    flushPendingReviews();
   }
   requestUpdate();
 }
@@ -258,6 +284,7 @@ void AnkiActivity::loop() {
   // Study mode
   if (!answerRevealed) {
     if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+      flushPendingReviews();
       reloadDecks();
       mode = Mode::DeckList;
       partialFlipPending = false;
@@ -282,6 +309,7 @@ void AnkiActivity::loop() {
     //   AltNext        -> Easy (NextChapter on 4+ button remotes)
     switch (mappedInput.remoteButton()) {
       case RemoteButton::Back:
+        flushPendingReviews();
         reloadDecks();
         mode = Mode::DeckList;
         partialFlipPending = false;
@@ -307,6 +335,7 @@ void AnkiActivity::loop() {
     // Physical side buttons exit cleanly back to Deck List while bottom 4 buttons map directly to Again / Hard / Good / Easy.
     if (mappedInput.wasPressed(MappedInputManager::Button::Up) ||
         mappedInput.wasPressed(MappedInputManager::Button::Down)) {
+      flushPendingReviews();
       reloadDecks();
       mode = Mode::DeckList;
       partialFlipPending = false;

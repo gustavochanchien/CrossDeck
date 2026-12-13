@@ -1,7 +1,67 @@
 // Offline Anki (.apkg / .colpkg / .csv / .tsv) parser & chunked X3 uploader.
 // Runs 100% locally in Safari/Chrome using vendor/jszip.min.js + vendor/sql-wasm.{js,wasm}.
 
+const utf8Encoder = new TextEncoder();
+export const MAX_CARD_LINE_BYTES = 1500;
+export const MAX_ANKI_DECK_BYTES = 524288;  // 512 KB device limit
+
 let sqlPromise = null;
+
+function utf8ByteLength(str) {
+  return utf8Encoder.encode(String(str || '')).length;
+}
+
+function truncateUtf8Bytes(str, maxBytes) {
+  const s = String(str || '');
+  if (maxBytes <= 0 || !s) return '';
+  if (utf8ByteLength(s) <= maxBytes) return s;
+  let out = '';
+  let used = 0;
+  for (const cp of s) {
+    const cpBytes = utf8Encoder.encode(cp).length;
+    if (used + cpBytes > maxBytes) break;
+    out += cp;
+    used += cpBytes;
+  }
+  return out;
+}
+
+function fnv1a32Hex(str) {
+  const bytes = utf8Encoder.encode(str);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) {
+    h ^= bytes[i];
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
+export function fitCardToLineLimit(card, maxLineBytes = MAX_CARD_LINE_BYTES) {
+  if (!card || typeof card !== 'object') return card;
+  if (utf8ByteLength(JSON.stringify(card) + '\n') <= maxLineBytes) return card;
+
+  const fitted = { ...card };
+  let f = String(fitted.f || '');
+  let b = String(fitted.b || '');
+
+  // Trim back first, then front, using UTF-8 byte bounds until serialized JSONL fits.
+  const shrinkField = (cur, targetBytes) => truncateUtf8Bytes(cur, Math.max(0, targetBytes));
+  let bCap = Math.min(utf8ByteLength(b), Math.max(0, maxLineBytes - 128));
+  while (utf8ByteLength(JSON.stringify({ ...fitted, f, b }) + '\n') > maxLineBytes && b.length > 0) {
+    const over = utf8ByteLength(JSON.stringify({ ...fitted, f, b }) + '\n') - maxLineBytes;
+    bCap = Math.max(0, Math.min(bCap, utf8ByteLength(b)) - Math.max(16, over));
+    b = shrinkField(b, bCap);
+  }
+  let fCap = utf8ByteLength(f);
+  while (utf8ByteLength(JSON.stringify({ ...fitted, f, b }) + '\n') > maxLineBytes && f.length > 1) {
+    const over = utf8ByteLength(JSON.stringify({ ...fitted, f, b }) + '\n') - maxLineBytes;
+    fCap = Math.max(1, Math.min(fCap, utf8ByteLength(f)) - Math.max(16, over));
+    f = shrinkField(f, fCap);
+  }
+  fitted.f = f;
+  fitted.b = b;
+  return fitted;
+}
 
 function ensureScriptLoaded(src, globalCheck) {
   if (globalCheck()) return Promise.resolve();
@@ -26,7 +86,10 @@ async function getSqlJs() {
       return window.initSqlJs({
         locateFile: (file) => `/app/vendor/${file}`,
       });
-    })();
+    })().catch((err) => {
+      sqlPromise = null;
+      throw err;
+    });
   }
   return sqlPromise;
 }
@@ -64,68 +127,179 @@ export function cleanAnkiHtml(raw) {
     .filter((line, idx, arr) => line.length > 0 || (idx > 0 && arr[idx - 1].length > 0))
     .join('\n')
     .trim();
-  return s.slice(0, 600);
+  return truncateUtf8Bytes(s, 600);
 }
 
 export function sanitizeDeckId(name) {
-  const cleaned = String(name || 'deck')
+  const trimmed = String(name || '').replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, '');
+  if (!trimmed) return 'deck';
+
+  const hasNonAscii = /[^\x00-\x7f]/.test(trimmed);
+  const cleaned = trimmed
     .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 32);
-  return cleaned || 'deck';
+    .replace(/[^a-z0-9-]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+
+  const wasTruncated = cleaned.length > 32;
+  if (!hasNonAscii && !wasTruncated) {
+    return cleaned || 'deck';
+  }
+
+  const hex = fnv1a32Hex(trimmed);
+  const prefix = cleaned.slice(0, 23).replace(/_+$/g, '') || 'deck';
+  return `${prefix}_${hex}`;
 }
 
-export function parseCsvTsvText(text, fallbackDeckName = 'Imported Deck') {
-  const lines = String(text || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
-  const nonEmpty = lines.filter((l) => l.trim().length > 0 && !l.trim().startsWith('#'));
-  if (nonEmpty.length === 0) return [];
-
-  // Detect delimiter (tab vs comma vs semicolon)
-  const sample = nonEmpty[0];
-  const delim = sample.includes('\t') ? '\t' : sample.includes(',') ? ',' : ';';
-
-  const parseRow = (line) => {
-    const cols = [];
-    let cur = '';
-    let inQuotes = false;
-    for (let i = 0; i < line.length; i++) {
-      const ch = line[i];
-      if (inQuotes) {
-        if (ch === '"' && line[i + 1] === '"') {
-          cur += '"';
-          i++;
-        } else if (ch === '"') {
-          inQuotes = false;
-        } else {
-          cur += ch;
-        }
+function detectDelimiterFromBody(body) {
+  let inQuotes = false;
+  let hasTab = false;
+  let hasComma = false;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (inQuotes) {
+      if (ch === '"' && body[i + 1] === '"') {
+        i++;
       } else if (ch === '"') {
-        inQuotes = true;
-      } else if (ch === delim) {
-        cols.push(cur);
-        cur = '';
+        inQuotes = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === '\n') {
+      break;
+    } else if (ch === '\t') {
+      hasTab = true;
+    } else if (ch === ',') {
+      hasComma = true;
+    }
+  }
+  if (hasTab) return '\t';
+  if (hasComma) return ',';
+  return ';';
+}
+
+function parseDelimitedRecords(body, delim) {
+  const records = [];
+  let row = [];
+  let cur = '';
+  let inQuotes = false;
+  let fieldStarted = false;
+
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (inQuotes) {
+      if (ch === '"' && body[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else if (ch === '"') {
+        inQuotes = false;
       } else {
         cur += ch;
       }
+    } else if (ch === '"' && !fieldStarted) {
+      inQuotes = true;
+      fieldStarted = true;
+    } else if (ch === delim) {
+      row.push(cur);
+      cur = '';
+      fieldStarted = false;
+    } else if (ch === '\n') {
+      row.push(cur);
+      if (row.some((c) => c.trim().length > 0)) {
+        records.push(row);
+      }
+      row = [];
+      cur = '';
+      fieldStarted = false;
+    } else {
+      cur += ch;
+      if (ch !== ' ' && ch !== '\t') fieldStarted = true;
     }
-    cols.push(cur);
-    return cols;
+  }
+  row.push(cur);
+  if (row.some((c) => c.trim().length > 0)) {
+    records.push(row);
+  }
+  return records;
+}
+
+export function parseCsvTsvText(text, fallbackDeckName = 'Imported Deck') {
+  const normalized = String(text || '')
+    .replace(/^\uFEFF/, '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n');
+
+  // Skip only leading blank lines and top-of-file #key:value metadata / comment headers.
+  // Never drop card rows starting with '#' (e.g. "#1 rule of Git,Always check status").
+  let pos = 0;
+  let explicitDelim = null;
+  let htmlEnabled = true;
+  while (pos < normalized.length) {
+    const nl = normalized.indexOf('\n', pos);
+    const lineEnd = nl === -1 ? normalized.length : nl;
+    const rawLine = normalized.slice(pos, lineEnd);
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      pos = nl === -1 ? normalized.length : nl + 1;
+      continue;
+    }
+    if (trimmed.startsWith('#')) {
+      const sepMatch = trimmed.match(/^#separator\s*:\s*(.+)$/i);
+      if (sepMatch) {
+        const val = sepMatch[1].trim().toLowerCase();
+        if (val === 'tab' || val === '\t') explicitDelim = '\t';
+        else if (val === 'comma' || val === ',') explicitDelim = ',';
+        else if (val === 'semicolon' || val === ';') explicitDelim = ';';
+        pos = nl === -1 ? normalized.length : nl + 1;
+        continue;
+      }
+      const htmlMatch = trimmed.match(/^#html\s*:\s*(.+)$/i);
+      if (htmlMatch) {
+        htmlEnabled = htmlMatch[1].trim().toLowerCase() !== 'false';
+        pos = nl === -1 ? normalized.length : nl + 1;
+        continue;
+      }
+      const isMetadataHeader = /^#[a-z][a-z0-9 _-]*\s*:/i.test(trimmed);
+      const hasDelim = /[\t,;]/.test(trimmed);
+      if (isMetadataHeader || !hasDelim) {
+        pos = nl === -1 ? normalized.length : nl + 1;
+        continue;
+      }
+    }
+    break;
+  }
+
+  const body = normalized.slice(pos);
+  if (!body.trim()) return [];
+
+  const delim = explicitDelim || detectDelimiterFromBody(body);
+  const records = parseDelimitedRecords(body, delim);
+  if (records.length === 0) return [];
+
+  const formatField = (raw) => {
+    if (htmlEnabled) return cleanAnkiHtml(raw);
+    const cleaned = String(raw || '')
+      .split('\n')
+      .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+      .join('\n')
+      .trim();
+    return truncateUtf8Bytes(cleaned, 600);
   };
 
   const cards = [];
   let idCounter = 1;
-  for (let i = 0; i < nonEmpty.length; i++) {
-    const cols = parseRow(nonEmpty[i]);
+  for (let i = 0; i < records.length; i++) {
+    const cols = records[i];
     if (cols.length < 2) continue;
-    const f = cleanAnkiHtml(cols[0]);
-    const b = cleanAnkiHtml(cols[1]);
+    const f = formatField(cols[0]);
+    const b = formatField(cols[1]);
     // Skip obvious header rows
     if (i === 0 && /^(front|question|term)$/i.test(f) && /^(back|answer|definition)$/i.test(b)) {
       continue;
     }
     if (!f) continue;
-    cards.push({ id: idCounter++, cid: 0, f, b, due: 0, ivl: 0, ease: 250, reps: 0, lapses: 0 });
+    cards.push(fitCardToLineLimit({ id: idCounter++, cid: 0, f, b, due: 0, ivl: 0, ease: 250, reps: 0, lapses: 0 }));
   }
 
   return cards.length ? [{ id: sanitizeDeckId(fallbackDeckName), name: fallbackDeckName, cards }] : [];
@@ -135,13 +309,16 @@ export async function parseApkgBuffer(arrayBuffer, filename = 'Deck.apkg') {
   const JSZip = await getJSZip();
   const zip = await JSZip.loadAsync(arrayBuffer);
 
+  // Modern Anki desktop exports include collection.anki21b (zstd) alongside a 1-card
+  // placeholder stub in collection.anki2. Reject zstd archives unless an uncompressed
+  // collection.anki21 database is also present.
+  if (zip.file('collection.anki21b') && !zip.file('collection.anki21')) {
+    throw new Error(
+      'This .apkg uses newer zstd compression (collection.anki21b). In Anki Desktop Export, enable "Support older Anki versions" or use scripts/sync_anki_x3.py.'
+    );
+  }
   const dbEntry = zip.file('collection.anki21') || zip.file('collection.anki2');
   if (!dbEntry) {
-    if (zip.file('collection.anki21b')) {
-      throw new Error(
-        'This .apkg uses newer zstd compression (collection.anki21b). In Anki Desktop Export, enable "Support older Anki versions" or use scripts/sync_anki_x3.py.'
-      );
-    }
     throw new Error('Could not find Anki database inside this .apkg file.');
   }
 
@@ -284,13 +461,18 @@ export function buildStarterDeck() {
 export function cardsToJsonlChunks(cards, maxChunkBytes = 14000) {
   const chunks = [];
   let cur = '';
+  let curBytes = 0;
   for (const c of cards) {
-    const line = JSON.stringify(c) + '\n';
-    if (cur.length > 0 && cur.length + line.length > maxChunkBytes) {
+    const safeCard = fitCardToLineLimit(c, MAX_CARD_LINE_BYTES);
+    const line = JSON.stringify(safeCard) + '\n';
+    const lineBytes = utf8ByteLength(line);
+    if (cur.length > 0 && curBytes + lineBytes > maxChunkBytes) {
       chunks.push(cur);
       cur = '';
+      curBytes = 0;
     }
     cur += line;
+    curBytes += lineBytes;
   }
   if (cur.length > 0) chunks.push(cur);
   return chunks;
@@ -300,6 +482,15 @@ export async function uploadDeckToReader(deckId, deckName, cards, onProgress = n
   const safeId = sanitizeDeckId(deckId || deckName);
   const chunks = cardsToJsonlChunks(cards, 14000);
   if (chunks.length === 0) throw new Error('Deck has no valid cards.');
+
+  let totalBytes = 0;
+  for (const ch of chunks) totalBytes += utf8ByteLength(ch);
+  if (totalBytes > MAX_ANKI_DECK_BYTES) {
+    const sizeKb = Math.ceil(totalBytes / 1024);
+    throw new Error(
+      `Deck "${deckName || safeId}" is ${sizeKb} KB, which exceeds the 512 KB device limit. Split it into smaller decks before importing.`
+    );
+  }
 
   let lastResp = null;
   for (let i = 0; i < chunks.length; i++) {
@@ -335,6 +526,13 @@ export async function uploadDeckToReader(deckId, deckName, cards, onProgress = n
     }
     lastResp = await res.json();
     if (onProgress) onProgress(Math.round(((i + 1) / chunks.length) * 100));
+  }
+
+  if (lastResp && typeof lastResp.total === 'number') {
+    const dropped = Math.max(Number(lastResp.skipped || 0), cards.length - lastResp.total);
+    if (dropped > 0) {
+      lastResp.dropped = dropped;
+    }
   }
   return lastResp;
 }

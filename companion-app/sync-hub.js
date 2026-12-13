@@ -176,6 +176,17 @@ export function initSyncHub({ showBanner, isConnected }) {
 
   let quickCards = loadQuickCards();
   let autoSyncedOnce = false;
+  let knownDeviceDecks = [];
+
+  function confirmDeckOverwriteIfCollision(deckId, deckName) {
+    const existing = knownDeviceDecks.find((d) => d.id === deckId);
+    if (existing && existing.name && existing.name !== deckName) {
+      return window.confirm(
+        `Deck ID "${deckId}" is already used on your X3 by "${existing.name}". Replace it with "${deckName}"?`
+      );
+    }
+    return true;
+  }
 
   // --- Clock & automatic cached weather sync on connect ---
   async function syncClockAndCachedWeather(quiet = true) {
@@ -227,6 +238,7 @@ export function initSyncHub({ showBanner, isConnected }) {
       const data = await res.json();
       const st = data.stats || {};
       const decks = data.decks || [];
+      knownDeviceDecks = decks;
       if (summaryEl) {
         summaryEl.textContent = `${st.doneToday || 0}/${st.dailyGoal || 20} today · ${st.streakDays || 0}d streak`;
       }
@@ -318,15 +330,31 @@ export function initSyncHub({ showBanner, isConnected }) {
         const decks = await parseAnkiFile(file);
         if (!decks.length) throw new Error('No cards found in file.');
         let totalCards = 0;
+        let totalDropped = 0;
+        let uploadedDecks = 0;
         for (const deck of decks) {
+          if (!confirmDeckOverwriteIfCollision(deck.id, deck.name)) continue;
           if (statusEl) statusEl.textContent = `Uploading "${deck.name}" (${deck.cards.length} cards)…`;
-          await uploadDeckToReader(deck.id, deck.name, deck.cards, (pct) => {
+          const resp = await uploadDeckToReader(deck.id, deck.name, deck.cards, (pct) => {
             if (statusEl) statusEl.textContent = `Uploading "${deck.name}" (${pct}%)…`;
           });
-          totalCards += deck.cards.length;
+          uploadedDecks++;
+          totalCards += typeof resp?.total === 'number' ? resp.total : deck.cards.length;
+          if (resp?.dropped) totalDropped += resp.dropped;
         }
-        if (statusEl) statusEl.textContent = `Uploaded ${decks.length} deck(s) (${totalCards} cards)!`;
-        showBanner(`Imported ${totalCards} Anki cards to your X3!`, 'success');
+        if (uploadedDecks === 0) {
+          if (statusEl) statusEl.textContent = 'Import cancelled.';
+          return;
+        }
+        if (totalDropped > 0) {
+          if (statusEl) {
+            statusEl.textContent = `Uploaded ${uploadedDecks} deck(s) (${totalCards} cards; ${totalDropped} skipped).`;
+          }
+          showBanner(`Imported ${totalCards} cards (${totalDropped} card(s) could not be stored on device).`, 'error');
+        } else {
+          if (statusEl) statusEl.textContent = `Uploaded ${uploadedDecks} deck(s) (${totalCards} cards)!`;
+          showBanner(`Imported ${totalCards} Anki cards to your X3!`, 'success');
+        }
         refreshAnkiView();
       } catch (err) {
         if (statusEl) statusEl.textContent = '';
@@ -382,10 +410,16 @@ export function initSyncHub({ showBanner, isConnected }) {
         return;
       }
       const deckName = ($('quickDeckNameInput')?.value || '').trim() || 'My Flashcards';
+      const deckId = sanitizeDeckId(deckName);
+      if (!confirmDeckOverwriteIfCollision(deckId, deckName)) return;
       try {
         const numbered = quickCards.map((c, i) => ({ ...c, id: i + 1 }));
-        await uploadDeckToReader(sanitizeDeckId(deckName), deckName, numbered);
-        showBanner(`Sent "${deckName}" (${numbered.length} cards) to your X3!`, 'success');
+        const resp = await uploadDeckToReader(deckId, deckName, numbered);
+        if (resp?.dropped) {
+          showBanner(`Sent "${deckName}" (${resp.total} stored, ${resp.dropped} skipped).`, 'error');
+        } else {
+          showBanner(`Sent "${deckName}" (${numbered.length} cards) to your X3!`, 'success');
+        }
         refreshAnkiView();
       } catch (err) {
         showBanner(err.message || 'Upload failed', 'error');

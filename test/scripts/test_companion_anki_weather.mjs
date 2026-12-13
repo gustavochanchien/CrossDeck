@@ -11,12 +11,16 @@ import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 import {
+  MAX_ANKI_DECK_BYTES,
+  MAX_CARD_LINE_BYTES,
   buildStarterDeck,
   cardsToJsonlChunks,
   cleanAnkiHtml,
+  fitCardToLineLimit,
   parseApkgBuffer,
   parseCsvTsvText,
   sanitizeDeckId,
+  uploadDeckToReader,
 } from '../../companion-app/anki-tools.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -131,11 +135,118 @@ async function runTests() {
   assert.equal(hist.cards.length, 1);
   assert.equal(hist.cards[0].b, '1215');
 
-  // 5. Helpful error when given zstd-only .anki21b archive
+  // 5. Helpful error when given zstd-only .anki21b archive OR modern archive with placeholder collection.anki2 stub
   const zstdZip = new globalThis.JSZip();
   zstdZip.file('collection.anki21b', new Uint8Array([0x28, 0xb5, 0x2f, 0xfd]));
   const zstdBuf = await zstdZip.generateAsync({ type: 'arraybuffer' });
   await assert.rejects(() => parseApkgBuffer(zstdBuf, 'Modern.apkg'), /older Anki versions/i);
+
+  const zstdWithStubZip = new globalThis.JSZip();
+  zstdWithStubZip.file('collection.anki21b', new Uint8Array([0x28, 0xb5, 0x2f, 0xfd]));
+  zstdWithStubZip.file('collection.anki2', sqliteBytes);
+  const zstdWithStubBuf = await zstdWithStubZip.generateAsync({ type: 'arraybuffer' });
+  await assert.rejects(() => parseApkgBuffer(zstdWithStubBuf, 'ModernWithStub.apkg'), /older Anki versions/i);
+
+  // 5b. Deck ID uniqueness for non-Latin & long names, idempotency, UTF-8 byte capping, CSV multi-line & '#' fronts, 512 KB check
+  const jpId = sanitizeDeckId('日本語::語彙');
+  const ruId = sanitizeDeckId('Русский язык');
+  const longId1 = sanitizeDeckId('Medical_Terminology_Chapter_01_Anatomy');
+  const longId2 = sanitizeDeckId('Medical_Terminology_Chapter_01_Physiology');
+  assert.notEqual(jpId, 'deck');
+  assert.notEqual(ruId, 'deck');
+  assert.notEqual(jpId, ruId);
+  assert.notEqual(longId1, longId2);
+  assert.ok(jpId.length <= 32 && ruId.length <= 32 && longId1.length <= 32 && longId2.length <= 32);
+  assert.equal(sanitizeDeckId(jpId), jpId);
+  assert.equal(sanitizeDeckId(ruId), ruId);
+  assert.equal(sanitizeDeckId(longId1), longId1);
+  assert.equal(sanitizeDeckId(longId2), longId2);
+
+  // Multi-line quoted CSV fields + Anki #separator/#html header + '#' card fronts
+  const complexCsv =
+    '#separator:comma\n#html:false\nFront,Back\n"Line 1\nLine 2","Answer 1\nAnswer 2"\n"#1 rule of Git","Check ""git status"""\n#include <stdio.h>,C standard I/O\n';
+  const complexDecks = parseCsvTsvText(complexCsv, 'Git & C');
+  assert.equal(complexDecks.length, 1);
+  assert.equal(complexDecks[0].cards.length, 3);
+  assert.equal(complexDecks[0].cards[0].f, 'Line 1\nLine 2');
+  assert.equal(complexDecks[0].cards[0].b, 'Answer 1\nAnswer 2');
+  assert.equal(complexDecks[0].cards[1].f, '#1 rule of Git');
+  assert.equal(complexDecks[0].cards[1].b, 'Check "git status"');
+  assert.equal(complexDecks[0].cards[2].f, '#include <stdio.h>');
+
+  // Card starting with '#' on line 1 (no metadata header) must NOT be dropped
+  const hashFirst = parseCsvTsvText('#1 priority,Ship safe code\n', 'Priorities');
+  assert.equal(hashFirst.length, 1);
+  assert.equal(hashFirst[0].cards.length, 1);
+  assert.equal(hashFirst[0].cards[0].f, '#1 priority');
+
+  // Long CJK cards stay within UTF-8 byte cap & chunking measures UTF-8 bytes
+  const encoder = new TextEncoder();
+  const cjkLong = '漢'.repeat(500);  // 1500 UTF-8 bytes raw
+  const cleanedCjk = cleanAnkiHtml(cjkLong);
+  assert.ok(encoder.encode(cleanedCjk).length <= 600, 'cleanAnkiHtml must cap by UTF-8 bytes');
+
+  const escapeHeavyCard = fitCardToLineLimit({
+    id: 1,
+    cid: 0,
+    f: '漢'.repeat(400),
+    b: '"\\\n'.repeat(400),
+    due: 0,
+    ivl: 0,
+    ease: 250,
+    reps: 0,
+    lapses: 0,
+  });
+  assert.ok(
+    encoder.encode(JSON.stringify(escapeHeavyCard) + '\n').length <= MAX_CARD_LINE_BYTES,
+    'fitCardToLineLimit must bound encoded JSONL UTF-8 bytes'
+  );
+
+  const cjkCards = Array.from({ length: 12 }, (_, i) => ({
+    id: i + 1,
+    cid: 0,
+    f: '日'.repeat(120),
+    b: '語'.repeat(120),
+    due: 0,
+    ivl: 0,
+    ease: 250,
+    reps: 0,
+    lapses: 0,
+  }));
+  const cjkChunks = cardsToJsonlChunks(cjkCards, 2000);
+  assert.ok(cjkChunks.length >= 4, 'Expected byte-counted chunks for CJK cards');
+  for (const ch of cjkChunks) {
+    assert.ok(encoder.encode(ch).length <= 2000, 'Every chunk must stay within maxChunkBytes in UTF-8 bytes');
+  }
+
+  // Upload pre-check rejects >512 KB decks before making any HTTP requests, and surfaces dropped counts
+  const origFetch = globalThis.fetch;
+  try {
+    let fetchCalls = 0;
+    globalThis.fetch = async () => {
+      fetchCalls++;
+      return { ok: true, json: async () => ({ ok: true, total: 1, skipped: 1 }) };
+    };
+    const hugeDeck = Array.from({ length: 1200 }, (_, i) => ({
+      id: i + 1,
+      cid: 0,
+      f: 'Q'.repeat(250),
+      b: 'A'.repeat(250),
+      due: 0,
+      ivl: 0,
+      ease: 250,
+      reps: 0,
+      lapses: 0,
+    }));
+    await assert.rejects(() => uploadDeckToReader('huge', 'Huge Deck', hugeDeck), /512 KB/i);
+    assert.equal(fetchCalls, 0, 'Must reject oversized deck before sending chunk 0');
+
+    const partialResp = await uploadDeckToReader('small', 'Small Deck', cjkCards.slice(0, 2));
+    assert.equal(fetchCalls, 1);
+    assert.equal(partialResp.dropped, 1);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 
   // 6. Offline PWA Hotspot handoff & Service Worker precache parity
   const handoffMod = await import('../../companion-app/pwa-handoff.js');

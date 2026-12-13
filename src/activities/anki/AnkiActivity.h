@@ -13,10 +13,13 @@ class AnkiActivity final : public Activity {
       : Activity("Anki", renderer, mappedInput) {}
 
   void onEnter() override;
+  void onExit() override;
+  void prepareForSleep() override;
   void loop() override;
   void render(RenderLock&&) override;
   bool handleHomeGesture() override {
     if (mode != Mode::DeckList) {
+      flushPendingReviews();
       reloadDecks();
       mode = Mode::DeckList;
       partialFlipPending = false;
@@ -41,6 +44,7 @@ class AnkiActivity final : public Activity {
   // Active study session
   anki::DeckInfo activeDeck;
   std::vector<anki::Card> queue;
+  std::vector<anki::ReviewUpdate> pendingReviews;
   size_t currentIndex = 0;
   bool answerRevealed = false;
   uint16_t sessionReviewed = 0;
@@ -49,6 +53,7 @@ class AnkiActivity final : public Activity {
 
   void reloadDecks();
   void startDeck(int index);
+  void flushPendingReviews();
   void applyRating(anki::Rating rating);
   void renderDeckList();
   void renderStudyCard();

@@ -4141,7 +4141,6 @@ void CrossPointWebServer::handlePostAnkiDeck() {
     return;
   }
   constexpr size_t MAX_ANKI_CHUNK_BYTES = 65536;
-  constexpr size_t MAX_ANKI_DECK_BYTES = 524288;
   if (body.length() > MAX_ANKI_CHUNK_BYTES) {
     server->send(413, "application/json", "{\"error\":\"Anki chunk exceeds 64 KB limit\"}");
     return;
@@ -4149,60 +4148,21 @@ void CrossPointWebServer::handlePostAnkiDeck() {
 
   const std::string deckId = anki::sanitizeDeckId(rawId.isEmpty() ? rawName.c_str() : rawId.c_str());
   const std::string deckName = rawName.isEmpty() ? deckId : std::string(rawName.c_str());
-  const std::string finalPath = anki::deckFilePath(deckId);
-  const std::string partPath = finalPath + ".part";
 
   anki::DeckInfo info;
-  bool ok = false;
-  if (!append && finalize) {
-    // Single-chunk upload: saveUploadedDeck already writes to .tmp and atomically replaces finalPath.
-    Storage.remove(partPath.c_str());
-    ok = anki::saveUploadedDeck(deckId, deckName, std::string(body.c_str(), body.length()), &info);
-  } else {
-    // Multi-chunk upload: stage all chunks into <deck>.jsonl.part and swap into place only on finalize=1,
-    // so a dropped connection or 413 mid-upload leaves any existing deck and decks.json intact.
-    Storage.ensureDirectoryExists("/.crossink");
-    Storage.ensureDirectoryExists(anki::ANKI_DIR);
-    if (!append) {
-      Storage.remove(partPath.c_str());
-      HalFile f;
-      if (Storage.openFileForWrite("WEB", partPath, f)) {
-        const size_t w = f.write(reinterpret_cast<const uint8_t*>(body.c_str()), body.length());
-        const bool closed = f.close();
-        ok = (w == body.length()) && closed;
-        if (!ok) Storage.remove(partPath.c_str());
-      }
-    } else {
-      if (!Storage.exists(partPath.c_str())) {
-        server->send(409, "application/json",
-                     "{\"error\":\"No staged Anki upload in progress; restart from chunk 0\"}");
-        return;
-      }
-      HalFile f = Storage.open(partPath.c_str(), O_RDWR | O_APPEND);
-      if (f) {
-        if (f.size() + body.length() > MAX_ANKI_DECK_BYTES) {
-          f.close();
-          Storage.remove(partPath.c_str());
-          server->send(413, "application/json", "{\"error\":\"Anki deck exceeds 512 KB limit\"}");
-          return;
-        }
-        const size_t w = f.write(reinterpret_cast<const uint8_t*>(body.c_str()), body.length());
-        const bool closed = f.close();
-        ok = (w == body.length()) && closed;
-        if (!ok) Storage.remove(partPath.c_str());
-      }
-    }
-    if (ok && finalize) {
-      if (!Storage.replaceFile(partPath.c_str(), finalPath.c_str())) {
-        Storage.remove(partPath.c_str());
-        ok = false;
-      } else {
-        ok = anki::recountDeck(deckId, deckName, &info);
-      }
-    }
-  }
+  size_t skippedCount = 0;
+  const anki::ChunkUploadResult res = anki::uploadDeckChunk(
+      deckId, deckName, std::string(body.c_str(), body.length()), append, finalize, &info, &skippedCount);
 
-  if (!ok) {
+  if (res == anki::ChunkUploadResult::LineTooLong) {
+    server->send(400, "application/json", "{\"error\":\"Card line exceeds 4096 byte limit\"}");
+    return;
+  }
+  if (res == anki::ChunkUploadResult::DeckTooLarge) {
+    server->send(413, "application/json", "{\"error\":\"Anki deck exceeds 512 KB limit\"}");
+    return;
+  }
+  if (res != anki::ChunkUploadResult::Ok) {
     server->send(500, "application/json", "{\"error\":\"Failed to save Anki deck\"}");
     return;
   }
@@ -4214,6 +4174,9 @@ void CrossPointWebServer::handlePostAnkiDeck() {
     resp["total"] = info.total;
     resp["due"] = info.due;
     resp["newCount"] = info.newCount;
+    if (skippedCount > 0) {
+      resp["skipped"] = static_cast<unsigned long>(skippedCount);
+    }
   }
   String out;
   serializeJson(resp, out);
