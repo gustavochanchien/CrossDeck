@@ -29,13 +29,15 @@
 #include "util/BookPathUtils.h"
 #include "util/BookmarkUtil.h"
 #include "util/BoundedFileList.h"
+#include "util/FileBrowserSafety.h"
 #include "util/SleepImageInstaller.h"
 
 namespace fui = freeink::ui;
 
 namespace {
 constexpr unsigned long GO_HOME_MS = 1000;
-constexpr size_t NAME_BUFFER_SIZE = 500;
+constexpr size_t NAME_BUFFER_SIZE = file_browser_safety::MAX_FAT_UTF8_NAME_BUF;
+constexpr size_t FOLDER_COUNT_CAP = 500;
 // How long a favorites result popup stays up before the list repaints.
 constexpr unsigned long FAVORITE_POPUP_MS = 800;
 constexpr unsigned long MOVE_FAILED_POPUP_MS = 1500;
@@ -200,6 +202,10 @@ void FileBrowserActivity::loadFiles() {
   for (auto file = root.openNextFile(); file; file = root.openNextFile()) {
     fileNameBuffer[0] = '\0';
     file.getName(fileNameBuffer.get(), NAME_BUFFER_SIZE);
+    if (!file_browser_safety::isValidDirEntryName(fileNameBuffer.get())) {
+      LOG_ERR("FileBrowser", "Skipping directory entry with empty or invalid name in %s", basepath.c_str());
+      continue;
+    }
     const bool isDirectory = file.isDirectory();
     if (fileNameBuffer[0] == '\0' || (!SETTINGS.showHiddenFiles && fileNameBuffer[0] == '.') ||
         strcmp(fileNameBuffer.get(), "System Volume Information") == 0) {
@@ -328,18 +334,86 @@ void FileBrowserActivity::onExit() {
   FAVORITE_BOOKS.releaseMemory();
 }
 
+void FileBrowserActivity::showFailurePopup(const char* message, const bool reloadList) {
+  {
+    RenderLock lock(*this);
+    GUI.drawPopup(renderer, message);
+    delay(MOVE_FAILED_POPUP_MS);
+    if (reloadList) {
+      loadFiles();
+      if (files.empty()) {
+        nav.selected = 0;
+      } else if (nav.selected >= listCount()) {
+        nav.selected = listCount() - 1;
+      }
+      nav.follow(listCount());
+    }
+  }
+  requestUpdate(true);
+}
+
+void FileBrowserActivity::countFolderEntries(const std::string& fullPath, size_t& totalItems, size_t& hiddenItems,
+                                             bool& capped) const {
+  totalItems = 0;
+  hiddenItems = 0;
+  capped = false;
+  if (!fileNameBuffer) return;
+
+  std::vector<std::string> stack;
+  stack.reserve(16);
+  stack.push_back(fullPath);
+
+  while (!stack.empty() && !capped) {
+    std::string dirPath = std::move(stack.back());
+    stack.pop_back();
+    auto dir = Storage.open(dirPath.c_str());
+    if (!dir || !dir.isDirectory()) continue;
+    dir.rewindDirectory();
+    for (auto entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
+      fileNameBuffer[0] = '\0';
+      entry.getName(fileNameBuffer.get(), NAME_BUFFER_SIZE);
+      if (strcmp(fileNameBuffer.get(), ".") == 0 || strcmp(fileNameBuffer.get(), "..") == 0) continue;
+      if (fileNameBuffer[0] == '\0') {
+        ++totalItems;
+        ++hiddenItems;
+      } else {
+        ++totalItems;
+        if (fileNameBuffer[0] == '.') ++hiddenItems;
+        if (entry.isDirectory() && stack.size() < 64) {
+          std::string child = dirPath;
+          if (child.back() != '/') child += '/';
+          child += fileNameBuffer.get();
+          stack.push_back(std::move(child));
+        }
+      }
+      entry.close();
+      if (totalItems >= FOLDER_COUNT_CAP) {
+        capped = true;
+        break;
+      }
+    }
+    dir.close();
+  }
+}
+
 // To avoid traversing directories twice (once for cache clearing, once for deletion),
 // we do both in one pass here, instead of using Storage.removeDir
 bool FileBrowserActivity::removeDirFile(const std::string& fullPath) {
-  auto file = Storage.open(fullPath.c_str());
+  const std::string normTarget = file_browser_safety::normalizePath(fullPath);
+  if (file_browser_safety::isProtectedFirmwarePath(normTarget)) {
+    LOG_ERR("FileBrowser", "Refusing to delete protected path: %s", normTarget.c_str());
+    return false;
+  }
+
+  auto file = Storage.open(normTarget.c_str());
   if (!file) {
-    LOG_ERR("FileBrowser", "Failed to open for metadata clearing: %s", fullPath.c_str());
+    LOG_ERR("FileBrowser", "Failed to open for metadata clearing: %s", normTarget.c_str());
     return false;
   }
 
   if (!file.isDirectory()) {
     file.close();
-    return removeBookFile(fullPath);
+    return removeBookFile(normTarget);
   }
   file.close();
 
@@ -351,7 +425,7 @@ bool FileBrowserActivity::removeDirFile(const std::string& fullPath) {
   // Stack of (dirPath, postOrder): postOrder=true means rmdir this path after children are processed.
   std::vector<std::pair<std::string, bool>> stack;
   stack.reserve(16);
-  stack.push_back({fullPath, false});
+  stack.push_back({normTarget, false});
 
   while (!stack.empty()) {
     auto [currentPath, postOrder] = std::move(stack.back());
@@ -380,15 +454,28 @@ bool FileBrowserActivity::removeDirFile(const std::string& fullPath) {
 
     dir.rewindDirectory();
     for (auto entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
+      fileNameBuffer[0] = '\0';
       entry.getName(fileNameBuffer.get(), NAME_BUFFER_SIZE);
       if (strcmp(fileNameBuffer.get(), ".") == 0 || strcmp(fileNameBuffer.get(), "..") == 0) {
         continue;
+      }
+      if (!file_browser_safety::isValidDirEntryName(fileNameBuffer.get())) {
+        LOG_ERR("FileBrowser", "Aborting folder delete: unreadable/empty child name in %s", currentPath.c_str());
+        entry.close();
+        dir.close();
+        return false;
       }
       std::string entryPath = currentPath;
       if (entryPath.back() != '/') {
         entryPath += "/";
       }
       entryPath += fileNameBuffer.get();
+      if (file_browser_safety::isProtectedFirmwarePath(entryPath)) {
+        LOG_ERR("FileBrowser", "Aborting folder delete: protected child path %s", entryPath.c_str());
+        entry.close();
+        dir.close();
+        return false;
+      }
 
       const bool isDir = entry.isDirectory();
       entry.close();
@@ -493,7 +580,10 @@ void FileBrowserActivity::showEntryActions() {
     labels[actionCount++] = label;
   };
   add(EntryAction::Open, tr(STR_OPEN));
-  add(EntryAction::Delete, tr(STR_DELETE));
+  std::string deleteTarget;
+  if (file_browser_safety::resolveDeleteTarget(basepath, entry, deleteTarget)) {
+    add(EntryAction::Delete, tr(STR_DELETE));
+  }
   if (!isDirectory) {
     add(EntryAction::Rename, tr(STR_RENAME));
     add(EntryAction::Move, tr(STR_MOVE_TO_FOLDER));
@@ -668,10 +758,14 @@ void FileBrowserActivity::installSleepImage(const std::string& fullPath) {
 void FileBrowserActivity::deleteSelected() {
   if (files.empty() || nav.selected < 0 || nav.selected >= listCount()) return;
 
-  std::string cleanBasePath = basepath;
-  if (cleanBasePath.back() != '/') cleanBasePath += "/";
   const std::string entry = files[nav.selected];
-  const std::string fullPath = cleanBasePath + entry;
+  std::string fullPath;
+  if (!file_browser_safety::resolveDeleteTarget(basepath, entry, fullPath)) {
+    LOG_ERR("FileBrowser", "Refusing unsafe or protected delete target: base='%s' entry='%s'", basepath.c_str(),
+            entry.c_str());
+    showFailurePopup("Protected or invalid item");
+    return;
+  }
 
   auto handler = [this, fullPath](const ActivityResult& res) {
     if (res.isCancelled) {
@@ -682,6 +776,7 @@ void FileBrowserActivity::deleteSelected() {
     LOG_DBG("FileBrowser", "Attempting to delete: %s", fullPath.c_str());
     if (!removeDirFile(fullPath)) {
       LOG_ERR("FileBrowser", "Failed to delete: %s", fullPath.c_str());
+      showFailurePopup(tr(STR_FAILED_LOWER), /*reloadList=*/true);
       return;
     }
 
@@ -701,8 +796,17 @@ void FileBrowserActivity::deleteSelected() {
     requestUpdate(true);
   };
 
-  auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_ITEM_CONFIRM),
-                                                              utf8ComposeNfc(entry));
+  std::string subtitle = utf8ComposeNfc(entry);
+  if (!entry.empty() && entry.back() == '/') {
+    size_t totalItems = 0;
+    size_t hiddenItems = 0;
+    bool capped = false;
+    countFolderEntries(fullPath, totalItems, hiddenItems, capped);
+    subtitle = file_browser_safety::formatFolderDeleteSubtitle(subtitle, totalItems, hiddenItems, capped);
+  }
+
+  auto confirmation =
+      makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_ITEM_CONFIRM), subtitle);
   if (!confirmation) {
     LOG_ERR("FileBrowser", "OOM: delete confirmation");
     return;
@@ -739,6 +843,7 @@ void FileBrowserActivity::renameSelectedFile(const std::string& oldPath, const s
   const std::string newEntry = newStem + extension;
   if (newStem.empty() || newEntry.size() >= NAME_BUFFER_SIZE || !FsHelpers::isSafePathComponent(newEntry)) {
     LOG_ERR("FileBrowser", "Invalid rename target: %s", newEntry.c_str());
+    showFailurePopup("Invalid file name");
     return;
   }
   if (newEntry == utf8ComposeNfc(oldEntry)) return;
@@ -747,10 +852,14 @@ void FileBrowserActivity::renameSelectedFile(const std::string& oldPath, const s
   const std::string newPath = (parentPath == "/" ? parentPath : parentPath + "/") + newEntry;
   if (Storage.exists(newPath.c_str())) {
     LOG_ERR("FileBrowser", "Rename target already exists: %s", newPath.c_str());
+    showFailurePopup(tr(STR_MOVE_TARGET_EXISTS));
     return;
   }
 
-  if (!relocateBookFile(oldPath, newPath)) return;
+  if (!relocateBookFile(oldPath, newPath)) {
+    showFailurePopup(tr(STR_FAILED_LOWER), /*reloadList=*/true);
+    return;
+  }
 
   {
     RenderLock lock(*this);
@@ -797,36 +906,36 @@ bool FileBrowserActivity::handleButtons() {
   }
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    // Short press: go up one directory, or go home if at root
-    if (mappedInput.getHeldTime() < GO_HOME_MS) {
-      if (basepath != "/") {
-        const std::string oldPath = basepath;
+    // handleCustomInput() already consumed long-press Back when basepath != "/" in Books mode.
+    // Handle all remaining Back releases (including long Back at root and in PickFirmware mode)
+    // so Back is never silently swallowed.
+    if (basepath != "/") {
+      const std::string oldPath = basepath;
 
-        {
-          // buildScreen() runs on the render task and reads basepath plus `files`
-          // through the row provider; mutate only under the render lock.
-          RenderLock lock(*this);
-          basepath.replace(basepath.find_last_of('/'), std::string::npos, "");
-          if (basepath.empty()) basepath = "/";
-          loadFiles();
+      {
+        // buildScreen() runs on the render task and reads basepath plus `files`
+        // through the row provider; mutate only under the render lock.
+        RenderLock lock(*this);
+        basepath.replace(basepath.find_last_of('/'), std::string::npos, "");
+        if (basepath.empty()) basepath = "/";
+        loadFiles();
 
-          const auto pos = oldPath.find_last_of('/');
-          const std::string dirName = oldPath.substr(pos + 1) + "/";
-          nav.selected = static_cast<int>(findEntry(dirName));
-          nav.top = 0;
-          nav.follow(listCount());
-        }
-
-        requestUpdate();
-      } else if (mode == Mode::PickFirmware) {
-        // Firmware picker at root: cancel back to caller instead of going home.
-        ActivityResult res;
-        res.isCancelled = true;
-        setResult(std::move(res));
-        finish();
-      } else {
-        onGoHome();
+        const auto pos = oldPath.find_last_of('/');
+        const std::string dirName = oldPath.substr(pos + 1) + "/";
+        nav.selected = static_cast<int>(findEntry(dirName));
+        nav.top = 0;
+        nav.follow(listCount());
       }
+
+      requestUpdate();
+    } else if (mode == Mode::PickFirmware) {
+      // Firmware picker at root: cancel back to caller instead of going home.
+      ActivityResult res;
+      res.isCancelled = true;
+      setResult(std::move(res));
+      finish();
+    } else {
+      onGoHome();
     }
     return true;
   }
@@ -881,6 +990,8 @@ void FileBrowserActivity::buildScreen(UiScreen& screen) {
       pathDisplay = leftTruncBuf;
     }
     renderer.drawText(SMALL_FONT_ID, band.x + metrics.contentSidePadding, pathY, pathDisplay);
+    // Keep clean air between the last list row and the path bar separator line.
+    screen.takeBottom(static_cast<int16_t>(metrics.verticalSpacing / 2 + 4));
   }
 
   if (files.empty()) {
@@ -906,6 +1017,8 @@ void FileBrowserActivity::buildScreen(UiScreen& screen) {
   // 60%-band wrap cap and let both name lines run the full width before it.
   props.balanceWrappedLabelWithValue = false;
   syncListViewport(screen, props);
+  // Never draw a clipped trailing row touching the bottom path bar (X3 L-25).
+  props.partialTrailingRow = false;
   // Prewarm the window at the final viewport (syncListViewport just applied
   // follow/clamping to nav.top) before the list resolves rows through the
   // provider.
