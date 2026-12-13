@@ -890,6 +890,16 @@ void setup() {
     SETTINGS.readerMenuStyle = CrossPointSettings::READER_MENU_TOOLBAR;
   }
   SETTINGS.loadFromFile();
+  if (SETTINGS.loadFailed()) {
+    // Preserve the unreadable settings file for recovery instead of treating
+    // this boot as a fresh first boot and launching the Setup Wizard over it.
+    constexpr const char* kCorruptSettingsPath = "/.crosspoint/settings.json.corrupt";
+    Storage.remove(kCorruptSettingsPath);
+    if (Storage.rename(CrossPointSettings::getFilePath(), kCorruptSettingsPath)) {
+      LOG_ERR("MAIN", "Unreadable settings.json preserved at %s; using defaults for this session", kCorruptSettingsPath);
+    }
+    SETTINGS.setupCompleted = 1;
+  }
   APP_CONTROLS.loadFromFile();
   // Push the saved timezone's POSIX rule into the clock (migrating the legacy
   // UTC-offset setting on first boot after the update).

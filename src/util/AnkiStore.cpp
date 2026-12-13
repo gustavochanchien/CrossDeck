@@ -667,6 +667,20 @@ bool loadDecks(std::vector<DeckInfo>& out) {
   return true;
 }
 
+bool decksFilePresent() {
+  const std::string bak = std::string(DECKS_INDEX_FILE) + ".bak";
+  return Storage.exists(DECKS_INDEX_FILE) || Storage.exists(bak.c_str());
+}
+
+bool loadDecksForMutation(std::vector<DeckInfo>& out) {
+  if (loadDecks(out)) return true;
+  if (!decksFilePresent()) {
+    out.clear();
+    return true;
+  }
+  return false;
+}
+
 bool saveDecks(const std::vector<DeckInfo>& decks) {
   Storage.ensureDirectoryExists("/.crossink");
   Storage.ensureDirectoryExists(ANKI_DIR);
@@ -680,8 +694,11 @@ bool saveDecks(const std::vector<DeckInfo>& decks) {
     obj["due"] = d.due;
     obj["newCount"] = d.newCount;
   }
+  if (doc.overflowed()) return false;
+  const size_t expectedLen = measureJson(doc);
   String encoded;
   serializeJson(doc, encoded);
+  if (encoded.length() != expectedLen) return false;
   return Storage.writeFile(DECKS_INDEX_FILE, encoded);
 }
 
@@ -718,8 +735,11 @@ bool saveStats(const Stats& stats) {
   doc["totalReviews"] = stats.totalReviews;
   doc["activeDeckId"] = stats.activeDeckId;
   doc["activeDeckName"] = stats.activeDeckName;
+  if (doc.overflowed()) return false;
+  const size_t expectedLen = measureJson(doc);
   String encoded;
   serializeJson(doc, encoded);
+  if (encoded.length() != expectedLen) return false;
   return Storage.writeFile(STATS_FILE, encoded);
 }
 
@@ -781,7 +801,10 @@ bool recountDeck(const std::string& rawId, const std::string& deckNameHint, Deck
   file.close();
 
   std::vector<DeckInfo> decks;
-  loadDecks(decks);
+  if (!loadDecksForMutation(decks)) {
+    if (outInfo) *outInfo = info;
+    return false;
+  }
   bool found = false;
   for (auto& d : decks) {
     if (d.id == id) {
@@ -899,7 +922,7 @@ bool deleteDeck(const std::string& rawId) {
   if (touchedImports) saveSdImports(imports);
 
   std::vector<DeckInfo> decks;
-  loadDecks(decks);
+  if (!loadDecksForMutation(decks)) return false;
   decks.erase(std::remove_if(decks.begin(), decks.end(), [&](const DeckInfo& d) { return d.id == id; }), decks.end());
   return saveDecks(decks);
 }
@@ -1060,22 +1083,23 @@ bool recordReviews(const std::string& rawId, const std::string& deckName, const 
     return false;
   }
 
-  // Update deck counts in decks.json
+  // Update deck counts in decks.json (only if existing index loaded cleanly or did not exist)
   std::vector<DeckInfo> decks;
-  loadDecks(decks);
-  bool found = false;
-  for (auto& d : decks) {
-    if (d.id == id) {
-      d.total = info.total;
-      d.due = info.due;
-      d.newCount = info.newCount;
-      if (!deckName.empty()) d.name = deckName;
-      found = true;
-      break;
+  if (loadDecksForMutation(decks)) {
+    bool found = false;
+    for (auto& d : decks) {
+      if (d.id == id) {
+        d.total = info.total;
+        d.due = info.due;
+        d.newCount = info.newCount;
+        if (!deckName.empty()) d.name = deckName;
+        found = true;
+        break;
+      }
     }
+    if (!found) decks.push_back(info);
+    saveDecks(decks);
   }
-  if (!found) decks.push_back(info);
-  saveDecks(decks);
 
   // Append to reviews.jsonl for 2-way AnkiConnect sync
   {

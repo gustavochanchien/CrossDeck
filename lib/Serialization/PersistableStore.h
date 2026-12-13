@@ -42,12 +42,22 @@ class PersistableStoreBase {
   bool resaveRequested = false;
 
  public:
+  enum class ReadDocStatus : uint8_t {
+    Ok = 0,
+    Missing = 1,
+    Failed = 2,
+  };
+
   // Public so non-store JSON files (e.g. per-book bookmarks) can reuse them
   // instead of instantiating serializeJson/deserializeJson in their own TU —
   // that per-TU duplication is exactly what this class exists to prevent.
 
   // Serializes doc and writes it to path (ensures /.crosspoint exists). Logs on failure.
   static bool writeDocToFile(const char* path, const JsonDocument& doc);
+
+  // Reads path (recovering a sibling .bak if needed) and distinguishes missing
+  // (first boot) from read/parse failure so callers never overwrite corrupt data.
+  static ReadDocStatus readDocFromFileDetailed(const char* path, JsonDocument& doc);
 
   // Reads path and parses it into doc. Returns false silently when the file
   // does not exist (expected on first boot); logs on read/parse failure.
@@ -101,22 +111,36 @@ class PersistableStore : public PersistableStoreBase {
 
   bool saveToFile() const {
     std::lock_guard<std::mutex> lock(storeMutex);
+    if (loadFailed_) {
+      LOG_ERR("PERSIST", "Refusing to overwrite %s after failed load", T::getFilePath());
+      return false;
+    }
     JsonDocument doc;
     static_cast<const T*>(this)->toJson(doc);
     return writeDocToFile(T::getFilePath(), doc);
   }
 
   bool loadFromFile() {
-    bool ok;
-    bool doResave;
+    bool ok = false;
+    bool doResave = false;
     {
       std::lock_guard<std::mutex> lock(storeMutex);
       resaveRequested = false;
       JsonDocument doc;
-      if (!readDocFromFile(T::getFilePath(), doc)) {
+      const ReadDocStatus status = readDocFromFileDetailed(T::getFilePath(), doc);
+      if (status == ReadDocStatus::Missing) {
+        loadFailed_ = false;
         return false;
       }
+      if (status == ReadDocStatus::Failed) {
+        loadFailed_ = true;
+        return false;
+      }
+      loadFailed_ = false;
       ok = static_cast<T*>(this)->fromJson(doc.as<JsonVariantConst>());
+      if (!ok) {
+        loadFailed_ = true;
+      }
       // Read the flag under the lock that guards the fromJson() that set it.
       doResave = resaveRequested;
       resaveRequested = false;
@@ -127,4 +151,17 @@ class PersistableStore : public PersistableStoreBase {
     }
     return ok;
   }
+
+  bool loadFailed() const {
+    std::lock_guard<std::mutex> lock(storeMutex);
+    return loadFailed_;
+  }
+
+  void clearLoadFailed() {
+    std::lock_guard<std::mutex> lock(storeMutex);
+    loadFailed_ = false;
+  }
+
+ protected:
+  mutable bool loadFailed_ = false;
 };

@@ -8,6 +8,10 @@
 #include <limits>
 
 bool PersistableStoreBase::writeDocToFile(const char* path, const JsonDocument& doc) {
+  if (doc.overflowed()) {
+    LOG_ERR("PERSIST", "JSON document overflowed writing %s", path);
+    return false;
+  }
   Storage.mkdir("/.crosspoint");
   String json;
   serializeJson(doc, json);
@@ -23,21 +27,48 @@ bool PersistableStoreBase::writeDocToFile(const char* path, const JsonDocument& 
   return true;
 }
 
+PersistableStoreBase::ReadDocStatus PersistableStoreBase::readDocFromFileDetailed(const char* path,
+                                                                                  JsonDocument& doc) {
+  const std::string backupPath = std::string(path) + ".bak";
+  const bool liveExists = Storage.exists(path);
+  const bool bakExists = Storage.exists(backupPath.c_str());
+
+  if (!liveExists && !bakExists) {
+    return ReadDocStatus::Missing;  // Expected on first boot — not an error.
+  }
+  if (!liveExists && bakExists) {
+    if (Storage.rename(backupPath.c_str(), path)) {
+      LOG_INF("PERSIST", "Recovered %s from backup", path);
+    }
+  }
+
+  auto tryReadAndParse = [&](const char* targetPath) -> bool {
+    doc.clear();
+    String json = Storage.readFile(targetPath);
+    if (json.isEmpty()) return false;
+    auto error = deserializeJson(doc, json);
+    return !error;
+  };
+
+  // Try live file twice (handles transient SD read glitches) before falling back to .bak.
+  if (tryReadAndParse(path) || tryReadAndParse(path)) {
+    if (liveExists && bakExists) {
+      Storage.remove(backupPath.c_str());
+    }
+    return ReadDocStatus::Ok;
+  }
+
+  if (bakExists && Storage.exists(backupPath.c_str()) && tryReadAndParse(backupPath.c_str())) {
+    LOG_INF("PERSIST", "Live %s unreadable; fell back to valid .bak", path);
+    return ReadDocStatus::Ok;
+  }
+
+  LOG_ERR("PERSIST", "Failed to read or parse %s", path);
+  return ReadDocStatus::Failed;
+}
+
 bool PersistableStoreBase::readDocFromFile(const char* path, JsonDocument& doc) {
-  if (!Storage.exists(path)) {
-    return false;  // Expected on first boot — not an error.
-  }
-  String json = Storage.readFile(path);
-  if (json.isEmpty()) {
-    LOG_ERR("PERSIST", "Failed to read %s (empty)", path);
-    return false;
-  }
-  auto error = deserializeJson(doc, json);
-  if (error) {
-    LOG_ERR("PERSIST", "JSON parse error in %s: %s", path, error.c_str());
-    return false;
-  }
-  return true;
+  return readDocFromFileDetailed(path, doc) == ReadDocStatus::Ok;
 }
 
 std::string PersistableStoreBase::extractPassword(JsonVariantConst doc, bool& needsResave) {

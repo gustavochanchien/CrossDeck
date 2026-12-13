@@ -52,7 +52,13 @@ std::string sanitizeKvKey(const std::string& rawKey) {
       if (out.empty() && uc == '.') continue;
       out.push_back(static_cast<char>(std::tolower(uc)));
     }
-    if (out.size() >= 32) break;
+    if (out.size() >= 30) break;
+  }
+  // Never allow KV keys to end with .bak or .tmp, which collide with SDCardManager's
+  // atomic replace side-files (PER-09).
+  while (out.size() >= 4 &&
+         (out.compare(out.size() - 4, 4, ".bak") == 0 || out.compare(out.size() - 4, 4, ".tmp") == 0)) {
+    out[out.size() - 4] = '_';
   }
   return out.empty() ? "state" : out;
 }

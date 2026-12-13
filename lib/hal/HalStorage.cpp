@@ -129,10 +129,25 @@ bool HalStorage::readFileToStream(const char* path, Print& out, size_t chunkSize
   HAL_STORAGE_WRAPPED_CALL(readFileToStream, path, out, chunkSize);
 }
 
+namespace {
+bool hasSidecarSuffix(const std::string& path) {
+  return (path.size() >= 4 && path.compare(path.size() - 4, 4, ".bak") == 0) ||
+         (path.size() >= 4 && path.compare(path.size() - 4, 4, ".tmp") == 0);
+}
+}  // namespace
+
 // Composed of already-locked HalStorage/HalFile operations; needs no
 // StorageLock of its own.
 bool HalStorage::readFileToString(const char* moduleName, const std::string& path, size_t cap, std::string& out) {
   out.clear();
+  if (!hasSidecarSuffix(path)) {
+    const std::string bak = path + ".bak";
+    if (!exists(path.c_str()) && exists(bak.c_str())) {
+      rename(bak.c_str(), path.c_str());
+    } else if (exists(path.c_str()) && exists(bak.c_str())) {
+      remove(bak.c_str());
+    }
+  }
   HalFile file;
   if (!openFileForRead(moduleName, path, file)) return false;
   if (file.isDirectory()) return false;
