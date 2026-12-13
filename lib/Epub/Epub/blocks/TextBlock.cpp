@@ -298,8 +298,9 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
         // Whole-string width: the same measure layout uses to decide whether the ruby overhangs.
         const int rubyWidth = renderer.getTextAdvanceX(fontId, rubyTexts[i].c_str(), EpdFontFamily::SUP, tracking);
         const int leaderWordX = xposArr[i] + x;
-        const auto baseDir =
-            static_cast<BidiUtils::BidiBaseDir>(BidiUtils::detectParagraphLevel(wordText(i), blockStyle.isRtl ? 1 : 0));
+        const auto baseDir = BidiUtils::detectParagraphLevel(wordText(i), blockStyle.isRtl ? 1 : 0) == 1
+                                 ? BidiUtils::BidiBaseDir::RTL
+                                 : BidiUtils::BidiBaseDir::LTR;
 
         const int lastWordIdx = i + groupWordCount - 1;
         const int lastWordWidth =
@@ -385,8 +386,9 @@ void TextBlock::render(const GfxRenderer& renderer, const int sectionFontId, con
     const GfxRenderer::LaidOutText laidOut = laidOutWord(i);
     const int wordX = xposArr[i] + x;
     const EpdFontFamily::Style currentStyle = wordStyle(i);
-    const auto baseDir =
-        static_cast<BidiUtils::BidiBaseDir>(BidiUtils::detectParagraphLevel(word, blockStyle.isRtl ? 1 : 0));
+    const auto baseDir = BidiUtils::detectParagraphLevel(word, blockStyle.isRtl ? 1 : 0) == 1
+                             ? BidiUtils::BidiBaseDir::RTL
+                             : BidiUtils::BidiBaseDir::LTR;
     const int wordFont = wordFontData ? renderFontId(renderer, wordFontId(i, sectionFontId), sectionFontId) : fontId;
     const int wordAscender = wordFont == fontId && !wordFontData ? ascender : renderer.getFontAscenderSize(wordFont);
 
@@ -694,7 +696,10 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(serialization::BufferedFileRea
   // on non-CJK books. Reusing the moved-from scratch string is valid because readString clears it.
   std::string scratch;
   for (uint16_t i = 0; i < wc; i++) {
-    serialization::readString(in, scratch);
+    if (!serialization::readString(in, scratch, 512)) {
+      LOG_ERR("TXB", "Deserialization failed: corrupt ruby text %u", i);
+      return nullptr;
+    }
     if (scratch.empty()) continue;
     if (block->rubyTexts.empty()) {
       block->rubyTexts.resize(wc);
@@ -702,28 +707,37 @@ std::unique_ptr<TextBlock> TextBlock::deserialize(serialization::BufferedFileRea
     block->rubyTexts[i] = std::move(scratch);
   }
 
-  // Style (alignment + margins/padding/indent)
+  // Style (alignment + margins/padding/indent). Read bools via uint8_t so a
+  // corrupted non-0/1 byte on disk never triggers undefined bool loads.
   BlockStyle& blockStyle = block->blockStyle;
-  serialization::readPod(in, blockStyle.alignment);
-  serialization::readPod(in, blockStyle.textAlignDefined);
-  serialization::readPod(in, blockStyle.marginTop);
-  serialization::readPod(in, blockStyle.marginBottom);
-  serialization::readPod(in, blockStyle.marginLeft);
-  serialization::readPod(in, blockStyle.marginRight);
-  serialization::readPod(in, blockStyle.paddingTop);
-  serialization::readPod(in, blockStyle.paddingBottom);
-  serialization::readPod(in, blockStyle.paddingLeft);
-  serialization::readPod(in, blockStyle.paddingRight);
-  serialization::readPod(in, blockStyle.textIndent);
-  serialization::readPod(in, blockStyle.textIndentDefined);
-  serialization::readPod(in, blockStyle.isRtl);
-  serialization::readPod(in, blockStyle.directionDefined);
-  serialization::readPod(in, blockStyle.characterSpacing);
-  serialization::readPod(in, blockStyle.fontId);
+  uint8_t rawAlignment = 0;
+  uint8_t rawTextAlignDefined = 0;
+  uint8_t rawTextIndentDefined = 0;
+  uint8_t rawIsRtl = 0;
+  uint8_t rawDirectionDefined = 0;
+  if (!serialization::tryReadPod(in, rawAlignment) || !serialization::tryReadPod(in, rawTextAlignDefined) ||
+      !serialization::tryReadPod(in, blockStyle.marginTop) || !serialization::tryReadPod(in, blockStyle.marginBottom) ||
+      !serialization::tryReadPod(in, blockStyle.marginLeft) || !serialization::tryReadPod(in, blockStyle.marginRight) ||
+      !serialization::tryReadPod(in, blockStyle.paddingTop) ||
+      !serialization::tryReadPod(in, blockStyle.paddingBottom) ||
+      !serialization::tryReadPod(in, blockStyle.paddingLeft) ||
+      !serialization::tryReadPod(in, blockStyle.paddingRight) ||
+      !serialization::tryReadPod(in, blockStyle.textIndent) || !serialization::tryReadPod(in, rawTextIndentDefined) ||
+      !serialization::tryReadPod(in, rawIsRtl) || !serialization::tryReadPod(in, rawDirectionDefined) ||
+      !serialization::tryReadPod(in, blockStyle.characterSpacing) ||
+      !serialization::tryReadPod(in, blockStyle.fontId) ||
+      rawAlignment > static_cast<uint8_t>(CssTextAlign::None)) {
+    LOG_ERR("TXB", "Deserialization failed: corrupt block style");
+    return nullptr;
+  }
+  blockStyle.alignment = static_cast<CssTextAlign>(rawAlignment);
+  blockStyle.textAlignDefined = rawTextAlignDefined != 0;
+  blockStyle.textIndentDefined = rawTextIndentDefined != 0;
+  blockStyle.isRtl = rawIsRtl != 0;
+  blockStyle.directionDefined = rawDirectionDefined != 0;
 
   uint8_t hasWordFonts = 0;
-  serialization::readPod(in, hasWordFonts);
-  if (hasWordFonts > 1) {
+  if (!serialization::tryReadPod(in, hasWordFonts) || hasWordFonts > 1) {
     LOG_ERR("TXB", "Deserialization failed: bad word font flag %u", hasWordFonts);
     return nullptr;
   }

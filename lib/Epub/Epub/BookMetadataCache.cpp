@@ -21,6 +21,9 @@ constexpr char tmpTocBinFile[] = "/toc.bin.tmp";
 // Buffer size for the buildBookBin streams. 3 buffers x 4KB, transient (freed on
 // return); 4KB = 8 SD sectors per transfer, enough to stop the sector-cache thrash.
 constexpr size_t BUILD_IO_BUFFER_SIZE = 4096;
+constexpr size_t MAX_CACHE_STRING_BYTES = 4096;
+constexpr uint16_t MAX_BOOK_SPINE_ENTRIES = 8192;
+constexpr uint16_t MAX_BOOK_TOC_ENTRIES = 8192;
 // The render task and the main loop both ask for sizes.
 std::mutex sizeWindowLock;
 
@@ -50,20 +53,22 @@ uint32_t writeTocEntryTo(F& file, const BookMetadataCache::TocEntry& entry) {
 template <typename F>
 BookMetadataCache::SpineEntry readSpineEntryFrom(F& file) {
   BookMetadataCache::SpineEntry entry;
-  serialization::readString(file, entry.href);
-  serialization::readPod(file, entry.cumulativeSize);
-  serialization::readPod(file, entry.tocIndex);
+  if (!serialization::readString(file, entry.href, MAX_CACHE_STRING_BYTES) ||
+      !serialization::tryReadPod(file, entry.cumulativeSize) || !serialization::tryReadPod(file, entry.tocIndex)) {
+    return {};
+  }
   return entry;
 }
 
 template <typename F>
 BookMetadataCache::TocEntry readTocEntryFrom(F& file) {
   BookMetadataCache::TocEntry entry;
-  serialization::readString(file, entry.title);
-  serialization::readString(file, entry.href);
-  serialization::readString(file, entry.anchor);
-  serialization::readPod(file, entry.level);
-  serialization::readPod(file, entry.spineIndex);
+  if (!serialization::readString(file, entry.title, MAX_CACHE_STRING_BYTES) ||
+      !serialization::readString(file, entry.href, MAX_CACHE_STRING_BYTES) ||
+      !serialization::readString(file, entry.anchor, MAX_CACHE_STRING_BYTES) ||
+      !serialization::tryReadPod(file, entry.level) || !serialization::tryReadPod(file, entry.spineIndex)) {
+    return {};
+  }
   return entry;
 }
 }  // namespace
@@ -114,7 +119,7 @@ bool BookMetadataCache::beginTocPass() {
   }
 
   spineHrefIndex.reset();
-  if (spineCount >= LARGE_SPINE_THRESHOLD) {
+  if (spineCount >= LARGE_SPINE_THRESHOLD && spineCount <= MAX_BOOK_SPINE_ENTRIES) {
     spineHrefIndex = makeUniqueNoThrow<std::deque<SpineHrefIndexEntry>>();
     if (!spineHrefIndex) {
       // createTocEntry then scans the spine file for every TOC entry.
@@ -242,14 +247,19 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
   // LUTs complete
   // Loop through spines from spine file matching up TOC indexes, calculating cumulative size and writing to book.bin
 
-  // Build spineIndex->tocIndex mapping in one pass (O(n) instead of O(n*m))
-  std::deque<int16_t> spineToTocIndex(spineCount, -1);
-  tocIn.seek(0);
-  for (int j = 0; j < tocCount; j++) {
-    auto tocEntry = readTocEntryFrom(tocIn);
-    if (tocEntry.spineIndex >= 0 && tocEntry.spineIndex < spineCount) {
-      if (spineToTocIndex[tocEntry.spineIndex] == -1) {
-        spineToTocIndex[tocEntry.spineIndex] = static_cast<int16_t>(j);
+  // Build spineIndex->tocIndex mapping in one pass (O(n) instead of O(n*m)).
+  // Fallible allocation: if the table cannot fit on a fragmented heap, fall back
+  // to leaving tocIndex at -1 rather than aborting under -fno-exceptions.
+  auto spineToTocIndex = makeUniqueNoThrow<int16_t[]>(spineCount);
+  if (spineToTocIndex) {
+    std::fill_n(spineToTocIndex.get(), spineCount, static_cast<int16_t>(-1));
+    tocIn.seek(0);
+    for (int j = 0; j < tocCount; j++) {
+      auto tocEntry = readTocEntryFrom(tocIn);
+      if (tocEntry.spineIndex >= 0 && tocEntry.spineIndex < spineCount) {
+        if (spineToTocIndex[tocEntry.spineIndex] == -1) {
+          spineToTocIndex[tocEntry.spineIndex] = static_cast<int16_t>(j);
+        }
       }
     }
   }
@@ -317,7 +327,7 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
   int lastSpineTocIndex = -1;
   for (int i = 0; i < spineCount; i++) {
     auto spineEntry = readSpineEntryFrom(spineIn);
-    spineEntry.tocIndex = spineToTocIndex[i];
+    spineEntry.tocIndex = spineToTocIndex ? spineToTocIndex[i] : static_cast<int16_t>(-1);
     if (spineEntry.tocIndex == -1) {
       if (isZip) {
         LOG_DBG("BMC", "Warning: Could not find TOC entry for spine item %d: %s, using title from last section", i,
@@ -407,6 +417,10 @@ void BookMetadataCache::createSpineEntry(const std::string& href) {
     LOG_DBG("BMC", "createSpineEntry called but not in build mode");
     return;
   }
+  if (spineCount >= MAX_BOOK_SPINE_ENTRIES) {
+    LOG_ERR("BMC", "Spine entry count capped at %u", static_cast<unsigned>(MAX_BOOK_SPINE_ENTRIES));
+    return;
+  }
 
   const SpineEntry entry(href, 0, -1);
   if (passOut) {
@@ -421,6 +435,10 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
                                        const uint8_t level) {
   if (!buildMode || !tocFile || !spineFile) {
     LOG_DBG("BMC", "createTocEntry called but not in build mode");
+    return;
+  }
+  if (tocCount >= MAX_BOOK_TOC_ENTRIES) {
+    LOG_ERR("BMC", "TOC entry count capped at %u", static_cast<unsigned>(MAX_BOOK_TOC_ENTRIES));
     return;
   }
 
@@ -507,8 +525,25 @@ bool BookMetadataCache::load() {
 
   // Spine entries follow the LUTs in index order; keep every SIZE_WINDOW-th cumulative size.
   const size_t fileSize = bookFile.size();
-  const uint32_t lutSize = (static_cast<uint32_t>(spineCount) + tocCount) * sizeof(uint32_t);
-  if (lutOffset > fileSize || lutSize > fileSize - lutOffset || !bookFile.seek(lutOffset + lutSize)) {
+  const uint32_t totalLutEntries = static_cast<uint32_t>(spineCount) + static_cast<uint32_t>(tocCount);
+  const uint32_t lutSize = totalLutEntries * sizeof(uint32_t);
+  if (spineCount > MAX_BOOK_SPINE_ENTRIES || tocCount > MAX_BOOK_TOC_ENTRIES || lutOffset > fileSize ||
+      lutSize > fileSize - lutOffset) {
+    return rejectCache();
+  }
+  // Verify every spine and TOC LUT offset points inside the data section so
+  // corrupted LUTs trigger a clean cache rebuild instead of invalid seeks.
+  const uint32_t dataStart = lutOffset + lutSize;
+  {
+    serialization::BufferedFileReader lutReader(bookFile, 1024);
+    for (uint32_t i = 0; i < totalLutEntries; ++i) {
+      uint32_t entryPos = 0;
+      if (!serialization::tryReadPod(lutReader, entryPos) || entryPos < dataStart || entryPos >= fileSize) {
+        return rejectCache();
+      }
+    }
+  }
+  if (!bookFile.seek(dataStart)) {
     return rejectCache();
   }
   windowStarts.clear();
@@ -591,10 +626,12 @@ BookMetadataCache::SpineEntry BookMetadataCache::getSpineEntry(const int index) 
   }
 
   // Seek to spine LUT item, read from LUT and get out data
-  bookFile.seek(lutOffset + sizeof(uint32_t) * index);
-  uint32_t spineEntryPos;
-  serialization::readPod(bookFile, spineEntryPos);
-  bookFile.seek(spineEntryPos);
+  if (!bookFile.seek(lutOffset + sizeof(uint32_t) * index)) return {};
+  uint32_t spineEntryPos = 0;
+  if (!serialization::tryReadPod(bookFile, spineEntryPos) || spineEntryPos >= bookFile.size() ||
+      !bookFile.seek(spineEntryPos)) {
+    return {};
+  }
   return readSpineEntry(bookFile);
 }
 
@@ -610,10 +647,12 @@ BookMetadataCache::TocEntry BookMetadataCache::getTocEntry(const int index) {
   }
 
   // Seek to TOC LUT item, read from LUT and get out data
-  bookFile.seek(lutOffset + sizeof(uint32_t) * spineCount + sizeof(uint32_t) * index);
-  uint32_t tocEntryPos;
-  serialization::readPod(bookFile, tocEntryPos);
-  bookFile.seek(tocEntryPos);
+  if (!bookFile.seek(lutOffset + sizeof(uint32_t) * spineCount + sizeof(uint32_t) * index)) return {};
+  uint32_t tocEntryPos = 0;
+  if (!serialization::tryReadPod(bookFile, tocEntryPos) || tocEntryPos >= bookFile.size() ||
+      !bookFile.seek(tocEntryPos)) {
+    return {};
+  }
   return readTocEntry(bookFile);
 }
 

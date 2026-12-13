@@ -422,6 +422,17 @@ TEST_F(Fb2ConverterTest, MissingSourceFailsCleanly) {
   EXPECT_FALSE(Fb2::isPackageCurrent("/books/missing.fb2", CACHE));
 }
 
+TEST_F(Fb2ConverterTest, DeeplyNestedSectionsFailCleanlyAtDepthCap) {
+  std::string xml = "<?xml version=\"1.0\"?><FictionBook><body>";
+  for (int i = 0; i < 3000; ++i) xml += "<section>";
+  xml += "<p>deep</p>";
+  for (int i = 0; i < 3000; ++i) xml += "</section>";
+  xml += "</body></FictionBook>";
+  writeBook(xml);
+  Fb2 book(BOOK, CACHE);
+  EXPECT_FALSE(book.buildPackage());
+}
+
 // --- CacheIntegrity --------------------------------------------------------------
 
 TEST(CacheIntegrity, StablePathHashIsFnv1a64) {

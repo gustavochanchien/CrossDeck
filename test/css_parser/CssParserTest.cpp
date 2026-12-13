@@ -763,3 +763,19 @@ TEST_F(CssParserTest, RejectsFontFacePathsExceedingCacheLimit) {
     }
   }
 }
+
+TEST_F(CssParserTest, HandlesExtremeNumericValuesWithoutUndefinedBehavior) {
+  CssParser parser(cachePath());
+  ASSERT_EQ(loadCss(parser,
+                    ".huge-rgb { background-color: rgb(9999999999999999, 0, 0); }\n"
+                    ".huge-init::first-letter { initial-letter: 1e30; }\n"
+                    ".huge-margin { margin-top: 999999999px; }\n"),
+            CssParser::ParseResult::Complete);
+  const CssStyle init = parser.resolveStyle("p", "huge-init", "", nullptr, 0, CssPseudo::FirstLetter);
+  EXPECT_GT(init.initialLetter, 0);
+  const CssStyle margin = parser.resolveStyle("p", "huge-margin");
+  EXPECT_EQ(margin.marginTop.toPixelsInt16(16.0f), 32767);
+  EXPECT_EQ(CssLength(1e30f, CssUnit::Pixels).toPixelsInt16(16.0f), 32767);
+  EXPECT_EQ(CssLength(-1e30f, CssUnit::Pixels).toPixelsInt16(16.0f), -32768);
+  EXPECT_EQ(CssLength(std::numeric_limits<float>::quiet_NaN(), CssUnit::Pixels).toPixelsInt16(16.0f), 0);
+}

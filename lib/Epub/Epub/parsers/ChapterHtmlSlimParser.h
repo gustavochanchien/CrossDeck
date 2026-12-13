@@ -96,8 +96,10 @@ class ChapterHtmlSlimParser {
     bool hasFontFamily = false;
     uint32_t fontFamily = 0;  // CssStyle::fontFamily
   };
+  static constexpr size_t MAX_STYLE_STACK_DEPTH = 64;
   std::vector<StyleStackEntry> inlineStyleStack;
   std::vector<BlockStyle> blockStyleStack;  // accumulated block styles from open ancestor elements
+  uint32_t blockStyleOverflow = 0;          // nested block elements deeper than MAX_STYLE_STACK_DEPTH
   CssStyle currentCssStyle;
   // Open elements by depth, for descendant/child CSS selectors. Deeper elements
   // resolve without ancestors, so contextual rules simply don't match there.
@@ -283,6 +285,7 @@ class ChapterHtmlSlimParser {
   void planTableColumns(const TableColumnMeasure& measure);
   void applyPendingPageBreak();
   void pushBlockStyle(const BlockStyle& accumulated);
+  void popBlockStyle();
   void flushPartWordBuffer();
   void breakTextLine(const BlockStyle& style);
   void fallbackTableRowToStacked();

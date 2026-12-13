@@ -195,14 +195,30 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
   if (noCoverPathFound) *noCoverPathFound = opfParser.coverItemHref.empty() && opfParser.guideCoverPageHref.empty();
 
   // Guide-based cover fallback: if no cover found via metadata/properties,
-  // try extracting the image reference from the guide's cover page XHTML
+  // try extracting the image reference from the guide's cover page XHTML.
+  // Stream into a bounded 16 KB buffer without copying into a std::string so a
+  // multi-MB crafted cover wrapper cannot exhaust ESP32-C3 RAM (EPUB-03).
   if (bookMetadata.coverItemHref.empty() && !opfParser.guideCoverPageHref.empty()) {
     LOG_DBG("EBP", "No cover from metadata, trying guide cover page: %s", opfParser.guideCoverPageHref.c_str());
-    size_t coverPageSize;
-    uint8_t* coverPageData = readItemContentsToBytes(opfParser.guideCoverPageHref, &coverPageSize, true);
-    if (coverPageData) {
-      const std::string coverPageHtml(reinterpret_cast<char*>(coverPageData), coverPageSize);
-      free(coverPageData);
+    constexpr size_t MAX_GUIDE_COVER_PAGE_BYTES = 16384;
+    struct BoundedBufferPrint final : public Print {
+      std::unique_ptr<char[]> buf;
+      size_t cap = 0;
+      size_t len = 0;
+      explicit BoundedBufferPrint(size_t c) : buf(makeUniqueNoThrow<char[]>(c)), cap(buf ? c : 0) {}
+      size_t write(uint8_t b) override { return write(&b, 1); }
+      size_t write(const uint8_t* data, size_t size) override {
+        if (!buf || len >= cap) return 0;
+        const size_t take = std::min(size, cap - len);
+        memcpy(buf.get() + len, data, take);
+        len += take;
+        return take;
+      }
+    };
+    BoundedBufferPrint coverSink(MAX_GUIDE_COVER_PAGE_BYTES);
+    if (coverSink.buf) {
+      readItemContentsToStream(opfParser.guideCoverPageHref, coverSink, 1024, /*stopOnShortWrite=*/true);
+      const std::string_view coverPageHtml(coverSink.buf.get(), coverSink.len);
 
       // Determine base path of the cover page for resolving relative image references
       std::string coverPageBase;
@@ -215,15 +231,15 @@ bool Epub::parseContentOpf(BookMetadataCache::BookMetadata& bookMetadata, const 
       std::string imageRef;
       for (const char* pattern : {"xlink:href=\"", "src=\""}) {
         auto pos = coverPageHtml.find(pattern);
-        while (pos != std::string::npos) {
+        while (pos != std::string_view::npos) {
           pos += strlen(pattern);
           const auto endPos = coverPageHtml.find('"', pos);
-          if (endPos != std::string::npos) {
-            const auto ref = std::string_view{coverPageHtml}.substr(pos, endPos - pos);
+          if (endPos != std::string_view::npos) {
+            const auto ref = coverPageHtml.substr(pos, endPos - pos);
             // Cover BMP generation supports JPG/PNG/GIF. Skip unsupported wrappers so a later
             // supported raster image can still be selected.
             if (FsHelpers::hasPngExtension(ref) || FsHelpers::hasJpgExtension(ref) || FsHelpers::hasGifExtension(ref)) {
-              imageRef = ref;
+              imageRef.assign(ref.data(), ref.size());
               break;
             }
           }

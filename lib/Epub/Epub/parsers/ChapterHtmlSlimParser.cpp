@@ -358,7 +358,9 @@ void ChapterHtmlSlimParser::pushBlockTextStyleEntry(const CssStyle& cssStyle) {
     entry.hasTextAlign = true;
     entry.textAlign = cssStyle.textAlign;
   }
-  inlineStyleStack.push_back(entry);
+  if (inlineStyleStack.size() < MAX_STYLE_STACK_DEPTH) {
+    inlineStyleStack.push_back(entry);
+  }
   updateEffectiveInlineStyle();
 }
 
@@ -378,7 +380,9 @@ void ChapterHtmlSlimParser::pushDecorationStyleEntry(const CssTextDecoration def
   }
   applyInlinePresentationToEntry(entry, cssStyle);
   applyDirectionToEntry(entry, cssStyle);
-  inlineStyleStack.push_back(entry);
+  if (inlineStyleStack.size() < MAX_STYLE_STACK_DEPTH) {
+    inlineStyleStack.push_back(entry);
+  }
   updateEffectiveInlineStyle();
 }
 
@@ -550,7 +554,9 @@ void ChapterHtmlSlimParser::openBoxScope(BlockStyle& ownStyle, const CssStyle& c
   // The frame starts below the previous line's glyphs; the box's top margin can cover them.
   const int raise = lastLineGlyphBottom() - currentPageNextY - ownStyle.marginTop;
   if (raise > 0) currentPageNextY = static_cast<int16_t>(currentPageNextY + raise);
-  boxScopes.push_back(box);
+  if (boxScopes.size() < MAX_STYLE_STACK_DEPTH) {
+    boxScopes.push_back(box);
+  }
 }
 
 void ChapterHtmlSlimParser::closeBoxScope() {
@@ -864,11 +870,25 @@ void ChapterHtmlSlimParser::applyPendingPageBreak() {
 }
 
 void ChapterHtmlSlimParser::pushBlockStyle(const BlockStyle& accumulated) {
+  if (blockStyleStack.size() >= MAX_STYLE_STACK_DEPTH) {
+    blockStyleOverflow++;
+    return;
+  }
   // The break belongs to the element's first block only; blocks restarted from
   // the stack after a child closes must not break again.
   BlockStyle entry = accumulated;
   entry.pageBreakBefore = false;
   blockStyleStack.push_back(entry);
+}
+
+void ChapterHtmlSlimParser::popBlockStyle() {
+  if (blockStyleOverflow > 0) {
+    blockStyleOverflow--;
+    return;
+  }
+  if (blockStyleStack.size() > 1) {
+    blockStyleStack.pop_back();
+  }
 }
 
 void ChapterHtmlSlimParser::setCurrentPageVisibleOffset(const uint32_t offset) {
@@ -1134,7 +1154,7 @@ void ChapterHtmlSlimParser::closeTableCell() {
   }
   insideTableCell = false;
   const int bottomPadding = blockStyleStack.back().paddingBottom;
-  blockStyleStack.pop_back();
+  popBlockStyle();
 
   if (!currentTextBlock) {
     return;
@@ -2266,7 +2286,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       applyInlinePresentationToEntry(entry, cssStyle);
       applyDirectionToEntry(entry, cssStyle);
       applyVerticalAlignToEntry(entry, cssStyle);
-      self->inlineStyleStack.push_back(entry);
+      if (self->inlineStyleStack.size() < MAX_STYLE_STACK_DEPTH) {
+        self->inlineStyleStack.push_back(entry);
+      }
       self->updateEffectiveInlineStyle();
 
       // Skip CSS resolution — we already handled styling for this <a> tag
@@ -2378,7 +2400,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
         ctx.ordered = strcmp(name, "ol") == 0;
         ctx.styleNone = cssStyle.hasListStyleType() && cssStyle.listStyleType == CssListStyleType::None;
         ctx.depth = self->depth;
-        self->listStack.push_back(ctx);
+        if (self->listStack.size() < MAX_STYLE_STACK_DEPTH) {
+          self->listStack.push_back(ctx);
+        }
       }
     }
   } else if (matches(name, UNDERLINE_TAGS, std::size(UNDERLINE_TAGS))) {
@@ -2414,7 +2438,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     applyTextDecorationToEntry(entry, cssStyle);
     applyInlinePresentationToEntry(entry, cssStyle);
     applyDirectionToEntry(entry, cssStyle);
-    self->inlineStyleStack.push_back(entry);
+    if (self->inlineStyleStack.size() < MAX_STYLE_STACK_DEPTH) {
+      self->inlineStyleStack.push_back(entry);
+    }
     self->updateEffectiveInlineStyle();
   } else if (matches(name, ITALIC_TAGS, std::size(ITALIC_TAGS))) {
     // Flush buffer before style change so preceding text gets current style
@@ -2435,7 +2461,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
     applyTextDecorationToEntry(entry, cssStyle);
     applyInlinePresentationToEntry(entry, cssStyle);
     applyDirectionToEntry(entry, cssStyle);
-    self->inlineStyleStack.push_back(entry);
+    if (self->inlineStyleStack.size() < MAX_STYLE_STACK_DEPTH) {
+      self->inlineStyleStack.push_back(entry);
+    }
     self->updateEffectiveInlineStyle();
   } else if (strcmp(name, "sup") == 0 || strcmp(name, "sub") == 0) {
     if (self->partWordBufferIndex > 0) {
@@ -2452,7 +2480,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
       entry.sub = true;
     }
     applyInlinePresentationToEntry(entry, cssStyle);
-    self->inlineStyleStack.push_back(entry);
+    if (self->inlineStyleStack.size() < MAX_STYLE_STACK_DEPTH) {
+      self->inlineStyleStack.push_back(entry);
+    }
     self->updateEffectiveInlineStyle();
   } else if (strcmp(name, "span") == 0 || !isHeaderOrBlock(name)) {
     if (cssStyle.hasFontSize() && self->tableDepth == 0 && self->partWordBufferIndex == 0 && self->currentTextBlock &&
@@ -2520,7 +2550,9 @@ void XMLCALL ChapterHtmlSlimParser::startElement(void* userData, const XML_Char*
         entry.fontScaleRem = cssStyle.hasFontSize() && cssStyle.fontSize.unit == CssUnit::Rem;
         entry.fontScale = cssStyle.hasFontSize() ? cssStyle.fontSize.value : tagScale;
       }
-      self->inlineStyleStack.push_back(entry);
+      if (self->inlineStyleStack.size() < MAX_STYLE_STACK_DEPTH) {
+        self->inlineStyleStack.push_back(entry);
+      }
       self->updateEffectiveInlineStyle();
     }
   }
@@ -2553,9 +2585,14 @@ void XMLCALL ChapterHtmlSlimParser::characterData(void* userData, const XML_Char
     return;
   }
 
-  // Collect ruby text instead of normal word processing.
+  // Collect ruby text instead of normal word processing (bounded to prevent OOM on untrusted <rt>).
   if (self->collectingRubyText) {
-    self->rubyTextBuffer.append(s, len);
+    constexpr size_t MAX_RUBY_TEXT_BYTES = 256;
+    if (len > 0 && self->rubyTextBuffer.size() < MAX_RUBY_TEXT_BYTES) {
+      const size_t avail = MAX_RUBY_TEXT_BYTES - self->rubyTextBuffer.size();
+      const size_t take = static_cast<size_t>(len) < avail ? static_cast<size_t>(len) : avail;
+      self->rubyTextBuffer.append(s, take);
+    }
     return;
   }
 
@@ -3022,16 +3059,17 @@ void XMLCALL ChapterHtmlSlimParser::endElement(void* userData, const XML_Char* n
     self->updateEffectiveInlineStyle();
 
     // br is self-closing and not a container — it doesn't push/pop the stack.
-    if (strcmp(name, "br") != 0 && self->blockStyleStack.size() > 1) {
+    if (strcmp(name, "br") != 0 && (self->blockStyleOverflow > 0 || self->blockStyleStack.size() > 1)) {
+      const bool poppingActual = (self->blockStyleOverflow == 0);
       // Apply closing element's bottom margin to the current text block so
       // container spacing appears after the element's content (on the last child),
       // not on the first child via the empty-block merge in startNewTextBlock.
-      if (self->currentTextBlock) {
+      if (poppingActual && self->currentTextBlock) {
         const auto style = self->currentTextBlock->getBlockStyle();
         self->currentTextBlock->setBlockStyle(style.addBottom(self->blockStyleStack.back()));
       }
-      const bool breakAfter = self->blockStyleStack.back().pageBreakAfter;
-      self->blockStyleStack.pop_back();
+      const bool breakAfter = poppingActual && self->blockStyleStack.back().pageBreakAfter;
+      self->popBlockStyle();
       // Start a new text block with the parent style to prevent subsequent bare text
       // from inheriting the closed block style (e.g. alignment or margins).
       // Vertical margins and paddings are stripped
@@ -3125,6 +3163,7 @@ bool ChapterHtmlSlimParser::beginParse() {
                                  ? CssTextAlign::Justify
                                  : static_cast<CssTextAlign>(this->paragraphAlignment);
   blockStyleStack.clear();
+  blockStyleOverflow = 0;
   blockStyleStack.reserve(8);
   blockStyleStack.push_back(rootBlockStyle);
   boxScopes.clear();
