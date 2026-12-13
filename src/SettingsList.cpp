@@ -1,7 +1,10 @@
 #include "SettingsList.h"
 
 #include <array>
+#include <string>
 #include <utility>
+
+#include "network/HotspotIdentity.h"
 
 void forEachBaseSetting(SettingVisitor visit, void* context) {
   // Load and save walk this list, so every condition here must be fixed before
@@ -273,6 +276,17 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                            "removeReadBooksFromRecents", StrId::STR_CAT_SYSTEM));
   emit(SettingInfo::Toggle(StrId::STR_MOVE_FINISHED_TO_READ, &CrossPointSettings::moveFinishedToReadFolder,
                            "moveFinishedToReadFolder", StrId::STR_CAT_SYSTEM));
+
+  // Hotspot name suffix ("CrossDeck-<id>"). The offset persists it with the
+  // other settings; the getter/setter create a random id on first use and keep
+  // edits to characters a Wi-Fi name and its QR code can carry.
+  {
+    auto hotspot = SettingInfo::String(StrId::STR_HOTSPOT_NAME, &SETTINGS.hotspotId[0], sizeof(SETTINGS.hotspotId),
+                                       "hotspotId", StrId::STR_SETTINGS_NETWORK);
+    hotspot.stringGetter = [] { return std::string(hotspot_identity::id()); };
+    hotspot.stringSetter = [](const std::string& v) { hotspot_identity::setId(v); };
+    emit(std::move(hotspot));
+  }
 
   // OPDS download options: category-less, so neither the device Settings
   // screen nor the web settings cards list them; both OPDS server screens do.

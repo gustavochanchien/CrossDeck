@@ -19,6 +19,7 @@
 #include "activities/network/CalibreConnectActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/HotspotIdentity.h"
 #include "network/WebServerSecurity.h"
 #include "util/PluginEvents.h"
 #include "util/QrUtils.h"
@@ -26,7 +27,6 @@
 
 namespace {
 // AP Mode configuration
-constexpr const char* AP_SSID = "CrossDeck-Hub";
 constexpr const char* AP_HOSTNAME = "crossdeck";
 constexpr uint8_t AP_CHANNEL = 1;
 constexpr uint8_t AP_MAX_CONNECTIONS = 4;
@@ -275,7 +275,9 @@ void CrossPointWebServerActivity::startAccessPoint() {
   // Start WPA2-PSK SoftAP with a fresh per-session random passphrase so nearby
   // passersby cannot silently join an open hotspot and access device APIs.
   apPassword = generateSessionApPassword();
-  const bool apStarted = WiFi.softAP(AP_SSID, apPassword.c_str(), AP_CHANNEL, false, AP_MAX_CONNECTIONS);
+  // "CrossDeck-<id>": a per-device id (Settings > Connectivity > Hotspot Name).
+  const std::string apSsid = hotspot_identity::ssid();
+  const bool apStarted = WiFi.softAP(apSsid.c_str(), apPassword.c_str(), AP_CHANNEL, false, AP_MAX_CONNECTIONS);
 
   if (!apStarted) {
     LOG_ERR("WEBACT", "ERROR: Failed to start Access Point!");
@@ -290,10 +292,10 @@ void CrossPointWebServerActivity::startAccessPoint() {
   char ipStr[16];
   snprintf(ipStr, sizeof(ipStr), "%d.%d.%d.%d", apIP[0], apIP[1], apIP[2], apIP[3]);
   connectedIP = ipStr;
-  connectedSSID = AP_SSID;
+  connectedSSID = apSsid;
 
   LOG_DBG("WEBACT", "Access Point started!");
-  LOG_DBG("WEBACT", "SSID: %s", AP_SSID);
+  LOG_DBG("WEBACT", "SSID: %s", apSsid.c_str());
   LOG_DBG("WEBACT", "IP: %s", connectedIP.c_str());
 
   // Start mDNS for hostname resolution

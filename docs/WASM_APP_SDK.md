@@ -164,7 +164,7 @@ clang --target=wasm32 -Os -nostdlib \
 
 ## 7. Installing onto Your CrossDeck Device
 
-1. Open the **CrossDeck Companion App** (on your phone or laptop) while connected to your device's Hotspot (`CrossDeck-Hub`) or home Wi-Fi.
+1. Open the **CrossDeck Companion App** (on your phone or laptop) while connected to your device's Hotspot (`CrossDeck-XXXX`, named in Settings > Connectivity > Hotspot Name) or home Wi-Fi.
 2. Open the **Apps** tab.
 3. Tap **Pick `.wasm` Binary** (and optionally **Load `app.json`**), then tap **Install WASM App**.
 4. On your device, open **Apps** from the Home screen (a tile on the Deck theme, a menu entry on the others) to launch it immediately!

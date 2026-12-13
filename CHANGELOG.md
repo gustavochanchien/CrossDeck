@@ -9,6 +9,7 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 ### Changed — Home Screen
 - **Apps in every theme:** Classic, Lyra, Lyra Extended, RoundedRaff and Cover Grid now have an **Apps** entry on Home (after Library) that opens the App Drawer, so Anki, Reading Stats, games and WASM apps are reachable without switching to the CrossDeck home. Leaving the App Drawer returns to that entry.
 - **The CrossDeck home theme is now called "Deck"** in `Settings > Display > UI Theme` (it was "Hub").
+- **Each device's hotspot has its own name:** the Wi-Fi hotspot is now `CrossDeck-XXXX`, with a random four-character id made on first use, instead of `CrossDeck-Hub` on every unit. Change the id in `Settings > Connectivity > Hotspot Name` (letters, digits, `-` and `_`, up to 12). Settings text fields like this one can now be edited on the device with the on-screen keyboard.
 - **Home menus fit the screen:** when a theme's menu has more entries than fit above the button hints (for example Apps plus Plugins or OPDS), its rows shrink to fit instead of running into the hints.
 
 ### Fixed — Firmware Updates
