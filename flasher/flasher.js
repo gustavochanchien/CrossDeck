@@ -560,6 +560,14 @@ async function readDevicePartitionsAndOta() {
   renderPartitionSummary();
 }
 
+async function requestOtherSerialOwnersRelease() {
+  const promises = [];
+  window.dispatchEvent(new CustomEvent("crossdeck:release-serial", { detail: { requester: "flasher", promises } }));
+  if (promises.length > 0) {
+    await Promise.allSettled(promises);
+  }
+}
+
 async function connectDevice() {
   if (!hasWebSerial()) return;
   showStatus(null, "");
@@ -570,6 +578,8 @@ async function connectDevice() {
   refreshValidationAndControls();
 
   try {
+    // Release SD Manager's USB-C session first if the user just transferred files.
+    await requestOtherSerialOwnersRelease();
     const { ESPLoader, Transport } = await loadEspToolJs();
     const port = await navigator.serial.requestPort();
     const transport = new Transport(port, true);
@@ -964,6 +974,13 @@ el.binDropzone.addEventListener("drop", (e) => {
 
 el.connectBtn.addEventListener("click", connectDevice);
 el.disconnectBtn.addEventListener("click", () => disconnectDevice(false));
+window.addEventListener("crossdeck:release-serial", (e) => {
+  if (e.detail?.requester === "flasher") return;
+  if (state.port || state.transport) {
+    const p = disconnectDevice(true);
+    if (Array.isArray(e.detail?.promises)) e.detail.promises.push(p);
+  }
+});
 el.flashBtn.addEventListener("click", flashFirmware);
 el.backupQuickBtn.addEventListener("click", backupFullFlash);
 el.backupBtn.addEventListener("click", backupFullFlash);

@@ -26,6 +26,8 @@ constexpr ModeRow MODE_ROWS[] = {
     {NetworkMode::OPDS_BROWSER, StrId::STR_OPDS_BROWSER, StrId::STR_OPDS_DESC, UIIcon::Book},
 #if FREEINK_CAP_USB_MSC
     {NetworkMode::USB_DRIVE, StrId::STR_USB_DRIVE, StrId::STR_USB_DRIVE_DESC, UIIcon::Usb},
+#elif FREEINK_CAP_USB_SERIAL_TRANSFER
+    {NetworkMode::USB_SERIAL_TRANSFER, StrId::STR_USB_TRANSFER, StrId::STR_USB_TRANSFER_DESC, UIIcon::Usb},
 #endif
 };
 static_assert(sizeof(MODE_ROWS) / sizeof(MODE_ROWS[0]) == NetworkModeSelectionActivity::MAX_ITEM_COUNT);

@@ -11,6 +11,7 @@
 #include <HalGPIO.h>
 #include <HalMemory.h>
 #include <HalPowerManager.h>
+#include <HalSerial.h>
 #include <HalStorage.h>
 #include <HalSystem.h>
 #include <HalTiltSensor.h>
@@ -49,6 +50,7 @@
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
 #include "OpdsTokenStore.h"
+#include "PersistedStateReload.h"
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
 #include "WifiCredentialStore.h"
@@ -227,6 +229,7 @@ static void runDisplayMaintenanceWhileAwake() {
 // The EEGO A4 and Xteink X3 (UC8253) do this on every screen: parking the panel
 // charge pump after idle cuts static draw to ~0 mA without slowing rapid page turns.
 static void idleDisplayWhileAwake() {
+  if (HalSerial::isClaimed()) return;
   if (!BoardConfig::isEegoA4() && !gpio.deviceIsX3() &&
       (!activityManager.preventAutoSleep() || millis() - lastInputTime < 30000)) {
     return;
@@ -775,7 +778,7 @@ void setup() {
 #endif
   Serial.begin(115200);
 #if LOG_SERIAL_HAS_TX_TIMEOUT
-  logSerial.setTxTimeoutMs(1);  // This is a load-bearing 1. Do not modify.
+  logSerial.setTxTimeoutMs(HalSerial::DEFAULT_LOG_TX_TIMEOUT_MS);  // Load-bearing 1 ms; see HalSerial.h.
 #endif
 #endif
 
@@ -889,30 +892,8 @@ void setup() {
   if (gpio.hasTouch()) {
     SETTINGS.readerMenuStyle = CrossPointSettings::READER_MENU_TOOLBAR;
   }
-  SETTINGS.loadFromFile();
-  if (SETTINGS.loadFailed()) {
-    // Preserve the unreadable settings file for recovery instead of treating
-    // this boot as a fresh first boot and launching the Setup Wizard over it.
-    constexpr const char* kCorruptSettingsPath = "/.crosspoint/settings.json.corrupt";
-    Storage.remove(kCorruptSettingsPath);
-    if (Storage.rename(CrossPointSettings::getFilePath(), kCorruptSettingsPath)) {
-      LOG_ERR("MAIN", "Unreadable settings.json preserved at %s; using defaults for this session", kCorruptSettingsPath);
-    }
-    SETTINGS.setupCompleted = 1;
-  }
-  APP_CONTROLS.loadFromFile();
-  // Push the saved timezone's POSIX rule into the clock (migrating the legacy
-  // UTC-offset setting on first boot after the update).
-  timezones::applyToClock();
-  RECENT_BOOKS.loadFromFile();
-  I18N.setLanguage(static_cast<Language>(SETTINGS.language));
-  KOREADER_STORE.loadFromFile();
-  OPDS_STORE.loadFromFile();
-  OPDS_TOKENS.loadFromFile();
-  LCP_PASSPHRASES.loadFromFile();
-  UITheme::getInstance().reload();
+  reloadPersistedStores(/*reloadAppState=*/false);
   ButtonNavigator::setMappedInputManager(mappedInputManager);
-  pluginevents::refreshSubscriptions();
   // Seed the system clock from the battery-backed RTC: on RTC boards it is the
   // only real clock across power-off, and time() is what plugin event
   // timestamps, TLS and file dates read. Placed before trustedtime::init(),
@@ -1131,6 +1112,35 @@ void setup() {
   subscribeCurrentTaskToWatchdog();
 }
 
+void reloadPersistedStores(const bool reloadAppState) {
+  if (reloadAppState) {
+    APP_STATE.loadFromFile();
+  }
+  SETTINGS.loadFromFile();
+  if (SETTINGS.loadFailed()) {
+    // Preserve the unreadable settings file for recovery instead of treating
+    // this boot as a fresh first boot and launching the Setup Wizard over it.
+    constexpr const char* kCorruptSettingsPath = "/.crosspoint/settings.json.corrupt";
+    Storage.remove(kCorruptSettingsPath);
+    if (Storage.rename(CrossPointSettings::getFilePath(), kCorruptSettingsPath)) {
+      LOG_ERR("MAIN", "Unreadable settings.json preserved at %s; using defaults for this session", kCorruptSettingsPath);
+    }
+    SETTINGS.setupCompleted = 1;
+  }
+  APP_CONTROLS.loadFromFile();
+  // Push the saved timezone's POSIX rule into the clock (migrating the legacy
+  // UTC-offset setting on first boot after the update).
+  timezones::applyToClock();
+  RECENT_BOOKS.loadFromFile();
+  I18N.setLanguage(static_cast<Language>(SETTINGS.language));
+  KOREADER_STORE.loadFromFile();
+  OPDS_STORE.loadFromFile();
+  OPDS_TOKENS.loadFromFile();
+  LCP_PASSPHRASES.loadFromFile();
+  UITheme::getInstance().reload();
+  pluginevents::refreshSubscriptions();
+}
+
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
 static bool parseSerialNumber(const char* start, const char* end, long& value) {
   char* next;
@@ -1199,7 +1209,8 @@ void loop() {
   renderer.setFadingFix(SETTINGS.fadingFix && CrossPointSettings::fadingFixSupported());
 
   // The ROM console does not depend on Arduino USB CDC's connection state.
-  if ((Serial || FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF) && millis() - lastMemPrint >= 10000) {
+  if (!HalSerial::isClaimed() && (Serial || FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF) &&
+      millis() - lastMemPrint >= 10000) {
     const auto heap = HalMemory::getInternalHeap();
     LOG_INF("MEM", "Free: %zu bytes, Total: %zu bytes, Min Free: %zu bytes, MaxAlloc: %zu bytes", heap.freeBytes,
             heap.totalBytes, heap.minFreeBytes, heap.largestBlockBytes);
@@ -1211,9 +1222,9 @@ void loop() {
     lastMemPrint = millis();
   }
 
-  // Handle incoming serial commands,
+  // Handle incoming serial commands (skipped while binary USB-Serial transfer owns the port).
   // nb: we use logSerial from logging to avoid deprecation warnings
-  if (logSerial.available() > 0) {
+  if (!HalSerial::isClaimed() && logSerial.available() > 0) {
     String line = logSerial.readStringUntil('\n');
     if (line.startsWith("CMD:")) {
       String cmd = line.substring(4);
@@ -1474,7 +1485,7 @@ void loop() {
   // flash, the AA pass re-running, and a frontlight dip under the refresh
   // load); the reader's status bar picks the charging state up on the next
   // page turn instead.
-  if (gpio.wasUsbStateChanged() && !activityManager.isReaderActivity()) {
+  if (gpio.wasUsbStateChanged() && !activityManager.isReaderActivity() && !HalSerial::isClaimed()) {
     activityManager.requestUpdate();
   }
 

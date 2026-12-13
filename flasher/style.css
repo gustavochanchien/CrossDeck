@@ -1587,3 +1587,28 @@ textarea.text-input {
     padding: 18px 16px;
   }
 }
+
+/* USB-C WebSerial SD Transfer additions */
+.empty-subhint {
+  margin: 12px 0 0;
+  font-size: 0.82rem;
+  color: var(--ink-muted);
+}
+
+.sd-progress {
+  margin: 0 0 12px;
+}
+
+.sd-dropzone {
+  margin-bottom: 14px;
+  gap: 4px;
+}
+
+.sd-dropzone strong {
+  font-size: 0.88rem;
+}
+
+.sd-dropzone span {
+  font-size: 0.78rem;
+  color: var(--ink-muted);
+}

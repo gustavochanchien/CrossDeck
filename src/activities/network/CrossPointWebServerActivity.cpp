@@ -171,6 +171,9 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
 #if FREEINK_CAP_USB_MSC
   } else if (mode == NetworkMode::USB_DRIVE) {
     modeName = "USB Drive";
+#elif FREEINK_CAP_USB_SERIAL_TRANSFER
+  } else if (mode == NetworkMode::USB_SERIAL_TRANSFER) {
+    modeName = "USB Transfer";
 #endif
   }
   LOG_DBG("WEBACT", "Network mode selected: %s", modeName);
@@ -189,6 +192,17 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
 #if FREEINK_CAP_USB_MSC
   if (mode == NetworkMode::USB_DRIVE) {
     activityManager.goToUsbDrive();
+    return;
+  }
+#elif FREEINK_CAP_USB_SERIAL_TRANSFER
+  if (mode == NetworkMode::USB_SERIAL_TRANSFER) {
+    // Wi-Fi may still be STA if the user backed out of Join Network; turn it off
+    // so CrossPointWebServerActivity::onExit() does not trigger silentRestart().
+    if (WiFi.getMode() != WIFI_MODE_NULL) {
+      WiFi.disconnect(false);
+      WiFi.mode(WIFI_OFF);
+    }
+    activityManager.goToUsbSerialTransfer();
     return;
   }
 #endif

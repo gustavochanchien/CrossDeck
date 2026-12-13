@@ -13,6 +13,7 @@ import {
   UI_THEME_OPTIONS,
   WASM_MAX_BYTES,
   WASM_MAX_KV_BYTES,
+  WebSerialFsAdapter,
   applyFrontButtonPreset,
   createDemoSdStore,
   detectFrontButtonPreset,
@@ -59,6 +60,24 @@ function showSdBanner(message, tone = "ok") {
   box.className = `notice ${tone}`;
   box.innerHTML = `<div>${escapeHtml(message)}</div><button class="notice-close" type="button" aria-label="Dismiss">&times;</button>`;
   box.querySelector(".notice-close")?.addEventListener("click", () => showSdBanner(""));
+}
+
+function setSdProgress(label, pct = 0) {
+  const wrap = $("sdProgressWrap");
+  if (!wrap) return;
+  if (label === null) {
+    wrap.classList.add("hidden");
+    return;
+  }
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  wrap.classList.remove("hidden");
+  if ($("sdProgressLabel")) $("sdProgressLabel").textContent = label;
+  if ($("sdProgressPct")) $("sdProgressPct").textContent = `${clamped}%`;
+  if ($("sdProgressFill")) $("sdProgressFill").style.width = `${clamped}%`;
+}
+
+function hasWebSerial() {
+  return typeof navigator !== "undefined" && "serial" in navigator;
 }
 
 // --- Top-Level Workspace Switcher (Flasher vs SD Manager) ---
@@ -140,7 +159,20 @@ function renderStarterCatalog() {
     .join("");
 }
 
-// --- Open / Demo / Close SD Card ---
+// --- Open / USB-C / Demo / Close SD Card ---
+
+async function closeActiveAdapter() {
+  const prevFs = state.store?.fs;
+  state.store = null;
+  state.selectedKvAppId = null;
+  state.pendingBackupObj = null;
+  setSdProgress(null);
+  if (prevFs && typeof prevFs.close === "function") {
+    try {
+      await prevFs.close();
+    } catch {}
+  }
+}
 
 async function openRealSdCard() {
   if (!("showDirectoryPicker" in window)) {
@@ -149,8 +181,8 @@ async function openRealSdCard() {
   }
   try {
     const handle = await window.showDirectoryPicker({ id: "crossdeck-sd", mode: "readwrite" });
+    await closeActiveAdapter();
     state.store = new CrossDeckSdStore(new BrowserFsAdapter(handle));
-    state.selectedKvAppId = null;
     showSdBanner(`Opened "${handle.name}". Changes write directly to your SD card.`, "ok");
     await refreshAll();
   } catch (err) {
@@ -160,17 +192,93 @@ async function openRealSdCard() {
   }
 }
 
+async function requestOtherSerialOwnersRelease() {
+  const promises = [];
+  window.dispatchEvent(new CustomEvent("crossdeck:release-serial", { detail: { requester: "sd-manager", promises } }));
+  if (promises.length > 0) {
+    await Promise.allSettled(promises);
+  }
+}
+
+async function connectViaUsbSerial() {
+  if (!hasWebSerial()) {
+    showSdBanner(
+      "USB-C browser transfer requires WebSerial (Chrome, Edge, or Brave on desktop) — or use scripts/crossdeck_usb_mount.py.",
+      "warn"
+    );
+    return;
+  }
+
+  // Release Web Flasher's serial handle first if the user just finished flashing.
+  await requestOtherSerialOwnersRelease();
+
+  let port = null;
+  try {
+    port = await navigator.serial.requestPort();
+  } catch (err) {
+    if (err?.name === "NotFoundError" || err?.name === "AbortError") {
+      return;
+    }
+    showSdBanner(`Could not pick USB-C port: ${err?.message || err}`, "error");
+    return;
+  }
+
+  await closeActiveAdapter();
+  const adapter = new WebSerialFsAdapter(port, {
+    onDisconnect: () => {
+      if (state.store?.fs === adapter) {
+        state.store = null;
+        state.selectedKvAppId = null;
+        setSdProgress(null);
+        renderConnectionState(null);
+      }
+    },
+  });
+
+  try {
+    setSdProgress("Connecting to CrossDeck over USB-C…", 15);
+    const info = await adapter.connect();
+    setSdProgress(null);
+    state.store = new CrossDeckSdStore(adapter);
+    const capText = info.sdTotalBytes > 0 ? ` · ${formatBytes(info.sdTotalBytes)} SD` : "";
+    showSdBanner(
+      `Connected to ${info.model} (fw ${info.firmware}${capText}) over USB-C. Drop books, folders, apps, or backups below.`,
+      "ok"
+    );
+    setManagerSubTab("files");
+    await refreshAll();
+  } catch (err) {
+    setSdProgress(null);
+    try {
+      await adapter.close();
+    } catch {}
+    const msg = String(err?.message || err);
+    if (/timed out/i.test(msg)) {
+      showSdBanner(
+        "Reader did not answer USB-C handshake. Open File Transfer → USB Transfer on your CrossDeck device, verify you're using a USB-C data cable (not charge-only), and try again.",
+        "error"
+      );
+    } else if (/already open|in use|busy|failed to open/i.test(msg)) {
+      showSdBanner(
+        "USB serial port is busy. Disconnect Web Flasher or close any serial monitor, then try again.",
+        "error"
+      );
+    } else {
+      showSdBanner(`USB-C connect failed: ${msg}`, "error");
+    }
+    renderConnectionState(null);
+  }
+}
+
 async function openDemoSd() {
+  await closeActiveAdapter();
   state.store = await createDemoSdStore();
-  state.selectedKvAppId = null;
   showSdBanner("Demo SD loaded in memory — explore apps, settings, Hub data, and backups safely.", "ok");
   await refreshAll();
 }
 
-function closeSd() {
-  state.store = null;
-  state.selectedKvAppId = null;
-  state.pendingBackupObj = null;
+async function closeSd() {
+  await closeActiveAdapter();
   showSdBanner("");
   renderConnectionState(null);
 }
@@ -182,15 +290,35 @@ function renderConnectionState(summary) {
 
   if (connected) {
     const isDemo = Boolean(summary?.isDemo);
+    const isUsb = Boolean(summary?.isUsbSerial);
     if ($("sdConnHeadline")) {
-      $("sdConnHeadline").textContent = isDemo ? "Demo CrossDeck SD" : summary?.name || "CrossDeck SD";
+      $("sdConnHeadline").textContent = isDemo
+        ? "Demo CrossDeck SD"
+        : isUsb
+          ? summary?.deviceInfo?.model || "CrossDeck USB-C"
+          : summary?.name || "CrossDeck SD";
     }
     $("sdDemoBadge")?.classList.toggle("hidden", !isDemo);
+    $("sdUsbBadge")?.classList.toggle("hidden", !isUsb);
     if ($("sdConnDetail")) {
-      $("sdConnDetail").textContent = isDemo ? "In-memory preview" : "Direct SD read/write";
+      if (isDemo) {
+        $("sdConnDetail").textContent = "In-memory preview";
+      } else if (isUsb) {
+        const fw = summary?.deviceInfo?.firmware ? `fw ${summary.deviceInfo.firmware}` : "USB-Serial SD bridge";
+        const cap = summary?.deviceInfo?.sdTotalBytes ? ` · ${formatBytes(summary.deviceInfo.sdTotalBytes)} SD` : "";
+        $("sdConnDetail").textContent = `${fw}${cap}`;
+      } else {
+        $("sdConnDetail").textContent = "Direct SD read/write";
+      }
     }
     if ($("sdOpenBtn")) {
       $("sdOpenBtn").textContent = isDemo ? "Open Real SD" : "Switch Folder";
+    }
+    if ($("sdUsbBtn")) {
+      $("sdUsbBtn").classList.toggle("hidden", isUsb);
+    }
+    if ($("sdCloseBtn")) {
+      $("sdCloseBtn").textContent = isUsb ? "Disconnect" : "Close";
     }
   }
 
@@ -532,29 +660,45 @@ async function renderHubTab() {
 async function renderFilesTab() {
   if (!state.store) return;
   const folders = [
-    { path: "/Books", elId: "booksFilesList", empty: "No books in /Books/ yet. Click + Add Books to copy EPUB, XTC, or TXT files." },
-    { path: "/sleep", elId: "sleepFilesList", empty: "No custom BMP sleep covers in /sleep/ yet." },
-    { path: "/games", elId: "gamesFilesList", empty: "No Z-Machine story files (.z3 / .z5) in /games/ yet." },
+    {
+      path: "/Books",
+      elId: "booksFilesList",
+      includeDirs: true,
+      empty: "No books in /Books/ yet. Drop files or folders above to copy EPUB, XTC, FB2, or TXT files.",
+    },
+    { path: "/sleep", elId: "sleepFilesList", includeDirs: false, empty: "No custom BMP sleep covers in /sleep/ yet." },
+    { path: "/games", elId: "gamesFilesList", includeDirs: false, empty: "No Z-Machine story files (.z3 / .z5) in /games/ yet." },
   ];
   for (const f of folders) {
-    const list = await state.store.listFolderFiles(f.path);
+    const list = f.includeDirs
+      ? await state.store.listFolderEntries(f.path)
+      : await state.store.listFolderFiles(f.path);
     const el = $(f.elId);
     if (!el) continue;
     el.innerHTML =
       list.length > 0
         ? list
-            .map(
-              (item) => `
+            .map((item) => {
+              const isDir = item.kind === "directory";
+              return `
               <div class="list-row">
                 <div class="row-main">
-                  <code>${escapeHtml(item.name)}</code>
-                  <div class="row-meta mono">${formatBytes(item.size)}</div>
+                  <div class="row-title">
+                    <code>${escapeHtml(isDir ? `${item.name}/` : item.name)}</code>
+                    ${isDir ? `<span class="tag">Folder</span>` : ""}
+                  </div>
+                  <div class="row-meta mono">${isDir ? escapeHtml(item.path) : formatBytes(item.size)}</div>
                 </div>
                 <div class="row-actions">
-                  <button class="btn btn-sm btn-danger-ghost" type="button" data-delete-path="${escapeHtml(item.path)}">Delete</button>
+                  ${
+                    isDir
+                      ? `<button class="btn btn-sm btn-danger-ghost" type="button" data-delete-dir="${escapeHtml(item.path)}">Delete Folder</button>`
+                      : `<button class="btn btn-sm btn-ghost" type="button" data-download-path="${escapeHtml(item.path)}">Download</button>
+                         <button class="btn btn-sm btn-danger-ghost" type="button" data-delete-path="${escapeHtml(item.path)}">Delete</button>`
+                  }
                 </div>
-              </div>`
-            )
+              </div>`;
+            })
             .join("")
         : `<div class="empty-row">${escapeHtml(f.empty)}</div>`;
   }
@@ -628,20 +772,96 @@ async function handleInstallCompanionPwa() {
   }
 }
 
-async function handleUploadFilesToFolder(folderPath, fileList) {
-  if (!state.store || !fileList?.length) return;
+function isIgnoredTransferFile(relPath) {
+  const parts = String(relPath || "").replace(/\\/g, "/").split("/");
+  return parts.some((p) => p === ".DS_Store" || p === "Thumbs.db" || p.startsWith("._"));
+}
+
+async function readFsEntryRecursive(entry, prefix = "") {
+  if (!entry) return [];
+  if (entry.isFile) {
+    const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+    const rel = prefix ? `${prefix}/${file.name}` : file.name;
+    return isIgnoredTransferFile(rel) ? [] : [{ file, relativePath: rel }];
+  }
+  if (entry.isDirectory) {
+    const dirPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const reader = entry.createReader();
+    const collected = [];
+    while (true) {
+      const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+      if (!batch || batch.length === 0) break;
+      for (const child of batch) {
+        const sub = await readFsEntryRecursive(child, dirPrefix);
+        collected.push(...sub);
+      }
+    }
+    return collected;
+  }
+  return [];
+}
+
+async function collectDroppedItems(dataTransfer) {
+  const items = Array.from(dataTransfer?.items || []);
+  const hasEntries = items.some((it) => typeof it.webkitGetAsEntry === "function");
+  if (hasEntries) {
+    // Snapshot all FileSystemEntry handles synchronously before awaiting:
+    // Chromium clears DataTransferItem access once the drop handler yields.
+    const rootEntries = items.map((it) => it.webkitGetAsEntry?.()).filter(Boolean);
+    const out = [];
+    for (const entry of rootEntries) {
+      out.push(...(await readFsEntryRecursive(entry)));
+    }
+    return out;
+  }
+  return Array.from(dataTransfer?.files || [])
+    .filter((f) => !isIgnoredTransferFile(f.webkitRelativePath || f.name))
+    .map((file) => ({ file, relativePath: file.webkitRelativePath || file.name }));
+}
+
+async function handleUploadEntriesToFolder(folderPath, entries) {
+  if (!state.store || !entries?.length) return;
+  const totalBytes = entries.reduce((sum, item) => sum + (item.file?.size || 0), 0);
+  const startedAt = performance.now();
+  let completedBytes = 0;
+  let count = 0;
+
   try {
-    let count = 0;
-    for (const file of fileList) {
+    for (const { file, relativePath } of entries) {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      await state.store.uploadFileToFolder(folderPath, file.name, bytes);
+      const labelBase = `Copying ${count + 1}/${entries.length}: ${relativePath}`;
+      setSdProgress(labelBase, totalBytes > 0 ? (completedBytes / totalBytes) * 100 : 0);
+
+      await state.store.uploadRelativeFileToFolder(folderPath, relativePath, bytes, (evt) => {
+        const overall = completedBytes + (evt?.transferred || 0);
+        const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+        const kbps = Math.round(overall / 1024 / elapsedSec);
+        const pct = totalBytes > 0 ? (overall / totalBytes) * 100 : 100;
+        setSdProgress(`${labelBase} (${kbps} KB/s)`, pct);
+      });
+      completedBytes += bytes.length;
       count++;
     }
-    showSdBanner(`Added ${count} file${count === 1 ? "" : "s"} to ${folderPath}.`, "ok");
+    const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+    const avgKbps = Math.round(completedBytes / 1024 / elapsedSec);
+    setSdProgress(null);
+    showSdBanner(
+      `Copied ${count} file${count === 1 ? "" : "s"} (${formatBytes(completedBytes)}${completedBytes > 0 ? `, ${avgKbps} KB/s` : ""}) to ${folderPath}.`,
+      "ok"
+    );
     await refreshAll();
   } catch (err) {
+    setSdProgress(null);
     showSdBanner(`Upload to ${folderPath} failed: ${err?.message || err}`, "error");
   }
+}
+
+async function handleUploadFilesToFolder(folderPath, fileList) {
+  if (!state.store || !fileList?.length) return;
+  const entries = Array.from(fileList)
+    .filter((f) => !isIgnoredTransferFile(f.webkitRelativePath || f.name))
+    .map((file) => ({ file, relativePath: file.webkitRelativePath || file.name }));
+  await handleUploadEntriesToFolder(folderPath, entries);
 }
 
 function downloadBlob(blob, filename) {
@@ -666,6 +886,8 @@ function initEvents() {
   }
 
   $("jumpInstallBtn")?.addEventListener("click", () => setManagerSubTab("install"));
+  $("sdUsbHeroBtn")?.addEventListener("click", connectViaUsbSerial);
+  $("sdUsbBtn")?.addEventListener("click", connectViaUsbSerial);
   $("sdOpenBtn")?.addEventListener("click", openRealSdCard);
   $("sdOpenHeroBtn")?.addEventListener("click", openRealSdCard);
   $("sdDemoHeroBtn")?.addEventListener("click", openDemoSd);
@@ -675,6 +897,17 @@ function initEvents() {
   });
   $("sdCloseBtn")?.addEventListener("click", closeSd);
   $("installCompanionBtn")?.addEventListener("click", handleInstallCompanionPwa);
+  window.addEventListener("crossdeck:release-serial", (e) => {
+    if (e.detail?.requester === "sd-manager") return;
+    if (state.store?.fs?.isUsbSerial) {
+      e.detail?.promises?.push(closeSd());
+    }
+  });
+  window.addEventListener("beforeunload", () => {
+    if (state.store?.fs && typeof state.store.fs.close === "function") {
+      state.store.fs.close();
+    }
+  });
 
   // KV Inspector editor toggle
   $("toggleKvAddBtn")?.addEventListener("click", () => {
@@ -857,6 +1090,27 @@ function initEvents() {
       const items = await state.store.loadQrWallet();
       await state.store.saveQrWallet(items.filter((q) => q.id !== btn.dataset.qrDelete));
       await refreshAll();
+    } else if (btn.dataset.downloadPath) {
+      const path = btn.dataset.downloadPath;
+      try {
+        setSdProgress(`Downloading ${path}…`, 50);
+        const bytes = await state.store.fs.readBytes(path);
+        setSdProgress(null);
+        if (!bytes) {
+          showSdBanner(`Could not read ${path}.`, "error");
+        } else {
+          const name = path.split("/").pop() || "download.bin";
+          downloadBlob(new Blob([bytes], { type: "application/octet-stream" }), name);
+        }
+      } catch (err) {
+        setSdProgress(null);
+        showSdBanner(`Download failed: ${err?.message || err}`, "error");
+      }
+    } else if (btn.dataset.deleteDir) {
+      if (!confirm(`Delete folder ${btn.dataset.deleteDir} and everything inside it?`)) return;
+      await state.store.deleteDir(btn.dataset.deleteDir);
+      showSdBanner(`Deleted folder ${btn.dataset.deleteDir}.`, "ok");
+      await refreshAll();
     } else if (btn.dataset.deletePath) {
       if (!confirm(`Delete ${btn.dataset.deletePath} from SD card?`)) return;
       await state.store.deleteFile(btn.dataset.deletePath);
@@ -966,12 +1220,47 @@ function initEvents() {
     await refreshAll();
   });
 
-  // Folder uploads
+  // Folder uploads & drag-and-drop
   $("flashcardsUploadInput")?.addEventListener("change", (e) => handleUploadFilesToFolder("/flashcards", e.target.files));
   $("quotesUploadInput")?.addEventListener("change", (e) => handleUploadFilesToFolder("/quotes", e.target.files));
-  $("booksUploadInput")?.addEventListener("change", (e) => handleUploadFilesToFolder("/Books", e.target.files));
+  $("booksUploadInput")?.addEventListener("change", (e) => {
+    handleUploadFilesToFolder("/Books", e.target.files);
+    e.target.value = "";
+  });
+  $("booksFolderInput")?.addEventListener("change", (e) => {
+    handleUploadFilesToFolder("/Books", e.target.files);
+    e.target.value = "";
+  });
   $("sleepUploadInput")?.addEventListener("change", (e) => handleUploadFilesToFolder("/sleep", e.target.files));
   $("gamesUploadInput")?.addEventListener("change", (e) => handleUploadFilesToFolder("/games", e.target.files));
+
+  const booksDropzone = $("booksDropzone");
+  if (booksDropzone) {
+    booksDropzone.addEventListener("click", () => $("booksUploadInput")?.click());
+    booksDropzone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        $("booksUploadInput")?.click();
+      }
+    });
+    const setOver = (on) => booksDropzone.classList.toggle("dragover", on);
+    booksDropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      setOver(true);
+    });
+    booksDropzone.addEventListener("dragleave", () => setOver(false));
+    booksDropzone.addEventListener("drop", async (e) => {
+      e.preventDefault();
+      setOver(false);
+      if (!state.store) return;
+      const entries = await collectDroppedItems(e.dataTransfer);
+      if (entries.length === 0) {
+        showSdBanner("No transferable files found in dropped selection.", "warn");
+        return;
+      }
+      await handleUploadEntriesToFolder("/Books", entries);
+    });
+  }
 
   // SD Backup & Restore
   $("exportBackupBtn")?.addEventListener("click", async () => {
@@ -1029,12 +1318,18 @@ function initEvents() {
 
 function init() {
   const fsSupported = "showDirectoryPicker" in window;
+  const serialSupported = hasWebSerial();
+  const usbPill = $("usbSupportPill");
+  if (usbPill) {
+    usbPill.textContent = serialSupported ? "USB-C WebSerial Ready" : "USB-C Needs Chrome / Edge";
+    usbPill.classList.add(serialSupported ? "ok" : "warn");
+  }
   const pill = $("fsSupportPill");
   if (pill) {
     pill.textContent = fsSupported ? "Direct SD Access Ready" : "SD Access Needs Chrome / Edge";
     pill.classList.add(fsSupported ? "ok" : "warn");
   }
-  if (!fsSupported) {
+  if (!fsSupported && !serialSupported) {
     $("fsApiWarning")?.classList.remove("hidden");
   }
 

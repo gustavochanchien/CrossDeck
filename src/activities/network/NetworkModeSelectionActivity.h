@@ -1,10 +1,11 @@
 #pragma once
 
 #include <BoardConfig.h>
+#include <HalSerial.h>
 
 #include "activities/UiListActivity.h"
 
-enum class NetworkMode { JOIN_NETWORK, CONNECT_CALIBRE, CREATE_HOTSPOT, USB_DRIVE, OPDS_BROWSER };
+enum class NetworkMode { JOIN_NETWORK, CONNECT_CALIBRE, CREATE_HOTSPOT, USB_DRIVE, USB_SERIAL_TRANSFER, OPDS_BROWSER };
 
 /**
  * NetworkModeSelectionActivity presents the user with a choice:
@@ -13,7 +14,7 @@ enum class NetworkMode { JOIN_NETWORK, CONNECT_CALIBRE, CREATE_HOTSPOT, USB_DRIV
  * - "Create Hotspot" - Create an Access Point that others can connect to (AP mode)
  * - "OPDS Browser" - Browse OPDS catalogs, or add a server when none is configured.
  *   Hidden while Home shows it (plugins off and a server configured).
- * - "USB Drive" - Expose the SD card over USB (boards with USB mass storage)
+ * - "USB Drive" / "USB Transfer" - Manage the SD card over USB (MSC on S3, USB-Serial bridge on C3)
  *
  * The onModeSelected callback is called with the user's choice.
  * The onCancel callback is called if the user presses back.
@@ -24,7 +25,7 @@ class NetworkModeSelectionActivity final : public UiListActivity {
  public:
   explicit NetworkModeSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput);
 
-#if FREEINK_CAP_USB_MSC
+#if FREEINK_CAP_USB_MSC || FREEINK_CAP_USB_SERIAL_TRANSFER
   static constexpr int MAX_ITEM_COUNT = 5;
 #else
   static constexpr int MAX_ITEM_COUNT = 4;

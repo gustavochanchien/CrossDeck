@@ -372,6 +372,7 @@ int main() {
         "src/activities/network/CrossPointWebServerActivity.h",
         "src/activities/network/WifiSelectionActivity.h",
         "src/activities/network/UsbDriveActivity.h",
+        "src/activities/network/UsbSerialTransferActivity.h",
         "src/activities/settings/ButtonRemapActivity.h",
         "src/activities/settings/OtaUpdateActivity.h",
         "src/activities/settings/SdFirmwareUpdateActivity.h",

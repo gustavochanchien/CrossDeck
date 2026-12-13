@@ -3,6 +3,7 @@
 #include <BoardConfig.h>
 #include <esp_rom_sys.h>
 
+#include <atomic>
 #include <string>
 
 #define MAX_ENTRY_LEN 256
@@ -18,6 +19,13 @@ RTC_NOINIT_ATTR size_t logHead = 0;
 // never properly initialized.
 RTC_NOINIT_ATTR uint32_t rtcLogMagic;
 static constexpr uint32_t LOG_RTC_MAGIC = 0xDEADBEEF;
+static std::atomic<bool> serialLogSuspended{false};
+
+void setSerialLogSuspended(const bool suspended) {
+  serialLogSuspended.store(suspended, std::memory_order_release);
+}
+
+bool isSerialLogSuspended() { return serialLogSuspended.load(std::memory_order_acquire); }
 
 void addToLogRingBuffer(const char* message) {
   // Add the message to the ring buffer, overwriting old messages if necessary.
@@ -62,15 +70,17 @@ void logPrintf(const char* level, const char* origin, const char* format, ...) {
     }
   }
   va_end(args);
+  if (!isSerialLogSuspended()) {
 #if FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF
-  // Sticky's USB serial bridge uses UART0; ROM output also works before Serial0.begin().
-  esp_rom_printf("%s", buf);
+    // Sticky's USB serial bridge uses UART0; ROM output also works before Serial0.begin().
+    esp_rom_printf("%s", buf);
 #else
-  // Write even when `logSerial` reports disconnected: after a brief SOF-watchdog flap
-  // (common at the 10 MHz low-power clock) HWCDC keeps `connected` false until its next
-  // TX interrupt. write() queues without blocking in that state and re-arms that interrupt.
-  logSerial.print(buf);
+    // Write even when `logSerial` reports disconnected: after a brief SOF-watchdog flap
+    // (common at the 10 MHz low-power clock) HWCDC keeps `connected` false until its next
+    // TX interrupt. write() queues without blocking in that state and re-arms that interrupt.
+    logSerial.print(buf);
 #endif
+  }
   addToLogRingBuffer(buf);
 }
 

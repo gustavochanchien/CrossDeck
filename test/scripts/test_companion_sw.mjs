@@ -173,9 +173,10 @@ async function run() {
   const refreshedRes = await w2.dispatchFetch('/app/anki-tools.js');
   assert.equal(await refreshedRes.text(), 'deploy-2-hotfix:/app/anki-tools.js');
 
-  // 3. Query-string change does NOT falsely return older cached version (no ignoreSearch)
-  const v7Res = await w2.dispatchFetch('/app/app.js?v=7');
-  assert.equal(await v7Res.text(), 'deploy-2-hotfix:/app/app.js?v=7');
+  // 3. Query-string change does NOT falsely return older cached version (no ignoreSearch).
+  // Uses a version that is never precached so the check survives app.js?v= bumps.
+  const bumpedRes = await w2.dispatchFetch('/app/app.js?v=uncached');
+  assert.equal(await bumpedRes.text(), 'deploy-2-hotfix:/app/app.js?v=uncached');
 
   // 4. Non-root navigation does NOT overwrite cached '/' shell
   await w2.dispatchFetch('/some-other-page', { mode: 'navigate' });

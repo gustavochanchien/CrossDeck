@@ -105,7 +105,7 @@
 
 ### Option A — 1-Click Browser Web Studio: Flasher + Apps & SD Data Manager *(Recommended)*
 
-Flash CrossDeck directly over USB-C **and** manage your SD card's WASM apps, per-app KV data, button layouts, flashcards, to-dos, books, Companion PWA, and portable backups right in **Google Chrome** or **Microsoft Edge**:
+Flash CrossDeck directly over USB-C **and** manage your SD card's WASM apps, per-app KV data, button layouts, flashcards, to-dos, books, Companion PWA, and portable backups right in **Google Chrome** or **Microsoft Edge**—either by opening your microSD card directly or connecting your Xteink X3/X4 over **USB-C** via **File Transfer -> USB Transfer** (no microSD ejection required; see [docs/usb-serial-transfer.md](./docs/usb-serial-transfer.md)):
 
 👉 **[Open CrossDeck Web Studio (Flasher & SD Manager)](https://gustavochanchien.github.io/CrossDeck/)**
 
@@ -205,7 +205,7 @@ Write sandboxed apps in **C, Rust, Zig, TinyGo, or AssemblyScript** targeting `w
 | [`src/`](./src) | Firmware entry point, Activities, Hub, Anki, Weather, Games, P2P, and `wasm3` App Platform |
 | [`lib/`](./lib) | Core libraries (`Epub`, `GfxRenderer`, `EpdFont`, `I18n`, `Xtc`, `Txt`, `Serialization`) |
 | [`freeink-sdk/`](./freeink-sdk) | Hardware abstraction & e-ink panel driver submodule (includes X3 Speed & Efficiency patches) |
-| [`flasher/`](./flasher) | Browser Web Studio (WebSerial Flasher + File System Access Apps & SD Data Manager, deployed to GitHub Pages) |
+| [`flasher/`](./flasher) | Browser Web Studio (WebSerial Flasher + USB-C / File System Access Apps & SD Data Manager, deployed to GitHub Pages) |
 | [`companion-app/`](./companion-app) | Offline-first Companion PWA (PDF/CBZ/EPUB/Anki/Weather/Apps/QR) |
 | [`firebase/`](./firebase) | Firebase Hosting staging & deploy scripts for HTTPS PWA distribution |
 | [`web/`](./web) | Built-in flash-served fallback web portal sources (`scripts/build_web.py`) |

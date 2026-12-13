@@ -1,7 +1,11 @@
 // CrossDeck SD Card App & Data Store
-// Pure client-side storage layer compatible with both the browser File System Access API
-// (window.showDirectoryPicker) and an in-memory adapter (for demo mode and Node unit tests).
+// Pure client-side storage layer compatible with the browser File System Access API
+// (window.showDirectoryPicker), WebSerial USB-C bridge (WebSerialFsAdapter), and an
+// in-memory adapter (for demo mode and Node unit tests).
 // Every path and JSON schema matches the CrossDeck C++ firmware exactly.
+
+import { UsbProtocolError, UsbSerialClient, WebSerialFsAdapter } from "./usb-serial-fs.js";
+export { UsbProtocolError, UsbSerialClient, WebSerialFsAdapter };
 
 export const WASM_MIN_BYTES = 8;
 export const WASM_MAX_BYTES = 65536;
@@ -771,17 +775,50 @@ export class CrossDeckSdStore {
     return entries.filter((e) => e.kind === "file" && !e.name.startsWith("."));
   }
 
-  async uploadFileToFolder(folderPath, fileName, bytes) {
+  async listFolderEntries(folderPath) {
+    const entries = await this.fs.listDir(folderPath);
+    return entries.filter((e) => !e.name.startsWith("."));
+  }
+
+  async uploadFileToFolder(folderPath, fileName, bytes, onProgress = null) {
     const cleanName = sanitizeUploadFilename(fileName);
     const normFolder = normalizePath(folderPath);
     if (normFolder !== "/") await this.fs.ensureDir(normFolder);
     const dst = normFolder === "/" ? `/${cleanName}` : `${normFolder}/${cleanName}`;
-    await this.fs.writeBytes(dst, bytes);
+    await this.fs.writeBytes(dst, bytes, onProgress);
     return { path: dst, name: cleanName, size: bytes.length };
+  }
+
+  async uploadRelativeFileToFolder(folderPath, relativePath, bytes, onProgress = null) {
+    const rawSegs = String(relativePath || "")
+      .replace(/\\/g, "/")
+      .split("/")
+      .filter((s) => s.length > 0 && s !== "." && s !== "..");
+    if (rawSegs.length === 0) {
+      throw new Error("Empty upload filename.");
+    }
+    const cleanSegs = rawSegs.map((seg) => sanitizeUploadFilename(seg));
+    const normFolder = normalizePath(folderPath);
+    const dirSegs = cleanSegs.slice(0, -1);
+    const targetDir =
+      dirSegs.length === 0
+        ? normFolder
+        : normFolder === "/"
+          ? `/${dirSegs.join("/")}`
+          : `${normFolder}/${dirSegs.join("/")}`;
+    if (targetDir !== "/") await this.fs.ensureDir(targetDir);
+    const fileName = cleanSegs[cleanSegs.length - 1];
+    const dst = targetDir === "/" ? `/${fileName}` : `${targetDir}/${fileName}`;
+    await this.fs.writeBytes(dst, bytes, onProgress);
+    return { path: dst, name: cleanSegs.join("/"), size: bytes.length };
   }
 
   async deleteFile(path) {
     return this.fs.removeFile(path);
+  }
+
+  async deleteDir(path) {
+    return this.fs.removeDir(path);
   }
 
   // --- Summary ---
@@ -793,7 +830,7 @@ export class CrossDeckSdStore {
       this.loadTodos(),
       this.loadQrWallet(),
       this.listAnkiDecks(),
-      this.listFolderFiles("/Books"),
+      this.listFolderEntries("/Books"),
       this.listFolderFiles("/quotes"),
       this.fs.exists("/.crossink/app/index.html"),
     ]);
@@ -802,6 +839,8 @@ export class CrossDeckSdStore {
     return {
       name: this.fs.name,
       isDemo: Boolean(this.fs.isDemo),
+      isUsbSerial: Boolean(this.fs.isUsbSerial),
+      deviceInfo: this.fs.deviceInfo || null,
       hasSettings: settingsInfo.exists,
       buttonLayoutLabel: presetObj ? presetObj.label.replace(/\s*\([^)]*\)/, "") : "Custom",
       wasmAppCount: wasmApps.length,
