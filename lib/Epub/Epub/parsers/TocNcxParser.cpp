@@ -6,6 +6,11 @@
 
 #include "Epub/BookMetadataCache.h"
 
+namespace {
+constexpr size_t MAX_TOC_LABEL_BYTES = 512;
+constexpr size_t MAX_TOC_HREF_BYTES = 1024;
+}  // namespace
+
 bool TocNcxParser::setup() {
   parser = XML_ParserCreate(nullptr);
   if (!parser) {
@@ -104,7 +109,10 @@ void XMLCALL TocNcxParser::startElement(void* userData, const XML_Char* name, co
   if (self->state == IN_NAV_POINT && strcmp(name, "content") == 0) {
     for (int i = 0; atts[i]; i += 2) {
       if (strcmp(atts[i], "src") == 0) {
-        self->currentSrc = atts[i + 1];
+        const char* v = atts[i + 1];
+        size_t n = 0;
+        while (n < MAX_TOC_HREF_BYTES && v[n] != '\0') ++n;
+        self->currentSrc.assign(v, n);
         break;
       }
     }
@@ -114,8 +122,10 @@ void XMLCALL TocNcxParser::startElement(void* userData, const XML_Char* name, co
 
 void XMLCALL TocNcxParser::characterData(void* userData, const XML_Char* s, const int len) {
   auto* self = static_cast<TocNcxParser*>(userData);
-  if (self->state == IN_NAV_LABEL_TEXT) {
-    self->currentLabel.append(s, len);
+  if (self->state == IN_NAV_LABEL_TEXT && len > 0 && self->currentLabel.size() < MAX_TOC_LABEL_BYTES) {
+    const size_t avail = MAX_TOC_LABEL_BYTES - self->currentLabel.size();
+    const size_t take = static_cast<size_t>(len) < avail ? static_cast<size_t>(len) : avail;
+    self->currentLabel.append(s, take);
   }
 }
 

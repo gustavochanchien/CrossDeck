@@ -5,6 +5,7 @@
 #include <KOReaderCredentialStore.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <TlsTrust.h>
 #include <strings.h>
 
 #include <cstring>
@@ -16,7 +17,7 @@ SyncRequest::SyncRequest() {
   buffer = makeUniqueNoThrow<char[]>(BUFFER_SIZE).release();
 #endif
   http = makeUniqueNoThrow<freeink::SecureHttpClient>();
-  if (http) http->setInsecure();
+  if (http) tlstrust::configureClient(*http);
 }
 
 SyncRequest::~SyncRequest() {
@@ -79,7 +80,10 @@ bool SyncRequest::transfer(const std::string& url, const char* method, const siz
   }
   http->addHeader("x-auth-user", KOREADER_STORE.getUsername());
   http->addHeader("x-auth-key", KOREADER_STORE.getMd5Password());
-  if (!customAuthorization) http->addHeader("Authorization", KOREADER_STORE.getBasicAuthorization());
+  // Never transmit HTTP Basic (plaintext password) over unencrypted http://.
+  if (!customAuthorization && KOReaderCredentialStore::isHttpsUrl(url)) {
+    http->addHeader("Authorization", KOREADER_STORE.getBasicAuthorization());
+  }
   http->addHeader("Content-Type", "application/json");
   size_t received = 0;
   const int status = http->sendRequest(method, reinterpret_cast<const uint8_t*>(buffer), payloadSize,

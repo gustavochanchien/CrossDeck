@@ -79,6 +79,14 @@ before the capture; those need firmware built with `CROSSPOINT_SERIAL_TEST_HOOKS
 it), while the capture itself works on any build. The panel size is detected from the dump (X4: 800x480, X3: 792x528); `--rotate`
 (default 270, portrait) turns the landscape buffer upright.
 
+## Device smoke checks
+
+When testing a firmware build over Wi-Fi / Hotspot File Transfer, confirm `/api/status` returns valid JSON (this guards against portal Home blank fields and Companion "Device Offline" regressions):
+
+```sh
+curl -fsS http://<device-ip>/api/status | python3 -m json.tool
+```
+
 ## Flash and monitor
 
 Flash firmware:

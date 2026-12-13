@@ -236,14 +236,16 @@ int jpegDrawCallback(JPEGDRAW* pDraw) {
   int dstXStart = (int)((int64_t)blockX * fineScaleFPX >> FP_SHIFT);
   int dstXEnd = (srcXEnd >= ctx->scaledSrcWidth) ? ctx->dstWidth : (int)((int64_t)srcXEnd * fineScaleFPX >> FP_SHIFT);
 
-  // Pre-clamp destination ranges to screen bounds (eliminates per-pixel screen checks)
+  // Pre-clamp destination ranges to image and screen bounds (eliminates per-pixel checks)
   int clampYMax = ctx->dstHeight;
   if (ctx->screenHeight - cfgY < clampYMax) clampYMax = ctx->screenHeight - cfgY;
+  if (dstYStart < 0) dstYStart = 0;
   if (dstYStart < -cfgY) dstYStart = -cfgY;
   if (dstYEnd > clampYMax) dstYEnd = clampYMax;
 
   int clampXMax = ctx->dstWidth;
   if (ctx->screenWidth - cfgX < clampXMax) clampXMax = ctx->screenWidth - cfgX;
+  if (dstXStart < 0) dstXStart = 0;
   if (dstXStart < -cfgX) dstXStart = -cfgX;
   if (dstXEnd > clampXMax) dstXEnd = clampXMax;
 

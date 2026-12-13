@@ -151,7 +151,9 @@ The index is created automatically the first time the Library is opened, and it 
 
 ### 3.5 File Transfer Screen
 
-The File Transfer screen allows you to upload and manage files on the device. When you enter the screen, choose **Join a Network**, **Calibre Wireless**, or **Create Hotspot**. The reader then starts the web server for the selected mode. **Create Hotspot** starts a Wi-Fi network named `CrossDeck-XXXX`, where `XXXX` is a random id made on first use; rename it in **Settings > Connectivity > Hotspot Name**. The password changes every time and is shown on screen with a QR code. The screen also lists **OPDS Browser**, which opens your OPDS catalogs; with no server configured it opens the server list so you can add one (see [OPDS Servers](#365-opds-servers-multiple-libraries)). When the plugin system is off and a server is configured, OPDS Browser is on the Home screen instead.
+The File Transfer screen allows you to upload and manage files on the device. When you enter the screen, choose **Join a Network**, **Calibre Wireless**, **Create Hotspot**, or (on Xteink X3/X4 and other non-USB-MSC devices) **USB Transfer**. The Wi-Fi modes start the web server for the selected option. **Create Hotspot** starts a Wi-Fi network named `CrossDeck-XXXX`, where `XXXX` is a random id made on first use; rename it in **Settings > Connectivity > Hotspot Name**. The password changes every time and is shown on screen with a QR code. The screen also lists **OPDS Browser**, which opens your OPDS catalogs; with no server configured it opens the server list so you can add one (see [OPDS Servers](#365-opds-servers-multiple-libraries)). When the plugin system is off and a server is configured, OPDS Browser is on the Home screen instead.
+
+**USB Transfer** lets you drag and drop books, folders, WASM apps, and backups over a USB-C cable directly from **CrossDeck Web Studio** in Chrome, Edge, or Brave—or from the desktop CLI (`scripts/crossdeck_usb_mount.py`)—without ejecting the microSD card. See the [USB-Serial SD transfer docs](./docs/usb-serial-transfer.md) for setup and CLI usage.
 
 See the [web server docs](./docs/webserver.md) for more information on how to connect to the web server and upload files.
 
@@ -457,7 +459,7 @@ When **Sync Server URL** is left empty, CrossPoint uses the free CrossPoint sync
 
    - Go to **Settings -> Connectivity -> CrossPoint Sync**.
 
-   - Set **Username** and **Password** (enter the plain password; CrossPoint computes MD5 internally, and use the same values on all devices).
+   - Set **Username** and **Password** (enter the plain password; CrossPoint sends the MD5 `x-auth-key` hash for KOSync and only attaches HTTP Basic auth over verified `https://` connections for Calibre-Web-Automated compatibility — use the same credentials on all devices).
 
    - Leave **Sync Server URL** empty (or set it to `https://sync.crosspointreader.com`).
 
@@ -563,7 +565,7 @@ If this returns `HTTP 402` with `{"code":2002,"message":"Username is already reg
    
    - Go to **Settings -> Connectivity -> CrossPoint Sync**.
    
-   - Set **Username** and **Password** (enter the plain password; CrossPoint computes MD5 internally, and use the same values on all devices).
+   - Set **Username** and **Password** (enter the plain password; CrossPoint sends the MD5 `x-auth-key` hash for KOSync and only attaches HTTP Basic auth over verified `https://` connections for Calibre-Web-Automated compatibility — use the same credentials on all devices).
    
    - Set **Sync Server URL** to `http://<server-ip>:17200`.
 

@@ -34,7 +34,7 @@ constexpr int QR_CODE_WIDTH = 198;
 constexpr int QR_CODE_HEIGHT = 198;
 
 std::string generateSessionApPassword() {
-  uint8_t rnd[8] = {};
+  uint8_t rnd[websec::HOTSPOT_PASSPHRASE_LEN] = {};
   esp_fill_random(rnd, sizeof(rnd));
   return websec::formatHotspotPassphrase(rnd);
 }
@@ -171,6 +171,9 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
 #if FREEINK_CAP_USB_MSC
   } else if (mode == NetworkMode::USB_DRIVE) {
     modeName = "USB Drive";
+#elif FREEINK_CAP_USB_SERIAL_TRANSFER
+  } else if (mode == NetworkMode::USB_SERIAL_TRANSFER) {
+    modeName = "USB Transfer";
 #endif
   }
   LOG_DBG("WEBACT", "Network mode selected: %s", modeName);
@@ -189,6 +192,17 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
 #if FREEINK_CAP_USB_MSC
   if (mode == NetworkMode::USB_DRIVE) {
     activityManager.goToUsbDrive();
+    return;
+  }
+#elif FREEINK_CAP_USB_SERIAL_TRANSFER
+  if (mode == NetworkMode::USB_SERIAL_TRANSFER) {
+    // Wi-Fi may still be STA if the user backed out of Join Network; turn it off
+    // so CrossPointWebServerActivity::onExit() does not trigger silentRestart().
+    if (WiFi.getMode() != WIFI_MODE_NULL) {
+      WiFi.disconnect(false);
+      WiFi.mode(WIFI_OFF);
+    }
+    activityManager.goToUsbSerialTransfer();
     return;
   }
 #endif
@@ -522,8 +536,8 @@ void CrossPointWebServerActivity::renderServerRunning() const {
     const int labelX = metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing;
     renderer.drawText(UI_10_FONT_ID, labelX, startY + 68, connectedSSID.c_str());
     if (!apPassword.empty()) {
-      const std::string passLine = std::string("Pass: ") + apPassword;
-      renderer.drawText(UI_10_FONT_ID, labelX, startY + 96, passLine.c_str(), true, EpdFontFamily::BOLD);
+      renderer.drawText(UI_10_FONT_ID, labelX, startY + 94, "Pass:", true);
+      renderer.drawText(UI_10_FONT_ID, labelX, startY + 114, apPassword.c_str(), true, EpdFontFamily::BOLD);
     }
 
     startY += QR_CODE_HEIGHT + 2 * metrics.verticalSpacing;

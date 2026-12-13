@@ -29,6 +29,9 @@ constexpr size_t BATCH_SIZE = 20;  // server limit per request
 constexpr size_t MAX_BATCHES = 10;
 constexpr size_t MAX_LINE = 512;
 constexpr int MAX_TITLE_BYTES = 80;
+// Keep reading_sessions.jsonl bounded (~800-1000 sessions) so stats scans stay fast on ESP32-C3.
+constexpr size_t MAX_LOG_BYTES = 128 * 1024;
+constexpr size_t KEEP_LOG_BYTES = 64 * 1024;
 
 // Server limits; a session outside them would make the server reject its whole batch.
 constexpr int64_t MIN_START = 946684800;  // 2000-01-01
@@ -153,9 +156,62 @@ bool readingSessionLog::append(const std::string& document, const std::string& b
   const bool written = file.write(line, length) == length;
   // A partial line would swallow the next session appended after it.
   if (!written) file.truncate(sizeBefore);
+  const size_t sizeAfter = written ? (sizeBefore + length) : sizeBefore;
   file.close();
-  if (!written) LOG_ERR("RSL", "Failed to append a reading session");
-  return written;
+  if (!written) {
+    LOG_ERR("RSL", "Failed to append a reading session");
+    return false;
+  }
+
+  // Trim oldest half on a clean newline boundary once the log exceeds MAX_LOG_BYTES.
+  if (sizeAfter > MAX_LOG_BYTES) {
+    const size_t cutTarget = sizeAfter - KEEP_LOG_BYTES;
+    HalFile in = Storage.open(LOG_PATH, O_RDONLY);
+    if (in && in.seek(cutTarget)) {
+      // Advance past the partial line so the trimmed log starts at a record boundary.
+      size_t startPos = cutTarget;
+      char ch = 0;
+      while (in.read(&ch, 1) == 1) {
+        ++startPos;
+        if (ch == '\n') break;
+      }
+      if (startPos < sizeAfter) {
+        const std::string tmpPath = std::string(LOG_PATH) + ".tmp";
+        HalFile out;
+        if (Storage.openFileForWrite("RSL", tmpPath, out)) {
+          uint8_t copyBuf[512];
+          bool copyOk = true;
+          int n = 0;
+          while ((n = in.read(copyBuf, sizeof(copyBuf))) > 0) {
+            if (out.write(copyBuf, static_cast<size_t>(n)) != static_cast<size_t>(n)) {
+              copyOk = false;
+              break;
+            }
+          }
+          const bool closed = out.close();
+          in.close();
+          if (copyOk && closed && Storage.replaceFile(tmpPath.c_str(), LOG_PATH)) {
+            JsonDocument stateDoc;
+            if (PersistableStoreBase::readDocFromFile(STATE_PATH, stateDoc)) {
+              const std::string acct = stateDoc["account"] | "";
+              const size_t oldOff = stateDoc["offset"] | 0u;
+              const size_t newOff = (oldOff > startPos) ? (oldOff - startPos) : 0u;
+              saveOffset(acct, newOff);
+            }
+          } else {
+            Storage.remove(tmpPath.c_str());
+          }
+        } else {
+          in.close();
+        }
+      } else {
+        in.close();
+      }
+    } else if (in) {
+      in.close();
+    }
+  }
+  return true;
 }
 
 bool readingSessionLog::upload(SyncRequest& sync) {

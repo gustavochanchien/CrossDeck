@@ -6,6 +6,8 @@
 #include <InflateStream.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include <cstdio>
 #include <cstring>
@@ -360,9 +362,11 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
     return false;
   }
 
-  // Safety limits
-  constexpr int MAX_IMAGE_WIDTH = 2048;
-  constexpr int MAX_IMAGE_HEIGHT = 3072;
+  // Safety limits: PNG decoding streams one scanline at a time so height costs 0 RAM;
+  // row RAM is bounded by rawRowBytes <= 16384 below. Allow wide B4/A4 and 2x manga
+  // canvases (e.g. 2150x3035, 4299x6071) while guarding against corrupt headers.
+  constexpr int MAX_IMAGE_WIDTH = 4608;
+  constexpr int MAX_IMAGE_HEIGHT = 6144;
 
   if (width > MAX_IMAGE_WIDTH || height > MAX_IMAGE_HEIGHT || width == 0 || height == 0) {
     LOG_ERR("PNG", "Image too large or zero (%ux%u)", width, height);
@@ -422,8 +426,13 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
     return false;
   }
 
-  // Initialize decode context
-  PngDecodeContext ctx = {};
+  // Heap-allocate decode context (~2.9 KB: 2 KB readBuf + 768 B palette) off the task stack (IMG-08).
+  auto ctxStorage = makeUniqueNoThrow<PngDecodeContext>();
+  if (!ctxStorage) {
+    LOG_ERR("PNG", "OOM: PNG decode context (%u bytes)", static_cast<unsigned>(sizeof(PngDecodeContext)));
+    return false;
+  }
+  PngDecodeContext& ctx = *ctxStorage;
   ctx.file = &pngFile;
   ctx.width = width;
   ctx.height = height;
@@ -508,19 +517,29 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
   GrayRowScaler scaler;
   if (!scaler.begin(width, height, output, processMode)) return false;
 
-  auto grayRow = makeUniqueNoThrow<uint8_t[]>(width);
-  if (!grayRow) {
-    LOG_ERR("PNG", "OOM: grayscale row buffer (%u bytes)", width);
-    return false;
+  // 8-bit grayscale scanlines are already in the exact luminance layout expected by
+  // GrayRowScaler (which only reads the row before we swap currentRow/previousRow),
+  // saving up to 4.6 KB heap and eliminating a full-frame memcpy on B&W manga PNGs.
+  const bool directGray8 = (colorType == PNG_COLOR_GRAYSCALE && bitDepth == 8);
+  std::unique_ptr<uint8_t[]> grayRow;
+  if (!directGray8) {
+    grayRow = makeUniqueNoThrow<uint8_t[]>(width);
+    if (!grayRow) {
+      LOG_ERR("PNG", "OOM: grayscale row buffer (%u bytes)", width);
+      return false;
+    }
   }
 
   bool success = true;
 
   for (uint32_t y = 0; y < height; y++) {
-    if ((y & 7u) == 0 && shouldCancel && shouldCancel(cancelCtx)) {
-      LOG_DBG("PNG", "Cancelled PNG decode at scanline %u/%u", y, height);
-      success = false;
-      break;
+    if ((y & 7u) == 0) {
+      if (shouldCancel && shouldCancel(cancelCtx)) {
+        LOG_DBG("PNG", "Cancelled PNG decode at scanline %u/%u", y, height);
+        success = false;
+        break;
+      }
+      if ((y & 31u) == 0) vTaskDelay(1);
     }
     if (!decodeScanline(ctx)) {
       LOG_ERR("PNG", "Failed to decode scanline %u", y);
@@ -528,8 +547,12 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
       break;
     }
 
-    convertScanlineToGray(ctx, grayRow.get());
-    if (!scaler.writeRow(grayRow.get(), y)) {
+    const uint8_t* grayPtr = ctx.currentRow;
+    if (!directGray8) {
+      convertScanlineToGray(ctx, grayRow.get());
+      grayPtr = grayRow.get();
+    }
+    if (!scaler.writeRow(grayPtr, y)) {
       success = false;
       break;
     }

@@ -194,7 +194,7 @@ CrossDeck is actively developed by multiple collaborators running multiple paral
 - **Branch naming:** `<owner>/<type>-<short-topic>` where `<type>` is `feat`, `fix`, `docs`, `refactor`, `test`, `perf`, `security`, or `chore`.
   - Examples: `scott/fix-wifi-reconnect`, `danny/feat-sim-p2p-udp`.
 - **Commit messages:** `<type>: <short summary>` (or `<type>(<scope>): <short summary>`).
-- **Merge strategy:** Rebase onto `origin/main` before marking a PR ready, ensure all `CrossDeck CI` jobs pass (including `[env:x3]` flash budget), and **Squash and merge** into `main`. Delete merged branches immediately.
+- **Merge strategy:** Rebase onto `origin/main` before marking a PR ready, ensure all `CrossDeck CI` jobs pass (including `default`, `x4pro`, and `sticky` builds plus the `scripts/check_firmware_size.py` OTA partition check), and **Squash and merge** into `main`. Delete merged branches immediately.
 - **Do not commit** unless the user explicitly asks or committing is part of the workflow being run.
 - Before staging, check `git status --short` and ensure ignored/local artifacts (`.pio/`, `compile_commands.json`, `platformio.local.ini`) are not staged.
 
@@ -221,7 +221,7 @@ CrossDeck is actively developed by multiple collaborators running multiple paral
 - **Open a Draft PR early:** For any task larger than a quick fix, push an initial commit and open a **Draft PR** right away. GitHub's open PR list acts as the shared ownership board across machines.
 - **Keep scope tight:** One PR = one logical change. Avoid opportunistic formatting or unrelated cleanups outside the files your task owns.
 - **Coordinate before touching "Hot Files":**
-  - `platformio.ini` — `[env:x3]` has tight ESP32-C3 flash headroom (~17 KB free). Check CI binary size before merging any feature that adds code or assets.
+  - `platformio.ini` — `[env:default]` (`0x640000` OTA app slot) plus S3 envs (`x4pro`, `sticky`) enforce `custom_firmware_min_free_bytes = 64K` via `post:scripts/check_firmware_size.py`. Check CI binary size before merging any feature that adds code or assets.
   - `src/SettingsList.h` & `src/SettingsList.cpp` — `BASE_SETTINGS_CAPACITY` must match the exact `add()` count (enforced by `test/scripts/test_personal_hub_regressions.py`).
   - `src/CrossPointSettings.{h,cpp}` & `src/network/CrossPointWebServer.cpp` — high-traffic central files; prefer adding new self-contained helpers in `src/network/` or `src/util/` rather than growing monoliths.
   - `lib/I18n/translations/english.yaml` & `CHANGELOG.md` — add entries cleanly and expect to rebase if another PR merges first.

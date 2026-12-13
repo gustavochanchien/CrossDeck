@@ -1,0 +1,8 @@
+{
+  "name": "TlsTrust",
+  "version": "1.0.0",
+  "description": "Curated Mozilla NSS root CA bundle and TrustedTime-backed TLS setup for wolfSSL",
+  "build": {
+    "includeDir": "."
+  }
+}

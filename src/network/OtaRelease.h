@@ -42,4 +42,9 @@ bool firmwareAssetName(char* out, size_t outSize, const char* boardName, size_t 
 // bytes. False when the digest is absent or malformed.
 bool parseSha256Digest(const char* digest, uint8_t out[32]);
 
+// True only when `url` is an HTTPS URL pointing at an allow-listed GitHub
+// Releases or GitHub release-asset CDN host (no http://, userinfo, non-default
+// ports, backslashes, or control characters).
+bool isAllowedOtaUrl(const char* url);
+
 }  // namespace ota_release

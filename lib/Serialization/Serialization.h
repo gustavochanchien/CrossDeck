@@ -54,23 +54,28 @@ inline bool tryWriteString(HalFile& file, const std::string& s) {
   return tryWritePod(file, len) && (len == 0 || file.write(reinterpret_cast<const uint8_t*>(s.data()), len) == len);
 }
 
-inline void readString(std::istream& is, std::string& s) {
-  uint32_t len;
-  readPod(is, len);
-  s.resize(len);
-  is.read(&s[0], len);
-}
+inline constexpr size_t DEFAULT_MAX_STRING_LENGTH = 65536;
 
-inline void readString(HalFile& file, std::string& s) {
-  uint32_t len;
-  readPod(file, len);
+inline bool readString(std::istream& is, std::string& s, const size_t maxLength = DEFAULT_MAX_STRING_LENGTH) {
+  s.clear();
+  uint32_t len = 0;
+  is.read(reinterpret_cast<char*>(&len), sizeof(len));
+  if (!is || static_cast<size_t>(len) > maxLength || static_cast<size_t>(len) > s.max_size()) {
+    return false;
+  }
   s.resize(len);
   if (len > 0) {
-    file.read(&s[0], len);
+    is.read(&s[0], len);
+    if (!is) {
+      s.clear();
+      return false;
+    }
   }
+  return true;
 }
 
 inline bool tryReadString(HalFile& file, std::string& s, const size_t maxLength) {
+  s.clear();
   uint32_t len = 0;
   if (!tryReadPod(file, len)) return false;
   const int remaining = file.available();
@@ -80,6 +85,14 @@ inline bool tryReadString(HalFile& file, std::string& s, const size_t maxLength)
     return false;
   }
   s.resize(len);
-  return len == 0 || static_cast<size_t>(file.read(&s[0], len)) == len;
+  if (len > 0 && static_cast<size_t>(file.read(&s[0], len)) != len) {
+    s.clear();
+    return false;
+  }
+  return true;
+}
+
+inline bool readString(HalFile& file, std::string& s, const size_t maxLength = DEFAULT_MAX_STRING_LENGTH) {
+  return tryReadString(file, s, maxLength);
 }
 }  // namespace serialization

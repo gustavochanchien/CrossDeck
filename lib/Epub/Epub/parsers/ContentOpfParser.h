@@ -26,11 +26,12 @@ class ContentOpfParser final : public Print {
     IN_GUIDE,
   };
 
-  const std::string& cachePath;
-  const std::string& baseContentPath;
+  std::string cachePath;
+  std::string baseContentPath;
   size_t remainingSize;
   XML_Parser parser = nullptr;
   ParserState state = START;
+  bool manifestSeen = false;
   BookMetadataCache* cache;
   const bool metadataOnly;
   bool metadataComplete = false;

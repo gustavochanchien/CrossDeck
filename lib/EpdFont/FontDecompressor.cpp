@@ -6,6 +6,8 @@
 #include <Utf8.h>
 
 #include <cstdlib>
+#include <memory>
+#include <new>
 
 // Decompressed-glyph page slots and the hot-group buffers are placed in PSRAM
 // when the board has it (fiFontMalloc), falling back to the internal heap
@@ -265,8 +267,13 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
   }
   PageSlot& slot = pageSlots[pageSlotCount];
 
-  // Step 1: Collect unique glyph indices needed for this page
-  uint32_t neededGlyphs[MAX_PAGE_GLYPHS];
+  // Step 1: Collect unique glyph indices needed for this page (heap-allocated to keep
+  // ~2.3 KB off the 8 KB C3 render-task stack, IMG-08).
+  std::unique_ptr<uint32_t[]> neededGlyphs(new (std::nothrow) uint32_t[MAX_PAGE_GLYPHS]);
+  if (!neededGlyphs) {
+    LOG_ERR("FDC", "OOM allocating prewarm glyph table");
+    return -1;
+  }
   uint16_t glyphCount = 0;
   bool glyphCapWarned = false;
 
@@ -339,7 +346,11 @@ int FontDecompressor::prewarmCache(const EpdFontData* fontData, const char* utf8
   // Step 2: Compute total buffer size and collect unique groups
   EpdGlyph scratch;
   uint32_t totalBytes = 0;
-  uint16_t neededGroups[128];
+  std::unique_ptr<uint16_t[]> neededGroups(new (std::nothrow) uint16_t[128]);
+  if (!neededGroups) {
+    LOG_ERR("FDC", "OOM allocating prewarm group table");
+    return -1;
+  }
   uint8_t groupCount = 0;
   bool groupCapWarned = false;
 

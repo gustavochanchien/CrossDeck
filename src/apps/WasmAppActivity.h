@@ -27,6 +27,8 @@ class WasmAppActivity final : public Activity {
   RuntimeState* rt = nullptr;  // Owned opaque runtime state (avoids exposing wasm3.h in header)
   std::string errorMessage;
   bool exitPending = false;
+  bool forceExitRequested = false;
+  bool renderTrapPending = false;
   bool frameFlushedByGuest = false;
   bool imuAcquired = false;
   unsigned long lastTickMs = 0;
@@ -38,11 +40,12 @@ class WasmAppActivity final : public Activity {
   std::string qrExportPayload;
 
   bool initRuntime();
-  void teardownRuntime();
+  void teardownRuntime(bool callGuestExit = true);
   void renderErrorScreen();
   void handleHostQrExport(std::string title, std::string payload);
 
   friend struct WasmHostBridge;
+  friend class ScopedWasmBudget;
 };
 
 }  // namespace apps

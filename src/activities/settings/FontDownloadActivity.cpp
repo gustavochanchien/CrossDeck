@@ -638,6 +638,14 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
     return;
   }
 
+  if (!FontInstaller::isValidFamilyName(str(family.name))) {
+    LOG_ERR("FONT", "Rejected invalid font family name from manifest: %s", str(family.name));
+    RenderLock lock(*this);
+    state_ = ERROR;
+    errorMessage_ = "Invalid font family name";
+    return;
+  }
+
   if (!fontInstaller_.ensureFamilyDir(str(family.name))) {
     RenderLock lock(*this);
     state_ = ERROR;
@@ -647,6 +655,14 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
 
   for (uint32_t i = 0; i < family.fileCount; i++) {
     const ManifestFile& file = files_[family.fileStart + i];
+    const char* fileName = str(file.name);
+    if (!FontInstaller::isValidCpfontFilename(fileName) && !FontInstaller::isValidVectorFontFilename(fileName)) {
+      LOG_ERR("FONT", "Rejected invalid font filename from manifest: %s", fileName);
+      RenderLock lock(*this);
+      state_ = ERROR;
+      errorMessage_ = "Invalid font file name";
+      return;
+    }
 
     {
       RenderLock lock(*this);
@@ -656,7 +672,14 @@ void FontDownloadActivity::downloadFamily(ManifestFamily& family) {
     requestUpdateAndWait();
 
     char destPath[128];
-    FontInstaller::buildFontPath(str(family.name), str(file.name), destPath, sizeof(destPath));
+    if (strlen(str(family.name)) + strlen(fileName) + 16 >= sizeof(destPath)) {
+      LOG_ERR("FONT", "Font destination path too long: %s/%s", str(family.name), fileName);
+      RenderLock lock(*this);
+      state_ = ERROR;
+      errorMessage_ = "Font path too long";
+      return;
+    }
+    FontInstaller::buildFontPath(str(family.name), fileName, destPath, sizeof(destPath));
 
     downloadUrl_.assign(baseUrl_).append(str(file.name));
 

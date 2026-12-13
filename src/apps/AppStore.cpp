@@ -52,7 +52,13 @@ std::string sanitizeKvKey(const std::string& rawKey) {
       if (out.empty() && uc == '.') continue;
       out.push_back(static_cast<char>(std::tolower(uc)));
     }
-    if (out.size() >= 32) break;
+    if (out.size() >= 30) break;
+  }
+  // Never allow KV keys to end with .bak or .tmp, which collide with SDCardManager's
+  // atomic replace side-files (PER-09).
+  while (out.size() >= 4 &&
+         (out.compare(out.size() - 4, 4, ".bak") == 0 || out.compare(out.size() - 4, 4, ".tmp") == 0)) {
+    out[out.size() - 4] = '_';
   }
   return out.empty() ? "state" : out;
 }
@@ -290,9 +296,34 @@ bool installWasmApp(const std::string& rawId, const std::string& manifestJson, c
 
 bool deleteWasmApp(const std::string& rawId) {
   const std::string cleanId = sanitizeAppId(rawId);
-  const std::string dir = wasmAppDir(cleanId);
-  if (!Storage.exists(dir.c_str())) return false;
-  return Storage.removeDir(dir.c_str());
+  const std::string canonicalDir = wasmAppDir(cleanId);
+  if (Storage.exists(canonicalDir.c_str())) {
+    return Storage.removeDir(canonicalDir.c_str());
+  }
+  // Fallback for manually-copied folders whose real name on disk differs in case
+  // or punctuation from sanitizeAppId(name).
+  HalFile dir = Storage.open(APPS_DIR, O_RDONLY);
+  if (!dir || !dir.isDirectory()) {
+    if (dir) dir.close();
+    return false;
+  }
+  std::string matchedDir;
+  HalFile entry;
+  char nameBuf[64] = {};
+  while ((entry = dir.openNextFile())) {
+    if (entry.isDirectory()) {
+      entry.getName(nameBuf, sizeof(nameBuf));
+      if (nameBuf[0] && nameBuf[0] != '.' && sanitizeAppId(nameBuf) == cleanId) {
+        matchedDir = std::string(APPS_DIR) + "/" + nameBuf;
+        entry.close();
+        break;
+      }
+    }
+    entry.close();
+  }
+  dir.close();
+  if (matchedDir.empty()) return false;
+  return Storage.removeDir(matchedDir.c_str());
 }
 
 }  // namespace apps

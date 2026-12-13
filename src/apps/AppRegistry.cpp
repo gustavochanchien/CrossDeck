@@ -10,6 +10,7 @@
 #include "CalculatorActivity.h"
 #include "ChessActivity.h"
 #include "DailyQuotesActivity.h"
+#include "FreeBooksActivity.h"
 #include "Magic8BallActivity.h"
 #include "MastermindActivity.h"
 #include "MinesweeperActivity.h"
@@ -111,6 +112,8 @@ constexpr NativeAppSpec kNativeSpecs[] = {
      &makeNative<ReadingStatsActivity>, nullptr},
     {"neko_lite", "Neko-Lite", "MangaDex downloader & reader", AppCategory::Study, AppIconId::Book,
      &makeNative<NekoLiteActivity>, nullptr},
+    {"free_books", "FreeBooks", "Public-domain EPUBs & classics", AppCategory::Study, AppIconId::Book,
+     &makeNative<FreeBooksActivity>, nullptr},
     {"calculator", "Calculator", "Scientific math & history tape", AppCategory::Tools, AppIconId::Calc,
      &makeNative<CalculatorActivity>, nullptr},
     {"magic_8ball", "Magic 8-Ball", "Shake X3 or tap to ask fate", AppCategory::Games, AppIconId::Dice,
@@ -178,7 +181,17 @@ void AppRegistry::registerNativeApps() {
 void AppRegistry::loadWasmApps() {
   wasmApps.clear();
   wasmManifests.clear();
+  ++generation_;
   if (!scanInstalledWasmApps(wasmManifests)) return;
+
+  // Drop any WASM app whose id collides with a built-in native app (APP-12).
+  wasmManifests.erase(
+      std::remove_if(wasmManifests.begin(), wasmManifests.end(),
+                     [this](const WasmAppManifest& m) {
+                       return std::any_of(nativeApps.begin(), nativeApps.end(),
+                                          [&](const AppDescriptor& n) { return n.id == m.id; });
+                     }),
+      wasmManifests.end());
 
   wasmApps.reserve(wasmManifests.size());
   for (const auto& m : wasmManifests) {

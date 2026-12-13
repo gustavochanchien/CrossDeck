@@ -19,6 +19,7 @@
 #include <Memory.h>
 #include <ResumableFetch.h>
 #include <SecureHttpClient.h>
+#include <TlsTrust.h>
 #include <Utf8.h>
 #include <Util.h>
 #include <VectorFontSupport.h>
@@ -47,6 +48,7 @@
 #include "ProtectedPaths.h"
 #include "SdCardFontSystem.h"
 #include "SettingsList.h"
+#include "StatusJson.h"
 #include "WebDAVHandler.h"
 #include "WebServerSecurity.h"
 #include "WifiCredentialStore.h"
@@ -154,6 +156,7 @@ CrossPointWebServer* wsInstance = nullptr;
 HalFile wsUploadFile;
 String wsUploadFileName;
 String wsUploadPath;
+String wsUploadPartPath;
 size_t wsUploadSize = 0;
 size_t wsUploadReceived = 0;
 unsigned long wsUploadStartTime = 0;
@@ -207,15 +210,7 @@ String normalizeWebPath(const String& inputPath) {
 }
 
 bool isProtectedItemName(const String& name) {
-  if (name.startsWith(".")) {
-    return true;
-  }
-  for (const auto* item : FsHelpers::HIDDEN_ITEMS) {
-    if (name.equals(item)) {
-      return true;
-    }
-  }
-  return false;
+  return protectedpaths::isHiddenSegment(name.c_str(), name.length());
 }
 
 // Collects a streamed reply into ~1 KB chunks. Each sendContent() is three
@@ -358,9 +353,9 @@ class CrossPointWebServer::RouteHandler final : public RequestHandler {
   bool canHandle(WebServer&, const HTTPMethod method, const String& uri) override {
     return find(method, uri) != nullptr;
   }
-  bool canUpload(WebServer&, const String& uri) override {
+  bool canUpload(WebServer& request, const String& uri) override {
     const Route* route = find(HTTP_POST, uri);
-    return route && route->upload;
+    return route && route->upload && owner_.isRequestSecurityAllowed(request);
   }
   bool handle(WebServer&, const HTTPMethod method, const String& uri) override {
     const Route* route = find(method, uri);
@@ -546,6 +541,9 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   // 1. In AP mode, redirect captive-portal GET/HEAD probes to the local portal.
   // 2. Defeat DNS-rebinding by enforcing an allowed local Host header.
   // 3. Defeat cross-origin / cross-site browser attacks (CSRF / drive-by fetch).
+  // Note: upload/raw body callbacks run during _parseRequest() BEFORE middleware,
+  // so RouteHandler::canUpload, WebDAVHandler::canRaw, and every upload/raw START
+  // callback also call isRequestSecurityAllowed() before writing to SD.
   server->addMiddleware([this](WebServer& request, Middleware::Callback next) {
     const String host = request.header("Host");
     const String origin = request.header("Origin");
@@ -558,20 +556,9 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
       return true;
     }
 
-    const String localIp = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
-    const char* localHostname = WiFi.getHostname();
-    if (!websec::isAllowedHost(host.c_str(), localIp.c_str(), localHostname)) {
-      request.send(403, "text/plain", "Forbidden host");
-      return true;
-    }
-    if (!websec::isAllowedOrigin(origin.c_str(), host.c_str(), localIp.c_str(), localHostname)) {
-      request.send(403, "text/plain", "Cross-origin request blocked");
-      return true;
-    }
-    const String secFetchSite = request.header("Sec-Fetch-Site");
-    if (websec::isBlockedCrossSiteRequest(secFetchSite.c_str(), isRead || method == HTTP_OPTIONS,
-                                          request.uri().c_str())) {
-      request.send(403, "text/plain", "Cross-site request blocked");
+    const char* reason = "Forbidden";
+    if (!isRequestSecurityAllowed(request, &reason)) {
+      request.send(403, "text/plain", reason);
       return true;
     }
     return next();
@@ -583,14 +570,15 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   server->onNotFound([this] { handleNotFound(); });
   LOG_DBG("WEB", "[MEM] Free heap after route setup: %d bytes", ESP.getFreeHeap());
 
-  // Collect WebDAV and security headers (Origin / Sec-Fetch-Site / Host) and
+  // Collect WebDAV and security headers (Host / Origin / Referer / Sec-Fetch-*) and
   // register handlers (companion app /app/* before catch-all WebDAV)
-  const char* collectedHeaders[] = {"Depth",      "Destination", "Overwrite",      "If",
-                                    "Lock-Token", "Timeout",     "If-None-Match",  "Host",
-                                    "Origin",     "Sec-Fetch-Site"};
+  const char* collectedHeaders[] = {"Depth",          "Destination", "Overwrite",      "If",
+                                    "Lock-Token",     "Timeout",     "If-None-Match",  "Host",
+                                    "Origin",         "Referer",     "Sec-Fetch-Site", "Sec-Fetch-Mode"};
   server->collectHeaders(collectedHeaders, sizeof(collectedHeaders) / sizeof(collectedHeaders[0]));
   server->addHandler(new CompanionAppRequestHandler(*this));
-  server->addHandler(new WebDAVHandler());  // Note: WebDAVHandler will be deleted by WebServer when server is stopped
+  server->addHandler(
+      new WebDAVHandler(apMode));  // Note: WebDAVHandler will be deleted by WebServer when server is stopped
   LOG_DBG("WEB", "WebDAV handler initialized");
 
   server->begin();
@@ -600,6 +588,7 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   wsServer.reset(new WebSocketsServer(wsPort));
   std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
   wsInstance = const_cast<CrossPointWebServer*>(this);
+  configureWebSocketSecurity();
   wsServer->begin();
   wsServer->onEvent(wsEventCallback);
   LOG_DBG("WEB", "WebSocket server started");
@@ -634,6 +623,56 @@ void CrossPointWebServer::suspendTransferServices() {
           (unsigned)ESP.getMaxAllocHeap());
 }
 
+void CrossPointWebServer::configureWebSocketSecurity() {
+  if (!wsServer) return;
+  static const char* kMandatoryWsHeaders[] = {"Host"};
+  wsServer->onValidateHttpHeader(
+      [this](String headerName, String headerValue) {
+        const String localIp = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+        const char* localHostname = WiFi.getHostname();
+        const bool ok =
+            websec::isAllowedWebSocketHeader(headerName.c_str(), headerValue.c_str(), localIp.c_str(), localHostname);
+        if (!ok) {
+          LOG_ERR("WS", "Rejected WebSocket handshake header %s: %s", headerName.c_str(), headerValue.c_str());
+        }
+        return ok;
+      },
+      kMandatoryWsHeaders, 1);
+}
+
+bool CrossPointWebServer::isRequestSecurityAllowed(WebServer& request, const char** reasonOut) const {
+  const String host = request.header("Host");
+  const String origin = request.header("Origin");
+  const String referer = request.header("Referer");
+  const String secFetchSite = request.header("Sec-Fetch-Site");
+  const String secFetchMode = request.header("Sec-Fetch-Mode");
+  const HTTPMethod method = request.method();
+  const bool isSafeRead = (method == HTTP_GET || method == HTTP_HEAD || method == HTTP_OPTIONS);
+  const String localIp = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+  const char* localHostname = WiFi.getHostname();
+
+  const websec::RequestDecision decision = websec::evaluateRequestSecurity(
+      host.c_str(), origin.c_str(), referer.c_str(), secFetchSite.c_str(), secFetchMode.c_str(), isSafeRead,
+      request.uri().c_str(), localIp.c_str(), localHostname);
+  if (decision == websec::RequestDecision::Allowed) return true;
+
+  if (reasonOut) {
+    switch (decision) {
+      case websec::RequestDecision::ForbiddenHost:
+        *reasonOut = "Forbidden host";
+        break;
+      case websec::RequestDecision::CrossOrigin:
+        *reasonOut = "Cross-origin request blocked";
+        break;
+      case websec::RequestDecision::CrossSite:
+      default:
+        *reasonOut = "Cross-site request blocked";
+        break;
+    }
+  }
+  return false;
+}
+
 void CrossPointWebServer::resumeTransferServices() {
   if (!running) return;
   if (!wsServer) {
@@ -641,6 +680,7 @@ void CrossPointWebServer::resumeTransferServices() {
     if (ws) {
       wsServer.reset(ws);
       std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
+      configureWebSocketSecurity();
       wsServer->begin();
       wsServer->onEvent(wsEventCallback);
     } else {
@@ -662,14 +702,19 @@ bool CrossPointWebServer::dropUploadIfCancelled() const {
 void CrossPointWebServer::abortWsUpload(const char* tag) {
   // Explicit close() required: file-scope global persists beyond function scope
   wsUploadFile.close();
-  String filePath = wsUploadPath;
-  if (!filePath.endsWith("/")) filePath += "/";
-  filePath += wsUploadFileName;
-  if (Storage.remove(filePath.c_str())) {
-    LOG_DBG(tag, "Deleted incomplete upload: %s", filePath.c_str());
-  } else {
-    LOG_DBG(tag, "Failed to delete incomplete upload: %s", filePath.c_str());
+  String removePath = wsUploadPartPath;
+  if (removePath.isEmpty()) {
+    removePath = wsUploadPath;
+    if (!removePath.endsWith("/")) removePath += "/";
+    removePath += wsUploadFileName;
+    removePath += ".part";
   }
+  if (Storage.remove(removePath.c_str())) {
+    LOG_DBG(tag, "Deleted incomplete upload: %s", removePath.c_str());
+  } else {
+    LOG_DBG(tag, "Failed to delete incomplete upload: %s", removePath.c_str());
+  }
+  wsUploadPartPath = "";
   wsUploadInProgress = false;
   wsUploadClientNum = 255;
   wsLastProgressSent = 0;
@@ -969,7 +1014,7 @@ void CrossPointWebServer::handleStatus() const {
     if (wc_Sha256Hash(input, sizeof(secret) + plugin.length(), hash) == 0) {
       char hex[65];
       for (size_t i = 0; i < sizeof(hash); i++) snprintf(hex + 2 * i, 3, "%02x", hash[i]);
-      doc["deviceId"] = hex;
+      doc["deviceId"] = std::string_view(hex);
     }
   }
 #if FREEINK_DEVICE_X4 || FREEINK_DEVICE_X3
@@ -994,7 +1039,7 @@ void CrossPointWebServer::handleStatus() const {
 #endif
 
   if (valid) {
-    doc["serial"] = snBuf;
+    doc["serial"] = std::string_view(snBuf);
   } else {
     doc["serial"] = "Not found";
   }
@@ -1016,19 +1061,16 @@ void CrossPointWebServer::handleStatus() const {
       doc["sdUsedBytes"] = sdUsedVal;
     }
   }
+  statusjson::appendAnki(doc, anki::loadSummary());
   {
-    const anki::Summary as = anki::loadSummary();
-    doc["ankiDecks"] = as.deckCount;
-    doc["ankiDue"] = as.totalDue;
-    doc["ankiNew"] = as.totalNew;
-    doc["ankiDoneToday"] = as.doneToday;
-    doc["ankiDailyGoal"] = as.dailyGoal;
-    doc["ankiStreak"] = as.streakDays;
-  }
-  {
-    const weather::ResolvedWeather rw = weather::resolveNow();
-    doc["weatherLocation"] = rw.location;
-    doc["weatherFreshness"] = static_cast<uint8_t>(rw.freshness);
+    const bool weatherOn = SETTINGS.weatherEnabled != 0;
+    doc["weatherEnabled"] = weatherOn;
+    if (weatherOn) {
+      statusjson::appendWeather(doc, weather::resolveNow());
+    } else {
+      doc["weatherLocation"] = "";
+      doc["weatherFreshness"] = 0;
+    }
   }
 
   String response;
@@ -1060,10 +1102,10 @@ void CrossPointWebServer::scanFiles(const char* path, const std::function<void(F
     // Skip hidden items (starting with ".")
     bool shouldHide = !SETTINGS.showHiddenFiles && fileName.startsWith(".");
 
-    // Check against explicitly hidden items list
+    // Check against explicitly hidden items list (FAT32 is case-insensitive)
     if (!shouldHide) {
       for (const auto* item : FsHelpers::HIDDEN_ITEMS) {
-        if (fileName.equals(item)) {
+        if (fileName.equalsIgnoreCase(item)) {
           shouldHide = true;
           break;
         }
@@ -1105,6 +1147,25 @@ void CrossPointWebServer::handleFileListData() const {
   String currentPath = "/";
   if (server->hasArg("path")) {
     currentPath = normalizeWebPath(server->arg("path"));
+  }
+
+  if (protectedpaths::isProtectedUserPath(currentPath.c_str())) {
+    server->send(403, "application/json", "{\"error\":\"Cannot access protected folder\"}");
+    return;
+  }
+
+  if (currentPath != "/") {
+    if (!Storage.exists(currentPath.c_str())) {
+      server->send(404, "application/json", "{\"error\":\"Folder not found\"}");
+      return;
+    }
+    HalFile dir = Storage.open(currentPath.c_str());
+    const bool isDir = dir && dir.isDirectory();
+    if (dir) dir.close();
+    if (!isDir) {
+      server->send(404, "application/json", "{\"error\":\"Folder not found\"}");
+      return;
+    }
   }
 
   server->setContentLength(CONTENT_LENGTH_UNKNOWN);
@@ -1174,16 +1235,9 @@ void CrossPointWebServer::handleDownload() const {
     return;
   }
 
-  const String itemName = itemPath.substring(itemPath.lastIndexOf('/') + 1);
-  if (itemName.startsWith(".") || protectedpaths::isSensitivePath(itemPath.c_str())) {
-    server->send(403, "text/plain", "Cannot access system files");
+  if (protectedpaths::isProtectedUserPath(itemPath.c_str())) {
+    server->send(403, "text/plain", "Cannot access protected items");
     return;
-  }
-  for (const auto* item : FsHelpers::HIDDEN_ITEMS) {
-    if (itemName.equals(item)) {
-      server->send(403, "text/plain", "Cannot access protected items");
-      return;
-    }
   }
 
   if (!Storage.exists(itemPath.c_str())) {
@@ -1284,6 +1338,7 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     state.fileName = upload.filename;
     state.size = 0;
     state.success = false;
+    state.errorStatus = 400;
     state.error = "";
     state.staged = false;
     uploadStartTime = millis();
@@ -1293,7 +1348,22 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     writeCount = 0;
     state.buffer.reset();
 
+    const char* securityReason = "Cross-origin request blocked";
+    if (!isRequestSecurityAllowed(*server, &securityReason)) {
+      state.errorStatus = 403;
+      state.error = securityReason;
+      LOG_ERR("WEB", "[UPLOAD] Rejected by origin/host policy: %s", securityReason);
+      return;
+    }
+
+    if (state.fileName.length() > 200) {
+      state.errorStatus = 400;
+      state.error = "File name too long";
+      LOG_DBG("WEB", "[UPLOAD] Rejected overlong filename (%u bytes)", (unsigned)state.fileName.length());
+      return;
+    }
     if (!FsHelpers::isSafePathComponent(state.fileName)) {
+      state.errorStatus = 400;
       state.error = "Invalid file name";
       LOG_DBG("WEB", "[UPLOAD] Rejected unsafe filename: %s", state.fileName.c_str());
       return;
@@ -1314,7 +1384,8 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     String filePath = state.path;
     if (!filePath.endsWith("/")) filePath += "/";
     filePath += state.fileName;
-    if (protectedpaths::isSensitivePath(filePath.c_str())) {
+    if (protectedpaths::isProtectedUserPath(filePath.c_str())) {
+      state.errorStatus = 403;
       state.error = "Cannot write protected items";
       return;
     }
@@ -1398,7 +1469,17 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
       }
     }
   } else if (upload.status == UPLOAD_FILE_END) {
-    if (!server->client().connected()) return;
+    if (!server->client().connected()) {
+      // Client dropped after sending the body: close and discard partial file instead of leaking it.
+      state.bufferPos = 0;
+      state.buffer.reset();
+      if (state.file) {
+        state.file.close();
+        removeUploadedFile(state);
+      }
+      state.error = "Client disconnected";
+      return;
+    }
     if (state.file) {
       // Flush any remaining buffered data
       if (!flushUploadBuffer(state)) {
@@ -1463,10 +1544,11 @@ void CrossPointWebServer::handleUploadPost(UploadState& state) const {
     server->send(200, "text/plain", "File uploaded successfully: " + state.fileName);
   } else {
     const String error = state.error.isEmpty() ? "Unknown error during upload" : state.error;
-    server->send(400, "text/plain", error);
+    server->send(state.errorStatus, "text/plain", error);
   }
   // A later POST without a file part must not repeat this result.
   state.success = false;
+  state.errorStatus = 400;
   state.error = "";
 }
 
@@ -1505,6 +1587,12 @@ void CrossPointWebServer::handleCreateFolder() const {
   String folderPath = parentPath;
   if (!folderPath.endsWith("/")) folderPath += "/";
   folderPath += folderName;
+
+  if (protectedpaths::isProtectedUserPath(folderPath.c_str())) {
+    LOG_DBG("WEB", "Rejected folder creation in protected path: %s", folderPath.c_str());
+    server->send(403, "text/plain", "Cannot create folder in protected path");
+    return;
+  }
 
   LOG_DBG("WEB", "Creating folder: %s", folderPath.c_str());
 
@@ -1586,13 +1674,16 @@ void CrossPointWebServer::handleRename() const {
     newPath += "/";
   }
   newPath += newName;
-  if (protectedpaths::isSensitivePath(itemPath.c_str()) || protectedpaths::isSensitivePath(newPath.c_str())) {
+  if (protectedpaths::isProtectedUserPath(itemPath.c_str()) || protectedpaths::isProtectedUserPath(newPath.c_str())) {
     file.close();
-    server->send(403, "text/plain", "Cannot move protected item");
+    server->send(403, "text/plain", "Cannot rename protected item");
     return;
   }
 
-  if (Storage.exists(newPath.c_str())) {
+  // FAT32 is case-insensitive: renaming "foo.txt" -> "FOO.txt" makes Storage.exists(newPath)
+  // return true for the same file. Handle case-only renames via a temporary hop.
+  const bool caseOnlyRename = itemName.equalsIgnoreCase(newName);
+  if (!caseOnlyRename && Storage.exists(newPath.c_str())) {
     file.close();
     server->send(409, "text/plain", "Target already exists");
     return;
@@ -1600,7 +1691,21 @@ void CrossPointWebServer::handleRename() const {
 
   clearBookCache(itemPath.c_str());
   file.close();
-  const bool success = ClippingStore::moveBook(itemPath.c_str(), newPath.c_str());
+  bool success = false;
+  if (caseOnlyRename) {
+    String tmpPath = itemPath + ".casetmp";
+    if (Storage.exists(tmpPath.c_str())) {
+      tmpPath = itemPath + ".ct2";
+    }
+    if (Storage.rename(itemPath.c_str(), tmpPath.c_str())) {
+      success = ClippingStore::moveBook(tmpPath.c_str(), newPath.c_str());
+      if (!success) {
+        Storage.rename(tmpPath.c_str(), itemPath.c_str());
+      }
+    }
+  } else {
+    success = ClippingStore::moveBook(itemPath.c_str(), newPath.c_str());
+  }
 
   if (success) {
     sleepImageChanged(newPath.c_str());
@@ -1680,7 +1785,7 @@ void CrossPointWebServer::handleMove() const {
     newPath += "/";
   }
   newPath += itemName;
-  if (protectedpaths::isSensitivePath(itemPath.c_str()) || protectedpaths::isSensitivePath(newPath.c_str())) {
+  if (protectedpaths::isProtectedUserPath(itemPath.c_str()) || protectedpaths::isProtectedUserPath(newPath.c_str())) {
     file.close();
     server->send(403, "text/plain", "Cannot move protected item");
     return;
@@ -1758,6 +1863,10 @@ void CrossPointWebServer::handleDelete() const {
 
   // Iterate over paths and delete each item
   bool allSuccess = true;
+  bool anyForbidden = false;
+  bool anyNotFound = false;
+  bool anyConflict = false;
+  bool anyServerError = false;
   String failedItems;
 
   for (const auto& p : paths) {
@@ -1767,30 +1876,15 @@ void CrossPointWebServer::handleDelete() const {
     if (itemPath.isEmpty() || itemPath == "/") {
       failedItems += itemPath + " (cannot delete root); ";
       allSuccess = false;
+      anyForbidden = true;
       continue;
     }
 
-    // Security check: prevent deletion of protected items
-    const String itemName = itemPath.substring(itemPath.lastIndexOf('/') + 1);
-
-    // Credential stores are protected. Hidden (dot-named) items can be deleted.
-    if (protectedpaths::isSensitivePath(itemPath.c_str())) {
-      failedItems += itemPath + " (protected file); ";
+    // Unified protection rule: credential stores, dot-folders/files, and case-insensitive hidden items.
+    if (protectedpaths::isProtectedUserPath(itemPath.c_str())) {
+      failedItems += itemPath + " (protected item); ";
       allSuccess = false;
-      continue;
-    }
-
-    // Check against explicitly protected items
-    bool isProtected = false;
-    for (const auto* item : FsHelpers::HIDDEN_ITEMS) {
-      if (itemName.equals(item)) {
-        isProtected = true;
-        break;
-      }
-    }
-    if (isProtected) {
-      failedItems += itemPath + " (protected file); ";
-      allSuccess = false;
+      anyForbidden = true;
       continue;
     }
 
@@ -1798,6 +1892,7 @@ void CrossPointWebServer::handleDelete() const {
     if (!Storage.exists(itemPath.c_str())) {
       failedItems += itemPath + " (not found); ";
       allSuccess = false;
+      anyNotFound = true;
       continue;
     }
 
@@ -1812,6 +1907,7 @@ void CrossPointWebServer::handleDelete() const {
         f.close();
         failedItems += itemPath + " (folder not empty); ";
         allSuccess = false;
+        anyConflict = true;
         continue;
       }
       f.close();
@@ -1825,13 +1921,30 @@ void CrossPointWebServer::handleDelete() const {
     if (!success) {
       failedItems += itemPath + " (deletion failed); ";
       allSuccess = false;
+      anyServerError = true;
     }
   }
 
   if (allSuccess) {
     server->send(200, "text/plain", "All items deleted successfully");
   } else {
-    server->send(500, "text/plain", "Failed to delete some items: " + failedItems);
+    int statusCode = 500;
+    if (!anyServerError) {
+      if (anyForbidden && !anyNotFound && !anyConflict) {
+        statusCode = 403;
+      } else if (anyNotFound && !anyForbidden && !anyConflict) {
+        statusCode = 404;
+      } else if (anyConflict && !anyForbidden && !anyNotFound) {
+        statusCode = 409;
+      } else if (anyForbidden) {
+        statusCode = 403;
+      } else if (anyConflict) {
+        statusCode = 409;
+      } else if (anyNotFound) {
+        statusCode = 404;
+      }
+    }
+    server->send(statusCode, "text/plain", "Failed to delete some items: " + failedItems);
   }
 }
 
@@ -2425,11 +2538,21 @@ const char* pluginContentType(const String& file) {
 }  // namespace
 
 bool CrossPointWebServer::readJsonBody(JsonDocument& out) const {
+  static constexpr int MAX_JSON_BODY = 65536;
+  if (server->clientContentLength() > MAX_JSON_BODY) {
+    server->send(413, "application/json", "{\"error\":\"payload too large\"}");
+    return false;
+  }
   if (!server->hasArg("plain")) {
     server->send(400, "application/json", "{\"error\":\"missing body\"}");
     return false;
   }
-  if (deserializeJson(out, server->arg("plain")) != DeserializationError::Ok) {
+  const String& plain = server->arg("plain");
+  if (plain.length() > MAX_JSON_BODY) {
+    server->send(413, "application/json", "{\"error\":\"payload too large\"}");
+    return false;
+  }
+  if (deserializeJson(out, plain) != DeserializationError::Ok) {
     server->send(400, "application/json", "{\"error\":\"bad json\"}");
     return false;
   }
@@ -2997,10 +3120,7 @@ void CrossPointWebServer::handleFetch() {
   };
   const auto configureClient = [](freeink::SecureHttpClient& http) {
     http.setUserAgent("CrossPoint");
-    // The SecureNet transport ships no CA bundle, so peer verification always
-    // fails (wolfSSL -188); skip it like HttpDownloader does. Traffic stays
-    // TLS-encrypted, just unauthenticated — matching the prior library-lending flow.
-    http.setInsecure();
+    tlstrust::configureClient(http);
     // Some delivery servers assemble books on the fly and can stall mid-body
     // while packaging; the default 15s no-data timeout truncates those downloads.
     http.setTimeout(60000);
@@ -3133,6 +3253,12 @@ void CrossPointWebServer::handlePluginFsUpload() {
       st.started = true;
       st.errorStatus = 0;
       st.error = nullptr;
+      const char* securityReason = "cross-origin request blocked";
+      if (!isRequestSecurityAllowed(*server, &securityReason)) {
+        LOG_ERR("WEB", "Rejected plugin upload by origin/host policy: %s", securityReason);
+        fail(403, securityReason);
+        return;
+      }
       if (!SETTINGS.pluginsEnabled) {
         fail(403, "plugin system disabled");
         return;
@@ -3456,7 +3582,7 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
           String filePath = wsUploadPath;
           if (!filePath.endsWith("/")) filePath += "/";
           filePath += wsUploadFileName;
-          if (protectedpaths::isSensitivePath(filePath.c_str())) {
+          if (protectedpaths::isProtectedUserPath(filePath.c_str())) {
             wsServer->sendTXT(num, "ERROR:Cannot write protected items");
             return;
           }
@@ -3471,9 +3597,15 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
           LOG_DBG("WS", "Starting upload: %s (%d bytes) to %s", wsUploadFileName.c_str(), wsUploadSize,
                   filePath.c_str());
 
-          // Open file for writing
+          // Stage into a .part file so an interrupted upload or sudden power loss
+          // never leaves a truncated book at the destination path.
+          wsUploadPartPath = filePath + ".part";
+          Storage.remove(wsUploadPartPath.c_str());
+
+          // Open staged file for writing
           resetTaskWatchdogIfSubscribed();
-          if (!Storage.openFileForWrite("WS", filePath, wsUploadFile)) {
+          if (!Storage.openFileForWrite("WS", wsUploadPartPath, wsUploadFile)) {
+            wsUploadPartPath = "";
             wsServer->sendTXT(num, "ERROR:Failed to create file");
             wsUploadInProgress = false;
             wsUploadClientNum = 255;
@@ -3484,7 +3616,15 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
           // Zero-byte upload: complete immediately without waiting for BIN frames
           if (wsUploadSize == 0) {
             // Explicit close() required: file-scope global persists beyond function scope
-            wsUploadFile.close();
+            const bool closed = wsUploadFile.close();
+            const bool promoted = closed && Storage.replaceFile(wsUploadPartPath.c_str(), filePath.c_str());
+            if (!promoted) {
+              Storage.remove(wsUploadPartPath.c_str());
+              wsUploadPartPath = "";
+              wsServer->sendTXT(num, "ERROR:Failed to finalize file");
+              break;
+            }
+            wsUploadPartPath = "";
             wsLastCompleteName = wsUploadFileName;
             wsLastCompleteSize = 0;
             wsLastCompleteAt = millis();
@@ -3541,9 +3681,24 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
       // Check if upload complete
       if (wsUploadReceived >= wsUploadSize) {
         // Explicit close() required: file-scope global persists beyond function scope
-        wsUploadFile.close();
+        const bool closed = wsUploadFile.close();
         wsUploadInProgress = false;
         wsUploadClientNum = 255;
+
+        String filePath = wsUploadPath;
+        if (!filePath.endsWith("/")) filePath += "/";
+        filePath += wsUploadFileName;
+        const bool promoted = closed && !wsUploadPartPath.isEmpty() &&
+                              Storage.replaceFile(wsUploadPartPath.c_str(), filePath.c_str());
+        if (!promoted) {
+          if (!wsUploadPartPath.isEmpty()) Storage.remove(wsUploadPartPath.c_str());
+          wsUploadPartPath = "";
+          wsLastProgressSent = 0;
+          LOG_ERR("WS", "Failed to finalize upload: %s", filePath.c_str());
+          wsServer->sendTXT(num, "ERROR:Failed to finalize file");
+          break;
+        }
+        wsUploadPartPath = "";
 
         wsLastCompleteName = wsUploadFileName;
         wsLastCompleteSize = wsUploadSize;
@@ -3556,9 +3711,6 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
                 elapsed, kbps);
 
         // Clear epub cache after uploading the file
-        String filePath = wsUploadPath;
-        if (!filePath.endsWith("/")) filePath += "/";
-        filePath += wsUploadFileName;
         clearBookCache(filePath.c_str());
         if (library::isLibraryBookFile(filePath.c_str())) library::markLibraryIndexDirty();
 
@@ -3681,6 +3833,12 @@ void CrossPointWebServer::handleFontUploadData() {
       fontUpload.bufferPos = 0;
       fontUpload.buffer.reset();
 
+      const char* securityReason = "Cross-origin request blocked";
+      if (!isRequestSecurityAllowed(*server, &securityReason)) {
+        LOG_ERR("WEB", "Rejected font upload by origin/host policy: %s", securityReason);
+        break;
+      }
+
       if (!FontInstaller::isValidFamilyName(family.c_str())) {
         LOG_ERR("WEB", "Invalid font family name: %s", family.c_str());
         break;
@@ -3717,6 +3875,12 @@ void CrossPointWebServer::handleFontUploadData() {
       }
 
       char path[128];
+      // Reject names that would truncate inside path[128] (e.g. "/.fonts/<family>/<file>").
+      if (family.length() + filename.length() + 16 >= sizeof(path)) {
+        LOG_ERR("WEB", "Font path too long: %s/%s", family.c_str(), filename.c_str());
+        fontUpload.buffer.reset();
+        break;
+      }
       FontInstaller::buildFontPath(family.c_str(), filename.c_str(), path, sizeof(path));
       fontUpload.filePath = path;
 
@@ -3795,6 +3959,11 @@ void CrossPointWebServer::handleFontUploadData() {
       fontUpload.bufferPos = 0;
       fontUpload.buffer.reset();
 
+      // Reject truncated uploads (< 8 bytes) that never passed the magic-byte check.
+      if (fontUpload.valid && !fontUpload.magicChecked) {
+        LOG_ERR("WEB", "Font upload too short for magic check (%zu bytes)", fontUpload.bytesWritten);
+        fontUpload.valid = false;
+      }
       if (!fontUpload.valid && !fontUpload.filePath.empty()) {
         Storage.remove(fontUpload.filePath.c_str());
       }
@@ -3855,13 +4024,19 @@ void CrossPointWebServer::handleFontDelete() {
 }
 
 void CrossPointWebServer::handleGetWeather() const {
-  weather::WeatherData data;
   JsonDocument doc;
-  if (weather::load(data)) {
-    weather::toJson(data, doc);
-    const weather::ResolvedWeather rw = weather::resolveForData(data);
-    doc["freshness"] = static_cast<uint8_t>(rw.freshness);
-    doc["cacheAgeDays"] = rw.cacheAgeDays;
+  const bool enabled = SETTINGS.weatherEnabled != 0;
+  doc["enabled"] = enabled;
+  if (enabled) {
+    weather::WeatherData data;
+    if (weather::load(data)) {
+      weather::toJson(data, doc);
+      const weather::ResolvedWeather rw = weather::resolveForData(data);
+      doc["freshness"] = static_cast<uint8_t>(rw.freshness);
+      doc["cacheAgeDays"] = rw.cacheAgeDays;
+    } else {
+      doc["freshness"] = 0;
+    }
   } else {
     doc["freshness"] = 0;
   }
@@ -3871,6 +4046,10 @@ void CrossPointWebServer::handleGetWeather() const {
 }
 
 void CrossPointWebServer::handlePostWeather() {
+  if (!SETTINGS.weatherEnabled) {
+    server->send(403, "application/json", "{\"error\":\"Weather is disabled in Settings\"}");
+    return;
+  }
   const String body = server->arg("plain");
   if (body.isEmpty() || body.length() > 16384) {
     server->send(400, "application/json", "{\"error\":\"Invalid weather payload\"}");
@@ -3974,14 +4153,13 @@ void CrossPointWebServer::handlePostAnkiDeck() {
   const String rawId = server->arg("id");
   const String rawName = server->arg("name");
   const bool append = server->arg("append") == "1";
-  const bool finalize = !append || server->arg("finalize") == "1";
+  const bool finalize = server->hasArg("finalize") ? (server->arg("finalize") == "1") : !append;
   const String body = server->arg("plain");
   if (rawName.isEmpty() && rawId.isEmpty()) {
     server->send(400, "application/json", "{\"error\":\"Missing deck id or name\"}");
     return;
   }
   constexpr size_t MAX_ANKI_CHUNK_BYTES = 65536;
-  constexpr size_t MAX_ANKI_DECK_BYTES = 524288;
   if (body.length() > MAX_ANKI_CHUNK_BYTES) {
     server->send(413, "application/json", "{\"error\":\"Anki chunk exceeds 64 KB limit\"}");
     return;
@@ -3991,30 +4169,19 @@ void CrossPointWebServer::handlePostAnkiDeck() {
   const std::string deckName = rawName.isEmpty() ? deckId : std::string(rawName.c_str());
 
   anki::DeckInfo info;
-  bool ok = false;
-  if (!append) {
-    ok = anki::saveUploadedDeck(deckId, deckName, std::string(body.c_str(), body.length()), &info);
-  } else {
-    Storage.ensureDirectoryExists("/.crossink");
-    Storage.ensureDirectoryExists(anki::ANKI_DIR);
-    const std::string path = anki::deckFilePath(deckId);
-    HalFile f = Storage.open(path.c_str(), O_RDWR | O_CREAT | O_APPEND);
-    if (f) {
-      if (f.size() + body.length() > MAX_ANKI_DECK_BYTES) {
-        f.close();
-        server->send(413, "application/json", "{\"error\":\"Anki deck exceeds 512 KB limit\"}");
-        return;
-      }
-      const size_t w = f.write(reinterpret_cast<const uint8_t*>(body.c_str()), body.length());
-      f.close();
-      ok = (w == body.length());
-    }
-    if (ok && finalize) {
-      ok = anki::recountDeck(deckId, deckName, &info);
-    }
-  }
+  size_t skippedCount = 0;
+  const anki::ChunkUploadResult res = anki::uploadDeckChunk(
+      deckId, deckName, std::string(body.c_str(), body.length()), append, finalize, &info, &skippedCount);
 
-  if (!ok) {
+  if (res == anki::ChunkUploadResult::LineTooLong) {
+    server->send(400, "application/json", "{\"error\":\"Card line exceeds 4096 byte limit\"}");
+    return;
+  }
+  if (res == anki::ChunkUploadResult::DeckTooLarge) {
+    server->send(413, "application/json", "{\"error\":\"Anki deck exceeds 512 KB limit\"}");
+    return;
+  }
+  if (res != anki::ChunkUploadResult::Ok) {
     server->send(500, "application/json", "{\"error\":\"Failed to save Anki deck\"}");
     return;
   }
@@ -4026,6 +4193,9 @@ void CrossPointWebServer::handlePostAnkiDeck() {
     resp["total"] = info.total;
     resp["due"] = info.due;
     resp["newCount"] = info.newCount;
+    if (skippedCount > 0) {
+      resp["skipped"] = static_cast<unsigned long>(skippedCount);
+    }
   }
   String out;
   serializeJson(resp, out);
@@ -4373,7 +4543,7 @@ void CrossPointWebServer::handleGetQrWallet() const {
     o["id"] = item.id;
     o["label"] = item.label;
     o["category"] = item.category;
-    o["payload"] = item.payload;
+    o["payload"] = websec::redactQrPayload(item.payload);
     o["pinned"] = item.pinned;
   }
   String out;
@@ -4382,6 +4552,10 @@ void CrossPointWebServer::handleGetQrWallet() const {
 }
 
 void CrossPointWebServer::handlePostQrWallet() {
+  if (server->clientContentLength() > 4096) {
+    server->send(413, "application/json", "{\"error\":\"Payload too large\"}");
+    return;
+  }
   const String body = server->arg("plain");
   if (body.isEmpty() || body.length() > 4096) {
     server->send(400, "application/json", "{\"error\":\"Invalid payload\"}");
@@ -4422,7 +4596,7 @@ void CrossPointWebServer::handlePostQrWallet() {
   resp["id"] = saved.id;
   resp["label"] = saved.label;
   resp["category"] = saved.category;
-  resp["payload"] = saved.payload;
+  resp["payload"] = websec::redactQrPayload(saved.payload);
   String out;
   serializeJson(resp, out);
   server->send(200, "application/json", out);

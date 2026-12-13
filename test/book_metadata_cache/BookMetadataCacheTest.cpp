@@ -173,3 +173,42 @@ TEST(BookMetadataCacheToc, TitleIsStoredWithoutSoftHyphens) {
   ASSERT_TRUE(cache.load());
   EXPECT_EQ(cache.getTocEntry(0).title, "Cap\xC3\xADtulo 1 caf\xC3\xA9");
 }
+
+TEST(BookMetadataCache, RejectsTruncatedOrCorruptBookBinWithoutCrashing) {
+  ScopedTempDir tempDir;
+  BookMetadataCache cache(tempDir.path().string());
+  ASSERT_TRUE(cache.beginWrite() && cache.beginContentOpfPass());
+  cache.createSpineEntry(chapterHref(0));
+  ASSERT_TRUE(cache.endContentOpfPass() && cache.beginTocPass());
+  cache.createTocEntry("Chapter 1", chapterHref(0), "", 1);
+  ASSERT_TRUE(cache.endTocPass() && cache.endWrite());
+  ASSERT_TRUE(cache.buildBookBin("book.epub", {}));
+
+  const auto bookBin = tempDir.path() / "book.bin";
+  std::vector<uint8_t> bytes;
+  {
+    std::ifstream in(bookBin, std::ios::binary);
+    bytes.assign(std::istreambuf_iterator<char>(in), {});
+  }
+  ASSERT_GT(bytes.size(), 24u);
+
+  // Case 1: Truncate the file mid-header/data -> load() must return false cleanly.
+  {
+    std::ofstream out(bookBin, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes.data()), 16);
+  }
+  EXPECT_FALSE(cache.load());
+
+  // Case 2: Corrupt a LUT offset to point beyond EOF -> load() must reject it.
+  {
+    std::vector<uint8_t> badLut = bytes;
+    uint32_t lutOffset = 0;
+    memcpy(&lutOffset, badLut.data() + 1, sizeof(lutOffset));
+    ASSERT_LT(lutOffset + sizeof(uint32_t), badLut.size());
+    const uint32_t bogusOffset = 0x72657470u;
+    memcpy(badLut.data() + lutOffset, &bogusOffset, sizeof(bogusOffset));
+    std::ofstream out(bookBin, std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(badLut.data()), static_cast<std::streamsize>(badLut.size()));
+  }
+  EXPECT_FALSE(cache.load());
+}

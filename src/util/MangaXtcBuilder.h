@@ -21,15 +21,32 @@ struct MangaImageProbe {
   int width = 0;
   int height = 0;
   bool progressiveJpeg = false;
-  // True if our streaming ESP32 decoders can decode this file at full quality
-  // (non-interlaced PNG <= 2048x3072, baseline JPEG <= 4096x6144, or lossy VP8 WebP).
+  // True once enough header bytes were seen to make a definitive decode decision.
+  bool headerComplete = false;
+  // True if our streaming ESP32 decoders can decode this file crisply at full (or crisp 1/2)
+  // resolution (non-interlaced PNG <= 4608x6144 within 16 KB/row, baseline or standard
+  // progressive JPEG <= 4096x6144, or lossy VP8 WebP <= 2048x4096).
   bool fullResDecodable = false;
-  // True if decodable at all (including progressive JPEG 1/8 fallback <= 2048x3072).
+  // True for decodable print-master PNGs (> 2560x3840, e.g. 4299x6071 6 MB) where preferring
+  // a crisp full-res /data-saver/ JPEG saves megabytes & decode time when a fallback exists.
+  bool oversizedForFastDownload = false;
+  // True if decodable at all (including exotic progressive JPEGs that fall back to JPEGDEC 1/8).
   bool decodable = false;
 };
 
+// Pure download fallback policies shared between NekoLiteActivity and host tests:
+// True when a mid-stream header prefix warrants aborting /data/ early in favor of /data-saver/.
+bool shouldEarlyRejectPrimary(const MangaImageProbe& probe);
+
+// True when a downloaded /data-saver/ fallback should replace the primary /data/ page.
+bool shouldPreferFallback(const MangaImageProbe& primary, const MangaImageProbe& fallback);
+
 // Detect JPEG, PNG, or WebP from file magic bytes (rewinds file to offset 0).
 MangaImageFormat detectImageFormat(HalFile& file);
+
+// Pure in-memory prefix header probe (used both by probeImageFile and for early-abort
+// during streaming HTTPS downloads before wasting megabytes on oversized/unsupported pages).
+MangaImageProbe probeImageHeaderBytes(const uint8_t* data, size_t len);
 
 // Fast header-only probe to decide whether a downloaded /data/ page can be decoded
 // at crisp full resolution or should fall back to /data-saver/ while Wi-Fi is still up.

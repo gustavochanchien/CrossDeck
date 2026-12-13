@@ -247,8 +247,8 @@ bool NekoReadStore::save() const {
   }
   const size_t written = f.write(reinterpret_cast<const uint8_t*>(out.data()), out.size());
   f.flush();
-  f.close();
-  if (written != out.size()) {
+  const bool closed = f.close();
+  if (written != out.size() || !closed) {
     Storage.remove(kTmpPath);
     return false;
   }
@@ -331,7 +331,11 @@ bool NekoReadStore::markReadAndSave(const std::string& xtcPath) {
   const std::string key = extractMangaKey(xtcPath);
   if (key.empty()) return false;
   NekoReadStore store;
-  store.load();
+  const bool filePresent = Storage.exists(kFilePath) || Storage.exists(kBakPath);
+  if (!store.load() && filePresent) {
+    LOG_ERR("NEKO", "Refusing to overwrite read_state.txt after failed load");
+    return false;
+  }
   if (!store.setReadKey(key, true)) {
     return true;  // Already marked read
   }

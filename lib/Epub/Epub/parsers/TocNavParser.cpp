@@ -6,6 +6,11 @@
 
 #include "Epub/BookMetadataCache.h"
 
+namespace {
+constexpr size_t MAX_TOC_LABEL_BYTES = 512;
+constexpr size_t MAX_TOC_HREF_BYTES = 1024;
+}  // namespace
+
 bool TocNavParser::setup() {
   parser = XML_ParserCreate(nullptr);
   if (!parser) {
@@ -103,7 +108,10 @@ void XMLCALL TocNavParser::startElement(void* userData, const XML_Char* name, co
     // Get href attribute
     for (int i = 0; atts[i]; i += 2) {
       if (strcmp(atts[i], "href") == 0) {
-        self->currentHref = atts[i + 1];
+        const char* v = atts[i + 1];
+        size_t n = 0;
+        while (n < MAX_TOC_HREF_BYTES && v[n] != '\0') ++n;
+        self->currentHref.assign(v, n);
         break;
       }
     }
@@ -115,8 +123,10 @@ void XMLCALL TocNavParser::characterData(void* userData, const XML_Char* s, cons
   auto* self = static_cast<TocNavParser*>(userData);
 
   // Only collect text when inside an anchor within the TOC nav
-  if (self->state == IN_ANCHOR) {
-    self->currentLabel.append(s, len);
+  if (self->state == IN_ANCHOR && len > 0 && self->currentLabel.size() < MAX_TOC_LABEL_BYTES) {
+    const size_t avail = MAX_TOC_LABEL_BYTES - self->currentLabel.size();
+    const size_t take = static_cast<size_t>(len) < avail ? static_cast<size_t>(len) : avail;
+    self->currentLabel.append(s, take);
   }
 }
 

@@ -39,6 +39,7 @@ class CrossPointWebServer {
     String path = "/";
     size_t size = 0;
     bool success = false;
+    int errorStatus = 400;
     String error = "";
     // Overwriting an existing file: data goes to "<file>.part", which replaces
     // the file only after the whole upload is written.
@@ -90,6 +91,8 @@ class CrossPointWebServer {
   bool dropUploadIfCancelled() const;
 
   // WebSocket upload state
+  void configureWebSocketSecurity();
+  bool isRequestSecurityAllowed(WebServer& request, const char** reasonOut = nullptr) const;
   void onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length);
   static void wsEventCallback(uint8_t num, WStype_t type, uint8_t* payload, size_t length);
   void abortWsUpload(const char* tag);

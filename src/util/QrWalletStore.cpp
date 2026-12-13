@@ -57,10 +57,27 @@ std::string formatWifiQrPayload(const std::string& ssid, const std::string& pass
   return "WIFI:T:" + sec + ";S:" + escapeWifiField(ssid) + ";P:" + escapeWifiField(password) + ";;";
 }
 
+namespace {
+bool storeFilePresent(const char* path) {
+  const std::string bak = std::string(path) + ".bak";
+  return Storage.exists(path) || Storage.exists(bak.c_str());
+}
+
+bool loadItemsForMutation(std::vector<QrItem>& out) {
+  if (loadItems(out)) return true;
+  // Only start from an empty list when neither the live file nor its .bak exists.
+  if (!storeFilePresent(QR_WALLET_FILE)) {
+    out.clear();
+    return true;
+  }
+  return false;
+}
+}  // namespace
+
 bool loadItems(std::vector<QrItem>& out) {
   out.clear();
   std::string raw;
-  if (!Storage.readFileToString("QRW", QR_WALLET_FILE, 16384, raw) || raw.empty()) {
+  if (!Storage.readFileToString("QRW", QR_WALLET_FILE, QR_WALLET_MAX_FILE_BYTES, raw) || raw.empty()) {
     return false;
   }
   JsonDocument doc;
@@ -100,8 +117,12 @@ bool saveItems(const std::vector<QrItem>& items) {
     if (item.pinned) o["pinned"] = true;
     count++;
   }
+  if (doc.overflowed()) return false;
+  const size_t expectedLen = measureJson(doc);
+  if (expectedLen == 0 || expectedLen > QR_WALLET_MAX_FILE_BYTES) return false;
   String encoded;
   serializeJson(doc, encoded);
+  if (encoded.length() != expectedLen) return false;
   return Storage.writeFile(QR_WALLET_FILE, encoded);
 }
 
@@ -116,7 +137,7 @@ bool upsertItem(const QrItem& input, QrItem* outSaved) {
   if (clean.category.size() > 16) clean.category.resize(16);
 
   std::vector<QrItem> items;
-  loadItems(items);
+  if (!loadItemsForMutation(items)) return false;
   bool replaced = false;
   for (auto& existing : items) {
     if (existing.id == clean.id) {
@@ -138,7 +159,7 @@ bool upsertItem(const QrItem& input, QrItem* outSaved) {
 bool deleteItem(const std::string& rawId) {
   const std::string id = sanitizeQrId(rawId);
   std::vector<QrItem> items;
-  loadItems(items);
+  if (!loadItems(items)) return false;
   const size_t before = items.size();
   items.erase(std::remove_if(items.begin(), items.end(), [&](const QrItem& i) { return i.id == id; }), items.end());
   if (items.size() == before) return false;
@@ -148,7 +169,7 @@ bool deleteItem(const std::string& rawId) {
 bool togglePin(const std::string& rawId) {
   const std::string id = sanitizeQrId(rawId);
   std::vector<QrItem> items;
-  loadItems(items);
+  if (!loadItems(items)) return false;
   bool found = false;
   for (auto& item : items) {
     if (item.id == id) {

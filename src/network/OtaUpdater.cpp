@@ -105,11 +105,14 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   otaUrl = releaseParser.getFirmwareUrl();
   otaSize = releaseParser.getFirmwareSize();
   totalSize = otaSize;
+  if (!ota_release::isAllowedOtaUrl(otaUrl.c_str())) {
+    LOG_ERR("OTA", "Rejected OTA asset URL outside GitHub allow-list: %s", otaUrl.c_str());
+    return VERIFY_ERROR;
+  }
   hasExpectedSha256 = ota_release::parseSha256Digest(releaseParser.getFirmwareDigest(), expectedSha256);
   if (!hasExpectedSha256) {
-    // Assets uploaded before GitHub started publishing digests have none. The
-    // image is still checked by size here and by esp_ota_end()'s own hash.
-    LOG_INF("OTA", "Release asset has no sha256 digest; verifying size and image hash only");
+    LOG_ERR("OTA", "Release asset is missing a valid sha256 digest; refusing unverified update");
+    return VERIFY_ERROR;
   }
   updateAvailable = true;
 
@@ -127,6 +130,10 @@ const std::string& OtaUpdater::getLatestVersion() const { return latestVersion; 
 OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgress, void* ctx) {
   if (!isUpdateNewer()) {
     return UPDATE_OLDER_ERROR;
+  }
+  if (!ota_release::isAllowedOtaUrl(otaUrl.c_str()) || !hasExpectedSha256) {
+    LOG_ERR("OTA", "Refusing install: unverified OTA URL or missing sha256 digest");
+    return VERIFY_ERROR;
   }
   if (!hasTlsHeadroom("install")) return LOW_MEMORY_ERROR;
 
@@ -233,7 +240,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     esp_ota_abort(otaHandle);
     return VERIFY_ERROR;
   }
-  if (hasExpectedSha256 && memcmp(actualSha256, expectedSha256, sizeof(actualSha256)) != 0) {
+  if (!hasExpectedSha256 || memcmp(actualSha256, expectedSha256, sizeof(actualSha256)) != 0) {
     LOG_ERR("OTA", "verify:sha256 download does not match the published digest");
     esp_ota_abort(otaHandle);
     return VERIFY_ERROR;

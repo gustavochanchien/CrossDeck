@@ -31,11 +31,111 @@ uint32_t readBE32(const uint8_t* p) {
 }
 int32_t readLE32Signed(const uint8_t* p) { return static_cast<int32_t>(readLE32(p)); }
 
+constexpr uint32_t kPngFastMaxWidth = 2560;
+constexpr uint32_t kPngFastMaxHeight = 3840;
+constexpr uint32_t kPngAbsMaxWidth = 4608;
+constexpr uint32_t kPngAbsMaxHeight = 6144;
+constexpr int kWebpMaxWidth = 2048;
+constexpr int kWebpMaxHeight = 4096;
+
+void classifyJpegSof(const uint8_t* sofPayload, size_t payloadLen, bool isProgressive, int8_t adobeTransform,
+                     MangaImageProbe& out) {
+  out.headerComplete = true;
+  out.progressiveJpeg = isProgressive;
+  if (payloadLen < 6) return;
+  const uint8_t prec = sofPayload[0];
+  out.height = static_cast<int>(readBE16(sofPayload + 1));
+  out.width = static_cast<int>(readBE16(sofPayload + 3));
+  const uint8_t numComps = sofPayload[5];
+  if (out.width <= 0 || out.height <= 0 || out.width > 4096 || out.height > 6144) return;
+
+  if (!isProgressive) {
+    out.fullResDecodable = true;
+    out.decodable = true;
+    return;
+  }
+
+  // Standard 8-bit grayscale or YCbCr progressive JPEGs are decoded at full (<=2048x3072)
+  // or crisp 1/2 (<=4096x6144) resolution by ProgressiveJpegDecoder.
+  bool streamingProgOk = (prec == 8) && (numComps == 1 || numComps == 3) &&
+                         (payloadLen >= static_cast<size_t>(6 + numComps * 3));
+  if (streamingProgOk) {
+    uint8_t ids[3] = {};
+    uint8_t h0 = 1, v0 = 1, maxH = 1, maxV = 1;
+    for (int i = 0; i < numComps; ++i) {
+      const uint8_t* c = sofPayload + 6 + i * 3;
+      ids[i] = c[0];
+      const uint8_t h = c[1] >> 4;
+      const uint8_t v = c[1] & 0x0F;
+      const uint8_t q = c[2];
+      if (h < 1 || h > 4 || v < 1 || v > 4 || q >= 4) {
+        streamingProgOk = false;
+        break;
+      }
+      if (i == 0) {
+        h0 = h;
+        v0 = v;
+      }
+      if (h > maxH) maxH = h;
+      if (v > maxV) maxV = v;
+    }
+    if (streamingProgOk) {
+      if (h0 != maxH || v0 != maxV) streamingProgOk = false;
+      if (numComps == 3 && ids[0] == 'R' && ids[1] == 'G' && ids[2] == 'B') streamingProgOk = false;
+      if (numComps == 3 && adobeTransform == 0) streamingProgOk = false;
+    }
+  }
+
+  out.fullResDecodable = streamingProgOk;
+  out.decodable = true;
+}
+
+void probeJpegBytes(const uint8_t* data, size_t len, MangaImageProbe& out) {
+  size_t pos = 2;
+  int markersVisited = 0;
+  int8_t adobeTransform = -1;
+  while (pos + 2 <= len && markersVisited < 128) {
+    markersVisited++;
+    uint8_t b = data[pos++];
+    if (b != 0xFF) continue;
+    while (b == 0xFF) {
+      if (pos >= len) return;
+      b = data[pos++];
+    }
+    if (b == 0x00 || (b >= 0xD0 && b <= 0xD7) || b == 0x01) continue;
+    if (b == 0xD9 || b == 0xDA) {
+      out.headerComplete = true;
+      return;
+    }
+    if (pos + 2 > len) return;
+    const uint16_t segLen = readBE16(data + pos);
+    if (segLen < 2) {
+      out.headerComplete = true;
+      return;
+    }
+    if (pos + segLen > len) return;  // Need more bytes
+
+    const uint8_t* payload = data + pos + 2;
+    const size_t payloadLen = static_cast<size_t>(segLen - 2);
+    if (b == 0xEE && payloadLen >= 12 && memcmp(payload, "Adobe", 5) == 0) {
+      adobeTransform = static_cast<int8_t>(payload[11]);
+    } else if (b == 0xC0 || b == 0xC1 || b == 0xC2) {
+      classifyJpegSof(payload, payloadLen, b == 0xC2, adobeTransform, out);
+      return;
+    } else if ((b >= 0xC3 && b <= 0xCF && b != 0xC4 && b != 0xC8 && b != 0xCC) || b == 0xCC) {
+      out.headerComplete = true;
+      return;
+    }
+    pos += segLen;
+  }
+}
+
 void probeJpegHeader(HalFile& file, MangaImageProbe& out) {
   if (!file.seek(2)) return;  // Skip SOI (0xFF 0xD8)
   const size_t fileSize = file.size();
   size_t pos = 2;
   int markersVisited = 0;
+  int8_t adobeTransform = -1;
   while (pos + 4 <= fileSize && markersVisited < 128) {
     markersVisited++;
     if (!file.seek(pos)) return;
@@ -48,33 +148,33 @@ void probeJpegHeader(HalFile& file, MangaImageProbe& out) {
       pos++;
     }
     if (b == 0x00 || (b >= 0xD0 && b <= 0xD7) || b == 0x01) continue;  // Stuffed byte / RST / TEM
-    if (b == 0xD9 || b == 0xDA) return;                                // EOI / SOS before SOF
+    if (b == 0xD9 || b == 0xDA) {
+      out.headerComplete = true;
+      return;
+    }
 
     uint8_t lenBuf[2];
     if (file.read(lenBuf, 2) != 2) return;
     const uint16_t segLen = readBE16(lenBuf);
-    if (segLen < 2 || pos + segLen > fileSize) return;
+    if (segLen < 2 || pos + segLen > fileSize) {
+      out.headerComplete = true;
+      return;
+    }
 
-    const bool isSofBaseline = (b == 0xC0 || b == 0xC1);
-    const bool isSofProgressive = (b == 0xC2);
-    if (isSofBaseline || isSofProgressive) {
-      if (segLen < 7) return;
-      uint8_t sof[5];
-      if (file.read(sof, 5) != 5) return;
-      out.height = static_cast<int>(readBE16(sof + 1));
-      out.width = static_cast<int>(readBE16(sof + 3));
-      out.progressiveJpeg = isSofProgressive;
-      if (out.width > 0 && out.height > 0) {
-        if (isSofBaseline) {
-          out.fullResDecodable = (out.width <= 4096 && out.height <= 6144);
-          out.decodable = out.fullResDecodable;
-        } else {
-          out.fullResDecodable = false;
-          // JPEGDEC decodes progressive JPEGs at 1/8 scale, so wide double-page spreads
-          // up to 4096x6144 decode cleanly to <= 512x768.
-          out.decodable = (out.width <= 4096 && out.height <= 6144);
-        }
+    if (b == 0xEE && segLen >= 14) {
+      uint8_t adobe[12];
+      if (file.read(adobe, 12) == 12 && memcmp(adobe, "Adobe", 5) == 0) {
+        adobeTransform = static_cast<int8_t>(adobe[11]);
       }
+    } else if (b == 0xC0 || b == 0xC1 || b == 0xC2) {
+      uint8_t sof[24] = {};
+      const size_t payloadLen = static_cast<size_t>(segLen - 2);
+      const size_t want = std::min(payloadLen, sizeof(sof));
+      if (file.read(sof, want) != static_cast<int>(want)) return;
+      classifyJpegSof(sof, want, b == 0xC2, adobeTransform, out);
+      return;
+    } else if ((b >= 0xC3 && b <= 0xCF && b != 0xC4 && b != 0xC8 && b != 0xCC) || b == 0xCC) {
+      out.headerComplete = true;
       return;
     }
 
@@ -82,10 +182,9 @@ void probeJpegHeader(HalFile& file, MangaImageProbe& out) {
   }
 }
 
-void probePngHeader(HalFile& file, MangaImageProbe& out) {
-  if (!file.seek(0)) return;
-  uint8_t hdr[29];
-  if (file.read(hdr, sizeof(hdr)) != static_cast<int>(sizeof(hdr))) return;
+void probePngBytes(const uint8_t* hdr, size_t len, MangaImageProbe& out) {
+  if (len < 29) return;
+  out.headerComplete = true;
   if (memcmp(hdr + 12, "IHDR", 4) != 0) return;
 
   const uint32_t w = readBE32(hdr + 16);
@@ -98,7 +197,7 @@ void probePngHeader(HalFile& file, MangaImageProbe& out) {
 
   out.width = static_cast<int>(w);
   out.height = static_cast<int>(h);
-  if (w == 0 || h == 0 || w > 2048 || h > 3072) return;
+  if (w == 0 || h == 0 || w > kPngAbsMaxWidth || h > kPngAbsMaxHeight) return;
   if (compression != 0 || filter != 0 || interlace != 0) return;
 
   uint32_t rawRowBytes = 0;
@@ -127,8 +226,52 @@ void probePngHeader(HalFile& file, MangaImageProbe& out) {
       return;
   }
   if (rawRowBytes > 16384) return;
-  out.fullResDecodable = true;
   out.decodable = true;
+  out.fullResDecodable = true;
+  // Normal & B4/A4 manga PNGs (up to 2560x3840, e.g. 2150x3035) download & decode losslessly
+  // directly; print-master mega PNGs (> 2560x3840, e.g. 4299x6071 6 MB) prefer crisp full-res
+  // /data-saver/ JPEGs when available while remaining decodable if no fallback exists.
+  out.oversizedForFastDownload = (w > kPngFastMaxWidth || h > kPngFastMaxHeight);
+}
+
+void probeWebpBytes(const uint8_t* data, size_t len, MangaImageProbe& out) {
+  if (len < 20) return;
+  size_t pos = 12;
+  while (pos + 8 <= len) {
+    const uint8_t* hdr = data + pos;
+    const uint32_t chunkSize = readLE32(hdr + 4);
+    const size_t dataPos = pos + 8;
+    if (memcmp(hdr, "VP8 ", 4) == 0) {
+      if (dataPos + 10 > len) return;
+      out.headerComplete = true;
+      const uint8_t* fh = data + dataPos;
+      if ((fh[0] & 1U) == 0 && fh[3] == 0x9D && fh[4] == 0x01 && fh[5] == 0x2A) {
+        const int w = static_cast<int>(readLE16(fh + 6) & 0x3FFFU);
+        const int h = static_cast<int>(readLE16(fh + 8) & 0x3FFFU);
+        out.width = w;
+        out.height = h;
+        if (w > 0 && h > 0 && w <= kWebpMaxWidth && h <= kWebpMaxHeight) {
+          out.fullResDecodable = true;
+          out.decodable = true;
+        }
+      }
+      return;
+    }
+    if (memcmp(hdr, "VP8L", 4) == 0 || memcmp(hdr, "ANIM", 4) == 0 || memcmp(hdr, "ANMF", 4) == 0) {
+      out.headerComplete = true;
+      return;
+    }
+    if (memcmp(hdr, "VP8X", 4) == 0) {
+      if (dataPos + 1 > len) return;
+      if ((data[dataPos] & 0x02) != 0) {
+        out.headerComplete = true;  // Animated WebP not supported
+        return;
+      }
+    }
+    const uint64_t padded = static_cast<uint64_t>(chunkSize) + (chunkSize & 1U);
+    if (padded > len - dataPos) return;  // Need more bytes
+    pos = dataPos + static_cast<size_t>(padded);
+  }
 }
 
 // Stream a 1-bit BMP file onto a centered white pageWidth x pageHeight XTG page inside xtcOut.
@@ -259,27 +402,73 @@ MangaImageFormat detectImageFormat(HalFile& file) {
   return MangaImageFormat::UNKNOWN;
 }
 
+MangaImageProbe probeImageHeaderBytes(const uint8_t* data, size_t len) {
+  MangaImageProbe out{};
+  if (!data || len < 3) return out;
+  if (data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF) {
+    out.format = MangaImageFormat::JPEG;
+    probeJpegBytes(data, len, out);
+    return out;
+  }
+  if (len >= 8 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47 && data[4] == 0x0D &&
+      data[5] == 0x0A && data[6] == 0x1A && data[7] == 0x0A) {
+    out.format = MangaImageFormat::PNG;
+    probePngBytes(data, len, out);
+    return out;
+  }
+  if (len >= 12 && memcmp(data, "RIFF", 4) == 0 && memcmp(data + 8, "WEBP", 4) == 0) {
+    out.format = MangaImageFormat::WEBP;
+    probeWebpBytes(data, len, out);
+    return out;
+  }
+  if (len >= 12) {
+    out.headerComplete = true;
+  }
+  return out;
+}
+
 MangaImageProbe probeImageFile(const std::string& srcPath) {
   MangaImageProbe out{};
   HalFile file;
   if (!Storage.openFileForRead("NEKO", srcPath, file)) return out;
-  out.format = detectImageFormat(file);
-  if (out.format == MangaImageFormat::JPEG) {
-    probeJpegHeader(file, out);
-  } else if (out.format == MangaImageFormat::PNG) {
-    probePngHeader(file, out);
-  } else if (out.format == MangaImageFormat::WEBP) {
-    int w = 0;
-    int h = 0;
-    if (WebpToBmpConverter::probeDimensions(file, w, h)) {
-      out.width = w;
-      out.height = h;
-      out.fullResDecodable = true;
-      out.decodable = true;
+
+  uint8_t prefix[256] = {};
+  const int n = file.read(prefix, sizeof(prefix));
+  if (n > 0) {
+    out = probeImageHeaderBytes(prefix, static_cast<size_t>(n));
+  }
+  if (!out.headerComplete) {
+    if (out.format == MangaImageFormat::JPEG) {
+      probeJpegHeader(file, out);
+    } else if (out.format == MangaImageFormat::WEBP) {
+      int w = 0;
+      int h = 0;
+      if (WebpToBmpConverter::probeDimensions(file, w, h)) {
+        out.width = w;
+        out.height = h;
+        out.headerComplete = true;
+        out.fullResDecodable = true;
+        out.decodable = true;
+      }
     }
   }
   file.close();
   return out;
+}
+
+bool shouldEarlyRejectPrimary(const MangaImageProbe& probe) {
+  return probe.headerComplete && (!probe.fullResDecodable || probe.oversizedForFastDownload);
+}
+
+bool shouldPreferFallback(const MangaImageProbe& primary, const MangaImageProbe& fallback) {
+  if (!fallback.decodable) return false;
+  const bool primaryFastFullRes = primary.fullResDecodable && !primary.oversizedForFastDownload;
+  const bool fallbackFastFullRes = fallback.fullResDecodable && !fallback.oversizedForFastDownload;
+  if (fallbackFastFullRes && !primaryFastFullRes) return true;
+  if (!primary.decodable) return true;
+  if (fallback.fullResDecodable && !primary.fullResDecodable) return true;
+  if (fallback.fullResDecodable == primary.fullResDecodable && fallback.width > primary.width) return true;
+  return false;
 }
 
 bool convertImageTo1BitBmp(const std::string& srcPath, const std::string& bmpPath, int maxWidth, int maxHeight,

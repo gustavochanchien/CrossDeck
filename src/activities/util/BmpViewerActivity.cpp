@@ -18,7 +18,9 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
+#include "util/BoundedFileList.h"
 #include "util/SleepImageInstaller.h"
+#include "util/TaskWatchdog.h"
 
 namespace {
 constexpr char CUSTOM_SLEEP_ROOT_BMP[] = "/sleep.bmp";
@@ -69,31 +71,28 @@ void BmpViewerActivity::loadSiblingImages() {
   const auto name = makeUniqueNoThrow<char[]>(500);
   if (!name) {
     LOG_ERR("BMP", "OOM: sibling filename buffer");
+    dir.close();
     return;
   }
-  size_t imageCount = 0;
-  for (auto file = dir.openNextFile(); file; file = dir.openNextFile()) {
-    if (file.isDirectory()) continue;
-    file.getName(name.get(), 500);
-    if (name[0] != '.' && FsHelpers::hasImageExtension(std::string_view{name.get()})) ++imageCount;
-  }
-  dir.rewindDirectory();
-  siblingImages.reserve(imageCount);
 
+  bounded_list::BoundedListCollector collector{bounded_list::MAX_SIBLING_IMAGES, bounded_list::MAX_SIBLING_BYTES};
   for (auto file = dir.openNextFile(); file; file = dir.openNextFile()) {
     if (!file.isDirectory()) {
+      name[0] = '\0';
       file.getName(name.get(), 500);
-      if (name[0] != '.') {
+      if (name[0] != '\0' && name[0] != '.') {
         std::string fname(name.get());
         if (FsHelpers::hasImageExtension(fname)) {
-          siblingImages.push_back(fname);
+          collector.tryPush(siblingImages, std::move(fname));
         }
       }
     }
     file.close();
+    if (collector.truncated) break;
   }
   dir.close();
 
+  collector.ensureRequired(siblingImages, fileName);
   FsHelpers::sortFileList(siblingImages);
 
   const auto image = std::find(siblingImages.begin(), siblingImages.end(), fileName);
@@ -108,25 +107,25 @@ bool BmpViewerActivity::canSetSleepCover() const {
          FsHelpers::hasPngExtension(filePath);
 }
 
-bool BmpViewerActivity::renderImage() {
-  const bool jpeg = FsHelpers::hasJpgExtension(filePath);
+bool BmpViewerActivity::renderImage(const std::string& path, const bool hasPrevious, const bool hasNext,
+                                    const bool canSetCover) {
+  const bool jpeg = FsHelpers::hasJpgExtension(path);
   JpegToFramebufferConverter jpegDecoder;
   PngToFramebufferConverter pngDecoder;
   ImageToFramebufferDecoder& decoder =
       jpeg ? static_cast<ImageToFramebufferDecoder&>(jpegDecoder) : static_cast<ImageToFramebufferDecoder&>(pngDecoder);
   ImageDimensions dimensions;
-  if (!decoder.getDimensions(filePath, dimensions)) return false;
+  if (!decoder.getDimensions(path, dimensions)) return false;
   if (dimensions.width <= 0 || dimensions.height <= 0) return false;
 
   const auto config = fitImage(dimensions, renderer);
-  const bool hasPrevious = siblingImages.size() > 1 && currentImageIndex > 0;
-  const bool hasNext = siblingImages.size() > 1 && currentImageIndex != -1 &&
-                       currentImageIndex < static_cast<int>(siblingImages.size()) - 1;
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), canSetSleepCover() ? tr(STR_SET_SLEEP_COVER) : "",
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), canSetCover ? tr(STR_SET_SLEEP_COVER) : "",
                                             hasPrevious ? "<" : "", hasNext ? ">" : "");
   const auto drawImage = [&]() {
-    if (!decoder.decodeToFramebuffer(filePath, renderer, config)) return false;
+    resetTaskWatchdogIfSubscribed();
+    if (!decoder.decodeToFramebuffer(path, renderer, config)) return false;
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    resetTaskWatchdogIfSubscribed();
     return true;
   };
 
@@ -165,22 +164,37 @@ bool BmpViewerActivity::renderImage() {
 
 void BmpViewerActivity::onEnter() {
   Activity::onEnter();
+  pendingNavDelta = 0;
 
   if (siblingImages.empty() && !filePath.empty()) {
     loadSiblingImages();
   }
+  // Draw asynchronously on the render task so onEnter() and loop() never block
+  // on multi-second image decodes and overlays repaint cleanly (L-27, ACT-07).
+  requestUpdate();
+}
+
+void BmpViewerActivity::render(RenderLock&&) {
+  const std::string path = filePath;
+  const bool hasPrevious = (siblingImages.size() > 1 && currentImageIndex > 0);
+  const bool hasNext =
+      (siblingImages.size() > 1 && currentImageIndex != -1 && currentImageIndex < static_cast<int>(siblingImages.size()) - 1);
+  const bool canSetCover = FsHelpers::hasBmpExtension(path) || FsHelpers::hasJpgExtension(path) ||
+                           FsHelpers::hasPngExtension(path);
 
   const auto pageWidth = renderer.getScreenWidth();
   const auto pageHeight = renderer.getScreenHeight();
   Rect popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
   GUI.fillPopupProgress(renderer, popupRect, 20);  // Initial 20% progress
-  if (FsHelpers::hasPngExtension(filePath) || FsHelpers::hasJpgExtension(filePath)) {
+  resetTaskWatchdogIfSubscribed();
+
+  if (FsHelpers::hasPngExtension(path) || FsHelpers::hasJpgExtension(path)) {
     renderer.clearScreen();
-    if (!renderImage()) {
+    if (!renderImage(path, hasPrevious, hasNext, canSetCover)) {
       renderer.clearScreen();
       renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, tr(STR_FILE_OPEN_FAILED));
-      const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
-      GUI.drawButtonHints(renderer, labels.btn1, "", "", "");
+      const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", hasPrevious ? "<" : "", hasNext ? ">" : "");
+      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
       renderer.displayBuffer(HalDisplay::HALF_REFRESH);
     }
     return;
@@ -188,7 +202,7 @@ void BmpViewerActivity::onEnter() {
 
   HalFile file;
   // 1. Open the BMP file
-  if (Storage.openFileForRead("BMP", filePath, file)) {
+  if (Storage.openFileForRead("BMP", path, file)) {
     Bitmap bitmap(file, true,
                   renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported() &&
                       display.getController() == HalDisplay::Controller::SSD1677);
@@ -216,32 +230,34 @@ void BmpViewerActivity::onEnter() {
         y = (pageHeight - bitmap.getHeight()) / 2;
       }
 
-      // 4. Prepare Rendering
-      bool hasPrevious = (siblingImages.size() > 1 && currentImageIndex > 0);
-      bool hasNext = (siblingImages.size() > 1 && currentImageIndex != -1 &&
-                      currentImageIndex < static_cast<int>(siblingImages.size()) - 1);
-
-      const auto labels = mappedInput.mapLabels(tr(STR_BACK), canSetSleepCover() ? tr(STR_SET_SLEEP_COVER) : "",
+      const auto labels = mappedInput.mapLabels(tr(STR_BACK), canSetCover ? tr(STR_SET_SLEEP_COVER) : "",
                                                 (hasPrevious ? "<" : ""), (hasNext ? ">" : ""));
 
       GUI.fillPopupProgress(renderer, popupRect, 50);
+      resetTaskWatchdogIfSubscribed();
 
       renderer.clearScreen();
       if (!renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, 0, 0)) {
         renderer.clearScreen();
         renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, tr(STR_FILE_OPEN_FAILED));
         renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+        file.close();
         return;
       }
+      resetTaskWatchdogIfSubscribed();
 
       // Draw UI hints on the base layer
       GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
       if (bitmap.hasGreyscale()) {
         const bool absolute = renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported();
-        if (absolute && !renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute)) return;
+        if (absolute && !renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute)) {
+          file.close();
+          return;
+        }
         if (!absolute) renderer.displayGrayscaleBase(HalDisplay::HALF_REFRESH);
         bool planesReady = true;
         for (const auto mode : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
+          resetTaskWatchdogIfSubscribed();
           if (bitmap.rewindToData() != BmpReaderError::Ok) {
             LOG_ERR("BMP", "Failed to rewind bitmap for grayscale rendering");
             planesReady = false;
@@ -261,6 +277,7 @@ void BmpViewerActivity::onEnter() {
           }
         }
         if (planesReady) renderer.displayGrayBuffer();
+        resetTaskWatchdogIfSubscribed();
 
         // Rebuild the BW framebuffer for popups and subsequent differential updates.
         renderer.setRenderMode(GfxRenderer::BW);
@@ -282,7 +299,7 @@ void BmpViewerActivity::onEnter() {
       // Handle file parsing error
       renderer.clearScreen();
       renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, tr(STR_INVALID_BMP_FILE));
-      const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+      const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", hasPrevious ? "<" : "", hasNext ? ">" : "");
       GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
       renderer.displayBuffer(HalDisplay::HALF_REFRESH);
     }
@@ -292,7 +309,7 @@ void BmpViewerActivity::onEnter() {
     // Handle file open error
     renderer.clearScreen();
     renderer.drawCenteredText(UI_10_FONT_ID, pageHeight / 2, tr(STR_FILE_OPEN_FAILED));
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", hasPrevious ? "<" : "", hasNext ? ">" : "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
     renderer.displayBuffer(HalDisplay::HALF_REFRESH);
   }
@@ -300,11 +317,11 @@ void BmpViewerActivity::onEnter() {
 
 void BmpViewerActivity::onExit() {
   Activity::onExit();
-  renderer.clearScreen();
-  renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+  siblingImages.clear();
+  siblingImages.shrink_to_fit();
 }
 
-bool BmpViewerActivity::saveJpegSleepCover() {
+bool BmpViewerActivity::saveJpegSleepCover(const std::string& path) {
   if (Storage.exists(JPEG_SLEEP_TMP_PXC) && !Storage.remove(JPEG_SLEEP_TMP_PXC)) {
     LOG_ERR("BMP", "Failed to remove previous sleep image pixels");
     return false;
@@ -317,7 +334,7 @@ bool BmpViewerActivity::saveJpegSleepCover() {
 
   JpegToFramebufferConverter decoder;
   ImageDimensions dimensions;
-  if (!decoder.getDimensions(filePath, dimensions)) return false;
+  if (!decoder.getDimensions(path, dimensions)) return false;
   auto config = fitImage(dimensions, renderer);
   if (SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP &&
       (dimensions.width > renderer.getScreenWidth() || dimensions.height > renderer.getScreenHeight())) {
@@ -335,7 +352,8 @@ bool BmpViewerActivity::saveJpegSleepCover() {
   config.cachePath = JPEG_SLEEP_TMP_PXC;
   renderer.clearScreen();
   bool cacheWritten;
-  if (!decoder.decodeToFramebuffer(filePath, renderer, config, cacheWritten) || !cacheWritten) {
+  resetTaskWatchdogIfSubscribed();
+  if (!decoder.decodeToFramebuffer(path, renderer, config, cacheWritten) || !cacheWritten) {
     LOG_ERR("BMP", "Failed to decode sleep image pixels");
     return false;
   }
@@ -392,22 +410,25 @@ bool BmpViewerActivity::saveJpegSleepCover() {
 }
 
 void BmpViewerActivity::doSetSleepCover() {
+  RenderLock lock(*this);
   GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+  resetTaskWatchdogIfSubscribed();
 
-  const bool jpeg = FsHelpers::hasJpgExtension(filePath);
+  const std::string path = filePath;
+  const bool jpeg = FsHelpers::hasJpgExtension(path);
   const bool transparentMode = !jpeg && overlaySleepMode();
   if (!canSetSleepCover()) return;
 
   const char* destination =
-      transparentMode ? (FsHelpers::hasPngExtension(filePath) ? TRANSPARENT_SLEEP_ROOT_PNG : TRANSPARENT_SLEEP_ROOT_BMP)
+      transparentMode ? (FsHelpers::hasPngExtension(path) ? TRANSPARENT_SLEEP_ROOT_PNG : TRANSPARENT_SLEEP_ROOT_BMP)
                       : CUSTOM_SLEEP_ROOT_BMP;
-  bool success = filePath == destination;
+  bool success = path == destination;
 
   if (jpeg) {
-    success = saveJpegSleepCover();
-  } else if (!transparentMode && FsHelpers::hasPngExtension(filePath)) {
+    success = saveJpegSleepCover(path);
+  } else if (!transparentMode && FsHelpers::hasPngExtension(path)) {
     const bool crop = SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP;
-    success = SleepImageInstaller::install(filePath, crop);
+    success = SleepImageInstaller::install(path, crop);
   } else if (!success) {
     auto buffer = makeUniqueNoThrow<uint8_t[]>(COPY_BUFFER_SIZE);
     if (!buffer) {
@@ -417,10 +438,11 @@ void BmpViewerActivity::doSetSleepCover() {
       // copy keeps the previous sleep cover instead of a truncated one.
       const std::string tmp = std::string(destination) + ".tmp";
       HalFile inFile, outFile;
-      if (Storage.openFileForRead("BMP", filePath, inFile) && Storage.openFileForWrite("BMP", tmp, outFile)) {
+      if (Storage.openFileForRead("BMP", path, inFile) && Storage.openFileForWrite("BMP", tmp, outFile)) {
         int bytesRead;
         success = true;
         while ((bytesRead = inFile.read(buffer.get(), COPY_BUFFER_SIZE)) > 0) {
+          resetTaskWatchdogIfSubscribed();
           if (outFile.write(buffer.get(), static_cast<size_t>(bytesRead)) != static_cast<size_t>(bytesRead)) {
             success = false;
             break;
@@ -444,42 +466,48 @@ void BmpViewerActivity::doSetSleepCover() {
   }
 
   delay(1000);
-  onEnter();
+  lock.unlock();
+  requestUpdate();
+}
+
+void BmpViewerActivity::applyPendingNavigation() {
+  if (pendingNavDelta == 0 || currentImageIndex < 0 || siblingImages.size() <= 1) {
+    pendingNavDelta = 0;
+    return;
+  }
+  // Try-lock so the main loop stays responsive while a decode is in flight;
+  // accumulated presses coalesce into one jump as soon as the current frame finishes.
+  RenderLock lock(RenderLock::Mode::Try);
+  if (!lock.ownsLock()) return;
+
+  const int maxIdx = static_cast<int>(siblingImages.size()) - 1;
+  const int nextIndex = std::clamp(currentImageIndex + pendingNavDelta, 0, maxIdx);
+  pendingNavDelta = 0;
+  if (nextIndex == currentImageIndex) return;
+
+  currentImageIndex = nextIndex;
+  std::string dirPath = FsHelpers::extractFolderPath(filePath);
+  if (dirPath.back() != '/') dirPath += "/";
+  filePath = dirPath + siblingImages[currentImageIndex];
+  lock.unlock();
+  requestUpdate();
 }
 
 void BmpViewerActivity::loop() {
   // Keep CPU awake/polling so 1st click works
   Activity::loop();
 
-  auto openSibling = [this](const int delta) {
-    if (currentImageIndex < 0) {
-      return false;
-    }
-    const int nextIndex = currentImageIndex + delta;
-    if (siblingImages.size() <= 1 || nextIndex < 0 || nextIndex >= static_cast<int>(siblingImages.size())) {
-      return false;
-    }
-    currentImageIndex = nextIndex;
-    std::string dirPath = FsHelpers::extractFolderPath(filePath);
-    if (dirPath.back() != '/') dirPath += "/";
-    filePath = dirPath + siblingImages[currentImageIndex];
-    onEnter();
-    return true;
-  };
-
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    pendingNavDelta = 0;
     activityManager.goToFileBrowser(filePath);
     return;
   }
 
   const auto swipe = mappedInput.wasSwipe();
   if (swipe == MappedInputManager::SwipeDir::Left) {
-    openSibling(1);
-    return;
-  }
-  if (swipe == MappedInputManager::SwipeDir::Right) {
-    openSibling(-1);
-    return;
+    pendingNavDelta += 1;
+  } else if (swipe == MappedInputManager::SwipeDir::Right) {
+    pendingNavDelta -= 1;
   }
 
   // Touch boards draw no button hints; long-press stands in for Confirm, as for file browser actions.
@@ -496,7 +524,7 @@ void BmpViewerActivity::loop() {
     }
     startActivityForResult(std::move(confirmation), [this](const ActivityResult& result) {
       if (result.isCancelled) {
-        onEnter();
+        requestUpdate();
         return;
       }
       doSetSleepCover();
@@ -506,13 +534,13 @@ void BmpViewerActivity::loop() {
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Left) ||
       mappedInput.wasReleased(MappedInputManager::Button::Up)) {
-    openSibling(-1);
-    return;
+    pendingNavDelta -= 1;
   }
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Right) ||
       mappedInput.wasReleased(MappedInputManager::Button::Down)) {
-    openSibling(1);
-    return;
+    pendingNavDelta += 1;
   }
+
+  applyPendingNavigation();
 }

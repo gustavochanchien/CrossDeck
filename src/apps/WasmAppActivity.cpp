@@ -15,8 +15,10 @@
 #include <ctime>
 
 #include "QrExportActivity.h"
+#include "activities/RenderLock.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/QrCapacity.h"
 #include "util/QrUtils.h"
 #include "util/BootDiag.h"
 
@@ -30,11 +32,19 @@ namespace apps {
 #if defined(CROSSINK_ENABLE_WASM_APPS) && CROSSINK_ENABLE_WASM_APPS
 
 namespace {
-constexpr uint32_t WASM_EVAL_STACK_BYTES = 4096;
+constexpr uint32_t WASM_EVAL_STACK_BYTES = 2048;
 constexpr size_t WASM_MAX_BINARY_BYTES = 65536;
 constexpr size_t WASM_MAX_KV_BYTES = 4096;
+constexpr size_t WASM_MAX_KV_KEYS = 32;
+constexpr size_t WASM_MAX_KV_TOTAL_BYTES = 32768;
+constexpr uint32_t WASM_MAX_KV_WRITES_PER_SEC = 16;
 constexpr unsigned long WASM_TICK_INTERVAL_MS = 100;
 constexpr unsigned long FORCE_EXIT_HOLD_MS = 1200;
+constexpr unsigned long WASM_CALL_BUDGET_MS = 400;
+constexpr unsigned long WASM_INIT_BUDGET_MS = 1000;
+constexpr uint32_t WASM_MAX_YIELD_TICKS = 400000;
+constexpr const char* kTrapBudgetExceeded = "Execution time limit exceeded";
+constexpr const char* kTrapForceExit = "Force exit requested (Back held)";
 
 int fontIdForSize(const int32_t sz) {
   if (sz <= 0) return SMALL_FONT_ID;
@@ -72,7 +82,8 @@ bool readGuestSlice(IM3Runtime runtime, const uint32_t ptr, const uint32_t len, 
 }  // namespace
 
 struct WasmAppActivity::RuntimeState {
-  std::vector<uint8_t> wasmBytes;
+  std::unique_ptr<uint8_t[]> wasmBytes;
+  size_t wasmBytesLen = 0;
   IM3Environment env = nullptr;
   IM3Runtime runtime = nullptr;
   IM3Module module = nullptr;
@@ -82,12 +93,49 @@ struct WasmAppActivity::RuntimeState {
   IM3Function fnRender = nullptr;
   IM3Function fnExit = nullptr;
   bool inRender = false;
+  // KV write-rate window
+  unsigned long kvWindowStartMs = 0;
+  uint32_t kvWritesInWindow = 0;
+  // Per-call yield / fuel / hold-Back watchdog context
+  unsigned long callStartMs = 0;
+  unsigned long callBudgetMs = WASM_CALL_BUDGET_MS;
+  uint32_t callYieldTicks = 0;
   WasmAppActivity* owner = nullptr;
 };
 
 struct WasmHostBridge {
   static WasmAppActivity::RuntimeState* stateOf(void* userdata) {
     return static_cast<WasmAppActivity::RuntimeState*>(userdata);
+  }
+
+  static M3Result yieldHook(void* userdata) {
+    auto* st = stateOf(userdata);
+    if (!st || !st->owner) return m3Err_none;
+    const uint32_t ticks = ++st->callYieldTicks;
+    if (ticks >= WASM_MAX_YIELD_TICKS) {
+      return kTrapBudgetExceeded;
+    }
+    // Sample clock and hardware Back hold every 1024 iterations/calls to keep overhead negligible.
+    if ((ticks & 0x3FFu) != 0) return m3Err_none;
+
+    const unsigned long now = millis();
+    if (!st->inRender) {
+      st->owner->mappedInput.update(true);
+      if (st->owner->mappedInput.isPressed(MappedInputManager::Button::Back)) {
+        if (st->owner->backHeldSinceMs == 0) {
+          st->owner->backHeldSinceMs = now;
+        } else if (now - st->owner->backHeldSinceMs >= FORCE_EXIT_HOLD_MS) {
+          st->owner->forceExitRequested = true;
+          return kTrapForceExit;
+        }
+      } else {
+        st->owner->backHeldSinceMs = 0;
+      }
+    }
+    if (now - st->callStartMs >= st->callBudgetMs) {
+      return kTrapBudgetExceeded;
+    }
+    return m3Err_none;
   }
 
   static m3ApiRawFunction(host_screen_w) {
@@ -150,7 +198,11 @@ struct WasmHostBridge {
     m3ApiGetArg(int32_t, black);
     auto* st = stateOf(_ctx->userdata);
     if (st->inRender) {
-      st->owner->renderer.drawLine(x0, y0, x1, y1, black != 0);
+      const int32_t maxW = static_cast<int32_t>(st->owner->renderer.getScreenWidth());
+      const int32_t maxH = static_cast<int32_t>(st->owner->renderer.getScreenHeight());
+      const auto clampX = [maxW](int32_t v) { return std::clamp(v, -maxW, maxW * 2); };
+      const auto clampY = [maxH](int32_t v) { return std::clamp(v, -maxH, maxH * 2); };
+      st->owner->renderer.drawLine(clampX(x0), clampY(y0), clampX(x1), clampY(y1), black != 0);
     }
     m3ApiSuccess();
   }
@@ -186,7 +238,8 @@ struct WasmHostBridge {
     const int32_t maxQr = static_cast<int32_t>(
         std::min(st->owner->renderer.getScreenWidth(), st->owner->renderer.getScreenHeight()));
     std::string payload;
-    if (st->inRender && size >= 64 && size <= maxQr && readGuestSlice(runtime, ptr, len, payload, 512)) {
+    if (st->inRender && size >= 64 && size <= maxQr && len > 0 && len <= QrUtils::MAX_WASM_QR_BYTES &&
+        readGuestSlice(runtime, ptr, len, payload, QrUtils::MAX_WASM_QR_BYTES)) {
       QrUtils::drawQrCode(st->owner->renderer, Rect(x, y, size, size), payload);
     }
     m3ApiSuccess();
@@ -310,9 +363,49 @@ struct WasmHostBridge {
     uint8_t* mem = m3_GetMemory(runtime, &memSize, 0);
     if (!mem || srcPtr > memSize || srcLen > memSize - srcPtr) m3ApiReturn(-1);
 
+    const unsigned long now = millis();
+    if (st->kvWindowStartMs == 0 || now - st->kvWindowStartMs >= 1000) {
+      st->kvWindowStartMs = now;
+      st->kvWritesInWindow = 0;
+    }
+    if (st->kvWritesInWindow >= WASM_MAX_KV_WRITES_PER_SEC) {
+      m3ApiReturn(-1);
+    }
+
     const std::string dataDir = wasmAppDataDir(st->owner->manifest.id);
     Storage.ensureDirectoryExists(dataDir.c_str());
-    const std::string path = dataDir + "/" + sanitizeKvKey(rawKey);
+    const std::string cleanKey = sanitizeKvKey(rawKey);
+    const std::string path = dataDir + "/" + cleanKey;
+
+    // Enforce per-app KV key-count and total-byte quotas so a guest cannot fill the SD card.
+    {
+      size_t keyCount = 0;
+      size_t totalBytes = 0;
+      bool keyExists = false;
+      HalFile dir = Storage.open(dataDir.c_str(), O_RDONLY);
+      if (dir && dir.isDirectory()) {
+        HalFile entry;
+        char nameBuf[64] = {};
+        while ((entry = dir.openNextFile())) {
+          if (!entry.isDirectory()) {
+            entry.getName(nameBuf, sizeof(nameBuf));
+            const size_t sz = entry.size();
+            if (cleanKey == nameBuf) {
+              keyExists = true;
+            } else {
+              keyCount++;
+              totalBytes += sz;
+            }
+          }
+          entry.close();
+        }
+      }
+      if (dir) dir.close();
+      if ((!keyExists && keyCount >= WASM_MAX_KV_KEYS) || totalBytes + srcLen > WASM_MAX_KV_TOTAL_BYTES) {
+        m3ApiReturn(-1);
+      }
+    }
+
     const std::string tmpPath = path + ".tmp";
     HalFile f = Storage.open(tmpPath.c_str(), O_RDWR | O_CREAT | O_TRUNC);
     if (!f) m3ApiReturn(-1);
@@ -323,6 +416,7 @@ struct WasmHostBridge {
       Storage.remove(tmpPath.c_str());
       m3ApiReturn(-1);
     }
+    st->kvWritesInWindow++;
     m3ApiReturn(static_cast<int32_t>(written));
   }
 
@@ -354,6 +448,22 @@ static bool linkOptional(IM3Module mod, const char* name, const char* sig, M3Raw
   return false;
 }
 
+class ScopedWasmBudget {
+ public:
+  ScopedWasmBudget(WasmAppActivity::RuntimeState* st, unsigned long budgetMs) : st_(st) {
+    if (st_) {
+      st_->callStartMs = millis();
+      st_->callBudgetMs = budgetMs;
+      st_->callYieldTicks = 0;
+      m3_SetYieldCallback(&WasmHostBridge::yieldHook, st_);
+    }
+  }
+  ~ScopedWasmBudget() { m3_SetYieldCallback(nullptr, nullptr); }
+
+ private:
+  WasmAppActivity::RuntimeState* st_;
+};
+
 #else
 
 struct WasmAppActivity::RuntimeState {};
@@ -376,9 +486,11 @@ bool WasmAppActivity::initRuntime() {
   errorMessage = "WASM runtime is disabled in this firmware build (use [env:x3]).";
   return false;
 #else
-  teardownRuntime();
+  teardownRuntime(/*callGuestExit=*/false);
   errorMessage.clear();
   exitPending = false;
+  forceExitRequested = false;
+  renderTrapPending = false;
   qrExportPending = false;
 
   HalFile f = Storage.open(manifest.wasmPath.c_str(), O_RDONLY);
@@ -401,29 +513,37 @@ bool WasmAppActivity::initRuntime() {
     return false;
   }
   rt->owner = this;
-  rt->wasmBytes.resize(sz);
-  const int nRead = f.read(rt->wasmBytes.data(), sz);
+  rt->wasmBytes = makeUniqueNoThrow<uint8_t[]>(sz);
+  if (!rt->wasmBytes) {
+    f.close();
+    errorMessage = "Out of memory loading WASM module.";
+    teardownRuntime(/*callGuestExit=*/false);
+    return false;
+  }
+  rt->wasmBytesLen = sz;
+  const int nRead = f.read(rt->wasmBytes.get(), sz);
   f.close();
   if (nRead != static_cast<int>(sz)) {
     errorMessage = "Failed to read WASM file from SD.";
-    teardownRuntime();
+    teardownRuntime(/*callGuestExit=*/false);
     return false;
   }
 
   rt->env = m3_NewEnvironment();
   if (!rt->env) {
     errorMessage = "m3_NewEnvironment failed (OOM).";
-    teardownRuntime();
+    teardownRuntime(/*callGuestExit=*/false);
     return false;
   }
   rt->runtime = m3_NewRuntime(rt->env, WASM_EVAL_STACK_BYTES, rt);
   if (!rt->runtime) {
     errorMessage = "m3_NewRuntime failed (OOM).";
-    teardownRuntime();
+    teardownRuntime(/*callGuestExit=*/false);
     return false;
   }
 
-  M3Result res = m3_ParseModule(rt->env, &rt->module, rt->wasmBytes.data(), static_cast<uint32_t>(rt->wasmBytes.size()));
+  M3Result res =
+      m3_ParseModule(rt->env, &rt->module, rt->wasmBytes.get(), static_cast<uint32_t>(rt->wasmBytesLen));
   if (res) {
     errorMessage = std::string("Parse error: ") + res;
     teardownRuntime();
@@ -490,10 +610,11 @@ bool WasmAppActivity::initRuntime() {
   }
 
   if (rt->fnInit) {
+    ScopedWasmBudget budget(rt, WASM_INIT_BUDGET_MS);
     res = m3_CallV(rt->fnInit);
     if (res) {
       errorMessage = std::string("on_init trap: ") + res;
-      teardownRuntime();
+      teardownRuntime(/*callGuestExit=*/false);
       return false;
     }
   }
@@ -503,7 +624,7 @@ bool WasmAppActivity::initRuntime() {
 #endif
 }
 
-void WasmAppActivity::teardownRuntime() {
+void WasmAppActivity::teardownRuntime(const bool callGuestExit) {
 #ifndef SIMULATOR
   if (imuAcquired) {
     halTiltSensor.releaseAppSensor();
@@ -512,13 +633,17 @@ void WasmAppActivity::teardownRuntime() {
 #endif
 #if defined(CROSSINK_ENABLE_WASM_APPS) && CROSSINK_ENABLE_WASM_APPS
   if (!rt) return;
-  if (rt->fnExit && rt->runtime) {
+  if (callGuestExit && !forceExitRequested && rt->fnExit && rt->runtime) {
+    ScopedWasmBudget budget(rt, WASM_CALL_BUDGET_MS);
     m3_CallV(rt->fnExit);
   }
+  m3_SetYieldCallback(nullptr, nullptr);
   if (rt->runtime) m3_FreeRuntime(rt->runtime);
   if (rt->env) m3_FreeEnvironment(rt->env);
   delete rt;
   rt = nullptr;
+#else
+  (void)callGuestExit;
 #endif
 }
 
@@ -528,16 +653,35 @@ void WasmAppActivity::onEnter() {
   BootDiag::noteScreen(("wasm:" + manifest.id).c_str());
   lastTickMs = millis();
   backHeldSinceMs = 0;
-  initRuntime();
+  {
+    RenderLock lock(*this);
+    initRuntime();
+  }
   requestUpdate();
 }
 
 void WasmAppActivity::onExit() {
-  teardownRuntime();
+  {
+    RenderLock lock(*this);
+    teardownRuntime(!forceExitRequested && !renderTrapPending);
+  }
   Activity::onExit();
 }
 
 void WasmAppActivity::loop() {
+  {
+    RenderLock lock(*this);
+    if (renderTrapPending && rt) {
+      teardownRuntime(/*callGuestExit=*/false);
+      renderTrapPending = false;
+    }
+  }
+
+  if (forceExitRequested) {
+    finishAfterBackPress();
+    return;
+  }
+
   if (!errorMessage.empty() || !rt) {
     if (mappedInput.wasPressed(MappedInputManager::Button::Back) ||
         mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
@@ -552,6 +696,7 @@ void WasmAppActivity::loop() {
     if (backHeldSinceMs == 0) {
       backHeldSinceMs = millis();
     } else if (millis() - backHeldSinceMs >= FORCE_EXIT_HOLD_MS) {
+      forceExitRequested = true;
       finishAfterBackPress();
       return;
     }
@@ -561,7 +706,8 @@ void WasmAppActivity::loop() {
 
   bool needsRedraw = false;
 
-  // Dispatch button presses in canonical order (0=UP,1=DOWN,2=LEFT,3=RIGHT,4=CONFIRM,5=BACK)
+  // Dispatch button presses in canonical order (0=UP,1=DOWN,2=LEFT,3=RIGHT,4=CONFIRM,5=BACK).
+  // Serialize all wasm3 runtime access with RenderLock so loop() and render() never race (APP-02).
   for (int32_t btnId = 0; btnId <= 5; ++btnId) {
     const auto btn = buttonForHostId(mappedInput, btnId);
     if (!mappedInput.wasPressed(btn)) continue;
@@ -571,16 +717,28 @@ void WasmAppActivity::loop() {
       return;
     }
     if (rt->fnInput) {
-      const M3Result res = m3_CallV(rt->fnInput, btnId, int32_t{1});
-      if (res) {
-        errorMessage = std::string("on_input trap: ") + res;
-        teardownRuntime();
-        requestUpdate();
+      int32_t action = 0;
+      M3Result res = m3Err_none;
+      {
+        RenderLock lock(*this);
+        if (!rt || !rt->fnInput || renderTrapPending) return;
+        ScopedWasmBudget budget(rt, WASM_CALL_BUDGET_MS);
+        res = m3_CallV(rt->fnInput, btnId, int32_t{1});
+        if (!res && m3_GetRetCount(rt->fnInput) > 0) {
+          m3_GetResultsV(rt->fnInput, &action);
+        }
+        if (res) {
+          errorMessage = std::string("on_input trap: ") + res;
+          teardownRuntime(/*callGuestExit=*/false);
+        }
+      }
+      if (forceExitRequested) {
+        finishAfterBackPress();
         return;
       }
-      int32_t action = 0;
-      if (m3_GetRetCount(rt->fnInput) > 0) {
-        m3_GetResultsV(rt->fnInput, &action);
+      if (res) {
+        requestUpdate();
+        return;
       }
       if (action == 2 || exitPending) {
         finishAfterBackPress();
@@ -612,21 +770,33 @@ void WasmAppActivity::loop() {
   }
 
   // Optional periodic on_tick(dt_ms)
-  if (rt->fnTick) {
+  if (rt && rt->fnTick) {
     const unsigned long now = millis();
     if (now - lastTickMs >= WASM_TICK_INTERVAL_MS) {
       const int32_t dt = static_cast<int32_t>(now - lastTickMs);
       lastTickMs = now;
-      const M3Result res = m3_CallV(rt->fnTick, dt);
-      if (res) {
-        errorMessage = std::string("on_tick trap: ") + res;
-        teardownRuntime();
-        requestUpdate();
+      int32_t action = 0;
+      M3Result res = m3Err_none;
+      {
+        RenderLock lock(*this);
+        if (!rt || !rt->fnTick || renderTrapPending) return;
+        ScopedWasmBudget budget(rt, WASM_CALL_BUDGET_MS);
+        res = m3_CallV(rt->fnTick, dt);
+        if (!res && m3_GetRetCount(rt->fnTick) > 0) {
+          m3_GetResultsV(rt->fnTick, &action);
+        }
+        if (res) {
+          errorMessage = std::string("on_tick trap: ") + res;
+          teardownRuntime(/*callGuestExit=*/false);
+        }
+      }
+      if (forceExitRequested) {
+        finishAfterBackPress();
         return;
       }
-      int32_t action = 0;
-      if (m3_GetRetCount(rt->fnTick) > 0) {
-        m3_GetResultsV(rt->fnTick, &action);
+      if (res) {
+        requestUpdate();
+        return;
       }
       if (action == 2 || exitPending) {
         finishAfterBackPress();
@@ -660,7 +830,7 @@ void WasmAppActivity::renderErrorScreen() {
 }
 
 void WasmAppActivity::render(RenderLock&&) {
-  if (!errorMessage.empty() || !rt) {
+  if (!errorMessage.empty() || !rt || renderTrapPending) {
     renderErrorScreen();
     return;
   }
@@ -668,11 +838,16 @@ void WasmAppActivity::render(RenderLock&&) {
 #if defined(CROSSINK_ENABLE_WASM_APPS) && CROSSINK_ENABLE_WASM_APPS
   frameFlushedByGuest = false;
   rt->inRender = true;
-  const M3Result res = m3_CallV(rt->fnRender);
+  M3Result res = m3Err_none;
+  {
+    ScopedWasmBudget budget(rt, WASM_CALL_BUDGET_MS);
+    res = m3_CallV(rt->fnRender);
+  }
   rt->inRender = false;
   if (res) {
+    // Never free the runtime on the render task; mark trapped so loop() tears it down cleanly.
     errorMessage = std::string("on_render trap: ") + res;
-    teardownRuntime();
+    renderTrapPending = true;
     renderErrorScreen();
     return;
   }

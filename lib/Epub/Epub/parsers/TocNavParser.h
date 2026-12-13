@@ -19,7 +19,7 @@ class TocNavParser final : public Print {
     IN_ANCHOR,   // Inside <a>
   };
 
-  const std::string& baseContentPath;
+  std::string baseContentPath;
   size_t remainingSize;
   XML_Parser parser = nullptr;
   ParserState state = START;

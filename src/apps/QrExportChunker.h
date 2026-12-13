@@ -6,13 +6,16 @@
 #include <string>
 #include <vector>
 
+#include "util/QrCapacity.h"
+
 namespace apps {
 
 // Split an arbitrary UTF-8 string into phone-scannable QR payloads.
 // - Single-page payloads (<= maxChunkBytes) are emitted verbatim with zero wrapper.
 // - Multi-page payloads are prefixed with "CIQR:<page>/<total>\n" while staying <= maxChunkBytes
 //   and never splitting inside a multi-byte UTF-8 sequence.
-inline std::vector<std::string> chunkQrPayload(const std::string& payload, const size_t maxChunkBytes = 320) {
+inline std::vector<std::string> chunkQrPayload(const std::string& payload,
+                                               const size_t maxChunkBytes = QrUtils::DEFAULT_QR_EXPORT_CHUNK_BYTES) {
   std::vector<std::string> out;
   if (payload.empty()) {
     return out;
@@ -23,7 +26,7 @@ inline std::vector<std::string> chunkQrPayload(const std::string& payload, const
     return out;
   }
 
-  // Reserve 16 bytes for "CIQR:99/99\n" header so every page stays cleanly under Version 10 capacity.
+  // Reserve 16 bytes for "CIQR:9999/9999\n" header so every page stays cleanly under Version 10 capacity (271 B).
   const size_t bodyCap = limit > 16 ? (limit - 16) : 48;
   std::vector<std::string> slices;
   size_t pos = 0;

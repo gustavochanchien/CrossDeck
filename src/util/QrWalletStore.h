@@ -9,6 +9,8 @@ namespace qrwallet {
 constexpr const char* QR_WALLET_FILE = "/.crossink/qr_wallet.json";
 constexpr size_t MAX_QR_ITEMS = 40;
 constexpr size_t MAX_QR_PAYLOAD_BYTES = 512;
+// Unified read/write file ceiling so a full 40-item wallet can always be read back.
+constexpr size_t QR_WALLET_MAX_FILE_BYTES = 32768;
 
 struct QrItem {
   std::string id;

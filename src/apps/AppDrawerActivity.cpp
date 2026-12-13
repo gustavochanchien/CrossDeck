@@ -247,7 +247,9 @@ const char* AppDrawerActivity::tabTitle(const int tab) {
 }
 
 void AppDrawerActivity::filterItems() {
-  items = AppRegistry::instance().visibleApps(tabCategoryFilter());
+  auto& reg = AppRegistry::instance();
+  seenGeneration = reg.generation();
+  items = reg.visibleApps(tabCategoryFilter());
   const int totalSlots = static_cast<int>(items.size()) + 1;  // +1 for App Manager card
   if (selectedIdx >= totalSlots) selectedIdx = std::max(0, totalSlots - 1);
 }
@@ -287,6 +289,10 @@ void AppDrawerActivity::launchSelected() {
 }
 
 void AppDrawerActivity::loop() {
+  if (AppRegistry::instance().generation() != seenGeneration) {
+    filterItems();
+    requestUpdate();
+  }
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
     // The drawer is always the root screen (goToAppDrawer replaces): go Home
     // onto its Apps entry. A plain finish() pops it first, so Home could not

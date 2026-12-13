@@ -1,6 +1,7 @@
 #include "QrWalletActivity.h"
 
 #include <GfxRenderer.h>
+#include <I18n.h>
 
 #include <algorithm>
 #include <cstdio>
@@ -215,7 +216,9 @@ void QrWalletActivity::renderFullQr() {
 
   // Clean quiet zone around scannable 1-bit QR code
   renderer.fillRect(qrX - 12, qrY - 12, qrSize + 24, qrSize + 24, false);
-  QrUtils::drawQrCode(renderer, Rect(qrX, qrY, qrSize, qrSize), item.payload);
+  if (!QrUtils::drawQrCode(renderer, Rect(qrX, qrY, qrSize, qrSize), item.payload)) {
+    renderer.drawCenteredText(UI_10_FONT_ID, qrY + qrSize / 2 - 10, tr(STR_QR_TOO_LARGE), true);
+  }
 
   const std::string preview = renderer.truncatedText(SMALL_FONT_ID, item.payload.c_str(), contentW);
   const int pw = renderer.getTextWidth(SMALL_FONT_ID, preview.c_str());

@@ -543,7 +543,12 @@ bool Fb2::parseSource(const ParsePass parsePass) {
 void XMLCALL Fb2::startElement(void* userData, const XML_Char* name, const XML_Char** atts) {
   auto* self = static_cast<Fb2*>(userData);
   if (self->stopRequested) return;
+  constexpr int MAX_FB2_ELEMENT_DEPTH = 64;
   self->depth++;
+  if (self->depth > MAX_FB2_ELEMENT_DEPTH) {
+    self->fail("XML element nesting exceeds maximum depth");
+    return;
+  }
   const char* tag = localName(name);
   switch (self->pass) {
     case ParsePass::Metadata:
@@ -656,7 +661,13 @@ void Fb2::startDescriptionElement(const char* tag, const XML_Char** atts) {
     inCoverpage = true;
   } else if (inCoverpage && isTag(tag, "image") && coverImageId.empty()) {
     const char* href = getAttribute(atts, "href");
-    if (href) coverImageId = href[0] == '#' ? href + 1 : href;
+    if (href) {
+      const char* idStart = href[0] == '#' ? href + 1 : href;
+      constexpr size_t MAX_IMAGE_ID_BYTES = 256;
+      size_t n = 0;
+      while (n < MAX_IMAGE_ID_BYTES && idStart[n] != '\0') ++n;
+      coverImageId.assign(idStart, n);
+    }
   }
 }
 
@@ -823,9 +834,13 @@ void Fb2::scanStart(const char* tag, const XML_Char** atts) {
       binaryDepth = depth;
       const char* id = getAttribute(atts, "id");
       const int type = classifyImage(getAttribute(atts, "content-type"));
-      if (id && id[0] && type >= 0 && findImage(id) < 0) {
+      constexpr size_t MAX_FB2_IMAGES = 512;
+      constexpr size_t MAX_IMAGE_ID_BYTES = 256;
+      if (id && id[0] && type >= 0 && images.size() < MAX_FB2_IMAGES && findImage(id) < 0) {
+        size_t n = 0;
+        while (n < MAX_IMAGE_ID_BYTES && id[n] != '\0') ++n;
         ImageInfo image;
-        image.id = id;
+        image.id.assign(id, n);
         image.type = static_cast<uint8_t>(type);
         images.push_back(std::move(image));
       }

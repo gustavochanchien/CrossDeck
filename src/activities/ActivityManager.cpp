@@ -1,5 +1,7 @@
 #include "ActivityManager.h"
 
+#include "util/TaskWatchdog.h"
+
 #include <BlePageTurner.h>
 #include <BoardConfig.h>
 #include <FontCacheManager.h>
@@ -30,6 +32,7 @@
 #include "library/LibraryListActivity.h"
 #include "network/CrossPointWebServerActivity.h"
 #include "network/UsbDriveActivity.h"
+#include "network/UsbSerialTransferActivity.h"
 #include "plugins/PluginCatalogActivity.h"
 #include "reader/ReaderActivity.h"
 #include "reader/RemoteTurnGate.h"
@@ -84,8 +87,13 @@ void ActivityManager::renderTaskTrampoline(void* param) {
 }
 
 void ActivityManager::renderTaskLoop() {
+  subscribeCurrentTaskToWatchdog();
   while (true) {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    // Bounded wait keeps the task watchdog fed while idle; a render that genuinely
+    // wedges past the 30 s timeout trips TWDT and reboots to the crash screen (BOOT-06).
+    const uint32_t notified = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
+    resetTaskWatchdogIfSubscribed();
+    if (notified == 0) continue;
     // Acquire the lock before reading currentActivity to avoid a TOCTOU race
     // where the main task deletes the activity between the null-check and render().
     RenderLock lock;
@@ -99,6 +107,7 @@ void ActivityManager::renderTaskLoop() {
       char activityName[24];
       snprintf(activityName, sizeof(activityName), "%s", currentActivity->name.c_str());
       currentActivity->render(std::move(lock));
+      resetTaskWatchdogIfSubscribed();
       const auto& bench = renderer.lastFrameBench();
       if (bench.frameSeq != prevFrameSeq) {
         const char* modeStr = (bench.refreshMode == HalDisplay::FULL_REFRESH)   ? "FULL"
@@ -376,6 +385,19 @@ void ActivityManager::goToUsbDrive() {
 #endif
 }
 
+void ActivityManager::goToUsbSerialTransfer() {
+#if FREEINK_CAP_USB_SERIAL_TRANSFER
+  auto activity = makeUniqueNoThrow<UsbSerialTransferActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: USB Serial Transfer activity");
+    return;
+  }
+  replaceActivity(std::move(activity));
+#else
+  LOG_ERR("ACT", "USB Serial Transfer requested in a build without USB Serial Transfer capability");
+#endif
+}
+
 void ActivityManager::goToSettings(const SettingsSection openSection) {
   replaceActivity(std::make_unique<SettingsListActivity>(renderer, mappedInput, openSection));
 }
@@ -452,7 +474,7 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
       initialMenuItem = HomeMenuItem::PLUGINS;
     } else if (activityName == "OpdsBookBrowser") {
       initialMenuItem = HomeMenuItem::OPDS_BROWSER;
-    } else if (activityName == "CrossPointWebServer") {
+    } else if (activityName == "CrossPointWebServer" || activityName == "UsbSerialTransfer") {
       initialMenuItem = HomeMenuItem::FILE_TRANSFER;
     } else if (activityName == "Settings" || activityName == "SettingsList") {
       initialMenuItem = HomeMenuItem::SETTINGS_MENU;

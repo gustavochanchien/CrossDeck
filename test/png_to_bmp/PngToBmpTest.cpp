@@ -212,4 +212,31 @@ TEST_F(PngToBmpTest, PropagatesSharedWriterHeaderAndRowFailures) {
     EXPECT_EQ(output.bytes.size(), limit);
   }
 }
+
+TEST_F(PngToBmpTest, DecodesWideB4MangaPngAbove2048px) {
+  constexpr int WIDE = 2150;
+  Bytes png{137, 'P', 'N', 'G', 13, 10, 26, 10}, header;
+  appendBe32(header, WIDE);
+  appendBe32(header, HEIGHT);
+  header.insert(header.end(), {8, GRAY, 0, 0, 0});
+  appendChunk(png, "IHDR", header);
+
+  Bytes samples(WIDE * HEIGHT);
+  for (int y = 0; y < HEIGHT; ++y) {
+    for (int x = 0; x < WIDE; ++x) samples[y * WIDE + x] = (x < WIDE / 2) ? 0 : 255;
+  }
+  const Bytes raw = scanlines(samples, 8, WIDE);
+  uLongf size = compressBound(raw.size());
+  Bytes compressed(size);
+  ASSERT_EQ(compress(compressed.data(), &size, raw.data(), raw.size()), Z_OK);
+  compressed.resize(size);
+  appendChunk(png, "IDAT", compressed);
+  appendChunk(png, "IEND", {});
+
+  ASSERT_NO_FATAL_FAILURE(openPng(png));
+  Output output;
+  EXPECT_TRUE(PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(file, output, 1056, 1584, false, true));
+  EXPECT_GT(output.bytes.size(), 62u);
+  EXPECT_EQ(le32(output.bytes, 18), 1056u);
+}
 }  // namespace

@@ -181,6 +181,86 @@ TEST(ZMachineTest, StarterDontPanicFullPlaythroughAndSaveRestore) {
   EXPECT_EQ(vm2.readStatusBar().location, "Dark Bedroom");
 }
 
+namespace {
+
+std::vector<uint8_t> makeMinimalZ3Story(const std::vector<uint8_t>& code) {
+  constexpr uint16_t kCodeAddr = 0x0080;
+  std::vector<uint8_t> story(kCodeAddr + code.size(), 0);
+  story[0x00] = 3;  // Version 3
+  // High memory & static memory start at kCodeAddr
+  story[0x04] = static_cast<uint8_t>(kCodeAddr >> 8);
+  story[0x05] = static_cast<uint8_t>(kCodeAddr & 0xFF);
+  story[0x06] = static_cast<uint8_t>(kCodeAddr >> 8);  // Initial PC
+  story[0x07] = static_cast<uint8_t>(kCodeAddr & 0xFF);
+  story[0x0C] = 0x00;  // Globals at 0x0040
+  story[0x0D] = 0x40;
+  story[0x0E] = static_cast<uint8_t>(kCodeAddr >> 8);
+  story[0x0F] = static_cast<uint8_t>(kCodeAddr & 0xFF);
+  for (size_t i = 0; i < code.size(); ++i) story[kCodeAddr + i] = code[i];
+  return story;
+}
+
+}  // namespace
+
+TEST(ZMachineTest, TruncatedUnterminatedZStringDoesNotHangOrOom) {
+  // 0OP opcode 2 (print = 0xB2) followed by Z-string words WITHOUT the 0x8000 end bit, truncated at EOF.
+  std::vector<uint8_t> code = {0xB2, 0x19, 0xA6, 0x19, 0xA6};
+  const auto story = makeMinimalZ3Story(code);
+
+  zmachine::ZMachine vm;
+  ASSERT_TRUE(vm.loadFromMemory(story.data(), story.size()));
+  const auto st = vm.stepUntilInput(5000);
+  EXPECT_EQ(st, zmachine::RunState::Error);
+  EXPECT_LE(vm.outputBuffer().size(), 16u * 1024u);
+}
+
+TEST(ZMachineTest, PrintTableMassiveDimensionsAreBounded) {
+  // VAR opcode 30 (print_table = 0xFE), types: large, large, large, omitted = 0b00_00_00_11 = 0x03
+  // addr = 0x0000, w = 65535, h = 65535, followed by quit (0xBA).
+  std::vector<uint8_t> code = {0xFE, 0x03, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xBA};
+  const auto story = makeMinimalZ3Story(code);
+
+  zmachine::ZMachine vm;
+  ASSERT_TRUE(vm.loadFromMemory(story.data(), story.size()));
+  const auto st = vm.stepUntilInput(5000);
+  EXPECT_EQ(st, zmachine::RunState::Halted);
+  EXPECT_LE(vm.outputBuffer().size(), 16u * 1024u);
+}
+
+TEST(ZMachineTest, LongRunningTurnCompletesAcrossMultipleSlices) {
+  // Loop 30,000 times using global 0 (var 0x10):
+  //   dec_chk (2OP opcode 4, small+small = 0x04): var=0x10, value=0x00, branch-if-less to quit (+4)
+  //   jump (1OP opcode 12, large = 0x8C): offset -5 (0xFFFB) back to dec_chk
+  //   quit (0OP opcode 10 = 0xBA)
+  // First store 30000 (0x7530) into global 0: store (2OP opcode 13, small+large = 0x2D? Use 2OP var form 0xCD:
+  // types small(01), large(00), omitted(11), omitted(11) = 0x4F, var=0x10, val=0x7530)
+  std::vector<uint8_t> code = {
+      0xCD, 0x4F, 0x10, 0x75, 0x30,  // store global0, 30000 (offset 0..4)
+      0x04, 0x10, 0x00, 0xC5,        // dec_chk global0, 0 -> if < 0 branch +5 (to offset 12 = quit) (offset 5..8)
+      0x8C, 0xFF, 0xFA,              // jump -6 (from PC=12: 12 - 6 - 2? wait: PC after op is 12, 12 + (-5) - 2 = 5)
+      0xBA,                          // quit (offset 12)
+  };
+  // Check jump math: at offset 9, op=0x8C, operand=2 bytes -> pc becomes 12.
+  // Target = 12 + offset - 2 = 5 => offset = -5 = 0xFFFB.
+  code[10] = 0xFF;
+  code[11] = 0xFB;
+  // Check branch math: at offset 5, dec_chk (0x04, 0x10, 0x00, 0xC5) -> pc becomes 9.
+  // 0xC5 => branch on true, 1-byte offset = 5 => target = 9 + 5 - 2 = 12 (quit)!
+  const auto story = makeMinimalZ3Story(code);
+
+  zmachine::ZMachine vm;
+  ASSERT_TRUE(vm.loadFromMemory(story.data(), story.size()));
+  // Single 5,000-step slice must pause cleanly in Running state (not abandoned!)
+  EXPECT_EQ(vm.stepUntilInput(5000), zmachine::RunState::Running);
+  int slices = 1;
+  while (vm.state() == zmachine::RunState::Running && slices < 30) {
+    vm.stepUntilInput(5000);
+    ++slices;
+  }
+  EXPECT_EQ(vm.state(), zmachine::RunState::Halted);
+  EXPECT_GT(slices, 10);
+}
+
 TEST(GridNavTest, WrapsRowsOnLeftRightAndColumnsOnUpDown) {
   int c = 3, r = 0;  // top-right of 4x3 grid
   apps::GridNav::stepRight(c, r, 4, 3);

@@ -124,6 +124,29 @@ inline bool isAllowedOrigin(const char* originHeader, const char* hostHeader, co
   return true;
 }
 
+// Validate the HTTP Referer header (when present) by extracting its origin
+// ("scheme://host[:port]") and applying the same rules as isAllowedOrigin().
+inline bool isAllowedReferer(const char* refererHeader, const char* hostHeader, const char* localIp,
+                             const char* localHostname = nullptr) {
+  if (!refererHeader || !refererHeader[0]) return true;
+
+  size_t schemeLen = 0;
+  if (strncasecmp(refererHeader, "http://", 7) == 0) {
+    schemeLen = 7;
+  } else if (strncasecmp(refererHeader, "https://", 8) == 0) {
+    schemeLen = 8;
+  } else {
+    return false;
+  }
+
+  const char* p = refererHeader + schemeLen;
+  while (*p && *p != '/' && *p != '?' && *p != '#') ++p;
+  if (p == refererHeader + schemeLen) return false;
+
+  std::string originPart(refererHeader, static_cast<size_t>(p - refererHeader));
+  return isAllowedOrigin(originPart.c_str(), hostHeader, localIp, localHostname);
+}
+
 // Reject browser cross-site fetches (Sec-Fetch-Site: cross-site) targeting
 // mutating methods or device API/data endpoints, while preserving top-level
 // GET navigation from the hosted Companion PWA (e.g. http://192.168.4.1/#handoff=...).
@@ -135,6 +158,93 @@ inline bool isBlockedCrossSiteRequest(const char* secFetchSite, const bool isSaf
   if (strncmp(uri, "/download", 9) == 0) return true;
   if (strncmp(uri, "/plugin", 7) == 0) return true;
   return false;
+}
+
+// Reject browser state-changing requests sent in modes that skip CORS preflight
+// (fetch(..., {mode: 'no-cors'}) and HTML <form method="POST"> navigations).
+// Same-origin portal/companion requests use fetch/XHR (cors or same-origin),
+// and CLI/Calibre/WebDAV clients do not send Sec-Fetch-Mode.
+inline bool isBlockedFetchMode(const char* secFetchMode, const bool isSafeReadMethod) {
+  if (isSafeReadMethod || !secFetchMode || !secFetchMode[0]) return false;
+  return strcasecmp(secFetchMode, "no-cors") == 0 || strcasecmp(secFetchMode, "navigate") == 0;
+}
+
+enum class RequestDecision : uint8_t {
+  Allowed = 0,
+  ForbiddenHost,
+  CrossOrigin,
+  CrossSite,
+};
+
+// Single source of truth for HTTP request security checks, used both before
+// request bodies are streamed (canUpload/canRaw + START callbacks) and in the
+// post-parse middleware.
+inline RequestDecision evaluateRequestSecurity(const char* hostHeader, const char* originHeader,
+                                               const char* refererHeader, const char* secFetchSite,
+                                               const char* secFetchMode, const bool isSafeReadMethod, const char* uri,
+                                               const char* localIp, const char* localHostname = nullptr) {
+  if (!isAllowedHost(hostHeader, localIp, localHostname)) {
+    return RequestDecision::ForbiddenHost;
+  }
+  if (!isAllowedOrigin(originHeader, hostHeader, localIp, localHostname)) {
+    return RequestDecision::CrossOrigin;
+  }
+  if (!isSafeReadMethod && (!originHeader || !originHeader[0]) &&
+      !isAllowedReferer(refererHeader, hostHeader, localIp, localHostname)) {
+    return RequestDecision::CrossOrigin;
+  }
+  if (isBlockedCrossSiteRequest(secFetchSite, isSafeReadMethod, uri)) {
+    return RequestDecision::CrossSite;
+  }
+  if (isBlockedFetchMode(secFetchMode, isSafeReadMethod)) {
+    return RequestDecision::CrossSite;
+  }
+  return RequestDecision::Allowed;
+}
+
+inline bool isLoopbackHost(const char* host, size_t len) {
+  return equalsIgnoreCaseN(host, len, "localhost") || equalsIgnoreCaseN(host, len, "127.0.0.1") ||
+         equalsIgnoreCaseN(host, len, "[::1]");
+}
+
+// Validate one HTTP upgrade header on the port-81 WebSocket upload server.
+// Wire with "Host" as the mandatory header in onValidateHttpHeader():
+//  - Host must be non-empty and match this device (defeats DNS rebinding).
+//  - Origin, whenever present (all browsers send it), must match a local
+//    device origin; omitting Origin stays allowed for Calibre/CLI clients.
+//    Loopback origins (localhost / 127.0.0.1 / [::1]) are only accepted when
+//    the server itself is running on loopback (simulator), so a page served
+//    on http://localhost:<port> on a user's laptop cannot connect to a real
+//    device on the LAN.
+//  - Sec-Fetch-Site: cross-site and Sec-Fetch-Mode: no-cors are rejected.
+inline bool isAllowedWebSocketHeader(const char* headerName, const char* headerValue, const char* localIp,
+                                     const char* localHostname = nullptr) {
+  if (!headerName || !headerName[0]) return false;
+  if (strcasecmp(headerName, "Host") == 0) {
+    return headerValue && headerValue[0] && isAllowedHost(headerValue, localIp, localHostname);
+  }
+  if (strcasecmp(headerName, "Origin") == 0) {
+    if (!headerValue || !headerValue[0]) return false;
+    if (!isAllowedOrigin(headerValue, nullptr, localIp, localHostname)) return false;
+    const char* authority =
+        (strncasecmp(headerValue, "https://", 8) == 0) ? (headerValue + 8) : (headerValue + 7);
+    const char* originHost = nullptr;
+    size_t originLen = 0;
+    if (!extractHostName(authority, originHost, originLen)) return false;
+    while (originLen > 1 && originHost[originLen - 1] == '.') --originLen;
+    if (isLoopbackHost(originHost, originLen)) {
+      const size_t localLen = localIp ? strlen(localIp) : 0;
+      if (localLen > 0 && !isLoopbackHost(localIp, localLen)) return false;
+    }
+    return true;
+  }
+  if (strcasecmp(headerName, "Sec-Fetch-Site") == 0) {
+    return !headerValue || strcasecmp(headerValue, "cross-site") != 0;
+  }
+  if (strcasecmp(headerName, "Sec-Fetch-Mode") == 0) {
+    return !headerValue || strcasecmp(headerValue, "no-cors") != 0;
+  }
+  return true;
 }
 
 // Strip header-breaking characters from a filename placed inside
@@ -163,14 +273,65 @@ inline bool isSafeFileNameComponent(const char* name) {
   return len > 0;
 }
 
-// Generate an 8-character readable WPA2-PSK passphrase from random bytes using
-// an unambiguous 32-character alphabet (no 0/O/1/I/l confusion on e-ink).
-inline std::string formatHotspotPassphrase(const uint8_t randomBytes[8]) {
+inline constexpr size_t HOTSPOT_PASSPHRASE_LEN = 12;
+
+// Generate a 12-character readable WPA2-PSK passphrase (60 bits of entropy)
+// from random bytes using an unambiguous 32-character alphabet (no 0/O/1/I/l
+// confusion on e-ink).
+inline std::string formatHotspotPassphrase(const uint8_t randomBytes[HOTSPOT_PASSPHRASE_LEN]) {
   static constexpr char ALPHABET[33] = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
   std::string out;
-  out.reserve(8);
-  for (size_t i = 0; i < 8; ++i) {
+  out.reserve(HOTSPOT_PASSPHRASE_LEN);
+  for (size_t i = 0; i < HOTSPOT_PASSPHRASE_LEN; ++i) {
     out.push_back(ALPHABET[randomBytes[i] & 0x1Fu]);
+  }
+  return out;
+}
+
+// Redact the password field (P:...) of a WIFI: QR payload before returning it
+// over HTTP (GET/POST /api/qr), while preserving SSID/type metadata for UI lists.
+// Handles ZXing backslash-escaped semicolons (\;) and backslashes (\\).
+inline std::string redactQrPayload(const std::string& payload) {
+  if (payload.size() < 5 || strncasecmp(payload.c_str(), "WIFI:", 5) != 0) {
+    return payload;
+  }
+  std::string out;
+  out.reserve(payload.size() + 16);
+  out.append(payload, 0, 5);
+  size_t i = 5;
+  while (i < payload.size()) {
+    // Parse one field "KEY:VALUE;" (terminated by an unescaped ';').
+    const size_t fieldStart = i;
+    size_t colon = std::string::npos;
+    bool escaped = false;
+    while (i < payload.size()) {
+      const char c = payload[i];
+      if (escaped) {
+        escaped = false;
+      } else if (c == '\\') {
+        escaped = true;
+      } else if (c == ':' && colon == std::string::npos) {
+        colon = i;
+      } else if (c == ';') {
+        break;
+      }
+      ++i;
+    }
+    const size_t fieldEnd = i;
+    const bool hasSemi = (i < payload.size() && payload[i] == ';');
+    if (hasSemi) ++i;
+
+    if (colon != std::string::npos && colon == fieldStart + 1 &&
+        (payload[fieldStart] == 'P' || payload[fieldStart] == 'p')) {
+      out.push_back(payload[fieldStart]);
+      out.push_back(':');
+      if (fieldEnd > colon + 1) {
+        out.append("[redacted]");
+      }
+    } else {
+      out.append(payload, fieldStart, fieldEnd - fieldStart);
+    }
+    if (hasSemi) out.push_back(';');
   }
   return out;
 }

@@ -25,7 +25,17 @@ struct WifiCredentialSummary {
  */
 class WifiCredentialStore : public PersistableStore<WifiCredentialStore> {
  private:
+  struct ForeignCredential {
+    std::string ssid;
+    std::string passwordObf;
+    bool hasPasswordLen = false;
+    size_t passwordLen = 0;
+    bool hasPasswordCrc32 = false;
+    uint32_t passwordCrc32 = 0;
+  };
+
   std::vector<WifiCredential> credentials;
+  std::vector<ForeignCredential> foreignCredentials;
   std::string lastConnectedSsid;
   // Protects the in-memory strings independently of PersistableStore's file
   // serialization mutex. Readers only hold this briefly and never wait on SD

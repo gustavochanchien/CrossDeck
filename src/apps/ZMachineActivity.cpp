@@ -22,6 +22,8 @@ constexpr const char* kSavesDir = "/.crossink/zmachine_saves";
 constexpr const char* kSeedMarker = "/.crossink/.games_seeded";
 constexpr const char* kStarterPath = "/games/Dont Panic.z3";
 constexpr size_t kMaxTranscriptLines = 180;
+constexpr uint32_t kVmSliceBudget = 5000;
+constexpr uint32_t kMaxTurnWorkBudget = 400000;
 
 constexpr const char* kQuickCommands[] = {
     "Type...",
@@ -166,12 +168,43 @@ void ZMachineActivity::flushVmOutput() {
   }
 }
 
+void ZMachineActivity::stepVmSlice() {
+  if (vm.state() != zmachine::RunState::Running) return;
+  const bool hadOutput = !vm.outputBuffer().empty();
+  vm.stepUntilInput(kVmSliceBudget);
+  const uint32_t work = vm.lastStepWork();
+  turnWorkUsed += (work > 0) ? work : kVmSliceBudget;
+  const bool gotOutput = !vm.outputBuffer().empty() || hadOutput;
+  flushVmOutput();
+
+  if (vm.state() == zmachine::RunState::Running && turnWorkUsed >= kMaxTurnWorkBudget) {
+    vm.abortWithError("Story exceeded step budget (possible infinite loop)");
+  }
+
+  if (vm.state() != zmachine::RunState::Running) {
+    turnWorkUsed = 0;
+    workingBannerShown = false;
+    if (pendingSaveRefresh && activeStory >= 0 && activeStory < static_cast<int>(stories.size())) {
+      stories[static_cast<size_t>(activeStory)].hasSave =
+          Storage.exists(stories[static_cast<size_t>(activeStory)].savePath.c_str());
+    }
+    pendingSaveRefresh = false;
+    dirty = true;
+  } else if (!workingBannerShown || gotOutput) {
+    workingBannerShown = true;
+    dirty = true;
+  }
+}
+
 bool ZMachineActivity::openStory(const int idx) {
   if (idx < 0 || idx >= static_cast<int>(stories.size())) return false;
   activeStory = idx;
   transcript.clear();
   scrollFromBottom = 0;
   bannerMsg.clear();
+  turnWorkUsed = 0;
+  workingBannerShown = false;
+  pendingSaveRefresh = false;
   cmdIdx = 1;  // Default highlight to "look" or "light" (quick-tap ready)
 
   const auto& st = stories[static_cast<size_t>(idx)];
@@ -179,9 +212,8 @@ bool ZMachineActivity::openStory(const int idx) {
     bannerMsg = "Load error: " + vm.errorMessage();
     return false;
   }
-  vm.stepUntilInput();
-  flushVmOutput();
   mode = Mode::Playing;
+  stepVmSlice();
   dirty = true;
   return true;
 }
@@ -195,8 +227,9 @@ void ZMachineActivity::submitCommand(const std::string& cmd) {
   if (vm.state() == zmachine::RunState::WaitingChar) {
     const uint8_t ch = cmd.empty() ? static_cast<uint8_t>('\r') : static_cast<uint8_t>(cmd[0]);
     vm.submitChar(ch);
-    vm.stepUntilInput();
-    flushVmOutput();
+    turnWorkUsed = 0;
+    workingBannerShown = false;
+    stepVmSlice();
     dirty = true;
     return;
   }
@@ -209,11 +242,10 @@ void ZMachineActivity::submitCommand(const std::string& cmd) {
     appendWrappedText("> " + cmd);
   }
   if (vm.submitLine(cmd)) {
-    vm.stepUntilInput();
-    flushVmOutput();
-    if (toLowerCopy(cmd) == "save" && activeStory >= 0 && activeStory < static_cast<int>(stories.size())) {
-      stories[static_cast<size_t>(activeStory)].hasSave = Storage.exists(stories[static_cast<size_t>(activeStory)].savePath.c_str());
-    }
+    turnWorkUsed = 0;
+    workingBannerShown = false;
+    pendingSaveRefresh = (toLowerCopy(cmd) == "save");
+    stepVmSlice();
   }
   dirty = true;
 }
@@ -273,12 +305,25 @@ void ZMachineActivity::loop() {
       }
     }
   } else {
-    // Playing mode
+    // Playing mode — always check Back first so long/looping stories can be exited immediately.
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       vm.close();
+      turnWorkUsed = 0;
+      workingBannerShown = false;
+      pendingSaveRefresh = false;
       scanStories();
       mode = Mode::StoryList;
       dirty = true;
+    } else if (vm.state() == zmachine::RunState::Running) {
+      if (mappedInput.wasPressed(navUp)) {
+        const int maxScroll = std::max(0, static_cast<int>(transcript.size()) - 10);
+        scrollFromBottom = std::min(maxScroll, scrollFromBottom + 6);
+        dirty = true;
+      } else if (mappedInput.wasPressed(navDown)) {
+        scrollFromBottom = std::max(0, scrollFromBottom - 6);
+        dirty = true;
+      }
+      stepVmSlice();
     } else if (mappedInput.wasPressed(navLeft)) {
       cmdIdx = (cmdIdx + kQuickCommandCount - 1) % kQuickCommandCount;
       dirty = true;
@@ -420,7 +465,10 @@ void ZMachineActivity::renderPlaying() const {
   const int bw = w - 56;
   renderer.drawRoundedRect(bx, cmdBarY, bw, cmdBarH, 2, 8, true);
 
-  if (vm.state() == zmachine::RunState::Halted) {
+  if (vm.state() == zmachine::RunState::Running) {
+    renderer.drawCenteredText(UI_10_FONT_ID, cmdBarY + 12, "Working... (Back to cancel)", true,
+                              EpdFontFamily::BOLD);
+  } else if (vm.state() == zmachine::RunState::Halted) {
     renderer.drawCenteredText(UI_10_FONT_ID, cmdBarY + 12, "Story ended — press Select to restart", true,
                               EpdFontFamily::BOLD);
   } else if (vm.state() == zmachine::RunState::Error) {

@@ -335,6 +335,7 @@ void ZMachine::emitChar(const uint8_t zscii) {
     return;
   }
   if (activeWindow != 0) return;  // Keep upper-window cursor drawing out of main transcript
+  if (outBuf.size() >= MAX_OUT_BUF) return;
   if (zscii == 13 || zscii == 10) {
     outBuf.push_back('\n');
   } else if (zscii >= 32 && zscii <= 126) {
@@ -348,22 +349,29 @@ void ZMachine::emitString(const std::string& s) {
   }
 }
 
-uint32_t ZMachine::decodeZString(uint32_t addr, std::string& out, const int depth) {
+uint32_t ZMachine::decodeZString(uint32_t addr, std::string& out, const int depth, const size_t maxOutLen,
+                                 const size_t maxWords) {
   if (depth > 4) return addr;
+  if (addr >= storySize || storySize - addr < 2u) return addr;
+  const size_t outLimit = (depth == 0) ? (out.size() + maxOutLen) : maxOutLen;
   int shift = 0;
   int abbrevMode = 0;
   int tenBitState = 0;
   uint16_t tenBitVal = 0;
+  size_t wordsRead = 0;
 
-  while (true) {
+  while (wordsRead < maxWords && addr < storySize && storySize - addr >= 2u && out.size() < outLimit) {
     const uint16_t w = readWord(addr);
     addr += 2;
+    ++wordsRead;
+    ++stepWork;
     const uint8_t zs[3] = {
         static_cast<uint8_t>((w >> 10) & 0x1Fu),
         static_cast<uint8_t>((w >> 5) & 0x1Fu),
         static_cast<uint8_t>(w & 0x1Fu),
     };
     for (uint8_t z : zs) {
+      if (out.size() >= outLimit) break;
       if (tenBitState == 1) {
         tenBitVal = static_cast<uint16_t>(z << 5);
         tenBitState = 2;
@@ -378,8 +386,11 @@ uint32_t ZMachine::decodeZString(uint32_t addr, std::string& out, const int dept
       }
       if (abbrevMode > 0) {
         const uint16_t idx = static_cast<uint16_t>((abbrevMode - 1) * 32 + z);
-        const uint16_t wordAddr = readWord(static_cast<uint32_t>(abbrevAddr) + idx * 2u);
-        decodeZString(static_cast<uint32_t>(wordAddr) * 2u, out, depth + 1);
+        const uint32_t entryAddr = static_cast<uint32_t>(abbrevAddr) + idx * 2u;
+        if (abbrevAddr != 0 && entryAddr + 1u < storySize) {
+          const uint16_t wordAddr = readWord(entryAddr);
+          decodeZString(static_cast<uint32_t>(wordAddr) * 2u, out, depth + 1, outLimit, maxWords);
+        }
         abbrevMode = 0;
         continue;
       }
@@ -747,9 +758,10 @@ uint16_t ZMachine::getPropLenFromDataAddr(const uint32_t dataAddr) {
 
 void ZMachine::printObjectName(const uint16_t obj, std::string& out) {
   const uint32_t pt = propTableAddr(obj);
-  if (pt == 0) return;
-  if (readByte(pt) == 0) return;
-  decodeZString(pt + 1u, out);
+  if (pt == 0 || pt >= storySize) return;
+  const uint8_t wordCount = readByte(pt);
+  if (wordCount == 0) return;
+  decodeZString(pt + 1u, out, 0, MAX_DECODED_ZSTRING, wordCount);
 }
 
 StatusBar ZMachine::readStatusBar() {
@@ -767,6 +779,10 @@ StatusBar ZMachine::readStatusBar() {
 // Instruction Execution
 // ============================================================================
 bool ZMachine::execInstruction() {
+  if (pc >= storySize) {
+    fail("PC past end of story");
+    return false;
+  }
   const uint8_t opByte = readByte(pc++);
   uint16_t ops[8] = {0};
   uint8_t opCount = 0;
@@ -1199,6 +1215,7 @@ bool ZMachine::execInstruction() {
         const uint8_t stride = static_cast<uint8_t>(formByte & 0x7Fu);
         uint16_t found = 0;
         for (uint16_t i = 0; i < len; ++i) {
+          if ((i & 7u) == 0) ++stepWork;
           const uint16_t addr = static_cast<uint16_t>(table + i * stride);
           const uint16_t val = isWord ? readWord(addr) : readByte(addr);
           if (val == x) {
@@ -1221,8 +1238,10 @@ bool ZMachine::execInstruction() {
         tokenizeText(ops[0], ops[1], opCount >= 3 ? ops[2] : 0, opCount >= 4 && ops[3] != 0);
         break;
       case 28: {  // encode_text
+        const uint16_t len = std::min<uint16_t>(ops[1], 256u);
         std::string w;
-        for (uint16_t i = 0; i < ops[1]; ++i) w.push_back(static_cast<char>(readByte(ops[0] + ops[2] + i)));
+        w.reserve(len);
+        for (uint16_t i = 0; i < len; ++i) w.push_back(static_cast<char>(readByte(ops[0] + ops[2] + i)));
         uint8_t enc[6] = {0};
         encodeDictWord(w, enc);
         for (int i = 0; i < 6; ++i) writeByte(ops[3] + i, enc[i]);
@@ -1232,14 +1251,14 @@ bool ZMachine::execInstruction() {
         const uint16_t first = ops[0];
         const uint16_t second = ops[1];
         const int16_t sz = static_cast<int16_t>(ops[2]);
+        const uint16_t absSz = static_cast<uint16_t>(sz < 0 ? -sz : sz);
+        stepWork += absSz / 8u;
         if (second == 0) {
-          const uint16_t n = static_cast<uint16_t>(sz < 0 ? -sz : sz);
-          for (uint16_t i = 0; i < n; ++i) writeByte(first + i, 0);
+          for (uint16_t i = 0; i < absSz; ++i) writeByte(first + i, 0);
         } else if (sz > 0 && second > first) {
           for (int i = sz - 1; i >= 0; --i) writeByte(second + i, readByte(first + i));
         } else {
-          const uint16_t n = static_cast<uint16_t>(sz < 0 ? -sz : sz);
-          for (uint16_t i = 0; i < n; ++i) writeByte(second + i, readByte(first + i));
+          for (uint16_t i = 0; i < absSz; ++i) writeByte(second + i, readByte(first + i));
         }
         break;
       }
@@ -1249,11 +1268,17 @@ bool ZMachine::execInstruction() {
         const uint16_t h = (opCount >= 3) ? ops[2] : 1;
         const uint16_t skip = (opCount >= 4) ? ops[3] : 0;
         uint32_t cur = addr;
-        for (uint16_t r = 0; r < h; ++r) {
-          for (uint16_t c = 0; c < w; ++c) emitChar(readByte(cur++));
-          if (r + 1 < h) emitChar(13);
+        size_t emitted = 0;
+        const size_t maxReadable = std::max(storySize, dynRam.size());
+        for (uint16_t r = 0; r < h && emitted < MAX_PRINT_TABLE_CHARS && cur < maxReadable; ++r) {
+          for (uint16_t c = 0; c < w && emitted < MAX_PRINT_TABLE_CHARS && cur < maxReadable; ++c) {
+            emitChar(readByte(cur++));
+            ++emitted;
+          }
+          if (r + 1 < h && emitted < MAX_PRINT_TABLE_CHARS) emitChar(13);
           cur += skip;
         }
+        stepWork += static_cast<uint32_t>(emitted / 4u + 1u);
         break;
       }
       case 31:  // check_arg_count
@@ -1312,8 +1337,10 @@ bool ZMachine::execInstruction() {
 }
 
 RunState ZMachine::stepUntilInput(const uint32_t maxSteps) {
+  stepWork = 0;
   if (runState != RunState::Running) return runState;
-  for (uint32_t i = 0; i < maxSteps && runState == RunState::Running; ++i) {
+  while (stepWork < maxSteps && runState == RunState::Running) {
+    ++stepWork;
     if (!execInstruction()) break;
   }
   return runState;

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 // Matches order of PARAGRAPH_ALIGNMENT in CrossPointSettings
@@ -39,7 +41,9 @@ struct CssLength {
 
   // Resolve to int16_t pixels (for BlockStyle fields)
   [[nodiscard]] int16_t toPixelsInt16(const float emSize, const float containerWidth = 0) const {
-    return static_cast<int16_t>(toPixels(emSize, containerWidth));
+    const float px = toPixels(emSize, containerWidth);
+    if (!std::isfinite(px)) return 0;
+    return static_cast<int16_t>(std::clamp(px, -32768.0f, 32767.0f));
   }
 };
 

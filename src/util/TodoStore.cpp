@@ -27,6 +27,22 @@ std::string trimText(const std::string& s) {
   return out;
 }
 
+constexpr size_t kTodosMaxFileBytes = 32768;
+
+bool todosFilePresent() {
+  const std::string bak = std::string(TODOS_FILE) + ".bak";
+  return Storage.exists(TODOS_FILE) || Storage.exists(bak.c_str());
+}
+
+bool loadListForMutation(TodoList& out) {
+  if (loadList(out)) return true;
+  if (!todosFilePresent()) {
+    out = TodoList{};
+    return true;
+  }
+  return false;
+}
+
 }  // namespace
 
 std::string sanitizeTodoId(const std::string& raw) {
@@ -52,7 +68,7 @@ void sortItems(std::vector<TodoItem>& items) {
 bool loadList(TodoList& out) {
   out = TodoList{};
   std::string raw;
-  if (!Storage.readFileToString("TODO", TODOS_FILE, 16384, raw) || raw.empty()) {
+  if (!Storage.readFileToString("TODO", TODOS_FILE, kTodosMaxFileBytes, raw) || raw.empty()) {
     return false;
   }
   JsonDocument doc;
@@ -94,8 +110,12 @@ bool saveList(const TodoList& list) {
     o["updatedAt"] = item.updatedAt;
     count++;
   }
+  if (doc.overflowed()) return false;
+  const size_t expectedLen = measureJson(doc);
+  if (expectedLen == 0 || expectedLen > kTodosMaxFileBytes) return false;
   String encoded;
   serializeJson(doc, encoded);
+  if (encoded.length() != expectedLen) return false;
   return Storage.writeFile(TODOS_FILE, encoded);
 }
 
@@ -132,7 +152,7 @@ bool syncList(const TodoList& incoming, const bool replaceAll, TodoList* outMerg
     }
   } else {
     TodoList local;
-    loadList(local);
+    if (!loadListForMutation(local)) return false;
     std::map<std::string, TodoItem> byId;
     std::vector<std::string> order;
     for (const auto& item : local.items) {
@@ -169,7 +189,7 @@ bool addItem(const std::string& text, const uint8_t priority, TodoItem* outCreat
   const std::string cleanText = trimText(text);
   if (cleanText.empty()) return false;
   TodoList list;
-  loadList(list);
+  if (!loadListForMutation(list)) return false;
   if (list.items.size() >= MAX_TODO_ITEMS) return false;
 
   const int64_t ts = nowEpoch();

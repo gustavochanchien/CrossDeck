@@ -21,6 +21,7 @@ struct DirectPixelWriter {
   bool absolute = false;
   bool ditherBw = false;       // images on a B/W-only page: dither in BW, skip the gray planes
   uint16_t displayWidthBytes;  // Runtime framebuffer stride (X4: 100, X3: 99)
+  int displayWidth;            // Physical display width in pixels (for X bounds clip)
   // Active write target: for tiled grayscale, fb is the band scratch, originY is
   // the band's top physical row, and clipRows is the band height. Off-band
   // pixels are dropped. With no strip active these collapse to the full frame
@@ -50,6 +51,7 @@ struct DirectPixelWriter {
 
     const int phyW = renderer.getDisplayWidth();
     const int phyH = renderer.getDisplayHeight();
+    displayWidth = phyW;
 
     switch (renderer.getOrientation()) {
       case GfxRenderer::Portrait:
@@ -184,10 +186,13 @@ struct DirectPixelWriter {
     const int phyX = rowPhyXBase + logicalX * phyXStepX;
     const int phyY = rowPhyYBase + logicalX * phyYStepX;
 
-    // Band-local row. The unsigned compare drops both off-band pixels (strip
-    // mode) and any out-of-frame row (full-frame mode) in one branch.
+    // Band-local row & physical X bounds clip. Unsigned compares drop both
+    // negative and out-of-frame coordinates in one branch per axis.
     const int sy = phyY - originY;
-    if (static_cast<unsigned>(sy) >= static_cast<unsigned>(clipRows)) return;
+    if (static_cast<unsigned>(sy) >= static_cast<unsigned>(clipRows) ||
+        static_cast<unsigned>(phyX) >= static_cast<unsigned>(displayWidth)) {
+      return;
+    }
 
     const uint16_t byteIndex = static_cast<uint16_t>(sy * displayWidthBytes + (phyX >> 3));
     const uint8_t bitMask = 1 << (7 - (phyX & 7));

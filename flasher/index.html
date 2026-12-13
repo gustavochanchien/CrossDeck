@@ -278,24 +278,43 @@
     <div id="workspaceManager" class="manager-shell hidden">
       <div id="fsApiWarning" class="notice warn hidden" role="alert">
         <div>
-          <strong>Direct SD folder access requires Chrome, Edge, or Brave on desktop.</strong>
-          You can still explore the interface with <strong>Try Demo SD</strong>, or use your reader's wireless <strong>CrossDeck-XXXX</strong> hotspot (the name is shown on the device's Hotspot screen).
+          <strong>USB-C transfer and direct SD folder access require Chrome, Edge, or Brave on desktop.</strong>
+          You can still explore with <strong>Try Demo SD</strong>, use <code>scripts/crossdeck_usb_mount.py</code> over USB-C, or use your reader's wireless <strong>CrossDeck-XXXX</strong> hotspot.
         </div>
       </div>
+
+      <!-- Transfer Progress Bar & Status Banner (visible in both onboarding and connected views) -->
+      <div id="sdProgressWrap" class="progress-wrap sd-progress hidden" aria-live="polite">
+        <div class="progress-meta">
+          <span id="sdProgressLabel">Transferring…</span>
+          <span id="sdProgressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="sdProgressFill" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <div id="sdBanner" class="notice hidden" role="status"></div>
 
       <!-- Empty / Onboarding State (Shown when no SD card is open) -->
       <section id="sdEmptyPrompt" class="empty-stage">
         <img class="empty-icon" src="./icon.svg" alt="" aria-hidden="true" />
-        <h1>Open your CrossDeck microSD card</h1>
+        <h1>Manage your CrossDeck reader over USB-C or SD</h1>
         <p class="empty-copy">
-          Manage WASM apps, KV data, button layouts, Hub data, books, and portable backups right in your browser.
-          Everything runs locally — nothing is ever uploaded.
+          Plug in your Xteink X3 / X4 over USB-C (no SD ejection needed) or open a microSD folder to drag-and-drop
+          books, folders, WASM apps, settings, Hub data, and backups locally in your browser.
         </p>
         <div class="empty-actions">
-          <button id="sdOpenHeroBtn" class="btn btn-primary" type="button">Open SD Card Folder</button>
-          <button id="sdDemoHeroBtn" class="btn" type="button">Try Demo SD</button>
+          <button id="sdUsbHeroBtn" class="btn btn-primary" type="button">Connect via USB-C</button>
+          <button id="sdOpenHeroBtn" class="btn" type="button">Open SD Card Folder</button>
+          <button id="sdDemoHeroBtn" class="btn btn-ghost" type="button">Try Demo SD</button>
         </div>
+        <p class="empty-subhint">
+          On Xteink X3 / X4, open <strong>File Transfer &rarr; USB Transfer</strong> and connect a USB-C <strong>data</strong> cable
+          (ESP32-S3 USB Drive devices can use <strong>Open SD Card Folder</strong>).
+        </p>
         <div class="empty-status">
+          <span id="usbSupportPill" class="status-chip">Checking USB-C…</span>
           <span id="fsSupportPill" class="status-chip">Checking SD Access…</span>
         </div>
         <div class="empty-pillars">
@@ -325,18 +344,17 @@
           <div class="sd-source">
             <span id="sdConnDot" class="dot connected"></span>
             <strong id="sdConnHeadline">SD Card Connected</strong>
+            <span id="sdUsbBadge" class="tag accent hidden">USB-C</span>
             <span id="sdDemoBadge" class="tag accent hidden">Demo</span>
             <span id="sdConnDetail" class="sd-sub-inline"></span>
           </div>
           <div class="action-group">
+            <button id="sdUsbBtn" class="btn btn-sm btn-ghost" type="button">Connect USB-C</button>
             <button id="sdOpenBtn" class="btn btn-sm btn-ghost" type="button">Switch Folder</button>
             <button id="sdRefreshBtn" class="btn btn-sm btn-ghost" type="button">Refresh</button>
             <button id="sdCloseBtn" class="btn btn-sm btn-ghost" type="button">Close</button>
           </div>
         </div>
-
-        <!-- Dismissible Feedback Banner -->
-        <div id="sdBanner" class="notice hidden" role="status"></div>
 
         <!-- Sidebar + Focused Content Split -->
         <div class="sd-layout">
@@ -679,14 +697,20 @@
             <section id="sdPanel_files" class="pane hidden">
               <div class="pane-head">
                 <div>
-                  <h2>Books</h2>
-                  <p>EPUB, XTC/XTCH, TXT, and Markdown files ready to read.</p>
+                  <h2>Books &amp; Manga</h2>
+                  <p>Drag and drop EPUB, XTC/XTCH, TXT, FB2, or entire book/series folders into <code>/Books/</code>.</p>
                 </div>
                 <div class="action-group">
                   <span class="path-tag">/Books/</span>
-                  <label class="btn btn-sm btn-primary" for="booksUploadInput">+ Add Books</label>
-                  <input id="booksUploadInput" class="hidden" type="file" multiple accept=".epub,.xtc,.xtch,.txt,.md" />
+                  <label class="btn btn-sm btn-primary" for="booksUploadInput">+ Add Files</label>
+                  <input id="booksUploadInput" class="hidden" type="file" multiple accept=".epub,.xtc,.xtch,.txt,.md,.fb2,.bmp,.png,.jpg,.jpeg" />
+                  <label class="btn btn-sm" for="booksFolderInput">+ Add Folder</label>
+                  <input id="booksFolderInput" class="hidden" type="file" webkitdirectory directory multiple />
                 </div>
+              </div>
+              <div id="booksDropzone" class="dropzone sd-dropzone" tabindex="0" role="button" aria-label="Drop books or folders to copy to /Books/">
+                <strong>Drop books or folders here</strong>
+                <span>Supports multiple files and nested folders &middot; atomic CRC32 writes over USB-C</span>
               </div>
               <div id="booksFilesList" class="flat-list"></div>
 

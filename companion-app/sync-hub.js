@@ -171,11 +171,25 @@ async function fetchOpenMeteo14Day(lat, lon, location, unit = 'F') {
   };
 }
 
-export function initSyncHub({ showBanner, isConnected }) {
+export function initSyncHub({ showBanner, isConnected, getDevice }) {
   const $ = (id) => document.getElementById(id);
+  const WEATHER_DISABLED_SYNC_MSG = 'Synced clock! Enable Weather in Settings → Connectivity to sync weather.';
+  const WEATHER_DISABLED_DEVICE_MSG =
+    'Weather is disabled on device. Enable it in Settings → Connectivity → Weather.';
 
   let quickCards = loadQuickCards();
   let autoSyncedOnce = false;
+  let knownDeviceDecks = [];
+
+  function confirmDeckOverwriteIfCollision(deckId, deckName) {
+    const existing = knownDeviceDecks.find((d) => d.id === deckId);
+    if (existing && existing.name && existing.name !== deckName) {
+      return window.confirm(
+        `Deck ID "${deckId}" is already used on your X3 by "${existing.name}". Replace it with "${deckName}"?`
+      );
+    }
+    return true;
+  }
 
   // --- Clock & automatic cached weather sync on connect ---
   async function syncClockAndCachedWeather(quiet = true) {
@@ -192,11 +206,18 @@ export function initSyncHub({ showBanner, isConnected }) {
       });
     } catch (_) {}
 
+    const dev = typeof getDevice === 'function' ? getDevice() : null;
+    if (quiet && dev && dev.weatherEnabled === false) return;
+
     const cached = loadPhoneWeatherCache();
     if (cached && cached.days && cached.days.length) {
       try {
         const curRes = await fetch('/api/weather');
         const onDevice = curRes.ok ? await curRes.json() : {};
+        if (onDevice.enabled === false) {
+          if (!quiet) showBanner(WEATHER_DISABLED_SYNC_MSG, 'info');
+          return;
+        }
         const devEpoch = Number(onDevice.fetchedEpoch || 0);
         if (!devEpoch || Number(cached.fetchedEpoch || 0) > devEpoch) {
           const pushRes = await fetch('/api/weather', {
@@ -227,6 +248,7 @@ export function initSyncHub({ showBanner, isConnected }) {
       const data = await res.json();
       const st = data.stats || {};
       const decks = data.decks || [];
+      knownDeviceDecks = decks;
       if (summaryEl) {
         summaryEl.textContent = `${st.doneToday || 0}/${st.dailyGoal || 20} today · ${st.streakDays || 0}d streak`;
       }
@@ -318,15 +340,31 @@ export function initSyncHub({ showBanner, isConnected }) {
         const decks = await parseAnkiFile(file);
         if (!decks.length) throw new Error('No cards found in file.');
         let totalCards = 0;
+        let totalDropped = 0;
+        let uploadedDecks = 0;
         for (const deck of decks) {
+          if (!confirmDeckOverwriteIfCollision(deck.id, deck.name)) continue;
           if (statusEl) statusEl.textContent = `Uploading "${deck.name}" (${deck.cards.length} cards)…`;
-          await uploadDeckToReader(deck.id, deck.name, deck.cards, (pct) => {
+          const resp = await uploadDeckToReader(deck.id, deck.name, deck.cards, (pct) => {
             if (statusEl) statusEl.textContent = `Uploading "${deck.name}" (${pct}%)…`;
           });
-          totalCards += deck.cards.length;
+          uploadedDecks++;
+          totalCards += typeof resp?.total === 'number' ? resp.total : deck.cards.length;
+          if (resp?.dropped) totalDropped += resp.dropped;
         }
-        if (statusEl) statusEl.textContent = `Uploaded ${decks.length} deck(s) (${totalCards} cards)!`;
-        showBanner(`Imported ${totalCards} Anki cards to your X3!`, 'success');
+        if (uploadedDecks === 0) {
+          if (statusEl) statusEl.textContent = 'Import cancelled.';
+          return;
+        }
+        if (totalDropped > 0) {
+          if (statusEl) {
+            statusEl.textContent = `Uploaded ${uploadedDecks} deck(s) (${totalCards} cards; ${totalDropped} skipped).`;
+          }
+          showBanner(`Imported ${totalCards} cards (${totalDropped} card(s) could not be stored on device).`, 'error');
+        } else {
+          if (statusEl) statusEl.textContent = `Uploaded ${uploadedDecks} deck(s) (${totalCards} cards)!`;
+          showBanner(`Imported ${totalCards} Anki cards to your X3!`, 'success');
+        }
         refreshAnkiView();
       } catch (err) {
         if (statusEl) statusEl.textContent = '';
@@ -382,10 +420,16 @@ export function initSyncHub({ showBanner, isConnected }) {
         return;
       }
       const deckName = ($('quickDeckNameInput')?.value || '').trim() || 'My Flashcards';
+      const deckId = sanitizeDeckId(deckName);
+      if (!confirmDeckOverwriteIfCollision(deckId, deckName)) return;
       try {
         const numbered = quickCards.map((c, i) => ({ ...c, id: i + 1 }));
-        await uploadDeckToReader(sanitizeDeckId(deckName), deckName, numbered);
-        showBanner(`Sent "${deckName}" (${numbered.length} cards) to your X3!`, 'success');
+        const resp = await uploadDeckToReader(deckId, deckName, numbered);
+        if (resp?.dropped) {
+          showBanner(`Sent "${deckName}" (${resp.total} stored, ${resp.dropped} skipped).`, 'error');
+        } else {
+          showBanner(`Sent "${deckName}" (${numbered.length} cards) to your X3!`, 'success');
+        }
         refreshAnkiView();
       } catch (err) {
         showBanner(err.message || 'Upload failed', 'error');
@@ -439,6 +483,13 @@ export function initSyncHub({ showBanner, isConnected }) {
     const box = $(boxId);
     if (!box) return;
     box.textContent = '';
+    if (w && w.enabled === false) {
+      const disabled = document.createElement('div');
+      disabled.className = 'muted-center';
+      disabled.textContent = WEATHER_DISABLED_DEVICE_MSG;
+      box.appendChild(disabled);
+      return;
+    }
     if (!w || !w.days || !w.days.length) {
       const empty = document.createElement('div');
       empty.className = 'muted-center';
@@ -598,8 +649,13 @@ export function initSyncHub({ showBanner, isConnected }) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(cached),
           });
-          if (!res.ok) throw new Error('Reader rejected weather payload');
-          showBanner(`Pushed 14-day weather (${cached.location}) & exact clock to X3!`, 'success');
+          if (res.status === 403) {
+            showBanner(WEATHER_DISABLED_SYNC_MSG, 'info');
+          } else if (!res.ok) {
+            throw new Error('Reader rejected weather payload');
+          } else {
+            showBanner(`Pushed 14-day weather (${cached.location}) & exact clock to X3!`, 'success');
+          }
         } else {
           showBanner('Synced exact clock to X3! Fetch a city forecast while online to push weather.', 'success');
         }

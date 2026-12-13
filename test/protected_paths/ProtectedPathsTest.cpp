@@ -2,13 +2,20 @@
 
 #include "network/ProtectedPaths.h"
 
+using protectedpaths::isHiddenSegment;
 using protectedpaths::isPluginPath;
+using protectedpaths::isProtectedUserPath;
 using protectedpaths::isSensitivePath;
 
 TEST(ProtectedPaths, CredentialStoresAreSensitive) {
   EXPECT_TRUE(isSensitivePath("/.crosspoint/wifi.json"));
   EXPECT_TRUE(isSensitivePath("/.crosspoint/opds.json"));
   EXPECT_TRUE(isSensitivePath("/.crosspoint/koreader.json"));
+  EXPECT_TRUE(isSensitivePath("/.crosspoint/opds_tokens.json"));
+  EXPECT_TRUE(isSensitivePath("/.crosspoint/lcp_passphrases.json"));
+  EXPECT_TRUE(isSensitivePath("/.crosspoint/lcp_device.json"));
+  EXPECT_TRUE(isSensitivePath("/.crosspoint/opds_tokens.json.tmp"));
+  EXPECT_TRUE(isSensitivePath("/.crosspoint/LCP_DEVICE.JSON"));
   EXPECT_TRUE(isSensitivePath("/.crosspoint/wifi.json.tmp"));
   EXPECT_TRUE(isSensitivePath("/.CrossPoint/WIFI.json"));
   EXPECT_TRUE(isSensitivePath("/.crossink/qr_wallet.json"));
@@ -48,8 +55,38 @@ TEST(ProtectedPaths, EverythingElseStaysReachable) {
 TEST(ProtectedPaths, PluginPathRules) {
   EXPECT_FALSE(isPluginPath("/.crosspoint/plugins/../wifi.json"));
   EXPECT_FALSE(isPluginPath("/.crosspoint/./koreader.json"));
+  EXPECT_FALSE(isPluginPath("/.crosspoint/opds_tokens.json"));
+  EXPECT_FALSE(isPluginPath("/.crosspoint/lcp_passphrases.json"));
+  EXPECT_FALSE(isPluginPath("/.crosspoint/lcp_device.json"));
   EXPECT_FALSE(isPluginPath("relative/path"));
   EXPECT_FALSE(isPluginPath("/"));
   EXPECT_TRUE(isPluginPath("/.crosspoint/month-wallpaper.json"));
   EXPECT_TRUE(isPluginPath("/Books/new.epub"));
+}
+
+TEST(ProtectedPaths, UnifiedUserFileApiProtection) {
+  // Dot folders, traversal variants, and case-insensitive hidden system folders
+  EXPECT_TRUE(isProtectedUserPath("/.crosspoint"));
+  EXPECT_TRUE(isProtectedUserPath("/.crosspoint/anything.txt"));
+  EXPECT_TRUE(isProtectedUserPath("/.CROSSPOINT/sub"));
+  EXPECT_TRUE(isProtectedUserPath("/x/../.crosspoint/foo.epub"));
+  EXPECT_TRUE(isProtectedUserPath("/.crossink/qr_wallet.json"));
+  EXPECT_TRUE(isProtectedUserPath("/system volume information/IndexerVolumeGuid"));
+  EXPECT_TRUE(isProtectedUserPath("/SYSTEM VOLUME INFORMATION"));
+  EXPECT_TRUE(isProtectedUserPath("/xtcache/book.bmp"));
+  EXPECT_TRUE(isProtectedUserPath("/XTCache."));
+  EXPECT_TRUE(isProtectedUserPath("/CROSSP~1/opds_tokens.json"));
+  EXPECT_TRUE(isProtectedUserPath(""));
+
+  // Normal user books, folders, and root remain accessible
+  EXPECT_FALSE(isProtectedUserPath("/"));
+  EXPECT_FALSE(isProtectedUserPath("/Books"));
+  EXPECT_FALSE(isProtectedUserPath("/Books/novel.epub"));
+  EXPECT_FALSE(isProtectedUserPath("/./Books/novel.epub"));
+
+  // Case-insensitive hidden segment helper
+  EXPECT_TRUE(isHiddenSegment("system volume information", 25));
+  EXPECT_TRUE(isHiddenSegment("xtcache", 7));
+  EXPECT_TRUE(isHiddenSegment(" .hidden ", 9));
+  EXPECT_FALSE(isHiddenSegment("Books", 5));
 }

@@ -44,6 +44,8 @@ class ZMachine {
 
   // Execute instructions until the story needs input (WaitingLine/WaitingChar), quits, or hits maxSteps.
   RunState stepUntilInput(uint32_t maxSteps = 20000);
+  uint32_t lastStepWork() const { return stepWork; }
+  void abortWithError(const std::string& msg) { fail(msg); }
 
   // Supply player input when in WaitingLine / WaitingChar state.
   bool submitLine(const std::string& command);
@@ -68,6 +70,10 @@ class ZMachine {
   static constexpr size_t MAX_DYNAMIC_RAM = 48 * 1024;
   static constexpr size_t MAX_STACK = 512;
   static constexpr size_t MAX_FRAMES = 32;
+  static constexpr size_t MAX_DECODED_ZSTRING = 2048;
+  static constexpr size_t MAX_DECODED_ZWORDS = 2048;
+  static constexpr size_t MAX_OUT_BUF = 16 * 1024;
+  static constexpr size_t MAX_PRINT_TABLE_CHARS = 4096;
 
   struct CachePage {
     uint32_t pageNum = 0xFFFFFFFFu;
@@ -103,7 +109,8 @@ class ZMachine {
   void doReturn(uint16_t value);
 
   // Z-string decoding & dictionary tokenization
-  uint32_t decodeZString(uint32_t addr, std::string& out, int depth = 0);
+  uint32_t decodeZString(uint32_t addr, std::string& out, int depth = 0, size_t maxOutLen = MAX_DECODED_ZSTRING,
+                         size_t maxWords = MAX_DECODED_ZWORDS);
   void encodeDictWord(const std::string& word, uint8_t* outBytes) const;
   uint16_t lookupDictWord(uint32_t dictAddr, const std::string& word);
   void tokenizeText(uint32_t textBuf, uint32_t parseBuf, uint32_t dictAddr, bool flagUnknown);
@@ -177,6 +184,7 @@ class ZMachine {
   bool memStreamActive = false;
 
   RunState runState = RunState::Unloaded;
+  uint32_t stepWork = 0;
   std::string errMsg;
   std::string outBuf;
 };

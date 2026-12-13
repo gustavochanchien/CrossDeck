@@ -77,6 +77,7 @@ int32_t parseYmdToEpochDay(const char* ymd);
 const char* shortWeekdayFromYmd(const char* ymd);
 
 // Load/save /.crossink/weather.json
+bool hasCachedFileOnDisk();
 bool load(WeatherData& out);
 bool save(const WeatherData& data);
 
@@ -102,7 +103,7 @@ void toJson(const WeatherData& data, JsonDocument& doc);
 ResolvedWeather resolveNow();
 ResolvedWeather resolveForData(const WeatherData& data);
 
-// True if coordinates are configured and weather hasn't been fetched today yet (max 1x/day guard).
+// True if weather is enabled in Settings and weather hasn't been fetched today yet (max 1x/day guard).
 bool shouldAutoFetchToday(const WeatherData& data);
 
 // Human-readable short condition name for WMO code.

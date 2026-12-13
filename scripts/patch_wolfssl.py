@@ -18,6 +18,13 @@ OVERRIDES = f"""
    heap, and TLS cert verification allocates dozens at once. */
 #undef FP_MAX_BITS
 #define FP_MAX_BITS 8192
+/* Allow peers that serve cross-signed chains with an untrusted/retired root at
+   the top (e.g. archive.org sending Go Daddy Class 2 CA above Go Daddy Root G2,
+   or SSL.com/Let's Encrypt cross-signed chains) to validate against any trusted
+   root in TlsTrust while still strictly verifying the peer cert and chain. */
+#ifndef WOLFSSL_ALT_CERT_CHAINS
+#define WOLFSSL_ALT_CERT_CHAINS
+#endif
 /* Arduino-wolfSSL always defines DEBUG_WOLFSSL, but SecureClient turns the
    trace on only in FREEINK_WOLFSSL_DEBUG builds. Drop it otherwise so the trace
    code and strings are not linked. Set the flag for all sources (build_flags),

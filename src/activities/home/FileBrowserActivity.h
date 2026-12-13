@@ -18,6 +18,8 @@ class FileBrowserActivity final : public UiListActivity {
   enum class EntryAction : uint8_t { Open, Delete, Rename, Move, Favorite, SleepImage };
   static constexpr int MAX_ENTRY_ACTIONS = 6;
   bool removeDirFile(const std::string& fullPath);
+  void countFolderEntries(const std::string& fullPath, size_t& totalItems, size_t& hiddenItems, bool& capped) const;
+  void showFailurePopup(const char* message, bool reloadList = false);
   void showEntryActions();
   void runEntryAction(EntryAction action);
   void startRename();
@@ -41,6 +43,8 @@ class FileBrowserActivity final : public UiListActivity {
   // Files state
   std::string basepath = "/";
   std::vector<std::string> files;
+  size_t totalMatchingEntries = 0;
+  bool listingTruncated = false;
   std::unique_ptr<char[]> fileNameBuffer;
   OptionPopup optionPopup;
 
@@ -52,7 +56,7 @@ class FileBrowserActivity final : public UiListActivity {
   // when the contiguous blocks no longer fit). The label/value strings for
   // the row being laid out live in these scratch buffers; the provider
   // contract only needs them valid until the next provideRow() call.
-  static constexpr size_t ROW_NAME_BUF_SIZE = 512;  // NAME_BUFFER_SIZE + "[]" + terminator slack
+  static constexpr size_t ROW_NAME_BUF_SIZE = 776;  // MAX_FAT_UTF8_NAME_BUF (768) + "[]" + terminator slack
   char rowNameBuf[ROW_NAME_BUF_SIZE]{};
   char rowExtBuf[16]{};
   static void provideRow(void* ctx, uint16_t index, freeink::ui::ListItem& item);
