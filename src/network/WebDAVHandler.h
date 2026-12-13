@@ -5,6 +5,8 @@
 
 class WebDAVHandler : public RequestHandler {
  public:
+  explicit WebDAVHandler(bool apMode = false) : _apMode(apMode) {}
+
   // RequestHandler interface
   bool canHandle(WebServer& server, HTTPMethod method, const String& uri) override;
   bool canRaw(WebServer& server, const String& uri) override;
@@ -12,6 +14,9 @@ class WebDAVHandler : public RequestHandler {
   bool handle(WebServer& server, HTTPMethod method, const String& uri) override;
 
  private:
+  bool _apMode = false;
+  bool isRequestAllowed(WebServer& server, const String& uri) const;
+
   // PUT streaming state (raw() is called in chunks)
   HalFile _putFile;
   String _putPath;

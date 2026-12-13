@@ -360,9 +360,9 @@ class CrossPointWebServer::RouteHandler final : public RequestHandler {
   bool canHandle(WebServer&, const HTTPMethod method, const String& uri) override {
     return find(method, uri) != nullptr;
   }
-  bool canUpload(WebServer&, const String& uri) override {
+  bool canUpload(WebServer& request, const String& uri) override {
     const Route* route = find(HTTP_POST, uri);
-    return route && route->upload;
+    return route && route->upload && owner_.isRequestSecurityAllowed(request);
   }
   bool handle(WebServer&, const HTTPMethod method, const String& uri) override {
     const Route* route = find(method, uri);
@@ -548,6 +548,9 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   // 1. In AP mode, redirect captive-portal GET/HEAD probes to the local portal.
   // 2. Defeat DNS-rebinding by enforcing an allowed local Host header.
   // 3. Defeat cross-origin / cross-site browser attacks (CSRF / drive-by fetch).
+  // Note: upload/raw body callbacks run during _parseRequest() BEFORE middleware,
+  // so RouteHandler::canUpload, WebDAVHandler::canRaw, and every upload/raw START
+  // callback also call isRequestSecurityAllowed() before writing to SD.
   server->addMiddleware([this](WebServer& request, Middleware::Callback next) {
     const String host = request.header("Host");
     const String origin = request.header("Origin");
@@ -560,20 +563,9 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
       return true;
     }
 
-    const String localIp = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
-    const char* localHostname = WiFi.getHostname();
-    if (!websec::isAllowedHost(host.c_str(), localIp.c_str(), localHostname)) {
-      request.send(403, "text/plain", "Forbidden host");
-      return true;
-    }
-    if (!websec::isAllowedOrigin(origin.c_str(), host.c_str(), localIp.c_str(), localHostname)) {
-      request.send(403, "text/plain", "Cross-origin request blocked");
-      return true;
-    }
-    const String secFetchSite = request.header("Sec-Fetch-Site");
-    if (websec::isBlockedCrossSiteRequest(secFetchSite.c_str(), isRead || method == HTTP_OPTIONS,
-                                          request.uri().c_str())) {
-      request.send(403, "text/plain", "Cross-site request blocked");
+    const char* reason = "Forbidden";
+    if (!isRequestSecurityAllowed(request, &reason)) {
+      request.send(403, "text/plain", reason);
       return true;
     }
     return next();
@@ -585,14 +577,15 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   server->onNotFound([this] { handleNotFound(); });
   LOG_DBG("WEB", "[MEM] Free heap after route setup: %d bytes", ESP.getFreeHeap());
 
-  // Collect WebDAV and security headers (Origin / Sec-Fetch-Site / Host) and
+  // Collect WebDAV and security headers (Host / Origin / Referer / Sec-Fetch-*) and
   // register handlers (companion app /app/* before catch-all WebDAV)
-  const char* collectedHeaders[] = {"Depth",      "Destination", "Overwrite",      "If",
-                                    "Lock-Token", "Timeout",     "If-None-Match",  "Host",
-                                    "Origin",     "Sec-Fetch-Site"};
+  const char* collectedHeaders[] = {"Depth",          "Destination", "Overwrite",      "If",
+                                    "Lock-Token",     "Timeout",     "If-None-Match",  "Host",
+                                    "Origin",         "Referer",     "Sec-Fetch-Site", "Sec-Fetch-Mode"};
   server->collectHeaders(collectedHeaders, sizeof(collectedHeaders) / sizeof(collectedHeaders[0]));
   server->addHandler(new CompanionAppRequestHandler(*this));
-  server->addHandler(new WebDAVHandler());  // Note: WebDAVHandler will be deleted by WebServer when server is stopped
+  server->addHandler(
+      new WebDAVHandler(apMode));  // Note: WebDAVHandler will be deleted by WebServer when server is stopped
   LOG_DBG("WEB", "WebDAV handler initialized");
 
   server->begin();
@@ -602,6 +595,7 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   wsServer.reset(new WebSocketsServer(wsPort));
   std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
   wsInstance = const_cast<CrossPointWebServer*>(this);
+  configureWebSocketSecurity();
   wsServer->begin();
   wsServer->onEvent(wsEventCallback);
   LOG_DBG("WEB", "WebSocket server started");
@@ -636,6 +630,56 @@ void CrossPointWebServer::suspendTransferServices() {
           (unsigned)ESP.getMaxAllocHeap());
 }
 
+void CrossPointWebServer::configureWebSocketSecurity() {
+  if (!wsServer) return;
+  static const char* kMandatoryWsHeaders[] = {"Host"};
+  wsServer->onValidateHttpHeader(
+      [this](String headerName, String headerValue) {
+        const String localIp = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+        const char* localHostname = WiFi.getHostname();
+        const bool ok =
+            websec::isAllowedWebSocketHeader(headerName.c_str(), headerValue.c_str(), localIp.c_str(), localHostname);
+        if (!ok) {
+          LOG_ERR("WS", "Rejected WebSocket handshake header %s: %s", headerName.c_str(), headerValue.c_str());
+        }
+        return ok;
+      },
+      kMandatoryWsHeaders, 1);
+}
+
+bool CrossPointWebServer::isRequestSecurityAllowed(WebServer& request, const char** reasonOut) const {
+  const String host = request.header("Host");
+  const String origin = request.header("Origin");
+  const String referer = request.header("Referer");
+  const String secFetchSite = request.header("Sec-Fetch-Site");
+  const String secFetchMode = request.header("Sec-Fetch-Mode");
+  const HTTPMethod method = request.method();
+  const bool isSafeRead = (method == HTTP_GET || method == HTTP_HEAD || method == HTTP_OPTIONS);
+  const String localIp = apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+  const char* localHostname = WiFi.getHostname();
+
+  const websec::RequestDecision decision = websec::evaluateRequestSecurity(
+      host.c_str(), origin.c_str(), referer.c_str(), secFetchSite.c_str(), secFetchMode.c_str(), isSafeRead,
+      request.uri().c_str(), localIp.c_str(), localHostname);
+  if (decision == websec::RequestDecision::Allowed) return true;
+
+  if (reasonOut) {
+    switch (decision) {
+      case websec::RequestDecision::ForbiddenHost:
+        *reasonOut = "Forbidden host";
+        break;
+      case websec::RequestDecision::CrossOrigin:
+        *reasonOut = "Cross-origin request blocked";
+        break;
+      case websec::RequestDecision::CrossSite:
+      default:
+        *reasonOut = "Cross-site request blocked";
+        break;
+    }
+  }
+  return false;
+}
+
 void CrossPointWebServer::resumeTransferServices() {
   if (!running) return;
   if (!wsServer) {
@@ -643,6 +687,7 @@ void CrossPointWebServer::resumeTransferServices() {
     if (ws) {
       wsServer.reset(ws);
       std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
+      configureWebSocketSecurity();
       wsServer->begin();
       wsServer->onEvent(wsEventCallback);
     } else {
@@ -1282,6 +1327,13 @@ void CrossPointWebServer::handleUpload(UploadState& state) const {
     totalWriteTime = 0;
     writeCount = 0;
     state.buffer.reset();
+
+    const char* securityReason = "Cross-origin request blocked";
+    if (!isRequestSecurityAllowed(*server, &securityReason)) {
+      state.error = securityReason;
+      LOG_ERR("WEB", "[UPLOAD] Rejected by origin/host policy: %s", securityReason);
+      return;
+    }
 
     if (!FsHelpers::isSafePathComponent(state.fileName)) {
       state.error = "Invalid file name";
@@ -3120,6 +3172,12 @@ void CrossPointWebServer::handlePluginFsUpload() {
       st.started = true;
       st.errorStatus = 0;
       st.error = nullptr;
+      const char* securityReason = "cross-origin request blocked";
+      if (!isRequestSecurityAllowed(*server, &securityReason)) {
+        LOG_ERR("WEB", "Rejected plugin upload by origin/host policy: %s", securityReason);
+        fail(403, securityReason);
+        return;
+      }
       if (!SETTINGS.pluginsEnabled) {
         fail(403, "plugin system disabled");
         return;
@@ -3667,6 +3725,12 @@ void CrossPointWebServer::handleFontUploadData() {
       fontUpload.bytesWritten = 0;
       fontUpload.bufferPos = 0;
       fontUpload.buffer.reset();
+
+      const char* securityReason = "Cross-origin request blocked";
+      if (!isRequestSecurityAllowed(*server, &securityReason)) {
+        LOG_ERR("WEB", "Rejected font upload by origin/host policy: %s", securityReason);
+        break;
+      }
 
       if (!FontInstaller::isValidFamilyName(family.c_str())) {
         LOG_ERR("WEB", "Invalid font family name: %s", family.c_str());

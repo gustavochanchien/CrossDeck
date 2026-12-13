@@ -81,6 +81,62 @@ static void testOriginAndCrossSiteGuards() {
   assert(websec::isBlockedCrossSiteRequest("cross-site", true, "/api/files"));
   assert(websec::isBlockedCrossSiteRequest("cross-site", true, "/download"));
   assert(websec::isBlockedCrossSiteRequest("cross-site", true, "/plugin"));
+
+  // Referer fallback + Sec-Fetch-Mode + evaluateRequestSecurity (pre-body upload/PUT guard)
+  assert(websec::isAllowedReferer("", "192.168.4.1", "192.168.4.1"));
+  assert(websec::isAllowedReferer("http://192.168.4.1/files", "192.168.4.1", "192.168.4.1"));
+  assert(websec::isAllowedReferer("http://crosspoint.local:80/files?p=/", "crosspoint.local", "192.168.1.42"));
+  assert(!websec::isAllowedReferer("https://evil.example/attack.html", "192.168.1.42", "192.168.1.42"));
+  assert(!websec::isAllowedReferer("javascript:alert(1)", "192.168.1.42", "192.168.1.42"));
+
+  assert(!websec::isBlockedFetchMode("cors", false));
+  assert(!websec::isBlockedFetchMode("same-origin", false));
+  assert(!websec::isBlockedFetchMode("navigate", true));
+  assert(!websec::isBlockedFetchMode("no-cors", true));
+  assert(websec::isBlockedFetchMode("no-cors", false));
+  assert(websec::isBlockedFetchMode("navigate", false));
+
+  // Cross-origin no-cors upload (L-04 / NET-01) must be rejected before body write
+  assert(websec::evaluateRequestSecurity("192.168.1.42", "http://localhost:8791", "", "cross-site", "no-cors", false,
+                                         "/upload", "192.168.1.42") == websec::RequestDecision::CrossOrigin);
+  // Missing Origin + no-cors mode or cross-origin Referer on POST must be rejected
+  assert(websec::evaluateRequestSecurity("192.168.1.42", "", "https://evil.example/form", "", "navigate", false,
+                                         "/upload", "192.168.1.42") == websec::RequestDecision::CrossOrigin);
+  assert(websec::evaluateRequestSecurity("192.168.1.42", "", "", "", "no-cors", false, "/upload", "192.168.1.42") ==
+         websec::RequestDecision::CrossSite);
+  // DNS-rebinding WebDAV PUT must be rejected by Host check
+  assert(websec::evaluateRequestSecurity("evil.example", "http://evil.example", "", "same-origin", "cors", false,
+                                         "/book.epub", "192.168.1.42") == websec::RequestDecision::ForbiddenHost);
+  // Same-origin portal upload, CLI/WebDAV client without Origin, and hosted PWA GET navigation stay allowed
+  assert(websec::evaluateRequestSecurity("192.168.1.42", "http://192.168.1.42", "http://192.168.1.42/files",
+                                         "same-origin", "cors", false, "/upload", "192.168.1.42") ==
+         websec::RequestDecision::Allowed);
+  assert(websec::evaluateRequestSecurity("192.168.1.42", "", "", "", "", false, "/book.epub", "192.168.1.42") ==
+         websec::RequestDecision::Allowed);
+  assert(websec::evaluateRequestSecurity("192.168.4.1", "", "https://crossdeck.app/", "cross-site", "navigate", true,
+                                         "/", "192.168.4.1") == websec::RequestDecision::Allowed);
+}
+
+static void testWebSocketHeaderValidator() {
+  // Valid device Host and same-device Origin (portal / on-device Companion PWA)
+  assert(websec::isAllowedWebSocketHeader("Host", "192.168.4.1:81", "192.168.4.1"));
+  assert(websec::isAllowedWebSocketHeader("Host", "crosspoint.local:81", "192.168.1.42"));
+  assert(websec::isAllowedWebSocketHeader("Origin", "http://192.168.4.1", "192.168.4.1"));
+  assert(websec::isAllowedWebSocketHeader("Origin", "http://crosspoint.local", "192.168.1.42"));
+  assert(websec::isAllowedWebSocketHeader("Sec-Fetch-Site", "same-site", "192.168.4.1"));
+  assert(websec::isAllowedWebSocketHeader("User-Agent", "Calibre/7.0", "192.168.1.42"));
+
+  // Foreign Host, foreign/null/empty Origin, empty Host, and cross-site Fetch Metadata blocked
+  assert(!websec::isAllowedWebSocketHeader("Host", "", "192.168.1.42"));
+  assert(!websec::isAllowedWebSocketHeader("Host", "evil.example:81", "192.168.1.42"));
+  assert(!websec::isAllowedWebSocketHeader("Origin", "", "192.168.1.42"));
+  assert(!websec::isAllowedWebSocketHeader("Origin", "null", "192.168.1.42"));
+  assert(!websec::isAllowedWebSocketHeader("Origin", "https://evil.example", "192.168.1.42"));
+  assert(!websec::isAllowedWebSocketHeader("Origin", "http://localhost:8791", "192.168.1.42"));
+  assert(websec::isAllowedWebSocketHeader("Origin", "http://localhost:8080", "127.0.0.1"));
+  assert(!websec::isAllowedWebSocketHeader("Origin", "http://192.168.1.99", "192.168.1.42"));
+  assert(!websec::isAllowedWebSocketHeader("Sec-Fetch-Site", "cross-site", "192.168.1.42"));
+  assert(!websec::isAllowedWebSocketHeader("Sec-Fetch-Mode", "no-cors", "192.168.1.42"));
 }
 
 static void testHeaderAndFilenameSanitizers() {
@@ -194,6 +250,7 @@ static void testOtaUrlAllowlist() {
 int main() {
   testHostAllowlist();
   testOriginAndCrossSiteGuards();
+  testWebSocketHeaderValidator();
   testHeaderAndFilenameSanitizers();
   testProtectedPathsHardening();
   testP2pReplayAndSpoofingGuards();
@@ -240,10 +297,38 @@ def run_cpp_harness() -> None:
 def check_static_security_invariants() -> None:
     ws_cpp = strip_cpp_comments((ROOT / "src/network/CrossPointWebServer.cpp").read_text(encoding="utf-8"))
     assert "enableCORS(true)" not in ws_cpp, "Wildcard CORS (enableCORS(true)) must remain disabled."
-    assert "websec::isAllowedHost" in ws_cpp, "DNS-rebinding Host allowlist middleware missing."
-    assert "websec::isAllowedOrigin" in ws_cpp, "Cross-origin Origin middleware missing."
-    assert "websec::isBlockedCrossSiteRequest" in ws_cpp, "Sec-Fetch-Site cross-site guard missing."
+    assert "websec::evaluateRequestSecurity" in ws_cpp, "Unified Host/Origin/CSRF evaluator missing in web server."
+    assert '"Referer"' in ws_cpp and '"Sec-Fetch-Mode"' in ws_cpp, (
+        "Web server must collect Referer and Sec-Fetch-Mode headers for CSRF checks."
+    )
     assert "String((char*)payload)" not in ws_cpp, "Unsafe NUL-dependent WebSocket payload cast found."
+
+    # Verify Host/Origin/CSRF check precedes SD writes in canUpload and all 3 upload START handlers (L-04, NET-01)
+    can_upload = re.search(r"bool\s+canUpload\([^)]*\)\s*override\s*\{[\s\S]*?\}", ws_cpp)
+    assert can_upload and "isRequestSecurityAllowed" in can_upload.group(0), (
+        "RouteHandler::canUpload must check isRequestSecurityAllowed before accepting multipart bodies."
+    )
+    for fn_name, write_marker in [
+        ("CrossPointWebServer::handleUpload(", "openFileForWrite"),
+        ("CrossPointWebServer::handlePluginFsUpload()", "ensureDirectoryExists"),
+        ("CrossPointWebServer::handleFontUploadData()", "ensureFamilyDir"),
+    ]:
+        start = ws_cpp.find(fn_name)
+        assert start != -1, f"Could not find {fn_name}"
+        body = ws_cpp[start : start + 4000]
+        sec_pos = body.find("isRequestSecurityAllowed(")
+        write_pos = body.find(write_marker)
+        assert sec_pos != -1 and write_pos != -1 and sec_pos < write_pos, (
+            f"{fn_name} must check isRequestSecurityAllowed() before {write_marker}."
+        )
+
+    # Verify WebSocket server validates handshake headers on startup and resume (NET-02)
+    assert "onValidateHttpHeader(" in ws_cpp and "websec::isAllowedWebSocketHeader(" in ws_cpp, (
+        "WebSocket upload server (port 81) must validate handshake headers with onValidateHttpHeader."
+    )
+    assert ws_cpp.count("configureWebSocketSecurity();") >= 2, (
+        "configureWebSocketSecurity() must run in both begin() and resumeTransferServices()."
+    )
 
     ap_cpp = strip_cpp_comments(
         (ROOT / "src/activities/network/CrossPointWebServerActivity.cpp").read_text(encoding="utf-8")
@@ -256,6 +341,17 @@ def check_static_security_invariants() -> None:
     assert "Content-Security-Policy" in dav_cpp and "sandbox" in dav_cpp, (
         "WebDAV GET must sandbox user files with Content-Security-Policy to prevent same-origin HTML/SVG XSS."
     )
+    can_raw = re.search(r"bool\s+WebDAVHandler::canRaw\([^)]*\)\s*\{[\s\S]*?\}", dav_cpp)
+    assert can_raw and "isRequestAllowed(" in can_raw.group(0), (
+        "WebDAVHandler::canRaw must check Host/Origin before accepting PUT bodies."
+    )
+    dav_raw_start = dav_cpp.find("void WebDAVHandler::raw(")
+    assert dav_raw_start != -1
+    dav_raw_body = dav_cpp[dav_raw_start : dav_raw_start + 1800]
+    assert (
+        dav_raw_body.find("isRequestAllowed(") != -1
+        and dav_raw_body.find("isRequestAllowed(") < dav_raw_body.find("openFileForWrite")
+    ), "WebDAVHandler::raw must check isRequestAllowed() before opening .davtmp."
 
     wasm_cpp = strip_cpp_comments((ROOT / "src/apps/WasmAppActivity.cpp").read_text(encoding="utf-8"))
     assert "memoryInfo.initPages > 1" in wasm_cpp and "memoryInfo.maxPages = 1" in wasm_cpp, (

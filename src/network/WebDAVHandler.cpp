@@ -5,9 +5,11 @@
 #include <HiddenItems.h>
 #include <LibraryBuilder.h>
 #include <Logging.h>
+#include <WiFi.h>
 
 #include "ClippingStore.h"
 #include "ProtectedPaths.h"
+#include "WebServerSecurity.h"
 #include "util/BookCacheUtils.h"
 #include "util/TaskWatchdog.h"
 
@@ -41,14 +43,35 @@ bool WebDAVHandler::canHandle(WebServer& server, HTTPMethod method, const String
   }
 }
 
+bool WebDAVHandler::isRequestAllowed(WebServer& server, const String& uri) const {
+  const String host = server.header("Host");
+  const String origin = server.header("Origin");
+  const String referer = server.header("Referer");
+  const String secFetchSite = server.header("Sec-Fetch-Site");
+  const String secFetchMode = server.header("Sec-Fetch-Mode");
+  const HTTPMethod method = server.method();
+  const bool isSafeRead = (method == HTTP_GET || method == HTTP_HEAD || method == HTTP_OPTIONS);
+  const String localIp = _apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+  const char* localHostname = WiFi.getHostname();
+  return websec::evaluateRequestSecurity(host.c_str(), origin.c_str(), referer.c_str(), secFetchSite.c_str(),
+                                         secFetchMode.c_str(), isSafeRead, uri.c_str(), localIp.c_str(),
+                                         localHostname) == websec::RequestDecision::Allowed;
+}
+
 bool WebDAVHandler::canRaw(WebServer& server, const String& uri) {
-  (void)uri;
-  return server.method() == HTTP_PUT;
+  return server.method() == HTTP_PUT && isRequestAllowed(server, uri);
 }
 
 void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
-  (void)uri;
   if (raw.status == RAW_START) {
+    if (_putFile) _putFile.close();
+    _putOk = false;
+    _putExisted = false;
+    _putPath = "";
+    if (!isRequestAllowed(server, uri)) {
+      LOG_ERR("DAV", "PUT rejected by origin/host policy before body write");
+      return;
+    }
     _putPath = getRequestPath(server);
     if (isProtectedPath(_putPath)) {
       _putOk = false;
@@ -65,7 +88,6 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
       }
     }
 
-    if (_putFile) _putFile.close();
     _putExisted = Storage.exists(_putPath.c_str());
 
     if (_putExisted) {
@@ -96,16 +118,22 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
   } else if (raw.status == RAW_END) {
     // close() writes the final size: a failed close must not replace the original.
     if (_putFile && !_putFile.close()) _putOk = false;
-    if (_putOk) {
+    if (!_putPath.isEmpty()) {
       String tempPath = _putPath + ".davtmp";
-      _putOk = Storage.replaceFile(tempPath.c_str(), _putPath.c_str());
+      if (_putOk) {
+        _putOk = Storage.replaceFile(tempPath.c_str(), _putPath.c_str());
+      } else {
+        Storage.remove(tempPath.c_str());
+      }
     }
     LOG_DBG("DAV", "PUT END: %u bytes, ok=%d", raw.totalSize, _putOk);
 
   } else if (raw.status == RAW_ABORTED) {
     if (_putFile) _putFile.close();
-    String tempPath = _putPath + ".davtmp";
-    Storage.remove(tempPath.c_str());
+    if (!_putPath.isEmpty()) {
+      String tempPath = _putPath + ".davtmp";
+      Storage.remove(tempPath.c_str());
+    }
     _putOk = false;
   }
 }

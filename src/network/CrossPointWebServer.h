@@ -90,6 +90,8 @@ class CrossPointWebServer {
   bool dropUploadIfCancelled() const;
 
   // WebSocket upload state
+  void configureWebSocketSecurity();
+  bool isRequestSecurityAllowed(WebServer& request, const char** reasonOut = nullptr) const;
   void onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length);
   static void wsEventCallback(uint8_t num, WStype_t type, uint8_t* payload, size_t length);
   void abortWsUpload(const char* tag);
