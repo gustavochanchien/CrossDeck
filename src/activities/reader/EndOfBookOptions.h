@@ -5,14 +5,21 @@
 #include <vector>
 
 #include "components/UiAppHost.h"
+#include "util/ChapterEndStats.h"
 
 class GfxRenderer;
 class MappedInputManager;
+struct Rect;
 
 // Shared End-of-Book next-book menu for the EPUB and XTC readers. Collects up to
 // MAX_SUGGESTIONS sibling books once per reader session, handles the menu input, and
 // draws the end screen. With no suggestions the end screen keeps its historical
 // plain-title look and behavior.
+//
+// An .xtc chapter in a /Manga/<series>/ folder gets the chapter variant: an "End of
+// chapter" title, a reading summary above the list, and the front page-forward button
+// opening the highlighted entry (the next chapter by default), so one button reads a
+// whole series.
 class EndOfBookOptions : private UiAppHost {
  public:
   enum class Action { None, Redraw, OpenBook, GoHome, LastPage };
@@ -30,12 +37,20 @@ class EndOfBookOptions : private UiAppHost {
   // True when the suggestion menu is showing and should own the reader's input.
   bool menuActive() const;
 
+  // True for a manga chapter (see the class comment). Valid once loadOnce() ran.
+  bool chapterMode() const { return isLoaded.load(std::memory_order_acquire) && chapterEnd; }
+
+  // The summary shown in chapter mode. Call from the render task, before render().
+  void setChapterStats(const chapterend::Stats& stats);
+
   // Menu input handling, following the standard list idiom: a tap on a row opens it
   // (or Home), side Up/Down and front Left/Right move the selection (wrapping),
   // Confirm opens the selection, and a short Back press returns to the last page of
-  // the book. Fills openPath when the result is OpenBook. Returns Action::None when
-  // nothing relevant was pressed; callers continue their normal input path (keeping
-  // long-press Back to the file browser working).
+  // the book. In chapter mode the front page-forward button opens the selection
+  // instead of moving it (see chapterend::routeMenuKeys). Fills openPath when the
+  // result is OpenBook. Returns Action::None when nothing relevant was pressed;
+  // callers continue their normal input path (keeping long-press Back to the file
+  // browser working).
   Action handleMenuInput(const MappedInputManager& input, std::string* openPath);
 
   // Draws the full end screen (plain title, or the suggestion menu) onto a cleared buffer.
@@ -47,6 +62,16 @@ class EndOfBookOptions : private UiAppHost {
   static void listScreen(UiScreen& screen, void* user);
   static void onRowEvent(const freeink::ui::ActionEvent& event, void* user);
   void buildListScreen(UiScreen& screen);
+
+  // Vertical layout shared by render() and buildListScreen().
+  struct Layout {
+    int titleY;
+    int statsY;
+    int subtitleY;
+    int listTop;
+  };
+  Layout layout(const Rect& safe) const;
+  Action activateSelection(int selectedIndex, std::string* openPath) const;
 
   GfxRenderer& renderer;
   std::string folder;
@@ -70,6 +95,13 @@ class EndOfBookOptions : private UiAppHost {
 
   // Row index dispatched by onRowEvent during the current route() call; -1 otherwise.
   int tappedRow = -1;
+
+  // Chapter mode, decided in loadOnce() (published with isLoaded like names).
+  bool chapterEnd = false;
+  // Render task only: written by setChapterStats(), drawn by render().
+  chapterend::Lines statsLines;
+  // Main task only: the Continue button was pressed while this screen was up.
+  bool continueArmed = false;
 
   std::string fullPath(size_t index) const;
 };

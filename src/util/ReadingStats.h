@@ -136,6 +136,11 @@ class Accumulator {
 using ReadFn = int (*)(void* context, char* buffer, size_t size);
 size_t feedLines(Accumulator& accumulator, ReadFn read, void* context, char* buffer, size_t bufferSize);
 
+// The same stream reader for any consumer of log lines (the end-of-chapter summary
+// reads the same log). A line longer than the buffer arrives as line == nullptr.
+using LineFn = void (*)(void* sink, const char* line, size_t length);
+size_t feedLines(LineFn onLine, void* sink, ReadFn read, void* context, char* buffer, size_t bufferSize);
+
 // Device: summarizes the SD session log with the current clock and goal setting.
 // False only when memory or the file could not be opened (logged); a missing
 // log is an empty summary.

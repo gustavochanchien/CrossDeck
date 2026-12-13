@@ -31,6 +31,11 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 - **Daily reading goal:** `Settings > Reader > Daily Reading Goal` (Off, 10, 20, 30, 45 or 60 minutes), also changed with Select on the Reading Stats screen. With a goal set, a streak counts the days that met it, and the Daily Dashboard sleep screen shows today's minutes against the goal and the streak.
 - **Pages read in the session log:** each new session line records the pages it read (`pages`); older lines show a dash until new sessions are logged.
 
+### Added — Manga end of chapter
+- **One button through a series:** finishing an offline manga chapter (an `.xtc` in `/Manga/<series>/`) now shows **End of chapter**, and the front button that turns pages (Right, or Left when the controls are swapped) opens the highlighted entry, the next chapter by default. Up/Down and Left still move the selection, Confirm still opens it, and a short Back returns to the last page. The press that turned the final page never skips the screen: Continue acts on a release whose press was seen on the screen.
+- **Chapter summary:** above the next-chapter list, the time spent reading the chapter (earlier sittings included, from the session log), its page count, the time and pages read this session (carried from chapter to chapter while you continue from this screen), your pace per page, and how many of the series' chapters on the card are read. Time counts only pages read forward, as the session log does, and needs no clock.
+- **Neko-Lite streamed chapters:** the last page of a streamed chapter now leads to the same summary with **Next chapter** (Right continues, fetching the next page of the chapter list when needed and skipping other groups' copies of the same chapter) and **Back to chapters**, instead of dropping straight back to the chapter list.
+
 ### Fixed — Book progress
 - **A finished book no longer stops one page short:** Home, Library, the Daily Dashboard and the reader menu measured EPUB progress from the top of the page on screen, so a short book's last page could read 99 % while the status bar read 100 %. Every percentage now counts the page on screen as read, reads 100 % exactly on the last page, and never rounds up to 100 % before it.
 
