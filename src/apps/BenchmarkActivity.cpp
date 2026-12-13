@@ -260,9 +260,9 @@ void BenchmarkActivity::loop() {
       }
     }
   } else {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       refreshLive.store(false, std::memory_order_relaxed);
-      finishAfterBackPress();
+      finish();
       return;
     }
 
@@ -287,7 +287,7 @@ void BenchmarkActivity::loop() {
       changed = true;
     } else if (curTab == 0) {
       // Diag tab: Select runs full auto-diagnostic, Up/Down toggles Hardware Spec vs Scorecard
-      if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
         diagRunRequested.store(true, std::memory_order_release);
         changed = true;
       } else if (mappedInput.wasPressed(navUp) || mappedInput.wasPressed(navDown)) {
@@ -296,7 +296,7 @@ void BenchmarkActivity::loop() {
       }
     } else if (curTab == 1) {
       // Refresh tab: Select toggles live loop, Up cycles waveform, Down runs clean full scrub
-      if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
         refreshLive.store(!refreshLive.load(std::memory_order_relaxed), std::memory_order_relaxed);
         changed = true;
       } else if (mappedInput.wasPressed(navUp)) {
@@ -310,7 +310,7 @@ void BenchmarkActivity::loop() {
       }
     } else if (curTab == 2) {
       // Gray tab: Select cycles chart, Up toggles polarity invert, Down forces Full refresh base
-      if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
         const int next = (grayChartIdx.load(std::memory_order_relaxed) + 1) % GRAY_CHART_COUNT;
         grayChartIdx.store(next, std::memory_order_relaxed);
         changed = true;
@@ -324,7 +324,7 @@ void BenchmarkActivity::loop() {
     } else if (curTab == 3) {
       // Pixels tab: Select advances pattern, Up flips ghosting or previous pattern, Down forces Full scrub
       const int pat = pixelPatternIdx.load(std::memory_order_relaxed);
-      if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
         pixelPatternIdx.store((pat + 1) % PIXEL_PATTERN_COUNT, std::memory_order_relaxed);
         pixelGhostInverted.store(false, std::memory_order_relaxed);
         changed = true;
@@ -341,7 +341,7 @@ void BenchmarkActivity::loop() {
       }
     } else if (curTab == 4) {
       // Inputs tab: Select enters lock-in key test, Up/Down steps frontlight if present or resets counts
-      if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
         inputLockActive.store(true, std::memory_order_relaxed);
         changed = true;
       } else if (mappedInput.wasPressed(navUp)) {
