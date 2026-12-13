@@ -60,6 +60,8 @@
 #include "fontIds.h"
 #include "network/CrossPointWebServer.h"
 #include "network/OtaHealthGate.h"
+#include "util/BootDiag.h"
+#include <HalEpdTrace.h>
 #include "network/WeatherSync.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/SyncEngine.h"
@@ -243,6 +245,7 @@ static void armSilentReboot(const uint32_t target) {
   // ESP.restart() goes back through the bootloader, which would roll back an
   // update still on probation.
   ota_health::confirmBeforeReset(activityManager.hasPaintedFrame());
+  BootDiag::markCleanShutdown(BootDiag::Shutdown::Restart);
   silentRebootTarget = target;
   silentRebootPayload = Frontlight.isOn() ? SILENT_REBOOT_LIGHT_ON : 0;
   if (mappedInputManager.suppressPowerAfterRestart()) silentRebootPayload |= SILENT_REBOOT_SUPPRESS_POWER;
@@ -657,6 +660,7 @@ void enterDeepSleep(bool fromTimeout = false) {
   // Waking from deep sleep goes back through the bootloader, which would roll
   // back an update still on probation.
   ota_health::confirmBeforeReset(activityManager.hasPaintedFrame());
+  BootDiag::markCleanShutdown(fromTimeout ? BootDiag::Shutdown::IdleTimeout : BootDiag::Shutdown::PowerButton);
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
 
   // Light off first: plugin delivery and Sync On Sleep below can hold the device
@@ -865,6 +869,8 @@ void setup() {
   ota_health::noteStorageReady();
 
   HalSystem::checkPanic();
+  // After checkPanic() so a crash dump lands first; before any setup-time sleep.
+  BootDiag::begin();
 
   APP_STATE.loadFromFile();
   const bool isSleepWake = wakeupReason == HalGPIO::WakeupReason::PowerButton;
@@ -1444,6 +1450,8 @@ void loop() {
   const unsigned long activityStartTime = millis();
   activityManager.loop();
   const unsigned long activityDuration = millis() - activityStartTime;
+  BootDiag::tick();
+  HalEpdTrace::flush();
   // Time blocked in the activity (e.g. a synchronous download) is not idle
   // time, so it is not counted toward auto-sleep.
   lastActivityTime += activityDuration;

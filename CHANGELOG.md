@@ -12,6 +12,16 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 - **Safer downloads:** Updates check for enough free memory before connecting, and each download is verified against the release's published size and SHA-256 before it can boot. The update screen explains low-memory and failed-check errors.
 - **Stock microSD recovery:** Releases now include an `update.bin` copy of the X3/X4 image for installing CrossDeck from a stock unit's microSD recovery.
 
+### Fixed — X3 Display Reliability
+- **Cleaner refreshes on newer X3 units (UC8279):** Fast page turns no longer reuse a narrow refresh window left behind by grayscale image passes, and an interrupted grayscale pass can no longer leave the next page refreshing against stale data.
+- **No more silent refresh failures on slow panels:** The X3 now waits up to 3 seconds for the panel to start a refresh, retries once, and resets the display controller if it never starts. Previously it gave up after 50 ms, and on some units that left the screen out of sync.
+- **Night mode residue:** On UC8279 X3 units, fast refreshes in night mode now re-drive every pixel, so faint light trails no longer build up in the black background.
+- **Full refresh after idle (UC8253):** A requested full refresh after the screen has idled now runs as a full refresh instead of a lighter one.
+
+### Added — Field Diagnostics
+- **Boot diagnostics log:** Each boot appends one line to `/.crosspoint/diag.log` saying how the previous session ended: a normal sleep, a restart, or an unexpected shutdown (power loss, crash, or watchdog), along with the screen or WASM app that was open and the battery level.
+- **E-ink trace build (`device_qa`):** A QA-only firmware build logs one line per screen refresh (controller, mode, duration, and refresh-start timing) to serial and `/.crosspoint/epd.log`. Regular builds don't include it.
+
 ### Added — Personal Hub, App Platform & Companion PWA
 - **Reader Status Bar Presets & Compact Button Guides:** Accessible directly inside a book from the Reader Menu (`Status Bar`) and `Settings > Reader > Customise Status Bar` with live preview. Adds one-tap layout presets (**Standard**, **Button Guides**, **Clean** — battery, book %, and thin bottom progress bar, **Progress Bar**, and **Hide**) plus a **Button Guides** option (`Compact` single-row pill/aligned icons or `Bottom Row` directly above the 4 physical front buttons) that automatically follows your configured front-button mapping and orientation.
 - **CrossDeck Identity & Flat Chinese Junk Boat Icon:** New vector brand kit (`assets/branding/`), 120×120 1-bit monochrome boot/sleep splash (`Logo120.h`), light/dark web portal mark, and rounded PWA home screen icon.

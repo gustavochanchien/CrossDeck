@@ -55,6 +55,8 @@ include(GoogleTest)
 add_subdirectory(streaming_json_parser)
 add_subdirectory(release_json_parser)
 add_subdirectory(ota_release)
+
+add_subdirectory(epd_driver)
 add_subdirectory(differential_rounding)
 add_subdirectory(scaled_glyph)
 add_subdirectory(font_decompressor)
