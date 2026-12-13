@@ -885,6 +885,7 @@ void NekoLiteActivity::enterStreamChapterEnd() {
     streamEndSelected = 0;
     // The press that turned the final page must not continue straight away.
     streamEndContinueArmed = false;
+    streamEndReversed = streamZoom.rtlControlsActive();
     streamZoom.exitZoom();
     state = State::STREAM_CHAPTER_END;
   }
@@ -2186,13 +2187,21 @@ void NekoLiteActivity::loop() {
   }
 
   if (state == State::STREAM_CHAPTER_END) {
+    // As in the stream reader: the side button that turned pages forward (Down, or Up
+    // when the chapter ended zoomed in) continues, the other side button returns to the
+    // last page, and the front Left/Right move the selection. A page turner's Next
+    // click continues and must not also move the selection.
+    const auto continueSide = streamEndReversed ? navUp : navDown;
+    const auto otherSide = streamEndReversed ? navDown : navUp;
+    const bool remoteNext = mappedInput.remoteButton() == RemoteButton::Next;
     chapterend::KeyFrame frame;
     frame.confirmReleased = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
-    frame.continuePressed = mappedInput.wasPressed(navRight);
-    frame.continueReleased = mappedInput.wasReleased(navRight);
-    frame.previousTriggered = mappedInput.wasPressed(navUp) || mappedInput.wasPressed(navLeft);
-    frame.nextTriggered = mappedInput.wasPressed(navDown);
-    frame.backShortReleased = mappedInput.wasReleased(MappedInputManager::Button::Back);
+    frame.continuePressed = mappedInput.wasPressed(continueSide) || remoteNext;
+    frame.continueReleased = mappedInput.wasReleased(continueSide) || remoteNext;
+    frame.previousTriggered = !remoteNext && mappedInput.wasPressed(navLeft);
+    frame.nextTriggered = !remoteNext && mappedInput.wasPressed(navRight);
+    frame.backShortReleased =
+        mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasReleased(otherSide);
     const int optionCount = streamEndHasNext() ? 2 : 1;
     switch (chapterend::routeMenuKeys(frame, streamEndContinueArmed)) {
       case chapterend::MenuKey::Activate:
@@ -3185,7 +3194,15 @@ void NekoLiteActivity::render(RenderLock&&) {
     }
 
     const bool onNext = hasNext && streamEndSelected == 0;
-    drawMenuButtonHints(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), onNext ? tr(STR_EOB_CONTINUE) : tr(STR_SELECT));
+    // Side buttons: Continue on the one that was turning pages forward, Last page on the
+    // other; front Left/Right move the selection (see the STREAM_CHAPTER_END input).
+    const char* continueLabel = onNext ? tr(STR_EOB_CONTINUE) : tr(STR_SELECT);
+    const char* upLabel = streamEndReversed ? continueLabel : tr(STR_EOB_LAST_PAGE);
+    const char* downLabel = streamEndReversed ? tr(STR_EOB_LAST_PAGE) : continueLabel;
+    const auto hints = mappedInput.mapMenuHints(tr(STR_BACK), tr(STR_OPEN), upLabel, downLabel, tr(STR_DIR_UP),
+                                                tr(STR_DIR_DOWN));
+    GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+    GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
     renderer.displayBuffer();
     return;
   }

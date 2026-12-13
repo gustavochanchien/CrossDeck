@@ -42,6 +42,10 @@ class EndOfBookOptions : private UiAppHost {
 
   // The summary shown in chapter mode. Call from the render task, before render().
   void setChapterStats(const chapterend::Stats& stats);
+  // Chapter mode: the reader was zoomed in (right-to-left page turns, where the
+  // side page-back button turns forward) when it reached the end. That button
+  // then continues, so the side button the reader was pressing keeps going.
+  void setContinueReversed(bool reversed) { continueReversed.store(reversed, std::memory_order_relaxed); }
 
   // Menu input handling, following the standard list idiom: a tap on a row opens it
   // (or Home), side Up/Down and front Left/Right move the selection (wrapping),
@@ -71,7 +75,11 @@ class EndOfBookOptions : private UiAppHost {
     int listTop;
   };
   Layout layout(const Rect& safe) const;
-  Action activateSelection(int selectedIndex, std::string* openPath) const;
+  Action activateSelection(int selectedIndex, std::string* openPath);
+  // Chapter mode's trailing "Reading Labels" row, after Home; -1 outside chapter mode.
+  int labelsRowIndex() const { return chapterEnd ? static_cast<int>(names.size()) + 1 : -1; }
+  int itemCount() const { return static_cast<int>(names.size()) + (chapterEnd ? 2 : 1); }
+  void drawChapterSideHints(const MappedInputManager& input) const;
 
   GfxRenderer& renderer;
   std::string folder;
@@ -87,7 +95,7 @@ class EndOfBookOptions : private UiAppHost {
   // buildListScreen(): names.size() is capped at MAX_SUGGESTIONS and never
   // changes afterward, so a fixed-capacity array avoids any heap allocation
   // for the row list, both at load time and every subsequent repaint.
-  static constexpr size_t MAX_ROWS = MAX_SUGGESTIONS + 1;  // + the trailing "Home" row
+  static constexpr size_t MAX_ROWS = MAX_SUGGESTIONS + 2;  // + "Home" and, for chapters, "Reading Labels"
   std::string rowLabels[MAX_ROWS];
   freeink::ui::ListItem rowItems[MAX_ROWS]{};
   size_t rowCount = 0;
@@ -102,6 +110,10 @@ class EndOfBookOptions : private UiAppHost {
   chapterend::Lines statsLines;
   // Main task only: the Continue button was pressed while this screen was up.
   bool continueArmed = false;
+  std::atomic<bool> continueReversed{false};
+  // Set on the main task when the Reading Labels row cycles; render() rebuilds the
+  // rows on the render task, which owns rowLabels/rowItems.
+  std::atomic<bool> rowsDirty{false};
 
   std::string fullPath(size_t index) const;
 };

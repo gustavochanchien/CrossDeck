@@ -5,6 +5,8 @@
 #include <HalGPIO.h>
 #include <I18n.h>
 
+#include <cstdio>
+
 #include "CrossPointSettings.h"
 #include "ReaderUtils.h"
 // ReaderUtils.h pulls in ActivityManager.h, which only forward-declares Activity while holding
@@ -15,6 +17,7 @@
 #include "fontIds.h"
 #include "util/ButtonNavigator.h"
 #include "util/LibrarySeriesHelper.h"
+#include "util/MangaLabelMode.h"
 #include "util/NextBookFinder.h"
 
 namespace fui = freeink::ui;
@@ -67,13 +70,22 @@ void EndOfBookOptions::buildRowItems() {
     rowItems[rowCount] = item;
     rowCount++;
   }
-  if (rowCount < MAX_ROWS) {
-    rowLabels[rowCount] = tr(STR_EOB_HOME);
+  const auto addRow = [this](std::string label) {
+    if (rowCount >= MAX_ROWS) return;
+    rowLabels[rowCount] = std::move(label);
     fui::ListItem item;
     item.label = rowLabels[rowCount].c_str();
     item.actionValue = static_cast<int16_t>(rowCount);
     rowItems[rowCount] = item;
     rowCount++;
+  };
+  addRow(tr(STR_EOB_HOME));
+  if (chapterEnd) {
+    // The manga reader's Reading Labels toggle (as on Neko-Lite's home), cycled in place.
+    char label[48];
+    snprintf(label, sizeof(label), tr(STR_EOB_READING_LABELS_FORMAT),
+             neko::mangaLabelModeName(neko::getMangaLabelMode()));
+    addRow(label);
   }
 }
 
@@ -93,7 +105,12 @@ EndOfBookOptions::Layout EndOfBookOptions::layout(const Rect& safe) const {
   return out;
 }
 
-EndOfBookOptions::Action EndOfBookOptions::activateSelection(const int selectedIndex, std::string* openPath) const {
+EndOfBookOptions::Action EndOfBookOptions::activateSelection(const int selectedIndex, std::string* openPath) {
+  if (selectedIndex == labelsRowIndex()) {
+    neko::cycleAndSaveMangaLabelMode(1);
+    rowsDirty.store(true, std::memory_order_release);
+    return Action::Redraw;
+  }
   if (selectedIndex < static_cast<int>(names.size())) {
     if (openPath) {
       *openPath = fullPath(selectedIndex);
@@ -112,7 +129,7 @@ std::string EndOfBookOptions::fullPath(const size_t index) const {
 
 void EndOfBookOptions::onRowEvent(const fui::ActionEvent& event, void* user) {
   auto* self = static_cast<EndOfBookOptions*>(user);
-  if (event.value < 0 || event.value > static_cast<int16_t>(self->names.size())) return;
+  if (event.value < 0 || event.value >= static_cast<int16_t>(self->rowCount)) return;
   self->selector.store(event.value, std::memory_order_relaxed);
   // The tapped row leaves this screen (open book or home); a lingering flash
   // would gray an unrelated element on the next render.
@@ -136,27 +153,35 @@ EndOfBookOptions::Action EndOfBookOptions::handleMenuInput(const MappedInputMana
   }
 
   const int selectedIndex = selector.load(std::memory_order_relaxed);
-  const int itemCount = static_cast<int>(names.size()) + 1;  // + "Home" entry
+  const int itemCount = this->itemCount();  // + "Home" (and, for chapters, "Reading Labels")
   const bool usePress = SETTINGS.longPressButtonBehavior == CrossPointSettings::OFF;
   const auto triggered = [&](const MappedInputManager::Button button) {
     return usePress ? input.wasPressed(button) : input.wasReleased(button);
   };
 
   if (chapterEnd) {
-    // Chapter mode: the front page-forward button (the one that turned the final page)
-    // opens the selection on release; side Up/Down and the front page-back button move
-    // it. Selection moves keep the reader's press/release rule below.
+    // Chapter mode: the side page-forward button (the one the reader was turning pages
+    // with; page-back when the chapter ended zoomed in, where turns run right to left)
+    // opens the selection on release, and the other side button returns to the last
+    // page. The front buttons move the selection (Up / Down), keeping the reader's
+    // press/release rule below. A page turner's Next click also continues.
+    using Button = MappedInputManager::Button;
     const auto front = ReaderUtils::getFrontPageTurnButtons(input);
-    const bool swapped = input.isNavDirectionSwapped();
+    Button continueSide = continueReversed.load(std::memory_order_relaxed) ? Button::PageBack : Button::PageForward;
+    if (SETTINGS.sideButtonLayout == CrossPointSettings::NEXT_NEXT) continueSide = Button::PageForward;
+    if (SETTINGS.sideButtonLayout == CrossPointSettings::PREV_PREV) continueSide = Button::PageBack;
+    const Button otherSide = continueSide == Button::PageForward ? Button::PageBack : Button::PageForward;
+    // A remote's Next is one click (press and release in one frame) that also reaches
+    // the front Right button: it continues and must not move the selection too.
+    const bool remoteNext = input.remoteButton() == RemoteButton::Next;
     chapterend::KeyFrame frame;
-    frame.confirmReleased = input.wasReleased(MappedInputManager::Button::Confirm);
-    frame.continuePressed = input.wasPressed(front.next);
-    frame.continueReleased = input.wasReleased(front.next);
-    frame.previousTriggered = triggered(front.previous) ||
-                              triggered(swapped ? MappedInputManager::Button::Down : MappedInputManager::Button::Up);
-    frame.nextTriggered = triggered(swapped ? MappedInputManager::Button::Up : MappedInputManager::Button::Down);
-    frame.backShortReleased =
-        input.wasReleased(MappedInputManager::Button::Back) && input.getHeldTime() < ReaderUtils::GO_HOME_MS;
+    frame.confirmReleased = input.wasReleased(Button::Confirm);
+    frame.continuePressed = input.wasPressed(continueSide) || remoteNext;
+    frame.continueReleased = input.wasReleased(continueSide) || remoteNext;
+    frame.previousTriggered = !remoteNext && triggered(front.previous);
+    frame.nextTriggered = !remoteNext && triggered(front.next);
+    frame.backShortReleased = (input.wasReleased(Button::Back) && input.getHeldTime() < ReaderUtils::GO_HOME_MS) ||
+                              input.wasReleased(otherSide);
     switch (chapterend::routeMenuKeys(frame, continueArmed)) {
       case chapterend::MenuKey::Activate:
         return activateSelection(selectedIndex, openPath);
@@ -260,20 +285,56 @@ void EndOfBookOptions::render(GfxRenderer& renderer, const MappedInputManager& i
   }
   UITheme::drawCenteredText(renderer, safe, UI_10_FONT_ID, lay.subtitleY, tr(STR_EOB_CONTINUE_WITH));
 
+  // The Reading Labels row changed on the main task; rebuild the rows here, on the
+  // render task that owns them, before the list draws.
+  if (rowsDirty.exchange(false, std::memory_order_acq_rel)) buildRowItems();
+
   // The list renders through the FreeInkApp so its rows register touch hit
   // rects; renderUi re-derives the device context, picking up any rotation
   // since construction (reader menu rotate).
   renderUi();
 
   if (chapterEnd) {
-    // The page-forward button opens the selection: "Continue" into the next chapter, or
-    // "Select" once the selection was moved to Home.
-    const bool onChapter = selector.load(std::memory_order_relaxed) < static_cast<int>(names.size());
-    const auto labels =
-        input.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), onChapter ? tr(STR_EOB_CONTINUE) : tr(STR_SELECT));
+    const auto labels = input.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    drawChapterSideHints(input);
     return;
   }
   const auto labels = input.mapLabels(tr(STR_BACK), tr(STR_OPEN), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+}
+
+// Labels the side buttons the way handleMenuInput routes them: the continue side reads
+// "Continue" (or "Select" off the chapter rows), the other side "Last page". Same
+// top/bottom placement per layout as the reader's own side hints.
+void EndOfBookOptions::drawChapterSideHints(const MappedInputManager& input) const {
+  (void)input;
+  using Button = MappedInputManager::Button;
+  Button continueSide = continueReversed.load(std::memory_order_relaxed) ? Button::PageBack : Button::PageForward;
+  if (SETTINGS.sideButtonLayout == CrossPointSettings::NEXT_NEXT) continueSide = Button::PageForward;
+  if (SETTINGS.sideButtonLayout == CrossPointSettings::PREV_PREV) continueSide = Button::PageBack;
+  const bool onChapter = selector.load(std::memory_order_relaxed) < static_cast<int>(names.size());
+  const char* continueLabel = onChapter ? tr(STR_EOB_CONTINUE) : tr(STR_SELECT);
+  const auto labelFor = [&](const Button button) { return button == continueSide ? continueLabel : tr(STR_EOB_LAST_PAGE); };
+  const char* top = "";
+  const char* bottom = "";
+  switch (SETTINGS.sideButtonLayout) {
+    case CrossPointSettings::PREV_NEXT:
+      top = labelFor(Button::PageBack);
+      bottom = labelFor(Button::PageForward);
+      break;
+    case CrossPointSettings::NEXT_PREV:
+      top = labelFor(Button::PageForward);
+      bottom = labelFor(Button::PageBack);
+      break;
+    case CrossPointSettings::NEXT_NEXT:
+      top = bottom = labelFor(Button::PageForward);
+      break;
+    case CrossPointSettings::PREV_PREV:
+      top = bottom = labelFor(Button::PageBack);
+      break;
+    default:
+      return;  // side buttons disabled
+  }
+  GUI.drawSideButtonHints(renderer, top, bottom);
 }

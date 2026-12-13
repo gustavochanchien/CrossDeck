@@ -900,6 +900,7 @@ bool XtcReaderActivity::pageTurn(bool isForward) {
       // Zoom steps above return early: a page's dwell runs across all its panels.
       dwell.leavePage(millis(), true);
       if (currentPage >= xtc->getPageCount()) {
+        endReachedZoomed = zoomState.rtlControlsActive();
         zoomState.exitZoom();
       }
       return true;
@@ -928,6 +929,7 @@ bool XtcReaderActivity::skipPages(int amount) {
     // A skip is navigation, not reading (as in ReaderActivity's session).
     dwell.leavePage(millis(), false);
     if (currentPage >= xtc->getPageCount()) {
+      endReachedZoomed = false;  // a skip left zoom above
       zoomState.exitZoom();
     }
     return true;
@@ -939,6 +941,7 @@ bool XtcReaderActivity::isAtEndOfBook() const { return xtc && currentPage >= xtc
 
 void XtcReaderActivity::onReturnFromEndOfBook() {
   RenderLock lock(*this);
+  endReachedZoomed = false;  // back on the last page at 1x
   // The end screen's time is not reading; the last page starts a fresh dwell.
   dwell.leavePage(millis(), false);
   if (xtc && xtc->getPageCount() > 0) {
