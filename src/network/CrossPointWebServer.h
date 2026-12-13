@@ -61,8 +61,8 @@ class CrossPointWebServer {
   // Stop the web server
   void stop();
 
-  // Call this periodically to handle client requests
-  void handleClient();
+  // Call this periodically to handle client requests. Returns true if any HTTP/WS/discovery activity occurred.
+  bool handleClient();
 
   // Check if server is running
   bool isRunning() const { return running; }
@@ -81,9 +81,11 @@ class CrossPointWebServer {
   uint16_t port = 80;
   uint16_t wsPort = 81;      // WebSocket port
   int discoverySocket = -1;  // UDP discovery, -1 when closed
+  unsigned long lastDiscoveryPollMs = 0;
+  unsigned long lastWsIdleCheckMs = 0;
   void openDiscoverySocket();
   void closeDiscoverySocket();
-  void answerDiscovery() const;
+  bool answerDiscovery() const;
   std::function<bool()> uploadCancelCheck;
   bool dropUploadIfCancelled() const;
 

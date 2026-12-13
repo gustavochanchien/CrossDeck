@@ -50,6 +50,7 @@ class CrossPointWebServerActivity final : public Activity {
 
   // Performance monitoring
   unsigned long lastHandleClientTime = 0;
+  unsigned long lastServerActivityMs = 0;
 
   // Set when Back or Home is seen while an upload holds handleClient().
   bool leaveRequested = false;

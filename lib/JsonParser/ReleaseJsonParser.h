@@ -23,6 +23,9 @@ class ReleaseJsonParser {
   const char* getTagName() const;
   const char* getFirmwareUrl() const;
   size_t getFirmwareSize() const;
+  // GitHub's "digest" for the matched asset ("sha256:<hex>"), or "" when the
+  // release JSON carries none.
+  const char* getFirmwareDigest() const;
 
  private:
   enum class Position : uint8_t {
@@ -38,6 +41,7 @@ class ReleaseJsonParser {
     ASSET_NAME,
     ASSET_URL,
     ASSET_SIZE,
+    ASSET_DIGEST,
   };
 
   static void sOnKey(void* ctx, const char* key, size_t len);
@@ -62,12 +66,15 @@ class ReleaseJsonParser {
   char tagName[32];
   char firmwareUrl[512];
   size_t firmwareSize;
+  // "sha256:" + 64 hex digits + NUL.
+  char firmwareDigest[72];
   bool tagFound;
   bool firmwareFound;
 
   char currentAssetName[48];
   char currentAssetUrl[512];
   size_t currentAssetSize;
+  char currentAssetDigest[72];
 
   char firmwareAssetName[48];
 };

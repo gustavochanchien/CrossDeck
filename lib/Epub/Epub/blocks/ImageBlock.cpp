@@ -1,5 +1,6 @@
 #include "ImageBlock.h"
 
+#include <BufferedFile.h>
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <ImageOpsConfig.h>
@@ -507,21 +508,21 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
   LOG_DBG("IMG", "Decode successful");
 }
 
-bool ImageBlock::serialize(HalFile& file) {
-  serialization::writeString(file, imagePath);
-  serialization::writeString(file, srcPath);
-  serialization::writePod(file, width);
-  serialization::writePod(file, height);
-  return true;
+bool ImageBlock::serialize(serialization::BufferedFileWriter& out) {
+  serialization::writeString(out, imagePath);
+  serialization::writeString(out, srcPath);
+  serialization::writePod(out, width);
+  serialization::writePod(out, height);
+  return out.ok();
 }
 
-std::unique_ptr<ImageBlock> ImageBlock::deserialize(HalFile& file) {
+std::unique_ptr<ImageBlock> ImageBlock::deserialize(serialization::BufferedFileReader& in) {
   std::string path;
   std::string src;
-  serialization::readString(file, path);
-  serialization::readString(file, src);
-  int16_t w, h;
-  serialization::readPod(file, w);
-  serialization::readPod(file, h);
+  serialization::readString(in, path);
+  serialization::readString(in, src);
+  int16_t w = 0, h = 0;
+  serialization::readPod(in, w);
+  serialization::readPod(in, h);
   return std::unique_ptr<ImageBlock>(new (std::nothrow) ImageBlock(path, src, w, h));
 }

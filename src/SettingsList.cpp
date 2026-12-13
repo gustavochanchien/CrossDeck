@@ -31,25 +31,74 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
     return values;
   }();
 
+  static constexpr StrId OFF_ON_VALUES[] = {StrId::STR_STATE_OFF, StrId::STR_STATE_ON};
+  static constexpr StrId COVER_MODE_VALUES[] = {StrId::STR_FIT, StrId::STR_CROP};
+  static constexpr StrId COVER_FILTER_VALUES[] = {StrId::STR_NONE_OPT, StrId::STR_FILTER_CONTRAST, StrId::STR_INVERTED};
+  static constexpr StrId HIDE_BATTERY_VALUES[] = {StrId::STR_NEVER, StrId::STR_IN_READER, StrId::STR_ALWAYS};
+  static constexpr StrId REFRESH_FREQ_VALUES[] = {StrId::STR_PAGES_1,  StrId::STR_PAGES_5,  StrId::STR_PAGES_10,
+                                                  StrId::STR_PAGES_15, StrId::STR_PAGES_30, StrId::STR_NEVER};
+  static constexpr StrId BUILTIN_FONT_VALUES[] = {StrId::STR_NOTO_SANS};
+  static constexpr StrId CHAR_SPACING_VALUES[] = {StrId::STR_SPACING_MINUS_2, StrId::STR_SPACING_MINUS_1,
+                                                  StrId::STR_SPACING_ZERO, StrId::STR_SPACING_PLUS_1,
+                                                  StrId::STR_SPACING_PLUS_2};
+  static constexpr StrId PARA_ALIGN_VALUES[] = {StrId::STR_JUSTIFY, StrId::STR_ALIGN_LEFT, StrId::STR_CENTER,
+                                                StrId::STR_ALIGN_RIGHT, StrId::STR_BOOK_S_STYLE};
+#if CROSSPOINT_VECTOR_FONTS
+  static constexpr StrId PUBLISHER_FONT_VALUES[] = {StrId::STR_STATE_OFF, StrId::STR_PUBLISHER_FONTS_ACCENTS,
+                                                    StrId::STR_PUBLISHER_FONTS_ALL};
+#endif
+  static constexpr StrId ORIENTATION_VALUES[] = {StrId::STR_PORTRAIT, StrId::STR_LANDSCAPE_CW,
+                                                 StrId::STR_ORIENTATION_INVERTED, StrId::STR_LANDSCAPE_CCW};
+  static constexpr StrId IMAGE_RENDER_VALUES[] = {StrId::STR_IMAGES_DISPLAY, StrId::STR_IMAGES_PLACEHOLDER,
+                                                  StrId::STR_IMAGES_SUPPRESS, StrId::STR_IMAGES_DISPLAY_BW};
+  static constexpr StrId READER_MENU_VALUES[] = {StrId::STR_MENU_STYLE_LIST, StrId::STR_MENU_STYLE_TOOLBAR};
+#if FREEINK_CAP_HAPTIC
+  static constexpr StrId VIBRATION_VALUES[] = {StrId::STR_VIBRATION_TOUCH, StrId::STR_VIBRATION_TOUCH_PAGE,
+                                               StrId::STR_STATE_OFF};
+  static constexpr StrId HAPTIC_INTENSITY_VALUES[] = {StrId::STR_HAPTIC_LOW, StrId::STR_HAPTIC_MEDIUM,
+                                                      StrId::STR_HAPTIC_HIGH};
+#endif
+  static constexpr StrId MENU_NAV_AXIS_VALUES[] = {StrId::STR_MENU_SIDE_AUTO, StrId::STR_MENU_SIDE_LR,
+                                                   StrId::STR_MENU_SIDE_UD};
+  static constexpr StrId SIDE_BTN_VALUES[] = {StrId::STR_PREV_NEXT, StrId::STR_NEXT_PREV, StrId::STR_DISABLED,
+                                              StrId::STR_NEXT_NEXT, StrId::STR_PREV_PREV};
+#if FREEINK_DEVICE_PICCO
+  static constexpr StrId SLIDE_SWITCH_VALUES[] = {StrId::STR_FRONTLIGHT, StrId::STR_NIGHT_MODE,
+                                                  StrId::STR_TOUCH_READER_CONTROLS};
+#endif
+  static constexpr StrId PAGE_GESTURE_VALUES[] = {StrId::STR_TAP_AND_SWIPE, StrId::STR_TAP_ONLY, StrId::STR_SWIPE_ONLY,
+                                                  StrId::STR_INVERTED_TAP, StrId::STR_DISABLED};
+  static constexpr StrId SHOW_READER_MENU_VALUES[] = {StrId::STR_STATE_OFF, StrId::STR_STATE_TAP,
+                                                      StrId::STR_STATE_SWIPE_UP};
+  static constexpr StrId LONG_PRESS_VALUES[] = {StrId::STR_LONG_PRESS_BEHAVIOR_OFF, StrId::STR_LONG_PRESS_BEHAVIOR_SKIP,
+                                                StrId::STR_LONG_PRESS_BEHAVIOR_ORIENTATION};
+  static constexpr StrId TILT_VALUES[] = {StrId::STR_STATE_OFF, StrId::STR_NORMAL, StrId::STR_INVERTED};
+  static constexpr StrId OPDS_FILENAME_VALUES[] = {StrId::STR_FMT_AUTHOR_TITLE, StrId::STR_FMT_TITLE_AUTHOR,
+                                                   StrId::STR_FMT_TITLE, StrId::STR_FMT_SERVER_FILENAME};
+  static constexpr StrId SERVER_TYPE_VALUES[] = {StrId::STR_CROSSPOINT, StrId::STR_KOSYNC_SERVER, StrId::STR_OTHER};
+  static constexpr StrId DOC_MATCH_VALUES[] = {StrId::STR_FILENAME, StrId::STR_BINARY};
+  static constexpr StrId SYNC_BEHAVIOR_VALUES[] = {StrId::STR_ASK_EVERY_TIME, StrId::STR_SMART_SYNC};
+  static constexpr StrId BOOK_CHAPTER_HIDE_VALUES[] = {StrId::STR_BOOK, StrId::STR_CHAPTER, StrId::STR_HIDE};
+  static constexpr StrId PROGRESS_THICKNESS_VALUES[] = {StrId::STR_PROGRESS_BAR_THIN, StrId::STR_PROGRESS_BAR_MEDIUM,
+                                                        StrId::STR_PROGRESS_BAR_THICK};
+  static constexpr StrId XTC_STATUS_BAR_VALUES[] = {StrId::STR_HIDE, StrId::STR_BOTTOM, StrId::STR_TOP};
+  static constexpr StrId CLOCK_FORMAT_VALUES[] = {StrId::STR_CLOCK_FORMAT_24H, StrId::STR_CLOCK_FORMAT_12H};
+  static constexpr StrId CLOCK_DST_VALUES[] = {StrId::STR_CLOCK_DST_AUTO, StrId::STR_STATE_ON, StrId::STR_STATE_OFF};
+
   const auto emit = [visit, context](auto&& info) { visit(context, info); };
   // --- Display ---
   emit(SettingInfo::StaticEnum(StrId::STR_SLEEP_SCREEN, &CrossPointSettings::sleepScreen, SLEEP_SCREEN_VALUES,
                                "sleepScreen", StrId::STR_CAT_DISPLAY));
-  emit(SettingInfo::Enum(StrId::STR_SLEEP_COVER_MODE, &CrossPointSettings::sleepScreenCoverMode,
-                         {StrId::STR_FIT, StrId::STR_CROP}, "sleepScreenCoverMode", StrId::STR_CAT_DISPLAY));
-  emit(SettingInfo::Enum(StrId::STR_SLEEP_COVER_FILTER, &CrossPointSettings::sleepScreenCoverFilter,
-                         {StrId::STR_NONE_OPT, StrId::STR_FILTER_CONTRAST, StrId::STR_INVERTED},
-                         "sleepScreenCoverFilter", StrId::STR_CAT_DISPLAY));
-  emit(SettingInfo::Enum(StrId::STR_QUICK_RESUME_TIMEOUT, &CrossPointSettings::quickResumeSleepScreen,
-                         {StrId::STR_STATE_OFF, StrId::STR_STATE_ON}, "quickResumeSleepScreen",
-                         StrId::STR_CAT_DISPLAY));
-  emit(SettingInfo::Enum(StrId::STR_HIDE_BATTERY, &CrossPointSettings::hideBatteryPercentage,
-                         {StrId::STR_NEVER, StrId::STR_IN_READER, StrId::STR_ALWAYS}, "hideBatteryPercentage",
-                         StrId::STR_CAT_DISPLAY));
-  emit(SettingInfo::Enum(StrId::STR_REFRESH_FREQ, &CrossPointSettings::refreshFrequency,
-                         {StrId::STR_PAGES_1, StrId::STR_PAGES_5, StrId::STR_PAGES_10, StrId::STR_PAGES_15,
-                          StrId::STR_PAGES_30, StrId::STR_NEVER},
-                         "refreshFrequency", StrId::STR_CAT_DISPLAY));
+  emit(SettingInfo::StaticEnum(StrId::STR_SLEEP_COVER_MODE, &CrossPointSettings::sleepScreenCoverMode,
+                               COVER_MODE_VALUES, "sleepScreenCoverMode", StrId::STR_CAT_DISPLAY));
+  emit(SettingInfo::StaticEnum(StrId::STR_SLEEP_COVER_FILTER, &CrossPointSettings::sleepScreenCoverFilter,
+                               COVER_FILTER_VALUES, "sleepScreenCoverFilter", StrId::STR_CAT_DISPLAY));
+  emit(SettingInfo::StaticEnum(StrId::STR_QUICK_RESUME_TIMEOUT, &CrossPointSettings::quickResumeSleepScreen,
+                               OFF_ON_VALUES, "quickResumeSleepScreen", StrId::STR_CAT_DISPLAY));
+  emit(SettingInfo::StaticEnum(StrId::STR_HIDE_BATTERY, &CrossPointSettings::hideBatteryPercentage,
+                               HIDE_BATTERY_VALUES, "hideBatteryPercentage", StrId::STR_CAT_DISPLAY));
+  emit(SettingInfo::StaticEnum(StrId::STR_REFRESH_FREQ, &CrossPointSettings::refreshFrequency, REFRESH_FREQ_VALUES,
+                               "refreshFrequency", StrId::STR_CAT_DISPLAY));
   emit(buildHomeThemeSetting());
   if (!BoardConfig::hasTouch()) {
     auto fadingFix = SettingInfo::Toggle(StrId::STR_SUNLIGHT_FADING_FIX, &CrossPointSettings::fadingFix, "fadingFix",
@@ -75,13 +124,14 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   // --- Reader ---
   // Built-in font-family entry. Replaced per-call with a registry-aware
   // version when SD fonts are installed.
-  emit(SettingInfo::Enum(StrId::STR_FONT_FAMILY, &CrossPointSettings::fontFamily, {StrId::STR_NOTO_SANS}, "fontFamily",
-                         StrId::STR_CAT_READER)
+  emit(SettingInfo::StaticEnum(StrId::STR_FONT_FAMILY, &CrossPointSettings::fontFamily, BUILTIN_FONT_VALUES,
+                               "fontFamily", StrId::STR_CAT_READER)
            .withTextSettings());
   // Placeholder: the selectable sizes depend on the active font family, so
   // UI callers replace this entry with buildFontSizeSetting(). It only
   // fixes the setting's position in the Reader category.
-  emit(SettingInfo::Enum(StrId::STR_FONT_SIZE, nullptr, {}, "fontSize", StrId::STR_CAT_READER).withTextSettings());
+  emit(SettingInfo::StaticEnum(StrId::STR_FONT_SIZE, nullptr, {}, "fontSize", StrId::STR_CAT_READER)
+           .withTextSettings());
   // "lineHeight": fromJson() moves older "lineSpacing" saves up one slot for the added 1.0.
   emit(SettingInfo::StaticEnum(StrId::STR_LINE_SPACING, &CrossPointSettings::lineSpacing, LINE_SPACING_IDS,
                                "lineHeight", StrId::STR_CAT_READER)
@@ -91,28 +141,23 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                            CrossPointSettings::WORD_SPACING_STEP},
                           "wordSpacing", StrId::STR_CAT_READER)
            .withTextSettings());
-  emit(SettingInfo::Enum(StrId::STR_CHARACTER_SPACING, &CrossPointSettings::characterSpacing,
-                         {StrId::STR_SPACING_MINUS_2, StrId::STR_SPACING_MINUS_1, StrId::STR_SPACING_ZERO,
-                          StrId::STR_SPACING_PLUS_1, StrId::STR_SPACING_PLUS_2},
-                         "characterSpacing", StrId::STR_CAT_READER)
+  emit(SettingInfo::StaticEnum(StrId::STR_CHARACTER_SPACING, &CrossPointSettings::characterSpacing,
+                               CHAR_SPACING_VALUES, "characterSpacing", StrId::STR_CAT_READER)
            .withTextSettings());
   emit(SettingInfo::Value(StrId::STR_SCREEN_MARGIN, &CrossPointSettings::screenMargin,
                           {CrossPointSettings::SCREEN_MARGIN_MIN, CrossPointSettings::SCREEN_MARGIN_MAX,
                            CrossPointSettings::SCREEN_MARGIN_STEP},
                           "screenMargin", StrId::STR_CAT_READER)
            .withTextSettings());
-  emit(SettingInfo::Enum(StrId::STR_PARA_ALIGNMENT, &CrossPointSettings::paragraphAlignment,
-                         {StrId::STR_JUSTIFY, StrId::STR_ALIGN_LEFT, StrId::STR_CENTER, StrId::STR_ALIGN_RIGHT,
-                          StrId::STR_BOOK_S_STYLE},
-                         "paragraphAlignment", StrId::STR_CAT_READER)
+  emit(SettingInfo::StaticEnum(StrId::STR_PARA_ALIGNMENT, &CrossPointSettings::paragraphAlignment, PARA_ALIGN_VALUES,
+                               "paragraphAlignment", StrId::STR_CAT_READER)
            .withTextSettings());
   emit(SettingInfo::Toggle(StrId::STR_EMBEDDED_STYLE, &CrossPointSettings::embeddedStyle, "embeddedStyle",
                            StrId::STR_CAT_READER)
            .withTextSettings());
 #if CROSSPOINT_VECTOR_FONTS
-  emit(SettingInfo::Enum(StrId::STR_PUBLISHER_FONTS, &CrossPointSettings::publisherFonts,
-                         {StrId::STR_STATE_OFF, StrId::STR_PUBLISHER_FONTS_ACCENTS, StrId::STR_PUBLISHER_FONTS_ALL},
-                         "publisherFonts", StrId::STR_CAT_READER)
+  emit(SettingInfo::StaticEnum(StrId::STR_PUBLISHER_FONTS, &CrossPointSettings::publisherFonts, PUBLISHER_FONT_VALUES,
+                               "publisherFonts", StrId::STR_CAT_READER)
            .withTextSettings());
 #endif
   emit(SettingInfo::Toggle(StrId::STR_FOCUS_READING, &CrossPointSettings::focusReadingEnabled, "focusReadingEnabled",
@@ -121,10 +166,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(SettingInfo::Toggle(StrId::STR_HYPHENATION, &CrossPointSettings::hyphenationEnabled, "hyphenationEnabled",
                            StrId::STR_CAT_READER)
            .withTextSettings());
-  emit(SettingInfo::Enum(
-      StrId::STR_ORIENTATION, &CrossPointSettings::orientation,
-      {StrId::STR_PORTRAIT, StrId::STR_LANDSCAPE_CW, StrId::STR_ORIENTATION_INVERTED, StrId::STR_LANDSCAPE_CCW},
-      "orientation", StrId::STR_CAT_READER));
+  emit(SettingInfo::StaticEnum(StrId::STR_ORIENTATION, &CrossPointSettings::orientation, ORIENTATION_VALUES,
+                               "orientation", StrId::STR_CAT_READER));
   emit(SettingInfo::Toggle(StrId::STR_EXTRA_SPACING, &CrossPointSettings::extraParagraphSpacing,
                            "extraParagraphSpacing", StrId::STR_CAT_READER)
            .withTextSettings());
@@ -134,13 +177,10 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(SettingInfo::Toggle(StrId::STR_TEXT_AA, &CrossPointSettings::textAntiAliasing, "textAntiAliasing",
                            StrId::STR_CAT_READER)
            .withTextSettings());
-  emit(SettingInfo::Enum(StrId::STR_IMAGES, &CrossPointSettings::imageRendering,
-                         {StrId::STR_IMAGES_DISPLAY, StrId::STR_IMAGES_PLACEHOLDER, StrId::STR_IMAGES_SUPPRESS,
-                          StrId::STR_IMAGES_DISPLAY_BW},
-                         "imageRendering", StrId::STR_CAT_READER));
-  emit(SettingInfo::Enum(StrId::STR_READER_MENU_STYLE, &CrossPointSettings::readerMenuStyle,
-                         {StrId::STR_MENU_STYLE_LIST, StrId::STR_MENU_STYLE_TOOLBAR}, "readerMenuStyle",
-                         StrId::STR_CAT_READER));
+  emit(SettingInfo::StaticEnum(StrId::STR_IMAGES, &CrossPointSettings::imageRendering, IMAGE_RENDER_VALUES,
+                               "imageRendering", StrId::STR_CAT_READER));
+  emit(SettingInfo::StaticEnum(StrId::STR_READER_MENU_STYLE, &CrossPointSettings::readerMenuStyle, READER_MENU_VALUES,
+                               "readerMenuStyle", StrId::STR_CAT_READER));
   emit(SettingInfo::Toggle(StrId::STR_SAVE_VOCABULARY_LOOKUPS, &CrossPointSettings::vocabularyHistoryEnabled,
                            "vocabularyHistoryEnabled", StrId::STR_CAT_READER));
   // Labels follow readingstats::GOAL_MINUTES.
@@ -150,39 +190,28 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                          "readingGoal", StrId::STR_CAT_READER));
   // --- Controls ---
 #if FREEINK_CAP_HAPTIC
-  emit(SettingInfo::Enum(StrId::STR_VIBRATION, &CrossPointSettings::vibration,
-                         {StrId::STR_VIBRATION_TOUCH, StrId::STR_VIBRATION_TOUCH_PAGE, StrId::STR_STATE_OFF},
-                         "vibration", StrId::STR_CAT_CONTROLS));
-  emit(SettingInfo::Enum(StrId::STR_HAPTIC_INTENSITY, &CrossPointSettings::hapticIntensity,
-                         {StrId::STR_HAPTIC_LOW, StrId::STR_HAPTIC_MEDIUM, StrId::STR_HAPTIC_HIGH}, "hapticIntensity",
-                         StrId::STR_CAT_CONTROLS));
+  emit(SettingInfo::StaticEnum(StrId::STR_VIBRATION, &CrossPointSettings::vibration, VIBRATION_VALUES, "vibration",
+                               StrId::STR_CAT_CONTROLS));
+  emit(SettingInfo::StaticEnum(StrId::STR_HAPTIC_INTENSITY, &CrossPointSettings::hapticIntensity,
+                               HAPTIC_INTENSITY_VALUES, "hapticIntensity", StrId::STR_CAT_CONTROLS));
 #endif
-  emit(SettingInfo::Enum(
-      StrId::STR_MENU_SIDE_KEYS, &CrossPointSettings::menuNavAxis,
-      {StrId::STR_MENU_SIDE_AUTO, StrId::STR_MENU_SIDE_LR, StrId::STR_MENU_SIDE_UD}, "menuNavAxis",
-      StrId::STR_CAT_CONTROLS));
-  emit(SettingInfo::Enum(
-      StrId::STR_SIDE_BTN_LAYOUT, &CrossPointSettings::sideButtonLayout,
-      {StrId::STR_PREV_NEXT, StrId::STR_NEXT_PREV, StrId::STR_DISABLED, StrId::STR_NEXT_NEXT, StrId::STR_PREV_PREV},
-      "sideButtonLayout", StrId::STR_CAT_CONTROLS));
+  emit(SettingInfo::StaticEnum(StrId::STR_MENU_SIDE_KEYS, &CrossPointSettings::menuNavAxis, MENU_NAV_AXIS_VALUES,
+                               "menuNavAxis", StrId::STR_CAT_CONTROLS));
+  emit(SettingInfo::StaticEnum(StrId::STR_SIDE_BTN_LAYOUT, &CrossPointSettings::sideButtonLayout, SIDE_BTN_VALUES,
+                               "sideButtonLayout", StrId::STR_CAT_CONTROLS));
 #if FREEINK_DEVICE_PICCO
-  emit(SettingInfo::Enum(StrId::STR_SLIDE_SWITCH, &CrossPointSettings::slideSwitchAction,
-                         {StrId::STR_FRONTLIGHT, StrId::STR_NIGHT_MODE, StrId::STR_TOUCH_READER_CONTROLS},
-                         "slideSwitchAction", StrId::STR_CAT_CONTROLS));
+  emit(SettingInfo::StaticEnum(StrId::STR_SLIDE_SWITCH, &CrossPointSettings::slideSwitchAction, SLIDE_SWITCH_VALUES,
+                               "slideSwitchAction", StrId::STR_CAT_CONTROLS));
 #endif
   // The reader menu style stays available on button boards (the toolbar
   // chrome is button-navigable); only the touch controls are hidden.
   if (BoardConfig::hasTouch()) {
     emit(SettingInfo::Toggle(StrId::STR_TOUCH_READER_CONTROLS, &CrossPointSettings::touchReaderControls,
                              "touchReaderControls", StrId::STR_CAT_CONTROLS));
-    emit(SettingInfo::Enum(StrId::STR_NEXT_PAGE_GESTURE, &CrossPointSettings::pageTurnGesture,
-                           {StrId::STR_TAP_AND_SWIPE, StrId::STR_TAP_ONLY, StrId::STR_SWIPE_ONLY,
-                            StrId::STR_INVERTED_TAP, StrId::STR_DISABLED},
-                           "pageTurnGesture", StrId::STR_CAT_CONTROLS));
-    emit(SettingInfo::Enum(StrId::STR_PREV_PAGE_GESTURE, &CrossPointSettings::previousPageGesture,
-                           {StrId::STR_TAP_AND_SWIPE, StrId::STR_TAP_ONLY, StrId::STR_SWIPE_ONLY,
-                            StrId::STR_INVERTED_TAP, StrId::STR_DISABLED},
-                           "previousPageGesture", StrId::STR_CAT_CONTROLS));
+    emit(SettingInfo::StaticEnum(StrId::STR_NEXT_PAGE_GESTURE, &CrossPointSettings::pageTurnGesture,
+                                 PAGE_GESTURE_VALUES, "pageTurnGesture", StrId::STR_CAT_CONTROLS));
+    emit(SettingInfo::StaticEnum(StrId::STR_PREV_PAGE_GESTURE, &CrossPointSettings::previousPageGesture,
+                                 PAGE_GESTURE_VALUES, "previousPageGesture", StrId::STR_CAT_CONTROLS));
   }
   // The reader-menu gesture choice only makes sense where the menu stays
   // reachable without the tap and the bottom edge is free (the capacitive
@@ -191,9 +220,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   // Persisted under the legacy "tapForReaderMenu" key: old saves map
   // 0 = Off, 1 = Tap.
   if (BoardConfig::hasHomeKey())
-    emit(SettingInfo::Enum(StrId::STR_SHOW_READER_MENU, &CrossPointSettings::showReaderMenu,
-                           {StrId::STR_STATE_OFF, StrId::STR_STATE_TAP, StrId::STR_STATE_SWIPE_UP}, "tapForReaderMenu",
-                           StrId::STR_CAT_CONTROLS));
+    emit(SettingInfo::StaticEnum(StrId::STR_SHOW_READER_MENU, &CrossPointSettings::showReaderMenu,
+                                 SHOW_READER_MENU_VALUES, "tapForReaderMenu", StrId::STR_CAT_CONTROLS));
   if (!BoardConfig::hasTouch()) {
     if (BoardConfig::hasHorizontalKeys()) emit(buildFrontButtonPresetSetting());
     emit(SettingInfo::Toggle(StrId::STR_FRONT_BTN_FOLLOW_ORIENTATION, &CrossPointSettings::frontButtonFollowOrientation,
@@ -201,17 +229,14 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   }
   emit(SettingInfo::Toggle(StrId::STR_SIDE_BTN_FOLLOW_ORIENTATION, &CrossPointSettings::sideButtonFollowOrientation,
                            "sideButtonFollowOrientation", StrId::STR_CAT_CONTROLS));
-  emit(SettingInfo::Enum(StrId::STR_LONG_PRESS_BEHAVIOR, &CrossPointSettings::longPressButtonBehavior,
-                         {StrId::STR_LONG_PRESS_BEHAVIOR_OFF, StrId::STR_LONG_PRESS_BEHAVIOR_SKIP,
-                          StrId::STR_LONG_PRESS_BEHAVIOR_ORIENTATION},
-                         "longPressButtonBehavior", StrId::STR_CAT_CONTROLS));
+  emit(SettingInfo::StaticEnum(StrId::STR_LONG_PRESS_BEHAVIOR, &CrossPointSettings::longPressButtonBehavior,
+                               LONG_PRESS_VALUES, "longPressButtonBehavior", StrId::STR_CAT_CONTROLS));
   emit(buildLongPressMenuSetting());
   if (CrossPointSettings::hasPowerDoubleClick()) emit(buildDoublePowerButtonSetting());
   emit(buildShortPowerButtonSetting());
   // Always persisted; isHiddenOnDevice() hides it when the IMU probe fails.
-  emit(SettingInfo::Enum(StrId::STR_TILT_PAGE_TURN, &CrossPointSettings::tiltPageTurn,
-                         {StrId::STR_STATE_OFF, StrId::STR_NORMAL, StrId::STR_INVERTED}, "tiltPageTurn",
-                         StrId::STR_CAT_CONTROLS));
+  emit(SettingInfo::StaticEnum(StrId::STR_TILT_PAGE_TURN, &CrossPointSettings::tiltPageTurn, TILT_VALUES,
+                               "tiltPageTurn", StrId::STR_CAT_CONTROLS));
   if (!BoardConfig::hasTouch())
     emit(SettingInfo::Toggle(StrId::STR_BACK_SHORT_TO_FILE_BROWSER, &CrossPointSettings::backShortToFileBrowser,
                              "backShortToFileBrowser", StrId::STR_CAT_CONTROLS));
@@ -249,10 +274,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   // screen nor the web settings cards list them; both OPDS server screens do.
   emit(SettingInfo::String(StrId::STR_OPDS_DOWNLOAD_FOLDER, &SETTINGS.opdsDownloadFolder[0],
                            sizeof(SETTINGS.opdsDownloadFolder), "opdsDownloadFolder"));
-  emit(SettingInfo::Enum(
-      StrId::STR_OPDS_FILENAME_FORMAT, &CrossPointSettings::opdsFilenameFormat,
-      {StrId::STR_FMT_AUTHOR_TITLE, StrId::STR_FMT_TITLE_AUTHOR, StrId::STR_FMT_TITLE, StrId::STR_FMT_SERVER_FILENAME},
-      "opdsFilenameFormat"));
+  emit(SettingInfo::StaticEnum(StrId::STR_OPDS_FILENAME_FORMAT, &CrossPointSettings::opdsFilenameFormat,
+                               OPDS_FILENAME_VALUES, "opdsFilenameFormat"));
 
   // Frontlight quick-panel state: the swipe panel owns it on the device, and
   // its category is a web group only, so the device Settings screen leaves it out.
@@ -318,50 +341,46 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
            },
            "koHeader2Value", StrId::STR_KOREADER_SYNC)
            .withObfuscated());
-  emit(SettingInfo::DynamicEnum(
-      StrId::STR_SERVER_TYPE, {StrId::STR_CROSSPOINT, StrId::STR_KOSYNC_SERVER, StrId::STR_OTHER},
-      [] { return static_cast<uint8_t>(KOREADER_STORE.getServerType()); },
+  emit(SettingInfo::StaticDynamicEnum(
+      StrId::STR_SERVER_TYPE, SERVER_TYPE_VALUES, [] { return static_cast<uint8_t>(KOREADER_STORE.getServerType()); },
       [](uint8_t v) {
         KOREADER_STORE.setServerType(static_cast<KOReaderServerType>(v));
         KOREADER_STORE.saveToFile();
       },
       "koServerType", StrId::STR_KOREADER_SYNC));
-  emit(SettingInfo::DynamicEnum(
-      StrId::STR_DOCUMENT_MATCHING, {StrId::STR_FILENAME, StrId::STR_BINARY},
+  emit(SettingInfo::StaticDynamicEnum(
+      StrId::STR_DOCUMENT_MATCHING, DOC_MATCH_VALUES,
       [] { return static_cast<uint8_t>(KOREADER_STORE.getMatchMethod()); },
       [](uint8_t v) {
         KOREADER_STORE.setMatchMethod(static_cast<DocumentMatchMethod>(v));
         KOREADER_STORE.saveToFile();
       },
       "koMatchMethod", StrId::STR_KOREADER_SYNC));
-  emit(SettingInfo::DynamicEnum(
-      StrId::STR_SEND_METADATA, {StrId::STR_STATE_OFF, StrId::STR_STATE_ON},
-      [] { return static_cast<uint8_t>(KOREADER_STORE.getSendMetadata()); },
+  emit(SettingInfo::StaticDynamicEnum(
+      StrId::STR_SEND_METADATA, OFF_ON_VALUES, [] { return static_cast<uint8_t>(KOREADER_STORE.getSendMetadata()); },
       [](uint8_t v) {
         KOREADER_STORE.setSendMetadata(v != 0);
         KOREADER_STORE.saveToFile();
       },
       "koSendMetadata", StrId::STR_KOREADER_SYNC));
-  emit(SettingInfo::DynamicEnum(
-      StrId::STR_SYNC_BEHAVIOR, {StrId::STR_ASK_EVERY_TIME, StrId::STR_SMART_SYNC},
+  emit(SettingInfo::StaticDynamicEnum(
+      StrId::STR_SYNC_BEHAVIOR, SYNC_BEHAVIOR_VALUES,
       [] { return static_cast<uint8_t>(KOREADER_STORE.getSyncBehavior()); },
       [](uint8_t v) {
         KOREADER_STORE.setSyncBehavior(static_cast<KOReaderSyncBehavior>(v));
         KOREADER_STORE.saveToFile();
       },
       "koSyncBehavior", StrId::STR_KOREADER_SYNC));
-  emit(SettingInfo::DynamicEnum(
-      StrId::STR_SYNC_CLIPPINGS, {StrId::STR_STATE_OFF, StrId::STR_STATE_ON},
-      [] { return static_cast<uint8_t>(KOREADER_STORE.getSyncClippings()); },
+  emit(SettingInfo::StaticDynamicEnum(
+      StrId::STR_SYNC_CLIPPINGS, OFF_ON_VALUES, [] { return static_cast<uint8_t>(KOREADER_STORE.getSyncClippings()); },
       [](uint8_t v) {
         if (KOREADER_STORE.getSyncClippings() == (v != 0)) return;
         KOREADER_STORE.setSyncClippings(v != 0);
         KOREADER_STORE.saveToFile();
       },
       "koSyncClippings", StrId::STR_KOREADER_SYNC));
-  emit(SettingInfo::DynamicEnum(
-      StrId::STR_SYNC_ON_SLEEP, {StrId::STR_STATE_OFF, StrId::STR_STATE_ON},
-      [] { return static_cast<uint8_t>(KOREADER_STORE.getSyncOnSleep()); },
+  emit(SettingInfo::StaticDynamicEnum(
+      StrId::STR_SYNC_ON_SLEEP, OFF_ON_VALUES, [] { return static_cast<uint8_t>(KOREADER_STORE.getSyncOnSleep()); },
       [](uint8_t v) {
         if (KOREADER_STORE.getSyncOnSleep() == (v != 0)) return;
         KOREADER_STORE.setSyncOnSleep(v != 0);
@@ -376,20 +395,17 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                            "statusBarChapterPageCount", StrId::STR_CUSTOMISE_STATUS_BAR));
   emit(SettingInfo::Toggle(StrId::STR_BOOK_PROGRESS_PERCENTAGE, &CrossPointSettings::statusBarBookProgressPercentage,
                            "statusBarBookProgressPercentage", StrId::STR_CUSTOMISE_STATUS_BAR));
-  emit(SettingInfo::Enum(StrId::STR_PROGRESS_BAR, &CrossPointSettings::statusBarProgressBar,
-                         {StrId::STR_BOOK, StrId::STR_CHAPTER, StrId::STR_HIDE}, "statusBarProgressBar",
-                         StrId::STR_CUSTOMISE_STATUS_BAR));
-  emit(SettingInfo::Enum(StrId::STR_PROGRESS_BAR_THICKNESS, &CrossPointSettings::statusBarProgressBarThickness,
-                         {StrId::STR_PROGRESS_BAR_THIN, StrId::STR_PROGRESS_BAR_MEDIUM, StrId::STR_PROGRESS_BAR_THICK},
-                         "statusBarProgressBarThickness", StrId::STR_CUSTOMISE_STATUS_BAR));
-  emit(SettingInfo::Enum(StrId::STR_TITLE, &CrossPointSettings::statusBarTitle,
-                         {StrId::STR_BOOK, StrId::STR_CHAPTER, StrId::STR_HIDE}, "statusBarTitle",
-                         StrId::STR_CUSTOMISE_STATUS_BAR));
+  emit(SettingInfo::StaticEnum(StrId::STR_PROGRESS_BAR, &CrossPointSettings::statusBarProgressBar,
+                               BOOK_CHAPTER_HIDE_VALUES, "statusBarProgressBar", StrId::STR_CUSTOMISE_STATUS_BAR));
+  emit(SettingInfo::StaticEnum(StrId::STR_PROGRESS_BAR_THICKNESS, &CrossPointSettings::statusBarProgressBarThickness,
+                               PROGRESS_THICKNESS_VALUES, "statusBarProgressBarThickness",
+                               StrId::STR_CUSTOMISE_STATUS_BAR));
+  emit(SettingInfo::StaticEnum(StrId::STR_TITLE, &CrossPointSettings::statusBarTitle, BOOK_CHAPTER_HIDE_VALUES,
+                               "statusBarTitle", StrId::STR_CUSTOMISE_STATUS_BAR));
   emit(SettingInfo::Toggle(StrId::STR_BATTERY, &CrossPointSettings::statusBarBattery, "statusBarBattery",
                            StrId::STR_CUSTOMISE_STATUS_BAR));
-  emit(SettingInfo::Enum(StrId::STR_XTC_STATUS_BAR, &CrossPointSettings::xtcStatusBarMode,
-                         {StrId::STR_HIDE, StrId::STR_BOTTOM, StrId::STR_TOP}, "xtcStatusBarMode",
-                         StrId::STR_CUSTOMISE_STATUS_BAR));
+  emit(SettingInfo::StaticEnum(StrId::STR_XTC_STATUS_BAR, &CrossPointSettings::xtcStatusBarMode, XTC_STATUS_BAR_VALUES,
+                               "xtcStatusBarMode", StrId::STR_CUSTOMISE_STATUS_BAR));
   // Clock entries (persistence + web settings; the device UI is
   // ClockSettingsActivity under System settings).
   emit(SettingInfo::StaticEnum(StrId::STR_CLOCK, &CrossPointSettings::statusBarClock, STATUS_BAR_CLOCK_VALUES,
@@ -399,17 +415,15 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(SettingInfo::Value(StrId::STR_CLOCK, &CrossPointSettings::clockUtcOffsetQ, {0, 104, 1}, "clockUtcOffsetQ",
                           StrId::STR_CUSTOMISE_STATUS_BAR)
            .withWebHidden());
-  emit(SettingInfo::Enum(StrId::STR_CLOCK_FORMAT, &CrossPointSettings::clockFormat,
-                         {StrId::STR_CLOCK_FORMAT_24H, StrId::STR_CLOCK_FORMAT_12H}, "clockFormat",
-                         StrId::STR_CUSTOMISE_STATUS_BAR));
+  emit(SettingInfo::StaticEnum(StrId::STR_CLOCK_FORMAT, &CrossPointSettings::clockFormat, CLOCK_FORMAT_VALUES,
+                               "clockFormat", StrId::STR_CUSTOMISE_STATUS_BAR));
   // Index into the append-only table in src/util/Timezones.cpp; 255 = unset.
   // Web-hidden: a raw index is unusable there; the device has a picker.
   emit(SettingInfo::Value(StrId::STR_TIMEZONE, &CrossPointSettings::clockTimezone, {0, 255, 1}, "clockTimezone",
                           StrId::STR_CUSTOMISE_STATUS_BAR)
            .withWebHidden());
-  emit(SettingInfo::Enum(StrId::STR_CLOCK_DST, &CrossPointSettings::clockDst,
-                         {StrId::STR_CLOCK_DST_AUTO, StrId::STR_STATE_ON, StrId::STR_STATE_OFF}, "clockDst",
-                         StrId::STR_CUSTOMISE_STATUS_BAR));
+  emit(SettingInfo::StaticEnum(StrId::STR_CLOCK_DST, &CrossPointSettings::clockDst, CLOCK_DST_VALUES, "clockDst",
+                               StrId::STR_CUSTOMISE_STATUS_BAR));
   emit(SettingInfo::Toggle(StrId::STR_CLOCK_IN_HEADER, &CrossPointSettings::clockShowInHeader, "clockShowHeader",
                            StrId::STR_CUSTOMISE_STATUS_BAR));
   // Persistence flag for NTP debounce. Resetting from the web UI forces a re-sync

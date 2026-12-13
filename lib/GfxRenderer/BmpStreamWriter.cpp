@@ -1,5 +1,8 @@
 #include "BmpStreamWriter.h"
 
+#ifdef ARDUINO
+#include <Arduino.h>
+#endif
 #include <Logging.h>
 #include <Memory.h>
 #include <Print.h>
@@ -51,21 +54,17 @@ uint32_t interpSourceFp(const int outIdx, const int outSize, const int srcSize, 
   return static_cast<uint32_t>(outIdx) * step;
 }
 
-bool writeByte(Print& out, const uint8_t value) { return out.write(value) == 1; }
-
-bool write16(Print& out, const uint16_t value) {
-  return writeByte(out, static_cast<uint8_t>(value & 0xFF)) &&
-         writeByte(out, static_cast<uint8_t>((value >> 8) & 0xFF));
+void putLe16(uint8_t* dst, const uint16_t value) {
+  dst[0] = static_cast<uint8_t>(value & 0xFF);
+  dst[1] = static_cast<uint8_t>((value >> 8) & 0xFF);
 }
 
-bool write32(Print& out, const uint32_t value) {
-  return writeByte(out, static_cast<uint8_t>(value & 0xFF)) &&
-         writeByte(out, static_cast<uint8_t>((value >> 8) & 0xFF)) &&
-         writeByte(out, static_cast<uint8_t>((value >> 16) & 0xFF)) &&
-         writeByte(out, static_cast<uint8_t>((value >> 24) & 0xFF));
+void putLe32(uint8_t* dst, const uint32_t value) {
+  dst[0] = static_cast<uint8_t>(value & 0xFF);
+  dst[1] = static_cast<uint8_t>((value >> 8) & 0xFF);
+  dst[2] = static_cast<uint8_t>((value >> 16) & 0xFF);
+  dst[3] = static_cast<uint8_t>((value >> 24) & 0xFF);
 }
-
-bool write32Signed(Print& out, const int32_t value) { return write32(out, static_cast<uint32_t>(value)); }
 
 bool writeBmpHeader(Print& bmpOut, const int width, const int height, const bool oneBit) {
   const int bitsPerPixel = oneBit ? 1 : 2;
@@ -75,20 +74,31 @@ bool writeBmpHeader(Print& bmpOut, const int width, const int height, const bool
   const uint32_t headerSize = 54 + colors * 4;
   const uint32_t fileSize = headerSize + imageSize;
 
-  if (!writeByte(bmpOut, 'B') || !writeByte(bmpOut, 'M') || !write32(bmpOut, fileSize) || !write32(bmpOut, 0) ||
-      !write32(bmpOut, headerSize) || !write32(bmpOut, 40) || !write32Signed(bmpOut, width) ||
-      !write32Signed(bmpOut, -height) || !write16(bmpOut, 1) || !write16(bmpOut, bitsPerPixel) || !write32(bmpOut, 0) ||
-      !write32(bmpOut, imageSize) || !write32(bmpOut, 2835) || !write32(bmpOut, 2835) || !write32(bmpOut, colors) ||
-      !write32(bmpOut, colors)) {
-    return false;
-  }
+  uint8_t header[70] = {};
+  header[0] = 'B';
+  header[1] = 'M';
+  putLe32(header + 2, fileSize);
+  putLe32(header + 10, headerSize);
+  putLe32(header + 14, 40);
+  putLe32(header + 18, static_cast<uint32_t>(width));
+  putLe32(header + 22, static_cast<uint32_t>(-height));
+  putLe16(header + 26, 1);
+  putLe16(header + 28, static_cast<uint16_t>(bitsPerPixel));
+  putLe32(header + 34, static_cast<uint32_t>(imageSize));
+  putLe32(header + 38, 2835);
+  putLe32(header + 42, 2835);
+  putLe32(header + 46, static_cast<uint32_t>(colors));
+  putLe32(header + 50, static_cast<uint32_t>(colors));
 
   for (int i = 0; i < colors; ++i) {
     const auto gray = static_cast<uint8_t>(i * (oneBit ? 255 : 85));
-    if (!writeByte(bmpOut, gray) || !writeByte(bmpOut, gray) || !writeByte(bmpOut, gray) || !writeByte(bmpOut, 0))
-      return false;
+    const size_t off = 54 + static_cast<size_t>(i) * 4;
+    header[off] = gray;
+    header[off + 1] = gray;
+    header[off + 2] = gray;
+    header[off + 3] = 0;
   }
-  return true;
+  return bmpOut.write(header, headerSize) == headerSize;
 }
 
 }  // namespace
@@ -112,7 +122,20 @@ bool calculateBmpOutputSize(const int sourceWidth, const int sourceHeight, const
 }
 
 BmpStreamWriter::BmpStreamWriter() = default;
-BmpStreamWriter::~BmpStreamWriter() = default;
+BmpStreamWriter::~BmpStreamWriter() {
+  if (!writeFailed) flush();
+}
+
+bool BmpStreamWriter::flush() {
+  if (!output || outBufUsed == 0) return true;
+  const size_t n = outBufUsed;
+  outBufUsed = 0;
+  if (output->write(outBuf.get(), n) != n) {
+    writeFailed = true;
+    return false;
+  }
+  return true;
+}
 
 bool BmpStreamWriter::begin(Print& output, const int width, const int height, const bool oneBit,
                             const bool originalThresholds, const BmpProcessMode mode) {
@@ -123,6 +146,13 @@ bool BmpStreamWriter::begin(Print& output, const int width, const int height, co
   this->height = height;
   this->oneBit = oneBit;
   this->mode = mode;
+  outBufUsed = 0;
+  outBufAttempted = false;
+  writeFailed = false;
+  outBuf.reset();
+#ifdef ARDUINO
+  lastYieldMs = millis();
+#endif
   bytesPerRow = (width * (oneBit ? 1 : 2) + 31) / 32 * 4;
 
   atkinsonDitherer.reset();
@@ -201,16 +231,7 @@ bool BmpStreamWriter::emitMangaSharpenedRow(const uint8_t* prevRow, const uint8_
   }
   fs1BitDitherer->nextRow();
 
-  if (output->write(packedRow.get(), bytesPerRow) != static_cast<size_t>(bytesPerRow)) {
-    LOG_ERR("BMP", "Failed to write row %d", y);
-    (void)y;
-    return false;
-  }
-  if (++rowsSinceYield >= 8) {
-    rowsSinceYield = 0;
-    vTaskDelay(1);
-  }
-  return true;
+  return emitPackedRow(y);
 }
 
 bool BmpStreamWriter::writeRow(const uint8_t* grayRow, const int y) {
@@ -257,15 +278,44 @@ bool BmpStreamWriter::writeRow(const uint8_t* grayRow, const int y) {
     atkinsonDitherer->nextRow();
   }
 
-  if (output->write(packedRow.get(), bytesPerRow) != static_cast<size_t>(bytesPerRow)) {
+  return emitPackedRow(y);
+}
+
+bool BmpStreamWriter::emitPackedRow(const int y) {
+  const size_t rowBytes = static_cast<size_t>(bytesPerRow);
+  // Lazily allocate the optional 2 KB batch buffer on first row write, after all required
+  // decoder, ditherer, and scaler buffers are already resident.
+  if (!outBufAttempted) {
+    outBufAttempted = true;
+    if (rowBytes <= OUTPUT_BUFFER_SIZE) {
+      outBuf = makeUniqueNoThrow<uint8_t[]>(OUTPUT_BUFFER_SIZE);
+    }
+  }
+  if (outBuf) {
+    if (outBufUsed + rowBytes > OUTPUT_BUFFER_SIZE && !flush()) {
+      LOG_ERR("BMP", "Failed to flush rows before %d", y);
+      return false;
+    }
+    uint8_t* const outPtr = outBuf.get();
+    memcpy(outPtr + outBufUsed, packedRow.get(), rowBytes);
+    outBufUsed += rowBytes;
+    if (y == height - 1 && !flush()) {
+      LOG_ERR("BMP", "Failed to flush final row %d", y);
+      return false;
+    }
+  } else if (output->write(packedRow.get(), rowBytes) != rowBytes) {
+    writeFailed = true;
     LOG_ERR("BMP", "Failed to write row %d", y);
     (void)y;
     return false;
   }
-  if (++rowsSinceYield >= 8) {
-    rowsSinceYield = 0;
+#ifdef ARDUINO
+  const uint32_t now = millis();
+  if (now - lastYieldMs >= 250) {
+    lastYieldMs = now;
     vTaskDelay(1);
   }
+#endif
   return true;
 }
 

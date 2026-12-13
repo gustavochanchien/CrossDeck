@@ -18,6 +18,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/QrUtils.h"
+#include "util/BootDiag.h"
 
 #if defined(CROSSINK_ENABLE_WASM_APPS) && CROSSINK_ENABLE_WASM_APPS
 #include <m3_env.h>
@@ -523,6 +524,8 @@ void WasmAppActivity::teardownRuntime() {
 
 void WasmAppActivity::onEnter() {
   Activity::onEnter();
+  // Tag field diagnostics with the app, not just "WasmApp" (issue #32).
+  BootDiag::noteScreen(("wasm:" + manifest.id).c_str());
   lastTickMs = millis();
   backHeldSinceMs = 0;
   initRuntime();
