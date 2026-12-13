@@ -74,6 +74,8 @@ void formatSummary(const Stats& stats, Lines& out) {
                       tr(STR_STATS_HOURS_MINUTES_FORMAT)};
   formats.chapter = tr(STR_CHAPTER_END_CHAPTER_FORMAT);
   formats.session = tr(STR_CHAPTER_END_SESSION_FORMAT);
+  formats.chapterOne = tr(STR_CHAPTER_END_CHAPTER_ONE_FORMAT);
+  formats.sessionOne = tr(STR_CHAPTER_END_SESSION_ONE_FORMAT);
   formats.pace = tr(STR_CHAPTER_END_PACE_FORMAT);
   formats.series = tr(STR_CHAPTER_END_SERIES_FORMAT);
   formats.noTime = "-";

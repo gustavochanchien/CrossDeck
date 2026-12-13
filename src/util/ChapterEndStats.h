@@ -96,6 +96,9 @@ struct LineFormats {
   const char* pace;     // "Pace: ~%s / page"            (duration per page)
   const char* series;   // "%u / %u chapters read"
   const char* noTime;   // shown for a duration that was never measured, e.g. "-"
+  // Singular forms for a count of exactly 1 ("%u page"); null falls back to the plural.
+  const char* chapterOne = nullptr;
+  const char* sessionOne = nullptr;
 };
 
 constexpr size_t LINE_BYTES = 80;

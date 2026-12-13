@@ -82,11 +82,17 @@ void formatLines(const Stats& stats, const LineFormats& formats, Lines& out) {
     }
   };
 
+  const auto pick = [](const unsigned count, const char* plural, const char* one) {
+    return (count == 1 && one != nullptr) ? one : plural;
+  };
+
   durationOrDash(stats.chapterSeconds);
-  snprintf(out.text[out.count++], LINE_BYTES, formats.chapter, duration, static_cast<unsigned>(stats.chapterPages));
+  snprintf(out.text[out.count++], LINE_BYTES, pick(stats.chapterPages, formats.chapter, formats.chapterOne), duration,
+           static_cast<unsigned>(stats.chapterPages));
 
   durationOrDash(stats.sessionSeconds);
-  snprintf(out.text[out.count++], LINE_BYTES, formats.session, duration, static_cast<unsigned>(stats.sessionPages));
+  snprintf(out.text[out.count++], LINE_BYTES, pick(stats.sessionPages, formats.session, formats.sessionOne), duration,
+           static_cast<unsigned>(stats.sessionPages));
 
   // Seconds and pages come from the same timed pages, so their ratio is the average dwell.
   if (stats.sessionPages > 0 && stats.sessionSeconds > 0) {

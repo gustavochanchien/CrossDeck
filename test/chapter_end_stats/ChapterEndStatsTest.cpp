@@ -21,6 +21,8 @@ const chapterend::LineFormats FORMATS = {
     "Pace: ~%s / page",
     "%u / %u chapters read",
     "-",
+    "Chapter: %s / %u page",
+    "Session: %s / %u page read",
 };
 
 std::string duration(const uint32_t seconds) {
@@ -191,6 +193,25 @@ TEST(Format, NothingTimedShowsADashAndNoPace) {
   ASSERT_EQ(lines.count, 2);
   EXPECT_STREQ(lines.text[0], "Chapter: - / 18 pages");
   EXPECT_STREQ(lines.text[1], "Session: - / 0 pages read");
+}
+
+TEST(Format, OneUsesTheSingular) {
+  chapterend::Stats stats;
+  stats.chapterSeconds = 7;
+  stats.chapterPages = 1;
+  stats.sessionSeconds = 7;
+  stats.sessionPages = 1;
+  chapterend::Lines lines;
+  chapterend::formatLines(stats, FORMATS, lines);
+  ASSERT_GE(lines.count, 2);
+  EXPECT_STREQ(lines.text[0], "Chapter: 7 s / 1 page");
+  EXPECT_STREQ(lines.text[1], "Session: 7 s / 1 page read");
+
+  chapterend::LineFormats pluralOnly = FORMATS;
+  pluralOnly.chapterOne = nullptr;
+  pluralOnly.sessionOne = nullptr;
+  chapterend::formatLines(stats, pluralOnly, lines);
+  EXPECT_STREQ(lines.text[1], "Session: 7 s / 1 pages read");
 }
 
 TEST(Format, InconsistentSeriesCountIsHidden) {
