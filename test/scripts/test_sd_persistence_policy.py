@@ -104,6 +104,13 @@ def check_atomic_sd_writers() -> None:
     assert "Storage.replaceFile(" in app_controls_cpp, "AppControlsStore must atomically swap app_controls.json via Storage.replaceFile()"
     assert '.bak"' in app_controls_cpp, "AppControlsStore must recover app_controls.json.bak if a write was interrupted"
 
+    freebooks_cpp = strip_cpp_comments((REPO / "src/apps/FreeBooksActivity.cpp").read_text(encoding="utf-8"))
+    assert "Storage.replaceFile(" in freebooks_cpp, "FreeBooksActivity must atomically swap SD JSON stores via Storage.replaceFile()"
+    assert '.bak"' in freebooks_cpp, "FreeBooksActivity must recover .bak if a write was interrupted"
+
+    freebooks_client_cpp = strip_cpp_comments((REPO / "src/util/FreeBooksClient.cpp").read_text(encoding="utf-8"))
+    assert "Storage.replaceFile(" in freebooks_client_cpp, "FreeBooksClient must atomically commit verified EPUBs via Storage.replaceFile()"
+
 
 def check_docs() -> None:
     app_dev = (REPO / "docs/app-development.md").read_text(encoding="utf-8")

@@ -176,6 +176,8 @@ static void testProtectedPathsHardening() {
   assert(protectedpaths::isSensitivePath("/.crosspoint/lcp_device.json"));
   assert(protectedpaths::isSensitivePath("/.crossink/qr_wallet.json"));
   assert(protectedpaths::isSensitivePath("/.CROSSINK/QR_WALLET.JSON.tmp"));
+  assert(protectedpaths::isSensitivePath("/.crossink/freebooks/config.json"));
+  assert(protectedpaths::isSensitivePath("/.crossink/freebooks/config.json.bak"));
   assert(protectedpaths::isSensitivePath("/.crossink/app"));
   assert(protectedpaths::isSensitivePath("/.crossink/app/app.js"));
   assert(protectedpaths::isSensitivePath("/.crossink/app/../app/index.html"));

@@ -10,6 +10,7 @@
 #include "CalculatorActivity.h"
 #include "ChessActivity.h"
 #include "DailyQuotesActivity.h"
+#include "FreeBooksActivity.h"
 #include "Magic8BallActivity.h"
 #include "MastermindActivity.h"
 #include "MinesweeperActivity.h"
@@ -111,6 +112,8 @@ constexpr NativeAppSpec kNativeSpecs[] = {
      &makeNative<ReadingStatsActivity>, nullptr},
     {"neko_lite", "Neko-Lite", "MangaDex downloader & reader", AppCategory::Study, AppIconId::Book,
      &makeNative<NekoLiteActivity>, nullptr},
+    {"free_books", "FreeBooks", "Public-domain EPUBs & classics", AppCategory::Study, AppIconId::Book,
+     &makeNative<FreeBooksActivity>, nullptr},
     {"calculator", "Calculator", "Scientific math & history tape", AppCategory::Tools, AppIconId::Calc,
      &makeNative<CalculatorActivity>, nullptr},
     {"magic_8ball", "Magic 8-Ball", "Shake X3 or tap to ask fate", AppCategory::Games, AppIconId::Dice,

@@ -20,6 +20,7 @@ inline constexpr const char* SENSITIVE_FILES[] = {
     "/.crosspoint/lcp_passphrases.json",
     "/.crosspoint/lcp_device.json",
     "/.crossink/qr_wallet.json",
+    "/.crossink/freebooks/config.json",
     "/.crossink/app",
 };
 
