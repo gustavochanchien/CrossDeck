@@ -25,6 +25,7 @@
 #include "components/icons/settings2.h"
 #include "components/icons/transfer.h"
 #include "components/icons/wifi.h"
+#include "components/AppsGlyph.h"
 #include "fontIds.h"
 
 // Internal constants
@@ -349,14 +350,20 @@ void LyraTheme::drawEmptyRecents(const GfxRenderer& renderer, const Rect rect) c
   renderer.drawText(UI_10_FONT_ID, rect.x + padding, rect.y + rect.height / 2 + 2, tr(STR_START_READING), true);
 }
 
+menufit::Rows LyraTheme::menuRows(const GfxRenderer& renderer, const Rect rect, const int count) const {
+  const int minRow = std::max(mainMenuIconSize, renderer.getLineHeight(UI_12_FONT_ID)) + 8;
+  return menufit::fit(rect.y, rect.height, count, LyraMetrics::values.menuRowHeight, LyraMetrics::values.menuSpacing,
+                      minRow);
+}
+
 void LyraTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
                                const std::function<std::string(int index)>& buttonLabel,
                                const std::function<UIIcon(int index)>& rowIcon) const {
+  const menufit::Rows rows = menuRows(renderer, rect, buttonCount);
   for (int i = 0; i < buttonCount; ++i) {
     int tileWidth = rect.width - LyraMetrics::values.contentSidePadding * 2;
-    Rect tileRect = Rect{rect.x + LyraMetrics::values.contentSidePadding,
-                         rect.y + i * (LyraMetrics::values.menuRowHeight + LyraMetrics::values.menuSpacing), tileWidth,
-                         LyraMetrics::values.menuRowHeight};
+    Rect tileRect =
+        Rect{rect.x + LyraMetrics::values.contentSidePadding, rows.top + i * rows.pitch, tileWidth, rows.rowHeight};
 
     const bool selected = selectedIndex == i;
 
@@ -368,13 +375,23 @@ void LyraTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount
     const char* label = labelStr.c_str();
     int textX = tileRect.x + 16;
     const int lineHeight = renderer.getLineHeight(UI_12_FONT_ID);
-    const int textY = tileRect.y + (LyraMetrics::values.menuRowHeight - lineHeight) / 2;
+    const int textY = tileRect.y + (rows.rowHeight - lineHeight) / 2;
 
     if (rowIcon != nullptr) {
       UIIcon icon = rowIcon(i);
       const uint8_t* iconBitmap = iconForName(icon);
-      if (iconBitmap != nullptr) {
-        renderer.drawIcon(iconBitmap, textX, textY, mainMenuIconSize);
+      if (icon == UIIcon::Apps) {
+        const int iconY = textY + mainMenuIconSize <= tileRect.y + tileRect.height
+                              ? textY
+                              : tileRect.y + (tileRect.height - mainMenuIconSize) / 2;
+        drawAppsGlyph(renderer, textX, iconY, true);
+        textX += mainMenuIconSize + hPaddingInSelection + 2;
+      } else if (iconBitmap != nullptr) {
+        // At full row height the icon sits on the text line; in a shrunk row, centre it so it stays inside.
+        const int iconY = textY + mainMenuIconSize <= tileRect.y + tileRect.height
+                              ? textY
+                              : tileRect.y + (tileRect.height - mainMenuIconSize) / 2;
+        renderer.drawIcon(iconBitmap, textX, iconY, mainMenuIconSize);
         textX += mainMenuIconSize + hPaddingInSelection + 2;
       }
     }

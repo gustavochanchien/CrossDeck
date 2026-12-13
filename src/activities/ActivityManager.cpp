@@ -437,6 +437,8 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
       initialMenuItem = HomeMenuItem::FILE_TRANSFER;
     } else if (activityName == "Settings" || activityName == "SettingsList") {
       initialMenuItem = HomeMenuItem::SETTINGS_MENU;
+    } else if (activityName == "AppDrawer") {
+      initialMenuItem = HomeMenuItem::APPS;
     }
   }
   // EEGO A4: after a gray reader page, a fast refresh leaves the page ghosting

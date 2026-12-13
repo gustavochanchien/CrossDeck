@@ -561,6 +561,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // OPDS server list. Persisted via a category-less SettingInfo::String in
   // SettingsList.h, so it stays out of the on-device Settings screen.
   char opdsDownloadFolder[64] = "";
+  // Hotspot network name suffix: the hotspot is "CrossDeck-<hotspotId>". Empty
+  // until first use, when hotspot_identity generates a random one. Edited in
+  // Settings > Connectivity (Hotspot Name).
+  char hotspotId[16] = "";
   // On-disk filename format for OPDS downloads (0=Author-Title default, 1=Title-Author,
   // 2=Title, 3=server file name). See OpdsFilenameFormat. Persisted via a category-less SettingInfo::Enum,
   // edited from the OPDS server list; hidden from the on-device Settings screen.
