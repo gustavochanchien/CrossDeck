@@ -1,9 +1,12 @@
 #include "Epub.h"
 
+#include <CacheIntegrity.h>
+#include <Fb2.h>
 #include <FsHelpers.h>
 #include <GifImageLayout.h>
 #include <GifLimitedWriter.h>
 #include <GifToBmpConverter.h>
+#include <HalMemory.h>
 #include <HalStorage.h>
 #include <JpegToBmpConverter.h>
 #include <Logging.h>
@@ -28,6 +31,18 @@
 
 std::string Epub::makeCachePath(const std::string& filepath, const std::string& cacheDir,
                                 const std::string& identitySourcePath) {
+  if (FsHelpers::hasFb2Extension(filepath)) {
+    // FB2 caches are new, so they use the stable FNV-1a path hash rather than
+    // std::hash. Content changes are caught by the package's own fingerprint
+    // (Fb2::isPackageCurrent), which also covers same-size edits that keep the
+    // timestamp, so size and mtime are not part of the key.
+    const uint64_t key = cache_integrity::stablePathHash(filepath);
+    char name[24];
+    snprintf(name, sizeof(name), "/fb2_%08lx%08lx", static_cast<unsigned long>(key >> 32),
+             static_cast<unsigned long>(key & 0xFFFFFFFFu));
+    return cacheDir + name;
+  }
+
   uint64_t fileSize = 0;
   uint32_t modificationTime = 0;
   if (HalFile source = Storage.open(identitySourcePath.c_str())) {
@@ -43,6 +58,52 @@ std::string Epub::makeCachePath(const std::string& filepath, const std::string& 
 
 Epub::Epub(std::string filepath, const std::string& cacheDir) : filepath(std::move(filepath)) {
   cachePath = makeCachePath(this->filepath, cacheDir, this->filepath);
+  if (FsHelpers::hasFb2Extension(this->filepath)) packageRoot = Fb2::packagePathFor(cachePath);
+}
+
+bool Epub::isFb2() const { return FsHelpers::hasFb2Extension(filepath); }
+
+bool Epub::fb2PackageCurrent() const {
+  if (fb2PackageState < 0) fb2PackageState = Fb2::isPackageCurrent(filepath, cachePath) ? 1 : 0;
+  return fb2PackageState == 1;
+}
+
+bool Epub::hasBuiltCache() const {
+  if (!Storage.exists((cachePath + "/book.bin").c_str())) return false;
+  return !isFb2() || fb2PackageCurrent();
+}
+
+// Converts the FB2 source into an unpacked package when the cached one is
+// missing or no longer matches the book. Conversion wipes the whole cache dir.
+bool Epub::prepareFb2Package(const bool buildIfMissing) {
+  if (fb2PackageCurrent()) return true;
+  if (!buildIfMissing) {
+    LOG_DBG("EBP", "FB2 package missing or stale: %s", filepath.c_str());
+    return false;
+  }
+  // The converter's parse state exceeds the small-stack budget; it lives only
+  // for the conversion.
+  auto fb2 = makeUniqueNoThrow<Fb2>(filepath, cachePath);
+  if (!fb2) {
+    LOG_ERR("EBP", "OOM: FB2 converter");
+    return false;
+  }
+  // Heap at each milestone: "scan pass"/"render pass" are logged once the parser
+  // and buffers exist, the conversion's high-water mark. min_free is the
+  // lifetime low watermark: if it drops between "start" and "done", that drop
+  // is this conversion's peak.
+  fb2->setStageHook([](const char* stage) {
+    LOG_INF("EBP", "FB2 %s: free=%u max_block=%u min_free=%u", stage, static_cast<unsigned>(ESP.getFreeHeap()),
+            static_cast<unsigned>(ESP.getMaxAllocHeap()),
+            static_cast<unsigned>(HalMemory::getInternalHeap().minFreeBytes));
+  });
+  const uint32_t start = millis();
+  const bool built = fb2->buildPackage();
+  fb2PackageState = built ? 1 : 0;
+  LOG_INF("EBP", "FB2 conversion %s in %lu ms: free=%u max_block=%u", built ? "succeeded" : "failed",
+          static_cast<unsigned long>(millis() - start), static_cast<unsigned>(ESP.getFreeHeap()),
+          static_cast<unsigned>(ESP.getMaxAllocHeap()));
+  return built;
 }
 
 bool Epub::findContentOpfFile(std::string* contentOpfFile, ZipFile* sharedZip) const {
@@ -278,6 +339,9 @@ bool Epub::parseTocNavFile(ZipFile* sharedZip) const {
 }
 
 void Epub::discoverCssFilesFromZip(ZipFile* sharedZip) {
+  // A generated package lists every stylesheet in its manifest; there is no
+  // archive directory to enumerate.
+  if (isUnpackedPackage()) return;
   const std::string& opfDir = contentBasePath;
   ZipFile localZip(filepath);
   auto& zf = sharedZip ? *sharedZip : localZip;
@@ -330,7 +394,7 @@ CssParser::ParseResult Epub::parseCssFiles(const CssParser::CacheStatus existing
     size_t cssIndex = 0;
   };
   std::unique_ptr<CssDedupEntry[]> dedupEntries;
-  if (cssFiles.size() > 1) {
+  if (cssFiles.size() > 1 && !isUnpackedPackage()) {
     dedupEntries = makeUniqueNoThrow<CssDedupEntry[]>(cssFiles.size());
   }
   if (dedupEntries) {
@@ -360,7 +424,7 @@ CssParser::ParseResult Epub::parseCssFiles(const CssParser::CacheStatus existing
     });
     std::sort(dedupEntries.get(), dedupEntries.get() + cssFiles.size(),
               [](const CssDedupEntry& lhs, const CssDedupEntry& rhs) { return lhs.cssIndex < rhs.cssIndex; });
-  } else if (cssFiles.size() > 1) {
+  } else if (cssFiles.size() > 1 && !isUnpackedPackage()) {
     LOG_ERR("EBP", "Insufficient heap for CSS deduplication; parsing every stylesheet");
   }
 
@@ -503,7 +567,9 @@ bool Epub::openProtection() {
 bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   LOG_DBG("EBP", "Loading ePub: %s", filepath.c_str());
 
-  if (!openProtection()) return false;
+  if (isFb2() && !prepareFb2Package(buildIfMissing)) return false;
+  // A generated package is never protected content.
+  if (!isUnpackedPackage() && !openProtection()) return false;
 
   // Initialize spine/TOC cache
   bookMetadataCache = makeUniqueNoThrow<BookMetadataCache>(cachePath);
@@ -606,7 +672,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   // Keep size lookups and reads on the same open archive. Protected
   // entries still go through the content decryptor.
   ZipFile zip(filepath);
-  ZipFile* sharedZip = !decryptor && zip.open() ? &zip : nullptr;
+  ZipFile* sharedZip = !decryptor && !isUnpackedPackage() && zip.open() ? &zip : nullptr;
 
   // OPF Pass
   const uint32_t opfStart = millis();
@@ -667,7 +733,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
 
   // Build final book.bin
   const uint32_t buildStart = millis();
-  if (!bookMetadataCache->buildBookBin(filepath, bookMetadata)) {
+  if (!bookMetadataCache->buildBookBin(filepath, bookMetadata, packageRoot)) {
     LOG_ERR("EBP", "Could not update mappings and sizes");
     return false;
   }
@@ -706,6 +772,15 @@ bool Epub::loadMetadata(std::string& title, std::string& author) {
     return true;
   }
 
+  if (isFb2()) {
+    // Reads <description> only, so a library walk never converts a book. It is
+    // as cheap as book.bin and cannot be stale after the file is replaced.
+    if (!Fb2::readMetadata(filepath, title, author)) return false;
+    title = utf8ComposeNfc(title);
+    author = utf8ComposeNfc(author);
+    return true;
+  }
+
   auto metadataCache = makeUniqueNoThrow<BookMetadataCache>(cachePath);
   if (metadataCache && metadataCache->load()) {
     title = metadataCache->coreMetadata.title;
@@ -735,6 +810,8 @@ bool Epub::loadMetadata(std::string& title, std::string& author) {
 
 bool Epub::loadSyncMetadata(SyncMetadata& metadata) {
   metadata = {};
+  // Generated packages carry no ISBN, ASIN or series.
+  if (isUnpackedPackage()) return false;
 
   ZipFile zip(filepath);
   if (!zip.open()) {
@@ -1034,25 +1111,39 @@ bool Epub::generateThumbBmpFromSource(int height) {
     setupCacheDir();
     return generateThumbBmpForCover(height, companionCover);
   }
+  bool noCoverPathFound = false;
   // Parser input and metadata outlive parsing but exceed the small task stack budget.
   auto metadata = makeUniqueNoThrow<BookMetadataCache::BookMetadata>();
-  auto zip = makeUniqueNoThrow<ZipFile>(filepath);
-  if (!metadata || !zip) {
-    LOG_ERR("EBP", "OOM: cover metadata");
-    return false;
+  if (isUnpackedPackage()) {
+    if (!metadata) {
+      LOG_ERR("EBP", "OOM: cover metadata");
+      return false;
+    }
+    // Never convert an FB2 just for a thumbnail: the reader builds the package
+    // on first open, after which its cover is available here.
+    if (isFb2() && !fb2PackageCurrent()) return false;
+    if (!parseContentOpf(*metadata, /*writeSpineEntries=*/false, /*metadataOnly=*/false, nullptr,
+                         /*normalizeLookup=*/false, &noCoverPathFound)) {
+      return false;
+    }
+  } else {
+    auto zip = makeUniqueNoThrow<ZipFile>(filepath);
+    if (!metadata || !zip) {
+      LOG_ERR("EBP", "OOM: cover metadata");
+      return false;
+    }
+    if (!zip->open()) {
+      LOG_ERR("EBP", "Could not open EPUB for cover metadata");
+      return false;
+    }
+    if (!parseContentOpf(*metadata, /*writeSpineEntries=*/false, /*metadataOnly=*/false, zip.get(),
+                         /*normalizeLookup=*/false, &noCoverPathFound)) {
+      return false;
+    }
+    zip.reset();
+    // The cover of a protected book is encrypted like everything else.
+    if (!decryptor && !openProtection()) return false;
   }
-  if (!zip->open()) {
-    LOG_ERR("EBP", "Could not open EPUB for cover metadata");
-    return false;
-  }
-  bool noCoverPathFound = false;
-  if (!parseContentOpf(*metadata, /*writeSpineEntries=*/false, /*metadataOnly=*/false, zip.get(),
-                       /*normalizeLookup=*/false, &noCoverPathFound)) {
-    return false;
-  }
-  zip.reset();
-  // The cover of a protected book is encrypted like everything else.
-  if (!decryptor && !openProtection()) return false;
   setupCacheDir();
   // A guide path can exist even if its image could not be resolved.
   if (noCoverPathFound) {
@@ -1177,6 +1268,32 @@ uint8_t* Epub::readItemContentsToBytes(const std::string& itemHref, size_t* size
 
   const std::string path = FsHelpers::normalisePath(itemHref);
 
+  if (isUnpackedPackage()) {
+    HalFile file;
+    if (path.empty() || !Storage.openFileForRead("EBP", packageRoot + "/" + path, file)) {
+      LOG_DBG("EBP", "Failed to read package item %s", path.c_str());
+      return nullptr;
+    }
+    const size_t itemSize = file.fileSize();
+    const size_t total = itemSize + (trailingNullByte ? 1 : 0);
+    // malloc like ZipFile::readFileToMemory: callers own the buffer and free() it.
+    auto* content = static_cast<uint8_t*>(malloc(total > 0 ? total : 1));
+    if (!content) {
+      LOG_ERR("EBP", "insufficient memory for %s (%u bytes)", path.c_str(), static_cast<unsigned>(itemSize));
+      return nullptr;
+    }
+    const int bytesRead = file.read(content, itemSize);
+    file.close();
+    if (bytesRead != static_cast<int>(itemSize)) {
+      free(content);
+      LOG_ERR("EBP", "Short read of package item %s", path.c_str());
+      return nullptr;
+    }
+    if (trailingNullByte) content[itemSize] = 0;
+    if (size) *size = itemSize;
+    return content;
+  }
+
   // Decode encrypted entries on demand in memory.
   if (decryptor && decryptor->isEncrypted(path)) {
     const size_t plainSize = decryptor->decryptedSize(path);
@@ -1231,6 +1348,8 @@ bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, con
 
   const std::string path = FsHelpers::normalisePath(itemHref);
 
+  if (isUnpackedPackage()) return readPackageItemToStream(path, out, chunkSize, allowEarlyStop);
+
   if (decryptor && decryptor->isEncrypted(path)) {
     auto append = [](void* context, const uint8_t* data, size_t size) {
       return static_cast<Print*>(context)->write(data, size) == size;
@@ -1243,6 +1362,39 @@ bool Epub::readItemContentsToStream(const std::string& itemHref, Print& out, con
   }
 
   return ZipFile(filepath).readFileToStream(path.c_str(), out, chunkSize, allowEarlyStop);
+}
+
+bool Epub::readPackageItemToStream(const std::string& path, Print& out, const size_t chunkSize,
+                                   const bool allowEarlyStop) const {
+  HalFile file;
+  if (path.empty() || !Storage.openFileForRead("EBP", packageRoot + "/" + path, file)) {
+    LOG_DBG("EBP", "Failed to read package item %s", path.c_str());
+    return false;
+  }
+  // Same transient chunk the ZIP path allocates; a smaller one still works.
+  size_t bufferSize = chunkSize > 0 ? chunkSize : 512;
+  auto buffer = makeUniqueNoThrow<uint8_t[]>(bufferSize);
+  if (!buffer && bufferSize > 512) {
+    bufferSize = 512;
+    buffer = makeUniqueNoThrow<uint8_t[]>(bufferSize);
+  }
+  if (!buffer) {
+    LOG_ERR("EBP", "OOM: package read buffer");
+    return false;
+  }
+  for (;;) {
+    const int bytesRead = file.read(buffer.get(), bufferSize);
+    if (bytesRead < 0) {
+      LOG_ERR("EBP", "Read failed for package item %s", path.c_str());
+      return false;
+    }
+    if (bytesRead == 0) return true;
+    if (out.write(buffer.get(), bytesRead) != static_cast<size_t>(bytesRead)) {
+      if (allowEarlyStop) return true;  // sink has what it needs
+      LOG_ERR("EBP", "Failed to write all output bytes to stream");
+      return false;
+    }
+  }
 }
 
 bool Epub::extractItemToFile(const std::string& itemHref, const std::string& destPath) const {
@@ -1271,6 +1423,12 @@ bool Epub::getItemSize(const std::string& itemHref, size_t* size) const {
     return false;
   }
   const std::string path = FsHelpers::normalisePath(itemHref);
+  if (isUnpackedPackage()) {
+    HalFile file;
+    if (path.empty() || !Storage.openFileForRead("EBP", packageRoot + "/" + path, file)) return false;
+    if (size) *size = file.fileSize();
+    return true;
+  }
   return ZipFile(filepath).getInflatedFileSize(path.c_str(), size);
 }
 
