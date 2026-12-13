@@ -1,4 +1,5 @@
 #include <HalDisplay.h>
+#include <HalEpdTrace.h>
 #include <HalGPIO.h>
 #include <HalPowerManager.h>
 
@@ -57,6 +58,7 @@ EInkDisplay::RefreshMode convertRefreshMode(HalDisplay::RefreshMode mode) {
 }
 
 void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen) {
+  HAL_EPD_TRACE("bw", mode, turnOffScreen);
   if (gpio.deviceIsX3() && mode == RefreshMode::HALF_REFRESH) {
     einkDisplay.requestResync(1);
   }
@@ -65,6 +67,7 @@ void HalDisplay::displayBuffer(HalDisplay::RefreshMode mode, bool turnOffScreen)
 }
 
 void HalDisplay::displayBufferScrub(bool turnOffScreen) {
+  HAL_EPD_TRACE("scrub", -1, turnOffScreen);
   // On X3 UC8253, HALF_REFRESH without requestResync() runs the non-flashing
   // _half scrub LUT (WW==BW, WB==BB), clearing dense ink without a full flash.
   // Other controllers map HALF_REFRESH to a flashing GC/full refresh, so keep
@@ -74,6 +77,7 @@ void HalDisplay::displayBufferScrub(bool turnOffScreen) {
 }
 
 void HalDisplay::displayBufferAsync(HalDisplay::RefreshMode mode) {
+  HAL_EPD_TRACE("async-start", mode, false);
   if (gpio.deviceIsX3() && mode == RefreshMode::HALF_REFRESH) {
     einkDisplay.requestResync(1);
   }
@@ -97,7 +101,10 @@ void HalDisplay::deepSleep() { einkDisplay.deepSleep(); }
 
 void HalDisplay::controllerIdle() { einkDisplay.controllerIdle(); }
 
-void HalDisplay::setFastUiMode(bool enabled) { einkDisplay.setFastUiMode(enabled); }
+void HalDisplay::setFastUiMode(bool enabled) {
+  fastUiMode_ = enabled;
+  einkDisplay.setFastUiMode(enabled);
+}
 
 bool HalDisplay::hasPendingMaintenance() const { return einkDisplay.hasPendingMaintenance(); }
 
@@ -141,7 +148,10 @@ void HalDisplay::copyGrayscaleMsbBuffers(const uint8_t* msbBuffer) { einkDisplay
 
 void HalDisplay::cleanupGrayscaleBuffers(const uint8_t* bwBuffer) { einkDisplay.cleanupGrayscaleBuffers(bwBuffer); }
 
-void HalDisplay::displayGrayBuffer(bool turnOffScreen) { einkDisplay.displayGrayBuffer(turnOffScreen); }
+void HalDisplay::displayGrayBuffer(bool turnOffScreen) {
+  HAL_EPD_TRACE("gray", -1, turnOffScreen);
+  einkDisplay.displayGrayBuffer(turnOffScreen);
+}
 
 void HalDisplay::writeGrayscalePlaneStrip(bool lsbPlane, const uint8_t* rows, uint16_t yStart, uint16_t numRows) {
   einkDisplay.writeGrayscalePlaneStrip(lsbPlane ? EInkDisplay::GRAY_PLANE_LSB : EInkDisplay::GRAY_PLANE_MSB, rows,

@@ -6,6 +6,8 @@
 #include <string>
 #include <vector>
 
+#include "MenuFit.h"
+
 class Bitmap;
 class GfxRenderer;
 struct RecentBook;
@@ -147,7 +149,8 @@ enum UIIcon {
   Hotspot,
   Bookmark,
   Usb,
-  Blocks
+  Blocks,
+  Apps  // drawn with drawAppsGlyph (components/AppsGlyph.h), not a bitmap
 };
 
 // Default theme implementation (Classic Theme)
@@ -260,6 +263,10 @@ class BaseTheme {
   // grid from this, so hit bands always match the visuals (RoundedRaff derives
   // its row height from the font, not the metrics table).
   virtual int getMenuRowHeight(const GfxRenderer& renderer) const;
+  // Rows of drawButtonMenu in `rect`: the theme's row height, shrunk to fit when
+  // `count` rows would run past rect's bottom (see menufit::fit). HomeActivity's
+  // touch grid uses the same rows.
+  virtual menufit::Rows menuRows(const GfxRenderer& renderer, Rect rect, int count) const;
   // Also draws the wall clock opposite the battery when the user enabled
   // SETTINGS.clockShowInHeader and an RTC is present. On touch boards a
   // tappable back button leads the band (see HeaderBackTapTarget); root

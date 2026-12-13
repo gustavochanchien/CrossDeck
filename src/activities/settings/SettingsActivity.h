@@ -28,6 +28,7 @@ enum class SettingAction {
   CheckForUpdates,
   SdFirmwareUpdate,
   Language,
+  SetupWizard,
   DownloadFonts,
   TextSettings,
   Plugins,
@@ -177,6 +178,20 @@ struct SettingInfo {
     return s;
   }
 
+  static SettingInfo StaticDynamicEnum(StrId nameId, std::span<const StrId> values, std::function<uint8_t()> getter,
+                                       std::function<void(uint8_t)> setter, const char* key = nullptr,
+                                       StrId category = StrId::STR_NONE_OPT) {
+    SettingInfo s;
+    s.nameId = nameId;
+    s.type = SettingType::ENUM;
+    s.staticEnumValues = values;
+    s.valueGetter = std::move(getter);
+    s.valueSetter = std::move(setter);
+    s.key = key;
+    s.category = category;
+    return s;
+  }
+
   static SettingInfo DynamicString(StrId nameId, std::function<std::string()> getter,
                                    std::function<void(const std::string&)> setter, const char* key = nullptr,
                                    StrId category = StrId::STR_NONE_OPT) {
@@ -216,6 +231,8 @@ class SettingsActivity final : public UiListActivity {
   void rebuildRowItems();
   void toggleSelectedSetting();
   void openSleepTimeoutPicker();
+  // Opens the keyboard for a STRING setting and stores the result.
+  void openStringEditor(const SettingInfo& setting);
   void applyUiSettingChange(uint8_t CrossPointSettings::* valuePtr);
   void syncQuickResumeTimeoutForSleepScreen(bool sleepScreenChanged, bool quickResumeTimeoutChanged);
   static std::string settingValueText(const SettingInfo& setting);

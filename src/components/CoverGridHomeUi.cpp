@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "MappedInputManager.h"
+#include "AppsGlyph.h"
 #include "UITheme.h"
 #include "icons/blocks.h"
 #include "icons/book.h"
@@ -206,10 +207,11 @@ void CoverGridHomeUi::drawCurrent(UiScreen& screen, fui::Rect rect, const int co
   card.styles = theme.listRow;
   card.styles.selected.background = fui::Paint::dither(fui::Color::LightGray);
   // The grid thumbs' selection ring draws with this border: gray like Lyra's
-  // selection box, not solid black.
-  card.styles.selected.border = fui::Paint::dither(fui::Color::LightGray);
+  // selection box, or crisp thin black outline in Efficient Mode.
+  card.styles.selected.border =
+      SETTINGS.efficientMode != 0 ? fui::Paint::solid(fui::Color::Black) : fui::Paint::dither(fui::Color::LightGray);
   card.styles.selected.foreground = fui::Paint::solid(fui::Color::Black);
-  card.styles.selected.radius = theme.listRowRadius;
+  card.styles.selected.radius = SETTINGS.efficientMode != 0 ? 0 : theme.listRowRadius;
   card.styles.active = card.styles.selected;
   card.titleText = theme.bodyText;
   card.titleText.maxLines = renderer.getScreenWidth() > renderer.getScreenHeight() ? 1 : 2;
@@ -242,7 +244,8 @@ void CoverGridHomeUi::drawCurrent(UiScreen& screen, fui::Rect rect, const int co
     const int16_t barH = card.coverSize.height;
     screen.target().fill(
         fui::Rect{static_cast<int16_t>(rect.x - 5), static_cast<int16_t>(rect.y + (rect.height - barH) / 2), 3, barH},
-        fui::Paint::dither(fui::Color::LightGray));
+        SETTINGS.efficientMode != 0 ? fui::Paint::solid(fui::Color::Black)
+                                    : fui::Paint::dither(fui::Color::LightGray));
   }
 }
 
@@ -271,9 +274,9 @@ void CoverGridHomeUi::drawGrid(UiScreen& screen) {
   // was easy to miss behind a dark cover.
   grid.selectionIndicator = fui::CoverGridSelectionIndicator::CoverFrame;
   // Thick dithered ring sized for the small thumbs: 6px outside the cover,
-  // 2px over its edge.
-  grid.selectedCoverFrameGap = 6;
-  grid.selectedCoverFrameWidth = 8;
+  // 2px over its edge. Efficient Mode uses a crisp 3px solid outline instead.
+  grid.selectedCoverFrameGap = SETTINGS.efficientMode != 0 ? 4 : 6;
+  grid.selectedCoverFrameWidth = SETTINGS.efficientMode != 0 ? 3 : 8;
   grid.cellStyles = card.styles;
   grid.labelHeight = 0;
   grid.labelGap = 0;
@@ -288,10 +291,13 @@ void CoverGridHomeUi::drawGrid(UiScreen& screen) {
 }
 
 void CoverGridHomeUi::drawTabs(UiScreen& screen, fui::Rect rect) {
-  static constexpr const uint8_t* ICONS[] = {FolderIcon, LibraryIcon, BlocksIcon, TransferIcon, Settings2Icon};
+  // Same order as HomeActivity's menu: Files, Library, Apps, [Plugins/OPDS], Transfer, Settings.
+  static constexpr const uint8_t* ICONS[] = {FolderIcon, LibraryIcon, nullptr, BlocksIcon, TransferIcon, Settings2Icon};
+  static constexpr int APPS_TAB = 2;
+  static constexpr int SLOT_TAB = 3;
   int count = 0;
-  for (int i = 0; i < 5; ++i) {
-    if (i == 2 && slotTab == SlotTab::NONE) continue;
+  for (int i = 0; i < 6; ++i) {
+    if (i == SLOT_TAB && slotTab == SlotTab::NONE) continue;
     auto& tab = tabItems[count];
     tab.value = books->size() + count;
     tab.selected = selected == tab.value;
@@ -308,8 +314,12 @@ void CoverGridHomeUi::drawTabs(UiScreen& screen, fui::Rect rect) {
   tabs.iconPainter = [](fui::DrawTarget&, fui::Rect iconRect, const fui::TabItem& tab, uint8_t, void* user) {
     const auto& self = *static_cast<CoverGridHomeUi*>(user);
     const int index = tab.value - static_cast<int>(self.books->size());
-    const int icon = self.slotTab == SlotTab::NONE && index >= 2 ? index + 1 : index;
-    const uint8_t* bitmap = icon == 2 && self.slotTab == SlotTab::OPDS ? BookIcon : ICONS[icon];
+    const int icon = self.slotTab == SlotTab::NONE && index >= SLOT_TAB ? index + 1 : index;
+    if (icon == APPS_TAB) {
+      drawAppsGlyph(self.renderer, iconRect.x, iconRect.y, true);
+      return true;
+    }
+    const uint8_t* bitmap = icon == SLOT_TAB && self.slotTab == SlotTab::OPDS ? BookIcon : ICONS[icon];
     self.renderer.drawIcon(bitmap, iconRect.x, iconRect.y, iconRect.width);
     return true;
   };

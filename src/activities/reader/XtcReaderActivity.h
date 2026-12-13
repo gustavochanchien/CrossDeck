@@ -6,13 +6,27 @@
 #include <string>
 
 #include "ReaderActivity.h"
+#include "util/ChapterEndStats.h"
 #include "util/MangaZoom.h"
 
 class XtcReaderActivity final : public ReaderActivity {
   std::shared_ptr<Xtc> xtc;
   uint32_t currentPage = 0;
   neko::GuidedZoomState zoomState;
+  // Zoom (right-to-left turns) was on when the last page was turned past; pageTurn()
+  // exits zoom there, so remember it for the chapter-end screen's Continue button.
+  bool endReachedZoomed = false;
   bool markedMangaRead = false;
+
+  // End-of-chapter summary for a chapter in a /Manga/<series>/ folder (mangaChapter).
+  // dwell is shared between pageTurn() (main task) and render (render task); both hold
+  // the RenderLock. history and carry are set once in loadBook().
+  bool mangaChapter = false;
+  chapterend::DwellTimer dwell;
+  chapterend::History history;
+  chapterend::SessionCarry carry;
+  uint16_t seriesRead = 0;
+  uint16_t seriesTotal = 0;
 
   enum class StatusBarOverlayPosition { Bottom, Top };
   struct StatusBarInfo {
@@ -41,8 +55,11 @@ class XtcReaderActivity final : public ReaderActivity {
   std::string getBookThumbBmpPath() const override { return xtc ? xtc->getThumbBmpPath() : ""; }
   bool handleFormatInput() override;
   bool reversePageTurnButtons() const override { return !isAtEndOfBook() && zoomState.rtlControlsActive(); }
+  bool endedWithReversedTurns() const override { return endReachedZoomed; }
   void renderBook() override;
   void onEndOfBookRendered() override;
+  bool prepareChapterEndStats(chapterend::Stats& out) override;
+  void onOpenFromEndOfBook(const std::string& path) override;
   void applyInitialOrientation() override;
 
  public:

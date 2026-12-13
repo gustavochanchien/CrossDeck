@@ -9,6 +9,7 @@
 #include "GridNav.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace apps {
 namespace {
@@ -94,8 +95,8 @@ void CalculatorActivity::pressCurrentKey() {
 }
 
 void CalculatorActivity::loop() {
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-    finishAfterBackPress();
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    finish();
     return;
   }
 
@@ -124,7 +125,7 @@ void CalculatorActivity::loop() {
     requestUpdate();
     return;
   }
-  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     pressCurrentKey();
     requestUpdate();
     return;
@@ -147,8 +148,7 @@ void CalculatorActivity::render(RenderLock&&) {
   // Display + Tape Box
   const int dispTop = headerY + renderer.getLineHeight(UI_12_FONT_ID) + 12;
   const int dispH = 166;
-  renderer.fillRoundedRect(safe.x + OUTER_X, dispTop, contentW, dispH, 12, Color::White);
-  renderer.drawRoundedRect(safe.x + OUTER_X, dispTop, contentW, dispH, 2, 12, true);
+  efficientui::drawStaticCard(renderer, safe.x + OUTER_X, dispTop, contentW, dispH, 12, 2, /*fillWhite=*/true);
 
   const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
   int ty = dispTop + 10;
@@ -187,17 +187,13 @@ void CalculatorActivity::render(RenderLock&&) {
       const int ky = gridTop + r * (keyH + gap);
       const bool sel = (r == selRow && c == selCol);
       const bool isEq = (r == 5 && c == 3);
-      if (sel) {
-        renderer.fillRoundedRect(kx, ky, keyW, keyH, 10, Color::Black);
-      } else {
-        renderer.fillRoundedRect(kx, ky, keyW, keyH, 10, Color::White);
-        renderer.drawRoundedRect(kx, ky, keyW, keyH, isEq ? 3 : 1, 10, true);
-      }
+      const bool fg = efficientui::drawSelectableKey(renderer, kx, ky, keyW, keyH, 10, sel, isEq ? 3 : 1,
+                                                     /*fillUnselectedWhite=*/true);
       const char* lbl = KEYPAD[r][c].label;
       const int fid = (std::strlen(lbl) > 2) ? UI_10_FONT_ID : UI_12_FONT_ID;
       const int tw = renderer.getTextWidth(fid, lbl, EpdFontFamily::BOLD);
       const int th = renderer.getLineHeight(fid);
-      renderer.drawText(fid, kx + (keyW - tw) / 2, ky + (keyH - th) / 2, lbl, !sel, EpdFontFamily::BOLD);
+      renderer.drawText(fid, kx + (keyW - tw) / 2, ky + (keyH - th) / 2, lbl, fg, EpdFontFamily::BOLD);
     }
   }
 

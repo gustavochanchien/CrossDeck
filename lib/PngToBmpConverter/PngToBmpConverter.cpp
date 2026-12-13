@@ -540,6 +540,11 @@ bool PngToBmpConverter::pngFileToBmpStreamInternal(HalFile& pngFile, Print& bmpO
     ctx.currentRow = temp;
   }
 
+  if (success && !output.flush()) {
+    LOG_ERR("PNG", "Failed to flush final BMP batch");
+    success = false;
+  }
+
   if (success) {
     LOG_DBG("PNG", "Successfully converted PNG to BMP");
   }

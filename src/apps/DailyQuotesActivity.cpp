@@ -7,6 +7,7 @@
 
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace apps {
 namespace {
@@ -46,11 +47,11 @@ void DailyQuotesActivity::loop() {
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
   if (mode == Mode::Card) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      finishAfterBackPress();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      finish();
       return;
     }
-    if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       mode = Mode::Settings;
       selectedRow = 0;
       daily::listSourceFiles(sources, &config);
@@ -72,7 +73,7 @@ void DailyQuotesActivity::loop() {
 
   // Settings mode: Row 0 = Rotate Cadence, Row 1 = Show on Sleep Screen, Rows 2..N = /quotes files
   const int totalRows = 2 + static_cast<int>(sources.size());
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     mode = Mode::Card;
     daily::resolveCurrentSnippet(false, current);
     requestUpdate();
@@ -89,7 +90,7 @@ void DailyQuotesActivity::loop() {
     return;
   }
 
-  const bool confirm = mappedInput.wasPressed(MappedInputManager::Button::Confirm);
+  const bool confirm = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
   const bool nextOpt = mappedInput.wasPressed(navRight);
   const bool prevOpt = mappedInput.wasPressed(navLeft);
   if (!confirm && !nextOpt && !prevOpt) return;
@@ -228,12 +229,8 @@ void DailyQuotesActivity::renderSettingsView() {
   int y = listTop;
   for (int row = startRow; row < totalRows && row < startRow + maxVisible; ++row) {
     const bool sel = (row == selectedRow);
-    if (sel) {
-      renderer.fillRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 10, Color::Black);
-    } else {
-      renderer.drawRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 1, 10, true);
-    }
-    const bool fg = !sel;
+    const bool fg = efficientui::drawSelectableCard(renderer, safe.x + OUTER_X, y, contentW, rowH, 10, sel,
+                                                    /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/1);
 
     if (row == 0) {
       renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, "Rotate New Quote", fg, EpdFontFamily::BOLD);

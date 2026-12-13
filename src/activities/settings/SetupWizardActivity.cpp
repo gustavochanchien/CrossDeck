@@ -2,6 +2,7 @@
 
 #include <BoardConfig.h>
 #include <GfxRenderer.h>
+#include <HalDisplay.h>
 #include <I18n.h>
 
 #include <algorithm>
@@ -13,6 +14,7 @@
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace fui = freeink::ui;
 
@@ -36,6 +38,16 @@ constexpr StrId kKeyboardStyleDescs[3] = {
     StrId::STR_SETUP_KB_DESC_STANDARD,
     StrId::STR_SETUP_KB_DESC_HUFFMAN,
     StrId::STR_SETUP_KB_DESC_DPAD,
+};
+
+constexpr StrId kDisplayModeLabels[2] = {
+    StrId::STR_EFFICIENT_MODE,
+    StrId::STR_SETUP_MODE_STANDARD,
+};
+
+constexpr StrId kDisplayModeDescs[2] = {
+    StrId::STR_SETUP_MODE_DESC_EFFICIENT,
+    StrId::STR_SETUP_MODE_DESC_STANDARD,
 };
 
 void drawFittedCenteredLabel(const GfxRenderer& renderer, const int x, const int y, const int w, const int h,
@@ -67,9 +79,7 @@ SetupWizardActivity::SetupWizardActivity(GfxRenderer& renderer, MappedInputManag
 
 bool SetupWizardActivity::hasButtonSteps() { return !BoardConfig::hasTouch() && BoardConfig::hasHorizontalKeys(); }
 
-bool SetupWizardActivity::isLastStep() const {
-  return !hasButtonSteps() || step == Step::Keyboard;
-}
+bool SetupWizardActivity::isLastStep() const { return step == Step::DisplayMode; }
 
 int SetupWizardActivity::listCount() const {
   switch (step) {
@@ -79,6 +89,8 @@ int SetupWizardActivity::listCount() const {
       return kControlPresetCount;
     case Step::Keyboard:
       return kKeyboardStyleCount;
+    case Step::DisplayMode:
+      return kDisplayModeCount;
   }
   return kLangCount;
 }
@@ -99,6 +111,7 @@ bool SetupWizardActivity::handleHomeGesture() {
 void SetupWizardActivity::enterStep(const Step nextStep) {
   step = nextStep;
   nav.reset();
+  renderer.suppressFastUiForNextRefresh();
 
   switch (step) {
     case Step::Language: {
@@ -116,6 +129,12 @@ void SetupWizardActivity::enterStep(const Step nextStep) {
     }
     case Step::Keyboard: {
       nav.selected = SETTINGS.keyboardStyle < kKeyboardStyleCount ? static_cast<int>(SETTINGS.keyboardStyle) : 0;
+      break;
+    }
+    case Step::DisplayMode: {
+      // On first boot highlight Efficient Mode (Recommended) first; on relaunch
+      // from Settings highlight the currently active display mode.
+      nav.selected = firstBoot ? 0 : (SETTINGS.efficientMode != 0 ? 0 : 1);
       break;
     }
   }
@@ -168,6 +187,22 @@ void SetupWizardActivity::rebuildRowsForCurrentStep() {
       }
       break;
     }
+    case Step::DisplayMode: {
+      for (int i = 0; i < kDisplayModeCount; ++i) {
+        fui::ListItem item;
+        item.label = I18N.get(kDisplayModeLabels[i]);
+        const bool isEfficientRow = (i == 0);
+        const bool isCurrentlyActive = isEfficientRow ? (SETTINGS.efficientMode != 0) : (SETTINGS.efficientMode == 0);
+        if (!firstBoot && isCurrentlyActive) {
+          item.value = tr(STR_SELECTED);
+        } else if (isEfficientRow) {
+          item.value = tr(STR_SETUP_RECOMMENDED);
+        }
+        item.actionValue = static_cast<int16_t>(i);
+        rowItems[i] = item;
+      }
+      break;
+    }
   }
 }
 
@@ -178,6 +213,7 @@ void SetupWizardActivity::finishWizard(const bool saveSettings) {
   if (firstBoot || saveSettings || madeChanges) {
     SETTINGS.saveToFile();
   }
+  renderer.suppressFastUiForNextRefresh();
   if (firstBoot) {
     onGoHome();
   } else {
@@ -198,13 +234,7 @@ void SetupWizardActivity::activateIndex(const int index) {
         I18N.setLanguage(static_cast<Language>(langIndex));
         SETTINGS.language = langIndex;
         madeChanges = true;
-        if (hasButtonSteps()) {
-          enterStep(Step::Controls);
-        }
-      }
-      if (!hasButtonSteps()) {
-        finishWizard(/*saveSettings=*/true);
-        return;
+        enterStep(hasButtonSteps() ? Step::Controls : Step::DisplayMode);
       }
       requestUpdate();
       break;
@@ -221,8 +251,27 @@ void SetupWizardActivity::activateIndex(const int index) {
       break;
     }
     case Step::Keyboard: {
-      SETTINGS.keyboardStyle = static_cast<uint8_t>(index);
-      madeChanges = true;
+      {
+        RenderLock lock(*this);
+        SETTINGS.keyboardStyle = static_cast<uint8_t>(index);
+        madeChanges = true;
+        enterStep(Step::DisplayMode);
+      }
+      requestUpdate();
+      break;
+    }
+    case Step::DisplayMode: {
+      {
+        RenderLock lock(*this);
+        SETTINGS.efficientMode = (index == 0) ? 1 : 0;
+        madeChanges = true;
+        UITheme::getInstance().reload();
+        if (CrossPointSettings::fastUiRefreshSupported()) {
+          const bool fastUi = SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0;
+          display.setFastUiMode(fastUi);
+          renderer.setAdaptiveFastUi(fastUi);
+        }
+      }
       finishWizard(/*saveSettings=*/true);
       break;
     }
@@ -245,6 +294,11 @@ void SetupWizardActivity::onBackButton() {
       enterStep(Step::Controls);
       break;
     }
+    case Step::DisplayMode: {
+      RenderLock lock(*this);
+      enterStep(hasButtonSteps() ? Step::Keyboard : Step::Language);
+      break;
+    }
   }
   requestUpdate();
 }
@@ -257,6 +311,8 @@ const char* SetupWizardActivity::stepSubtitle() const {
       return tr(STR_SETUP_CHOOSE_CONTROLS);
     case Step::Keyboard:
       return tr(STR_SETUP_CHOOSE_KEYBOARD);
+    case Step::DisplayMode:
+      return tr(STR_SETUP_CHOOSE_DISPLAY_MODE);
   }
   return tr(STR_SETUP_CHOOSE_LANGUAGE);
 }
@@ -266,14 +322,13 @@ void SetupWizardActivity::drawChrome() {
   const int pageWidth = renderer.getScreenWidth();
 
   char stepBadge[8] = {};
-  const char* subtitleTag = nullptr;
-  if (hasButtonSteps()) {
-    snprintf(stepBadge, sizeof(stepBadge), "%u/3", static_cast<unsigned>(step) + 1u);
-    subtitleTag = stepBadge;
-  }
+  const unsigned totalSteps = hasButtonSteps() ? 4u : 2u;
+  const unsigned currentStepNum =
+      hasButtonSteps() ? (static_cast<unsigned>(step) + 1u) : (step == Step::Language ? 1u : 2u);
+  snprintf(stepBadge, sizeof(stepBadge), "%u/%u", currentStepNum, totalSteps);
 
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_SETUP_WELCOME),
-                 subtitleTag);
+                 stepBadge);
   GUI.drawSubHeader(renderer, Rect{0, metrics.topPadding + metrics.headerHeight, pageWidth, metrics.tabBarHeight},
                     stepSubtitle());
 }
@@ -308,8 +363,7 @@ void SetupWizardActivity::buildScreen(UiScreen& screen) {
 }
 
 void SetupWizardActivity::drawControlsPreview(const Rect& card) const {
-  renderer.fillRoundedRect(card.x, card.y, card.width, card.height, 8, Color::White);
-  renderer.drawRoundedRect(card.x, card.y, card.width, card.height, 1, 8, true);
+  efficientui::drawStaticCard(renderer, card.x, card.y, card.width, card.height, 8, 1, /*fillWhite=*/true);
 
   const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
   drawFittedCenteredLabel(renderer, card.x + 8, card.y + 8, card.width - 16, smallH + 2, tr(STR_FRONT_BUTTONS_SHORT),
@@ -336,10 +390,11 @@ void SetupWizardActivity::drawControlsPreview(const Rect& card) const {
   const int keyW = (card.width - padX * 2 - gap * 3) / 4;
   const int keyY = card.y + 14 + smallH + 8;
   const int keyH = card.height - (keyY - card.y) - 14;
+  const int r = efficientui::radius(6);
 
   for (int i = 0; i < 4; ++i) {
     const int kx = card.x + padX + i * (keyW + gap);
-    renderer.drawRoundedRect(kx, keyY, keyW, keyH, 2, 6, true);
+    renderer.drawRoundedRect(kx, keyY, keyW, keyH, 2, r, true);
 
     char numBuf[2] = {static_cast<char>('1' + i), '\0'};
     drawFittedCenteredLabel(renderer, kx, keyY + 5, keyW, smallH, numBuf, SMALL_FONT_ID, SMALL_FONT_ID);
@@ -353,8 +408,7 @@ void SetupWizardActivity::drawControlsPreview(const Rect& card) const {
 }
 
 void SetupWizardActivity::drawKeyboardPreview(const Rect& card) const {
-  renderer.fillRoundedRect(card.x, card.y, card.width, card.height, 8, Color::White);
-  renderer.drawRoundedRect(card.x, card.y, card.width, card.height, 1, 8, true);
+  efficientui::drawStaticCard(renderer, card.x, card.y, card.width, card.height, 8, 1, /*fillWhite=*/true);
 
   const int selected = nav.selected;
   const int idx = (selected >= 0 && selected < kKeyboardStyleCount) ? selected : 0;
@@ -362,6 +416,7 @@ void SetupWizardActivity::drawKeyboardPreview(const Rect& card) const {
   // Compact visual silhouette at the top of the card showing each keyboard's structure.
   const int diagY = card.y + 12;
   const int diagH = 38;
+  const int keyR = efficientui::radius(3);
   if (idx == CrossPointSettings::KEYBOARD_HUFFMAN) {
     constexpr int gap = 8;
     const int totalW = std::min(card.width - 32, 320);
@@ -369,7 +424,7 @@ void SetupWizardActivity::drawKeyboardPreview(const Rect& card) const {
     const int keyW = (totalW - gap * 3) / 4;
     for (int i = 0; i < 4; ++i) {
       const int kx = startX + i * (keyW + gap);
-      renderer.drawRoundedRect(kx, diagY + 4, keyW, diagH - 8, 2, 5, true);
+      renderer.drawRoundedRect(kx, diagY + 4, keyW, diagH - 8, 2, efficientui::radius(5), true);
       char numBuf[2] = {static_cast<char>('1' + i), '\0'};
       drawFittedCenteredLabel(renderer, kx, diagY + 4, keyW, diagH - 8, numBuf, SMALL_FONT_ID, SMALL_FONT_ID,
                               EpdFontFamily::BOLD);
@@ -380,8 +435,8 @@ void SetupWizardActivity::drawKeyboardPreview(const Rect& card) const {
     const int dpadW = 72;
     const int cx = startX + dpadW / 2;
     const int cy = diagY + diagH / 2;
-    renderer.drawRoundedRect(cx - 10, diagY + 2, 20, diagH - 4, 1, 3, true);
-    renderer.drawRoundedRect(startX + 10, cy - 8, dpadW - 20, 16, 1, 3, true);
+    renderer.drawRoundedRect(cx - 10, diagY + 2, 20, diagH - 4, 1, keyR, true);
+    renderer.drawRoundedRect(startX + 10, cy - 8, dpadW - 20, 16, 1, keyR, true);
 
     const int gridX = startX + dpadW + 14;
     const int gridW = totalW - dpadW - 14;
@@ -393,7 +448,7 @@ void SetupWizardActivity::drawKeyboardPreview(const Rect& card) const {
         const int kx = gridX + c * (kw + gap);
         const int ky = diagY + 3 + r * 17;
         const bool focus = (r == 0 && c == 2);
-        renderer.drawRoundedRect(kx, ky, kw, 13, focus ? 2 : 1, 3, true);
+        renderer.drawRoundedRect(kx, ky, kw, 13, focus ? 2 : 1, keyR, true);
       }
     }
   } else {
@@ -407,10 +462,10 @@ void SetupWizardActivity::drawKeyboardPreview(const Rect& card) const {
         const int kx = startX + c * (kw + gap);
         const int ky = diagY + 3 + r * 17;
         const bool focus = (r == 0 && c == 0);
-        if (focus) {
-          renderer.fillRoundedRect(kx, ky, kw, 13, 3, Color::Black);
+        if (focus && !efficientui::enabled()) {
+          renderer.fillRoundedRect(kx, ky, kw, 13, keyR, Color::Black);
         } else {
-          renderer.drawRoundedRect(kx, ky, kw, 13, 1, 3, true);
+          renderer.drawRoundedRect(kx, ky, kw, 13, focus ? 2 : 1, keyR, true);
         }
       }
     }
@@ -419,6 +474,52 @@ void SetupWizardActivity::drawKeyboardPreview(const Rect& card) const {
   const int textTop = diagY + diagH + 8;
   const Rect descBounds{card.x + 14, textTop, card.width - 28, std::max(24, card.y + card.height - textTop - 10)};
   UITheme::drawCenteredWrappedText(renderer, descBounds, UI_10_FONT_ID, I18N.get(kKeyboardStyleDescs[idx]), 3, true,
+                                   EpdFontFamily::REGULAR, UITheme::TextVerticalAlignment::CENTER);
+}
+
+void SetupWizardActivity::drawDisplayModePreview(const Rect& card) const {
+  efficientui::drawStaticCard(renderer, card.x, card.y, card.width, card.height, 8, 1, /*fillWhite=*/true);
+
+  const int selected = nav.selected;
+  const int idx = (selected >= 0 && selected < kDisplayModeCount) ? selected : 0;
+  const bool previewEfficient = (idx == 0);
+
+  // Compact visual silhouette comparing list pointer + card highlight in each mode.
+  const int diagY = card.y + 12;
+  const int diagH = 44;
+  const int totalW = std::min(card.width - 36, 336);
+  const int startX = card.x + (card.width - totalW) / 2;
+  const int leftW = (totalW - 16) / 2;
+  const int rightX = startX + leftW + 16;
+  const int rightW = totalW - leftW - 16;
+
+  // Left miniature: 2-row list highlight (Triangle vs Filled Pill)
+  if (previewEfficient) {
+    const int triY = diagY + 11;
+    const int triX[3] = {startX + 4, startX + 13, startX + 4};
+    const int triYs[3] = {triY - 6, triY, triY + 6};
+    renderer.fillPolygon(triX, triYs, 3, true);
+    renderer.fillRect(startX + 18, diagY + 8, leftW - 28, 5, true);
+    renderer.drawLine(startX + 4, diagY + 21, startX + leftW - 4, diagY + 21, 1, true);
+    renderer.fillRect(startX + 18, diagY + 30, leftW - 46, 4, true);
+  } else {
+    renderer.fillRoundedRect(startX, diagY + 2, leftW, 18, 5, Color::LightGray);
+    renderer.fillRect(startX + 10, diagY + 8, leftW - 24, 5, true);
+    renderer.drawLine(startX + 4, diagY + 23, startX + leftW - 4, diagY + 23, 1, true);
+    renderer.fillRect(startX + 10, diagY + 31, leftW - 40, 4, true);
+  }
+
+  // Right miniature: selected card highlight (Hollow 3px + accent bar vs Solid Black fill)
+  const bool cardFg = efficientui::drawSelectableCard(renderer, rightX, diagY + 2, rightW, diagH - 4, 8, true,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/1,
+                                                      /*fillUnselectedWhite=*/false, /*eff=*/previewEfficient);
+  renderer.drawRect(rightX + 14, diagY + 10, 16, 16, 2, cardFg);
+  renderer.fillRect(rightX + 38, diagY + 12, std::max(16, rightW - 52), 5, cardFg);
+  renderer.fillRect(rightX + 38, diagY + 22, std::max(12, rightW - 72), 4, cardFg);
+
+  const int textTop = diagY + diagH + 6;
+  const Rect descBounds{card.x + 14, textTop, card.width - 28, std::max(24, card.y + card.height - textTop - 8)};
+  UITheme::drawCenteredWrappedText(renderer, descBounds, UI_10_FONT_ID, I18N.get(kDisplayModeDescs[idx]), 3, true,
                                    EpdFontFamily::REGULAR, UITheme::TextVerticalAlignment::CENTER);
 }
 
@@ -433,6 +534,8 @@ void SetupWizardActivity::drawFooter() {
       drawControlsPreview(card);
     } else if (step == Step::Keyboard) {
       drawKeyboardPreview(card);
+    } else if (step == Step::DisplayMode) {
+      drawDisplayModePreview(card);
     }
   }
 

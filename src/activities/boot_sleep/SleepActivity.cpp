@@ -38,25 +38,37 @@
 #include "util/AnkiStore.h"
 #include "util/BookProgress.h"
 #include "util/DailySnippetStore.h"
+#include "util/ReadingStats.h"
+#include "util/SleepImageInstaller.h"
 #include "util/WeatherStore.h"
 
 namespace {
-// Metalio: B/W sleep images use the full 0xF7 waveform instead of HALF (two
-// 0xFC partials), matching the clean pass before absolute gray below.
+// The clean pass every sleep screen paints with. Default HALF: the stock
+// single pass, not the multi-flash GC waveform (#2471's blinking complaint).
+// On X4-class panels HALF is the "warmed" OTP pass that can stop a shade below
+// white, leaving faint residue of the previous screen (its battery indicator,
+// the last page), so Settings > Display > Sleep Screen Refresh > Complete opts
+// into FULL, the panel's own complete waveform. Metalio: B/W sleep images
+// always use the full 0xF7 waveform instead of HALF (two 0xFC partials),
+// matching the clean pass before absolute gray below.
+HalDisplay::RefreshMode sleepCleanMode() {
 #if FREEINK_DEVICE_METALIO_EINK4
-constexpr auto kSleepClean = HalDisplay::FULL_REFRESH;
+  return HalDisplay::FULL_REFRESH;
 #else
-constexpr auto kSleepClean = HalDisplay::HALF_REFRESH;
+  // The X3 HAL already turns HALF into a resynced full-bank clean, so the
+  // setting is hidden (and ignored) there; see sleepScreenRefreshSupported().
+  return CrossPointSettings::sleepScreenRefreshSupported() &&
+                 SETTINGS.sleepScreenRefresh == CrossPointSettings::SLEEP_REFRESH_COMPLETE
+             ? HalDisplay::FULL_REFRESH
+             : HalDisplay::HALF_REFRESH;
 #endif
+}
 
 // The absolute gray paint has no base pass. On Metalio the prior screen shows
-// through it after the panel sits unpowered, so clean with 0xF7 first.
+// through it after the panel sits unpowered, so clean with 0xF7 first; a
+// Complete sleep refresh asks for the same clean on other panels.
 void cleanBeforeAbsoluteGray(GfxRenderer& renderer) {
-#if FREEINK_DEVICE_METALIO_EINK4
-  renderer.displayBuffer(HalDisplay::FULL_REFRESH);
-#else
-  (void)renderer;
-#endif
+  if (sleepCleanMode() == HalDisplay::FULL_REFRESH) renderer.displayBuffer(HalDisplay::FULL_REFRESH);
 }
 
 HalDisplay::GrayscaleMode sleepGrayscaleMode(const GfxRenderer& renderer) {
@@ -428,7 +440,7 @@ AlphaOverlayResult tryRenderTransparentOverlayBmp(HalFile& file, GfxRenderer& re
   const bool absolute = renderer.grayscaleCapabilities(sleepGrayscaleMode(renderer)).supported();
   const BwFrameKeeper bwFrame(renderer, !absolute);
   if (!bwFrame.ready()) {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
     return AlphaOverlayResult::Rendered;
   }
   if (absolute) {
@@ -863,7 +875,9 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
 
 void SleepActivity::renderCustomSleepScreen() const {
   // /sleep.bmp on the SD root takes priority over both custom sleep directories.
-  if (renderCustomSleepBmp("/sleep.bmp")) return;
+  // Installs publish it through replaceFile(); restore it if a swap was cut short.
+  SleepImageInstaller::recoverInterruptedInstall();
+  if (renderCustomSleepBmp(SleepImageInstaller::INSTALLED_IMAGE_PATH)) return;
 
   std::string selectedPath;
   selectRandomSleepFile("/.sleep", "/sleep", SleepRecentKind::Standard, selectedPath);
@@ -875,9 +889,9 @@ void SleepActivity::renderCustomSleepScreen() const {
   renderDefaultSleepScreen();
 }
 
-// Sleep screens paint with kSleepClean: HALF, not
-// the multi-flash GC waveform (0xF7) that FULL_REFRESH selects (#2471's blinking
-// complaint), except on Metalio.
+// Sleep screens paint with sleepCleanMode(): HALF by default, not the
+// multi-flash GC waveform (0xF7) that FULL_REFRESH selects (#2471's blinking
+// complaint), unless Complete is chosen or the board is Metalio.
 void SleepActivity::renderDefaultSleepScreen() const {
   if (SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::TRANSPARENT_CUSTOM &&
       SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::COVER_TRANSPARENT) {
@@ -897,7 +911,7 @@ void SleepActivity::renderDefaultSleepScreen() const {
     renderer.invertScreen();
   }
 
-  renderer.displayBuffer(kSleepClean);
+  renderer.displayBuffer(sleepCleanMode());
 }
 
 void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool preserveBackground) const {
@@ -924,7 +938,7 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool pre
                                                        CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::NO_FILTER);
 
   if (!renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY, preserveBackground)) {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
     return;
   }
 
@@ -946,7 +960,7 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool pre
   const bool absolute = hasGreyscale && renderer.grayscaleCapabilities(sleepGrayscaleMode(renderer)).supported();
   const BwFrameKeeper bwFrame(renderer, hasGreyscale && !absolute);
   if (!bwFrame.ready()) {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
     return;
   }
   if (absolute) {
@@ -963,7 +977,7 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool pre
     // the differential nudge then lands unevenly (blotchy noise in gray areas).
     renderer.displayGrayscaleBase(HalDisplay::HALF_REFRESH);
   } else {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
   }
 
   if (hasGreyscale) {
@@ -1041,7 +1055,7 @@ bool SleepActivity::renderTransparentOverlayPng(const std::string& path) const {
   const bool absolute = renderer.grayscaleCapabilities(sleepGrayscaleMode(renderer)).supported();
   const BwFrameKeeper bwFrame(renderer, !absolute);
   if (!bwFrame.ready()) {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
     return true;
   }
   if (absolute) {
@@ -1196,10 +1210,29 @@ void SleepActivity::renderLastScreenSleepScreen() const {
 
 void SleepActivity::renderBlankSleepScreen() const {
   renderer.clearScreen();
-  renderer.displayBuffer(kSleepClean);
+  renderer.displayBuffer(sleepCleanMode());
 }
 
 namespace {
+// One line of the daily reading goal, right-aligned between left and right,
+// when a goal is set and the clock is known. The log is streamed on the heap.
+void drawReadingGoalGlance(const GfxRenderer& renderer, const int left, const int right, const int y) {
+  if (SETTINGS.readingGoal == 0) return;
+  const auto summary = makeUniqueNoThrow<readingstats::Summary>();
+  if (!summary || !readingstats::loadFromSd(*summary) || !summary->clockKnown) return;
+  const unsigned today = summary->todaySeconds / 60;
+  const unsigned goal = summary->goalMinutes;
+  char glance[64];
+  snprintf(glance, sizeof(glance), tr(STR_STATS_GLANCE_FORMAT), today, goal,
+           static_cast<unsigned>(summary->currentStreak));
+  int width = renderer.getTextWidth(SMALL_FONT_ID, glance);
+  if (left + width > right) {
+    snprintf(glance, sizeof(glance), tr(STR_STATS_GLANCE_SHORT_FORMAT), today, goal);
+    width = renderer.getTextWidth(SMALL_FONT_ID, glance);
+  }
+  if (left + width <= right) renderer.drawText(SMALL_FONT_ID, right - width, y, glance, true);
+}
+
 void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentBookPath, const bool isMidnightRefresh) {
   const int screenW = renderer.getScreenWidth();
   const int screenH = renderer.getScreenHeight();
@@ -1374,6 +1407,7 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
   const int by = bookRect.y + 12;
   const int bw = bookRect.width - 28;
   const int bh = bookRect.height - 24;
+  int labelEnd = bx;  // right end of the card label, where the goal glance may start
 
   if (activeBook) {
     const int covH = bh;
@@ -1437,6 +1471,7 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
     const int tw = std::max(80, bx + bw - tx);
     int ty = by;
     renderer.drawText(SMALL_FONT_ID, tx, ty, "CURRENTLY READING", fg);
+    labelEnd = tx + renderer.getTextWidth(SMALL_FONT_ID, "CURRENTLY READING");
     ty += smallH + 6;
 
     const auto titleLines = renderer.wrappedText(UI_12_FONT_ID, activeBook->title.c_str(), tw, 2, EpdFontFamily::BOLD);
@@ -1464,9 +1499,12 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
     renderer.drawText(SMALL_FONT_ID, tx + barW + 8, barY - (smallH - barH) / 2, pctBuf, fg);
   } else {
     renderer.drawText(SMALL_FONT_ID, bx, by, "READING", fg);
+    labelEnd = bx + renderer.getTextWidth(SMALL_FONT_ID, "READING");
     renderer.drawText(UI_12_FONT_ID, bx, by + smallH + 14, "No book open yet", fg, EpdFontFamily::BOLD);
     renderer.drawText(UI_10_FONT_ID, bx, by + smallH + ui12H + 26, "Open Library or Hotspot to start reading", fg);
   }
+
+  drawReadingGoalGlance(renderer, labelEnd + 12, bx + bw, by);
 
   curY = bookRect.y + bookRect.height + 12;
 
@@ -1620,7 +1658,7 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
     renderer.drawText(SMALL_FONT_ID, fx, footRect.y + footRect.height - smallH - 10, metaFoot, fg);
   }
 
-  renderer.displayBuffer(kSleepClean);
+  renderer.displayBuffer(sleepCleanMode());
 }
 }  // namespace
 

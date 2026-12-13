@@ -34,12 +34,14 @@
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "DictionaryWordSelectActivity.h"
+#include "EpubProgressMath.h"
 #include "EpubReaderBookmarksActivity.h"
 #include "EpubReaderChapterSelectionActivity.h"
 #include "EpubReaderClippingListActivity.h"
 #include "EpubReaderFootnoteSelectActivity.h"
 #include "EpubReaderPercentSelectionActivity.h"
 #include "EpubReaderUtils.h"
+#include "FavoriteBooksStore.h"
 #include "KOReaderCredentialStore.h"
 #include "KOReaderSyncActivity.h"
 #include "MappedInputManager.h"
@@ -112,6 +114,16 @@ int clampPercent(int percent) {
     return 100;
   }
   return percent;
+}
+
+// Whole-book percent as the reader chrome shows it: the page on screen counts
+// as read, so the final page reads 100 and no earlier page does.
+int shownBookPercent(const Epub& epub, const int spineIndex, const int pageIndex, const int pageCount) {
+  if (epub.getBookSize() == 0 || pageCount <= 0) return 0;
+  const float chapter = EpubProgressMath::visibleChapterFraction(pageIndex, pageCount);
+  return EpubProgressMath::displayPercent(
+      epub.calculateProgress(spineIndex, chapter),
+      EpubProgressMath::isFinalPage(spineIndex, epub.getSpineItemsCount(), pageIndex, pageCount));
 }
 
 constexpr char READ_FOLDER[] = "/read";
@@ -218,6 +230,7 @@ void moveFinishedBookToReadFolder(const std::string& srcPath, const std::string&
   }
 
   RECENT_BOOKS.updatePath(srcPath, dstPath, oldCachePath, cacheMoved ? newCachePath : oldCachePath);
+  FAVORITE_BOOKS.updatePath(srcPath, dstPath);
   syncEngine::sleepBookMoved(srcPath, dstPath);
   if (APP_STATE.openEpubPath == srcPath) {
     APP_STATE.openEpubPath = dstPath;
@@ -274,7 +287,9 @@ bool EpubReaderActivity::loadBook() {
     return false;
   }
 
-  const bool uncached = !Storage.exists((loadedEpub->getCachePath() + "/book.bin").c_str());
+  // FB2 also counts as uncached when its converted package is missing or stale:
+  // conversion is the slow part, and the framebuffer loan below hands it scratch RAM.
+  const bool uncached = !loadedEpub->hasBuiltCache();
   if (uncached) {
     disableFastInitialRefresh();
     GUI.drawPopup(renderer, tr(STR_INDEXING));
@@ -383,7 +398,8 @@ void EpubReaderActivity::openReaderMenu() {
   // Child screens (chapter list, text settings) release the section to free its
   // pagination buffers; chapterPosition() covers that with the cached position.
   const ChapterPosition position = chapterPosition();
-  const int bookProgressPercent = bookPercentFor(position);
+  const int bookProgressPercent =
+      epub ? shownBookPercent(*epub, currentSpineIndex, position.pageIndex, position.totalPages) : 0;
 
   startActivityForResult(std::make_unique<EpubReaderMenuActivity>(
                              renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages,
@@ -2677,7 +2693,10 @@ void EpubReaderActivity::renderStatusBar() const {
   const int currentPage = section ? section->currentPage + 1 : 1;
   const float pageCount = section ? section->estimatedTotalPages() : 1;
   const float sectionChapterProg = (pageCount > 0) ? (static_cast<float>(currentPage) / pageCount) : 0;
-  const float bookProgress = epub ? (epub->calculateProgress(currentSpineIndex, sectionChapterProg) * 100) : 0;
+  const bool finalPage = epub && EpubProgressMath::isFinalPage(currentSpineIndex, epub->getSpineItemsCount(),
+                                                               currentPage - 1, static_cast<int>(pageCount));
+  const float bookFraction = epub ? epub->calculateProgress(currentSpineIndex, sectionChapterProg) : 0;
+  const float bookProgress = epub ? EpubProgressMath::displayProgress(bookFraction, finalPage) : 0;
 
   std::string title;
   int textYOffset = 0;
@@ -2965,7 +2984,7 @@ void EpubReaderActivity::renderOverlay() {
         pageCount > 0 ? static_cast<float>(section->currentPage + 1) / static_cast<float>(pageCount) : 0.0f;
     const float bookProgress = epub->calculateProgress(currentSpineIndex, chapterProgress);
     pageInfo = std::to_string(section->currentPage + 1) + "/" + std::to_string(pageCount) + "   " +
-               std::to_string(clampPercent(static_cast<int>(bookProgress * 100.0f + 0.5f))) + "%";
+               std::to_string(shownBookPercent(*epub, currentSpineIndex, section->currentPage, pageCount)) + "%";
     model.chapterTitle = chapterTitle.c_str();
     model.pageInfo = pageInfo.c_str();
     model.progressPermille = static_cast<int>(bookProgress * 1000.0f + 0.5f);

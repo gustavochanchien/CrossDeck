@@ -11,6 +11,7 @@
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 #include "util/StarterZ3Story.h"
 
 namespace apps {
@@ -256,8 +257,8 @@ void ZMachineActivity::loop() {
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
   if (mode == Mode::StoryList) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      finishAfterBackPress();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      finish();
       return;
     }
     if (!stories.empty()) {
@@ -267,13 +268,13 @@ void ZMachineActivity::loop() {
       } else if (mappedInput.wasPressed(navDown)) {
         selectedStory = (selectedStory + 1) % static_cast<int>(stories.size());
         dirty = true;
-      } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
         openStory(selectedStory);
       }
     }
   } else {
     // Playing mode
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       vm.close();
       scanStories();
       mode = Mode::StoryList;
@@ -291,7 +292,7 @@ void ZMachineActivity::loop() {
     } else if (mappedInput.wasPressed(navDown)) {
       scrollFromBottom = std::max(0, scrollFromBottom - 6);
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (vm.state() == zmachine::RunState::Halted || vm.state() == zmachine::RunState::Error) {
         openStory(activeStory);
       } else if (cmdIdx == 0) {
@@ -329,21 +330,22 @@ void ZMachineActivity::renderStoryList() const {
       if (y + 66 > h - 105) break;
       const auto& st = stories[static_cast<size_t>(i)];
       const bool sel = (i == selectedStory);
-      renderer.fillRoundedRect(cardX, y, cardW, 60, 8, sel ? Color::Black : Color::White);
-      renderer.drawRoundedRect(cardX, y, cardW, 60, 2, 8, true);
+      const bool fg = efficientui::drawSelectableCard(renderer, cardX, y, cardW, 60, 8, sel,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2,
+                                                      /*fillUnselectedWhite=*/true);
 
       const std::string title = renderer.truncatedText(UI_12_FONT_ID, st.title.c_str(), cardW - 96, EpdFontFamily::BOLD);
-      renderer.drawText(UI_12_FONT_ID, cardX + 14, y + 10, title.c_str(), !sel, EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, cardX + 14, y + 10, title.c_str(), fg, EpdFontFamily::BOLD);
 
       char meta[64];
       std::snprintf(meta, sizeof(meta), "%s  ·  %u KB%s", st.ext.c_str(),
                     static_cast<unsigned>((st.sizeBytes + 512) / 1024), st.hasSave ? "  ·  Saved" : "");
-      renderer.drawText(SMALL_FONT_ID, cardX + 14, y + 36, meta, !sel);
+      renderer.drawText(SMALL_FONT_ID, cardX + 14, y + 36, meta, fg);
 
       // Right play pill
       const char* tag = "PLAY";
       const int tw = renderer.getTextWidth(SMALL_FONT_ID, tag, EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, cardX + cardW - tw - 16, y + 22, tag, !sel, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, cardX + cardW - tw - 16, y + 22, tag, fg, EpdFontFamily::BOLD);
 
       y += 68;
     }
@@ -444,8 +446,8 @@ void ZMachineActivity::renderPlaying() const {
     std::snprintf(activeLabel, sizeof(activeLabel), "> %s", curCmd);
     const int aw = renderer.getTextWidth(UI_10_FONT_ID, activeLabel, EpdFontFamily::BOLD) + 22;
     const int ax = bx + (bw - aw) / 2;
-    renderer.fillRoundedRect(ax, cmdBarY + 6, aw, cmdBarH - 12, 6, Color::Black);
-    renderer.drawText(UI_10_FONT_ID, ax + 11, cmdBarY + 11, activeLabel, false, EpdFontFamily::BOLD);
+    const bool pillFg = efficientui::drawSelectableKey(renderer, ax, cmdBarY + 6, aw, cmdBarH - 12, 6, true);
+    renderer.drawText(UI_10_FONT_ID, ax + 11, cmdBarY + 11, activeLabel, pillFg, EpdFontFamily::BOLD);
   }
 
   const auto hints = mappedInput.mapMenuHints("Menu", (cmdIdx == 0) ? "Type" : "Run", "Scroll-", "Scroll+", "<", ">");

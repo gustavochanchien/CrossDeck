@@ -16,6 +16,7 @@
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace fui = freeink::ui;
 
@@ -1187,18 +1188,33 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   props.altText.font = fui::GfxRendererTarget::FONT_SMALL;
   props.gap = props.rowGap = static_cast<int16_t>(keyboardGap(metrics));
   if (urlPanel) props.uniformKeyWidth = false;  // Shortcut rows stretch independently.
-  if (!mappedInput.hasTouch()) props.background = fui::Paint::none();
-  if (activeKeyboardStyle == CrossPointSettings::KEYBOARD_DPAD_QWERTY) {
-    // E-ink low-ghost selection: keep the key interior white and glyphs untouched, highlighting
-    // only a crisp 3px hollow border instead of inverting an entire ~44x42 black block per step.
-    fui::StyleSet dpadStyles = fui::defaultKeyStyles();
-    dpadStyles.selected.background = fui::Paint::solid(fui::Color::White);
-    dpadStyles.selected.foreground = fui::Paint::solid(fui::Color::Black);
-    dpadStyles.selected.border = fui::Paint::solid(fui::Color::Black);
-    dpadStyles.selected.borderWidth = 3;
-    dpadStyles.active = dpadStyles.selected;
-    props.keyRadius = 4;  // GfxRenderer::drawRoundedRect clamps stroke to min(lineWidth, radius).
-    props.keyStyles = dpadStyles;
+  if (efficientui::enabled()) {
+    // Efficient Mode: hollow 3px outline on every keyboard style, square corners, no fills.
+    fui::StyleSet effKeyStyles = fui::defaultKeyStyles();
+    effKeyStyles.normal.background = fui::Paint::none();
+    effKeyStyles.selected.background = fui::Paint::none();
+    effKeyStyles.selected.foreground = fui::Paint::solid(fui::Color::Black);
+    effKeyStyles.selected.border = fui::Paint::solid(fui::Color::Black);
+    effKeyStyles.selected.borderWidth = 3;
+    effKeyStyles.focused = effKeyStyles.selected;
+    effKeyStyles.active = effKeyStyles.selected;
+    props.keyStyles = effKeyStyles;
+    props.keyRadius = 0;
+    props.background = fui::Paint::none();
+  } else {
+    if (!mappedInput.hasTouch()) props.background = fui::Paint::none();
+    if (activeKeyboardStyle == CrossPointSettings::KEYBOARD_DPAD_QWERTY) {
+      // E-ink low-ghost selection: keep the key interior white and glyphs untouched, highlighting
+      // only a crisp 3px hollow border instead of inverting an entire ~44x42 black block per step.
+      fui::StyleSet dpadStyles = fui::defaultKeyStyles();
+      dpadStyles.selected.background = fui::Paint::solid(fui::Color::White);
+      dpadStyles.selected.foreground = fui::Paint::solid(fui::Color::Black);
+      dpadStyles.selected.border = fui::Paint::solid(fui::Color::Black);
+      dpadStyles.selected.borderWidth = 3;
+      dpadStyles.active = dpadStyles.selected;
+      props.keyRadius = 4;  // GfxRenderer::drawRoundedRect clamps stroke to min(lineWidth, radius).
+      props.keyStyles = dpadStyles;
+    }
   }
   frame.target().fill(kbRect, props.background);
   const int bottomEdge =
@@ -1212,7 +1228,7 @@ void KeyboardEntryActivity::render(RenderLock&&) {
     GUI.drawButtonHints(renderer, tr(STR_KB_DEL_SHORT), tr(STR_OK_BUTTON), "<", ">");
     GUI.drawSideButtonHints(renderer, "^", "v");
     const bool doClean = cleanRefreshPending.exchange(false, std::memory_order_acq_rel);
-    renderer.displayBuffer(doClean ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+    renderer.displayBuffer(efficientui::uiRefreshMode(doClean));
     return;
   }
 
@@ -1230,14 +1246,16 @@ void KeyboardEntryActivity::render(RenderLock&&) {
 }
 
 bool KeyboardEntryActivity::checkIdleSettleCleanup(const unsigned long now, const bool anyKeyDown) {
-  if (anyKeyDown || fastRefreshStreak < ANTI_GHOST_STREAK) return false;
-  if (activeKeyboardStyle == CrossPointSettings::KEYBOARD_HUFFMAN && huffDepth > 0) return false;
-  // On X3 with Fast UI Refresh enabled, Uc8253X3Driver::runMaintenance() already runs a
-  // non-flashing _half settle pass automatically after idle — skip flashing HALF_REFRESH here.
-  if (SETTINGS.fastUiRefresh != 0 && CrossPointSettings::fastUiRefreshSupported()) {
+  // On X3 with the Turbo UI LUT (Fast UI Refresh or Efficient Mode), Uc8253X3Driver::runMaintenance()
+  // already runs a non-flashing _half settle pass automatically after idle: skip flashing HALF_REFRESH here.
+  if (efficientui::fastUiLutEnabled()) {
     fastRefreshStreak = 0;
     return false;
   }
+  const uint8_t streakThreshold =
+      efficientui::enabled() ? static_cast<uint8_t>(ANTI_GHOST_STREAK * 2) : ANTI_GHOST_STREAK;
+  if (anyKeyDown || fastRefreshStreak < streakThreshold) return false;
+  if (activeKeyboardStyle == CrossPointSettings::KEYBOARD_HUFFMAN && huffDepth > 0) return false;
   if (now - lastKeyActivityMs < ANTI_GHOST_IDLE_MS) return false;
   fastRefreshStreak = 0;
   cleanRefreshPending.store(true, std::memory_order_release);
@@ -1581,7 +1599,7 @@ void KeyboardEntryActivity::renderHuffman(const int underlineBottom) {
   for (int c = 0; c < 4; ++c) {
     const int x = colX[c];
     const bool groupActive = (huffDepth >= 1 && huffPath[0] == c);
-    renderer.drawRoundedRect(x, mapY, colW, kMapH, 1, 8, true);
+    efficientui::drawStaticCard(renderer, x, mapY, colW, kMapH, 8, 1);
 
     char lineBuf[48];
     char s0[10], s1[10], s2[10];
@@ -1698,7 +1716,7 @@ void KeyboardEntryActivity::renderHuffman(const int underlineBottom) {
   char scratch[24];
   for (int i = 0; i < 4; ++i) {
     const int x = colX[i];
-    renderer.drawRoundedRect(x, barY, colW, kBarH, barBorderW, 8, true);
+    efficientui::drawStaticCard(renderer, x, barY, colW, kBarH, 8, barBorderW);
 
     if (huffDepth == 0) {
       drawUpChevron(renderer, x + colW / 2, barY + kBarH / 2);
@@ -1756,7 +1774,7 @@ void KeyboardEntryActivity::renderHuffman(const int underlineBottom) {
                           inputType == InputType::Url ? "." : tr(STR_KB_SPACE_SHORT));
 
   const bool doClean = cleanRefreshPending.exchange(false, std::memory_order_acq_rel);
-  renderer.displayBuffer(doClean ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+  renderer.displayBuffer(efficientui::uiRefreshMode(doClean));
 }
 
 void KeyboardEntryActivity::loopDpadQwerty() {

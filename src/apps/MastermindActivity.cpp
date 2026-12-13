@@ -6,6 +6,7 @@
 
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace apps {
 
@@ -121,8 +122,8 @@ void MastermindActivity::loop() {
   }
 
   if (screen == Screen::ModePicker) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      finishAfterBackPress();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      finish();
       return;
     }
     if (mappedInput.wasPressed(navUp)) {
@@ -131,7 +132,7 @@ void MastermindActivity::loop() {
     } else if (mappedInput.wasPressed(navDown)) {
       modeCursor = (modeCursor + 1) % 3;
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       playMode = static_cast<p2p::PlayMode>(modeCursor);
       if (playMode == p2p::PlayMode::EspNowP2p) {
         link.begin(p2p::GameId::Mastermind);
@@ -142,13 +143,13 @@ void MastermindActivity::loop() {
       }
     }
   } else if (screen == Screen::P2pLobby || screen == Screen::WaitPeerSecret) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       link.end();
       screen = Screen::ModePicker;
       dirty = true;
     }
   } else if (screen == Screen::SetSecret) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       link.end();
       screen = Screen::ModePicker;
       dirty = true;
@@ -164,7 +165,7 @@ void MastermindActivity::loop() {
     } else if (mappedInput.wasPressed(navDown)) {
       draft[slotCursor] = static_cast<uint8_t>((draft[slotCursor] + mastermind::NUM_SYMBOLS - 1) % mastermind::NUM_SYMBOLS);
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (playMode == p2p::PlayMode::PassAndPlay) {
         game.startWithSecret(draft);
         draft = {0, 1, 2, 3};
@@ -186,21 +187,21 @@ void MastermindActivity::loop() {
       dirty = true;
     }
   } else if (screen == Screen::PassHandoff) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       screen = Screen::ModePicker;
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       screen = Screen::Playing;
       dirty = true;
     }
   } else {
     // Playing
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       link.end();
       screen = Screen::ModePicker;
       dirty = true;
     } else if (game.getStatus() != mastermind::Game::Status::Playing) {
-      if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
         if (playMode == p2p::PlayMode::EspNowP2p) {
           link.sendControl(p2p::MsgType::Rematch);
         }
@@ -218,7 +219,7 @@ void MastermindActivity::loop() {
     } else if (mappedInput.wasPressed(navDown)) {
       draft[slotCursor] = static_cast<uint8_t>((draft[slotCursor] + mastermind::NUM_SYMBOLS - 1) % mastermind::NUM_SYMBOLS);
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (game.submitGuess(draft)) {
         if (playMode == p2p::PlayMode::EspNowP2p) {
           uint8_t payload[3] = {
@@ -289,13 +290,13 @@ void MastermindActivity::render(RenderLock&&) {
     for (int i = 0; i < mastermind::CODE_LEN; ++i) {
       const int bx = sx + i * (boxW + gap);
       const bool sel = (i == slotCursor);
-      renderer.fillRoundedRect(bx, sy, boxW, 86, 10, sel ? Color::Black : Color::White);
-      renderer.drawRoundedRect(bx, sy, boxW, 86, 2, 10, true);
-      drawSymbolPeg(bx + boxW / 2, sy + 34, 16, draft[i], !sel, sel);
+      const bool fg = efficientui::drawSelectableKey(renderer, bx, sy, boxW, 86, 10, sel, 2,
+                                                     /*fillUnselectedWhite=*/true);
+      drawSymbolPeg(bx + boxW / 2, sy + 34, 16, draft[i], fg, !fg);
       char num[4];
       std::snprintf(num, sizeof(num), "%d", draft[i] + 1);
       const int tw = renderer.getTextWidth(SMALL_FONT_ID, num, EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, bx + (boxW - tw) / 2, sy + 60, num, !sel, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, bx + (boxW - tw) / 2, sy + 60, num, fg, EpdFontFamily::BOLD);
     }
     renderer.drawCenteredText(SMALL_FONT_ID, sy + 108, "< / > choose slot  ·  Up / Down change symbol");
     const auto hints = mappedInput.mapMenuHints("Menu", "Lock Code", "Sym+", "Sym-", "<", ">");
@@ -387,13 +388,13 @@ void MastermindActivity::render(RenderLock&&) {
     for (int i = 0; i < mastermind::CODE_LEN; ++i) {
       const int bx = sx + i * (slotW + gap);
       const bool sel = (i == slotCursor);
-      renderer.fillRoundedRect(bx, barY + 8, slotW, barH - 16, 8, sel ? Color::Black : Color::White);
-      renderer.drawRoundedRect(bx, barY + 8, slotW, barH - 16, 2, 8, true);
-      drawSymbolPeg(bx + slotW / 2, barY + 30, 12, draft[i], !sel, sel);
+      const bool fg = efficientui::drawSelectableKey(renderer, bx, barY + 8, slotW, barH - 16, 8, sel, 2,
+                                                     /*fillUnselectedWhite=*/true);
+      drawSymbolPeg(bx + slotW / 2, barY + 30, 12, draft[i], fg, !fg);
       char num[4];
       std::snprintf(num, sizeof(num), "%d", draft[i] + 1);
       const int tw = renderer.getTextWidth(SMALL_FONT_ID, num, EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, bx + (slotW - tw) / 2, barY + 46, num, !sel, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, bx + (slotW - tw) / 2, barY + 46, num, fg, EpdFontFamily::BOLD);
     }
     renderer.drawText(SMALL_FONT_ID, listX + listW - 92, barY + 18, "Select:", true, EpdFontFamily::BOLD);
     renderer.drawText(SMALL_FONT_ID, listX + listW - 92, barY + 38, "Guess!", true);

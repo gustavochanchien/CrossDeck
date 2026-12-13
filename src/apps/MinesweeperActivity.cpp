@@ -12,6 +12,7 @@
 
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace apps {
 namespace {
@@ -233,11 +234,7 @@ void MinesweeperActivity::render(RenderLock&&) {
   for (int b = 0; b < 2; ++b) {
     const int bx = safe.x + OUTER_X + b * (btnW + btnGap);
     const bool sel = (curY == -1 && curX == b);
-    if (sel) {
-      renderer.fillRoundedRect(bx, barY, btnW, barH, 8, Color::Black);
-    } else {
-      renderer.drawRoundedRect(bx, barY, btnW, barH, 1, 8, true);
-    }
+    const bool fg = efficientui::drawSelectableKey(renderer, bx, barY, btnW, barH, 8, sel, 1);
     char lbl[32];
     if (b == 0) {
       std::snprintf(lbl, sizeof(lbl), "Tool: %s", flagMode ? "FLAG" : "REVEAL");
@@ -245,7 +242,7 @@ void MinesweeperActivity::render(RenderLock&&) {
       std::snprintf(lbl, sizeof(lbl), "New Grid: %s", minesweeper::Game::difficultyLabel(game.getDifficulty()));
     }
     const int lw = renderer.getTextWidth(SMALL_FONT_ID, lbl, EpdFontFamily::BOLD);
-    renderer.drawText(SMALL_FONT_ID, bx + (btnW - lw) / 2, barY + 8, lbl, !sel, EpdFontFamily::BOLD);
+    renderer.drawText(SMALL_FONT_ID, bx + (btnW - lw) / 2, barY + 8, lbl, fg, EpdFontFamily::BOLD);
   }
 
   // Status banner if won or lost
@@ -279,8 +276,14 @@ void MinesweeperActivity::render(RenderLock&&) {
       const int cy = by0 + y * cellSz;
       const bool sel = (curY == y && curX == x);
 
+      bool fg = true;
       if (sel) {
-        renderer.fillRect(cx + 1, cy + 1, cellSz - 2, cellSz - 2, true);
+        if (efficientui::enabled()) {
+          renderer.drawRect(cx, cy, cellSz, cellSz, 4, true);
+        } else {
+          renderer.fillRect(cx + 1, cy + 1, cellSz - 2, cellSz - 2, true);
+          fg = false;
+        }
       } else if (!c.revealed) {
         // Unrevealed tile: light crisp raised hatch frame
         renderer.drawRect(cx, cy, cellSz, cellSz, true);
@@ -288,8 +291,6 @@ void MinesweeperActivity::render(RenderLock&&) {
       } else {
         renderer.drawRect(cx, cy, cellSz, cellSz, true);
       }
-
-      const bool fg = !sel;
       if (c.flagged && !c.revealed) {
         const int tw = renderer.getTextWidth(fontId, "F", EpdFontFamily::BOLD);
         renderer.drawText(fontId, cx + (cellSz - tw) / 2, cy + (cellSz - fontH) / 2, "F", fg, EpdFontFamily::BOLD);

@@ -210,7 +210,7 @@ bool GifToBmpConverter::gifFileToBmpStreamInternal(HalFile& gifFile, Print& bmpO
   }
 
   processGapRowsUpTo(ctx.srcHeight, ctx);
-  if (!ctx.success) {
+  if (!ctx.success || !ctx.output.flush()) {
     LOG_ERR("GIF", "GIF BMP post-process failed");
     return false;
   }

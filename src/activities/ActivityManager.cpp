@@ -10,6 +10,7 @@
 #include <VectorFontSupport.h>
 
 #include <algorithm>
+#include <cstdio>
 
 #include "Activity.h"
 #include "CrossPointSettings.h"
@@ -39,6 +40,7 @@
 #include "util/BmpViewerActivity.h"
 #include "util/FrontlightPanelActivity.h"
 #include "util/FullScreenMessageActivity.h"
+#include "util/BootDiag.h"
 
 static portMUX_TYPE activityManagerSpinlock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -93,8 +95,24 @@ void ActivityManager::renderTaskLoop() {
       // The sleep screen forces normal polarity itself (SleepActivity).
       display.setInverted(SETTINGS.screenInverted != 0);
       const uint32_t renderingVisit = screenVisit;
+      const uint32_t prevFrameSeq = renderer.lastFrameBench().frameSeq;
+      char activityName[24];
+      snprintf(activityName, sizeof(activityName), "%s", currentActivity->name.c_str());
       currentActivity->render(std::move(lock));
+      const auto& bench = renderer.lastFrameBench();
+      if (bench.frameSeq != prevFrameSeq) {
+        const char* modeStr = (bench.refreshMode == HalDisplay::FULL_REFRESH)   ? "FULL"
+                              : (bench.refreshMode == HalDisplay::HALF_REFRESH) ? "HALF"
+                              : bench.usedUltra                                 ? "ULTRA"
+                                                                                : "FAST";
+        LOG_INF("UIBENCH", "screen=%s eff=%u mode=%s tiles=%u draw_us=%lu epd_ms=%lu total_ms=%lu", activityName,
+                static_cast<unsigned>(SETTINGS.efficientMode != 0 ? 1 : 0), modeStr,
+                static_cast<unsigned>(bench.changedTiles), static_cast<unsigned long>(bench.drawUs),
+                static_cast<unsigned long>(bench.epdUs / 1000u),
+                static_cast<unsigned long>((bench.drawUs + bench.epdUs) / 1000u));
+      }
       paintedVisit.store(renderingVisit, std::memory_order_release);
+      anyFramePainted.store(true, std::memory_order_release);
     }
     // Notify any task blocked in requestUpdateAndWait() that the render is done.
     TaskHandle_t waiter = nullptr;
@@ -214,6 +232,8 @@ void ActivityManager::loop() {
         stackActivities.pop_back();
         mappedInput.setActiveControlScope(
             AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
+        BootDiag::noteScreen(currentActivity ? currentActivity->name.c_str() : "");
+        mappedInput.quarantineHeldButtons();
         LOG_DBG("ACT", "Popped from activity stack, new size = %zu", stackActivities.size());
         // Handle result if necessary
         if (currentActivity->resultHandler) {
@@ -228,6 +248,7 @@ void ActivityManager::loop() {
 
         // Request an update to ensure the popped activity gets re-rendered
         if (pendingAction == PendingAction::None) {
+          renderer.suppressFastUiForNextRefresh();
           requestUpdate();
         }
 
@@ -260,6 +281,9 @@ void ActivityManager::loop() {
       currentActivity = std::move(pendingActivity);
       mappedInput.setActiveControlScope(
           AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
+      renderer.suppressFastUiForNextRefresh();
+      BootDiag::noteScreen(currentActivity ? currentActivity->name.c_str() : "");
+      mappedInput.quarantineHeldButtons();
 
       lock.unlock();  // onEnter may acquire its own lock
       currentActivity->onEnter();
@@ -432,6 +456,8 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
       initialMenuItem = HomeMenuItem::FILE_TRANSFER;
     } else if (activityName == "Settings" || activityName == "SettingsList") {
       initialMenuItem = HomeMenuItem::SETTINGS_MENU;
+    } else if (activityName == "AppDrawer") {
+      initialMenuItem = HomeMenuItem::APPS;
     }
   }
   // EEGO A4: after a gray reader page, a fast refresh leaves the page ghosting

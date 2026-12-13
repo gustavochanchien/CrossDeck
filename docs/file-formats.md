@@ -920,3 +920,42 @@ Book moves rename the store and its `.deleted` journal (plus recovery sidecars)
 together. The stored source path is informational and is refreshed on the next
 save; the current file path selects the store. Local book deletion cleans up all
 of these sidecars but preserves the independent `My Clippings.txt` export.
+
+## FB2 package cache (`/.crosspoint/fb2_<path-hash>/`)
+
+`.fb2` books are converted by `lib/Fb2` into an unpacked EPUB 2 package that
+`lib/Epub` then reads in place of a ZIP. The directory name is
+`fb2_` + the 16 hex digits of the 64-bit FNV-1a hash of the book path
+(`cache_integrity::stablePathHash`). Unlike the `epub_`/`xtc_` keys it does not
+use `std::hash` (implementation-defined) and does not include size or mtime;
+freshness is checked by `fb2_package.bin` instead.
+
+The directory holds the package plus the usual EPUB cache files (`book.bin`,
+CSS cache, `sections/`, `html/`, `progress.bin`, thumbnails and covers):
+
+```
+fb2_package.bin              commit marker, written last
+package/META-INF/container.xml
+package/OEBPS/content.opf    EPUB 2 OPF: chapters, images, cover meta
+package/OEBPS/toc.ncx        section titles (notes bodies contribute only their title)
+package/OEBPS/style.css
+package/OEBPS/text/chapter_<n>.xhtml
+package/OEBPS/images/image_<n>.{jpg,png,gif}
+```
+
+`fb2_package.bin` (23 bytes, little-endian):
+
+| Field | Type | Meaning |
+|---|---|---|
+| magic | `char[4]` | `FB2P` |
+| version | `u8` | package version, currently 1; bump when generated output changes |
+| sourceSize | `u64` | size of the `.fb2` when converted |
+| fingerprint | `u64` | FNV-1a over the size and the first, middle and last 1 KiB (offsets mixed in) |
+| chapters | `u16` | spine items written; 0 is invalid |
+
+On open, a missing or mismatched marker (version, size or fingerprint) wipes
+the whole directory, including layout caches and `progress.bin`, and the book is
+converted again. A same-size edit outside the three sampled windows is not
+detected; delete the book cache to force a rebuild in that case.
+`.fb2_anchors.bin` (10-byte records: `u64` id hash, `u16` chapter) exists only
+while converting.

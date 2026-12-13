@@ -13,9 +13,10 @@
 #include "util/NekoReadStore.h"
 
 // One Library screen: every indexed book on the card shown by recency, title,
-// or author. The Recent shelf orders by file modification time (when a book
-// landed on the card) and pins the recently OPENED books from RecentBooksStore
-// on top, so active reads and fresh arrivals share one list.
+// or author, plus a Favorites tab of starred books (FavoriteBooksStore). The
+// Recent shelf orders by file modification time (when a book landed on the
+// card) and pins the recently OPENED books from RecentBooksStore on top, so
+// active reads and fresh arrivals share one list.
 //
 // Multi-chapter manga series stored under /Manga/<Series>/ collapse into a
 // single Series Folder row at the top level (so downloading 50 chapters does
@@ -109,6 +110,7 @@ class LibraryListActivity final : public UiTabListActivity {
   void showSeriesFolderOptions(uint16_t seriesIdx);
   void showSeriesChapterOptions(int entry);
   void promptRemoveRecentBook(const std::string& path, const std::string& title);
+  void toggleFavorite(const std::string& path, const std::string& title, const std::string& author);
   // Long-press delete owns the gesture where grouping does not apply: the
   // Recent sort, degraded lists, and any active search result.
   bool deleteEligible() const;
@@ -167,6 +169,8 @@ class LibraryListActivity final : public UiTabListActivity {
   // --- pinned recently-opened overlay ---------------------------------------
   int pinnedCount() const;
   bool openedOnly() const;
+  // Favorites tab without a search: rows are FavoriteBooksStore entries only.
+  bool favoritesOnly() const;
   const RecentBook* storeBook(int entry) const;
   void resolvePinned();
   void refreshOverlap();
@@ -175,8 +179,8 @@ class LibraryListActivity final : public UiTabListActivity {
   neko::NekoReadStore readStore;
   int activeTabIndex = 0;
   library::SortOrder sortOrder = library::SortOrder::RecentDesc;
-  // One bit per tab; Recent starts descending (newest first).
-  uint8_t descendingTabs = 1u << 0;
+  // One bit per tab; Recent and Favorites (tab 3) start descending (newest first).
+  uint8_t descendingTabs = (1u << 0) | (1u << 3);
   bool degraded = false;
 
   // Multi-chapter manga series grouping state.

@@ -8,6 +8,7 @@
 #include "P2pLink.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace p2p {
 
@@ -36,10 +37,11 @@ void drawModePickerScreen(GfxRenderer& renderer, const MappedInputManager& mappe
 
   for (int i = 0; i < 3; ++i) {
     const bool sel = (i == selectedIdx);
-    renderer.fillRoundedRect(cardX, y, cardW, 78, 10, sel ? Color::Black : Color::White);
-    renderer.drawRoundedRect(cardX, y, cardW, 78, 2, 10, true);
-    renderer.drawText(UI_12_FONT_ID, cardX + 18, y + 14, kTitles[i], !sel, EpdFontFamily::BOLD);
-    renderer.drawText(SMALL_FONT_ID, cardX + 18, y + 46, kDescs[i], !sel);
+    const bool fg = efficientui::drawSelectableCard(renderer, cardX, y, cardW, 78, 10, sel,
+                                                    /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2,
+                                                    /*fillUnselectedWhite=*/true);
+    renderer.drawText(UI_12_FONT_ID, cardX + 18, y + 14, kTitles[i], fg, EpdFontFamily::BOLD);
+    renderer.drawText(SMALL_FONT_ID, cardX + 18, y + 46, kDescs[i], fg);
     y += 94;
   }
 

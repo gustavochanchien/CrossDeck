@@ -7,6 +7,7 @@
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
+#include <I18n.h>
 #include <LibraryBuilder.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -18,6 +19,7 @@
 #include <cstring>
 
 #include "CrossPointSettings.h"
+#include "util/EfficientUi.h"
 #include "CrossPointState.h"
 #include "SilentRestart.h"
 #include "WifiCredentialStore.h"
@@ -292,6 +294,28 @@ void NekoLiteActivity::scanDownloadedSeries(const bool refreshFreeSpace) {
   if (downloadedSeriesSelected >= static_cast<int>(downloadedSeries.size())) {
     downloadedSeriesSelected = downloadedSeries.empty() ? 0 : static_cast<int>(downloadedSeries.size()) - 1;
   }
+  rebuildChapterDownloadedCache();
+}
+
+void NekoLiteActivity::rebuildChapterDownloadedCache() {
+  if (chapterList.empty()) {
+    if (!chapterDownloadedCache.empty()) {
+      RenderLock lock(*this);
+      chapterDownloadedCache.clear();
+      chapterDownloadedCache.shrink_to_fit();
+    }
+    return;
+  }
+  std::vector<uint8_t> nextCache;
+  nextCache.reserve(chapterList.size());
+  for (const auto& ch : chapterList) {
+    const std::string localPath = neko::buildChapterXtcPath(selectedManga.title, ch.chapter, ch.id);
+    nextCache.push_back(Storage.exists(localPath.c_str()) ? 1 : 0);
+  }
+  {
+    RenderLock lock(*this);
+    chapterDownloadedCache = std::move(nextCache);
+  }
 }
 
 void NekoLiteActivity::scanChaptersForSeries(const std::string& seriesDir) {
@@ -526,6 +550,8 @@ void NekoLiteActivity::openXtcInReader(const std::string& xtcPath) {
 }
 
 void NekoLiteActivity::setError(const std::string& msg, State backTarget) {
+  // A failed step ends any Continue in flight, so a later chapter fetch can't stream on its own.
+  autoStreamAfterFetch = false;
   {
     RenderLock lock(*this);
     errorMsg = msg;
@@ -710,6 +736,8 @@ void NekoLiteActivity::doFetchMangaList() {
   // Reclaim stale list memory before opening a TLS session.
   chapterList.clear();
   chapterList.shrink_to_fit();
+  chapterDownloadedCache.clear();
+  chapterDownloadedCache.shrink_to_fit();
   streamAtHome = neko::AtHomeInfo{};
 
   bool cancelled = false;
@@ -759,8 +787,13 @@ void NekoLiteActivity::doFetchMangaList() {
 }
 
 void NekoLiteActivity::doFetchChapters() {
+  // Continue from an end-of-chapter screen whose next chapter is on this page.
+  const bool autoStream = autoStreamAfterFetch;
+  autoStreamAfterFetch = false;
   chapterList.clear();
   chapterList.shrink_to_fit();
+  chapterDownloadedCache.clear();
+  chapterDownloadedCache.shrink_to_fit();
   streamAtHome = neko::AtHomeInfo{};
 
   bool cancelled = false;
@@ -812,15 +845,131 @@ void NekoLiteActivity::doFetchChapters() {
     }
   }
 
+  std::vector<uint8_t> downloadedCache;
+  downloadedCache.reserve(results.size());
+  for (const auto& ch : results) {
+    const std::string localPath = neko::buildChapterXtcPath(selectedManga.title, ch.chapter, ch.id);
+    downloadedCache.push_back(Storage.exists(localPath.c_str()) ? 1 : 0);
+  }
+
+  // The first chapter after the one just finished (the page can start with more groups' copies of it).
+  size_t autoIndex = 0;
+  if (autoStream && !streamFinishedChapter.empty()) {
+    while (autoIndex < results.size() && results[autoIndex].chapter == streamFinishedChapter) ++autoIndex;
+  }
+  const bool startNext = autoStream && autoIndex < results.size();
+
   {
     RenderLock lock(*this);
     chapterList = std::move(results);
+    chapterDownloadedCache = std::move(downloadedCache);
     chapterTotal = total;
     // Row 0 is the "Download All Chapters" action; default highlight to first chapter (row 1) when present.
     chapterSelected = chapterList.empty() ? 0 : 1;
+    if (startNext) {
+      chapterSelected = static_cast<int>(autoIndex) + 1;
+      selectedChapter = chapterList[autoIndex];
+      statusDetail = "Connecting to page server...";
+    }
+    state = startNext ? State::LOADING : State::CHAPTER_LIST;
+  }
+  if (startNext) {
+    // Wi-Fi is already up inside this pending action: stream straight on.
+    doStartStream();
+    return;
+  }
+  requestUpdate();
+}
+
+void NekoLiteActivity::enterStreamChapterEnd() {
+  // Find the finished chapter by id (the list highlight may have moved), then the next
+  // distinct chapter number after it.
+  size_t current = chapterList.size();
+  for (size_t i = 0; i < chapterList.size(); ++i) {
+    if (chapterList[i].id == selectedChapter.id) {
+      current = i;
+      break;
+    }
+  }
+  const auto numberAt = [](const void* list, const size_t index) {
+    return (*static_cast<const std::vector<neko::MangaChapter>*>(list))[index].chapter.c_str();
+  };
+  streamNextIndex = current < chapterList.size()
+                        ? chapterend::nextDistinctChapter(&chapterList, chapterList.size(), current, numberAt)
+                        : chapterList.size();
+  streamNextOnNextPage = streamNextIndex >= chapterList.size() && current < chapterList.size() &&
+                         chapterOffset + static_cast<int>(chapterList.size()) < chapterTotal;
+
+  const auto pageCount = static_cast<uint32_t>(streamAtHome.preferredPages().size());
+  chapterend::Stats stats;
+  {
+    RenderLock lock(*this);
+    stats = chapterend::compose(chapterend::History{}, streamDwell, streamCarry,
+                                static_cast<uint16_t>(std::min<uint32_t>(pageCount, 0xFFFF)));
+  }
+  // Series progress against the whole MangaDex feed, as the chapter list counts it.
+  const size_t readInSeries = readStore.countReadInSeries(neko::sanitizePathComponent(selectedManga.title, 44));
+  if (chapterTotal > 0) {
+    stats.seriesTotal = static_cast<uint16_t>(std::min(chapterTotal, 0xFFFF));
+    stats.seriesRead = static_cast<uint16_t>(std::min<size_t>(readInSeries, 0xFFFF));
+  }
+
+  {
+    RenderLock lock(*this);
+    chapterend::formatSummary(stats, streamEndLines);
+    streamEndSelected = 0;
+    // The press that turned the final page must not continue straight away.
+    streamEndContinueArmed = false;
+    streamEndReversed = streamZoom.rtlControlsActive();
+    streamZoom.exitZoom();
+    state = State::STREAM_CHAPTER_END;
+  }
+  requestUpdate();
+}
+
+void NekoLiteActivity::leaveStreamToChapterList() {
+  Storage.remove(kNekoStreamBmp);
+  {
+    RenderLock lock(*this);
+    streamPageReady = false;
+    streamZoom.exitZoom();
+    // Highlight the next chapter when it is on this page, else keep the finished one.
+    if (streamNextIndex < chapterList.size()) chapterSelected = static_cast<int>(streamNextIndex) + 1;
     state = State::CHAPTER_LIST;
   }
   requestUpdate();
+}
+
+void NekoLiteActivity::continueToNextChapter() {
+  {
+    RenderLock lock(*this);
+    streamCarry = chapterend::carryForward(streamCarry, streamDwell);
+  }
+  Storage.remove(kNekoStreamBmp);
+  streamPageReady = false;
+
+  if (streamNextIndex < chapterList.size()) {
+    selectedChapter = chapterList[streamNextIndex];
+    chapterSelected = static_cast<int>(streamNextIndex) + 1;
+    const std::string localXtc =
+        neko::buildChapterXtcPath(selectedManga.title, selectedChapter.chapter, selectedChapter.id);
+    const uint16_t hdMinW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
+    if (neko::isOfflineChapterComplete(localXtc, selectedChapter.pages, hdMinW)) {
+      // Same rule as the chapter list: a chapter already on the card opens offline.
+      openXtcInReader(localXtc);
+      return;
+    }
+    ensureWifiThen(PendingAction::START_STREAM, selectedManga.title.c_str(), "Connecting to page server...");
+    return;
+  }
+  if (streamNextOnNextPage) {
+    streamFinishedChapter = selectedChapter.chapter;
+    autoStreamAfterFetch = true;
+    chapterOffset += kChapterPageSize;
+    ensureWifiThen(PendingAction::FETCH_CHAPTERS, selectedManga.title.c_str(), "Fetching next chapters...");
+    return;
+  }
+  leaveStreamToChapterList();
 }
 
 bool NekoLiteActivity::pollDownloadCancel(bool& cancelled) {
@@ -1013,6 +1162,10 @@ void NekoLiteActivity::doStartStream() {
   streamPageIdx = 0;
   streamZoom.exitZoom();
   streamPageReady = false;
+  {
+    RenderLock lock(*this);
+    streamDwell.reset();
+  }
   doFetchStreamPage();
 }
 
@@ -2020,24 +2173,23 @@ void NekoLiteActivity::loop() {
         requestUpdate();
         return;
       }
+      {
+        // Zoom steps returned above: a page's dwell runs across its panels, and it ends
+        // here, before the next page downloads.
+        RenderLock lock(*this);
+        streamDwell.leavePage(millis(), true);
+      }
       if (streamPageIdx + 1 < totalPages) {
         streamPageIdx++;
         ensureWifiThen(PendingAction::FETCH_STREAM_PAGE, selectedManga.title.c_str(), "Loading next page...");
       } else {
-        // End of chapter -> auto-mark read & return cleanly to Chapter list
+        // End of chapter -> auto-mark read & show the end-of-chapter summary
         const std::string chPath =
             neko::buildChapterXtcPath(selectedManga.title, selectedChapter.chapter, selectedChapter.id);
         if (readStore.setReadPath(chPath, true)) {
           readStore.save();
         }
-        Storage.remove(kNekoStreamBmp);
-        {
-          RenderLock lock(*this);
-          streamPageReady = false;
-          streamZoom.exitZoom();
-          state = State::CHAPTER_LIST;
-        }
-        requestUpdate();
+        enterStreamChapterEnd();
       }
       return;
     }
@@ -2053,6 +2205,10 @@ void NekoLiteActivity::loop() {
       }
       if (streamPageIdx > 0) {
         streamPageIdx--;
+        {
+          RenderLock lock(*this);
+          streamDwell.leavePage(millis(), false);
+        }
         ensureWifiThen(PendingAction::FETCH_STREAM_PAGE, selectedManga.title.c_str(), "Loading previous page...");
       } else {
         {
@@ -2061,6 +2217,54 @@ void NekoLiteActivity::loop() {
         }
         requestUpdate();
       }
+    }
+    return;
+  }
+
+  if (state == State::STREAM_CHAPTER_END) {
+    // As in the stream reader: the side button that turned pages forward (Down, or Up
+    // when the chapter ended zoomed in) continues, the other side button returns to the
+    // last page, and the front Left/Right move the selection. A page turner's Next
+    // click continues and must not also move the selection.
+    const auto continueSide = streamEndReversed ? navUp : navDown;
+    const auto otherSide = streamEndReversed ? navDown : navUp;
+    const bool remoteNext = mappedInput.remoteButton() == RemoteButton::Next;
+    chapterend::KeyFrame frame;
+    frame.confirmReleased = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
+    frame.continuePressed = mappedInput.wasPressed(continueSide) || remoteNext;
+    frame.continueReleased = mappedInput.wasReleased(continueSide) || remoteNext;
+    frame.previousTriggered = !remoteNext && mappedInput.wasPressed(navLeft);
+    frame.nextTriggered = !remoteNext && mappedInput.wasPressed(navRight);
+    frame.backShortReleased =
+        mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasReleased(otherSide);
+    const int optionCount = streamEndHasNext() ? 2 : 1;
+    switch (chapterend::routeMenuKeys(frame, streamEndContinueArmed)) {
+      case chapterend::MenuKey::Activate:
+        if (streamEndHasNext() && streamEndSelected == 0) {
+          continueToNextChapter();
+        } else {
+          leaveStreamToChapterList();
+        }
+        return;
+      case chapterend::MenuKey::LastPage:
+        // The final page is still decoded on SD: back to it without a download.
+        {
+          RenderLock lock(*this);
+          streamZoom.exitZoom();
+          state = State::STREAM_READER;
+        }
+        requestUpdate();
+        return;
+      case chapterend::MenuKey::Previous:
+        streamEndSelected = (streamEndSelected + optionCount - 1) % optionCount;
+        requestUpdate();
+        return;
+      case chapterend::MenuKey::Next:
+        streamEndSelected = (streamEndSelected + 1) % optionCount;
+        requestUpdate();
+        return;
+      case chapterend::MenuKey::None:
+        return;
     }
     return;
   }
@@ -2086,6 +2290,9 @@ void NekoLiteActivity::loop() {
     }
     if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
       if (actionSelected == 0) {
+        // Streaming picked from the list starts a new session; Continue on the
+        // end-of-chapter screen carries it instead.
+        streamCarry = chapterend::SessionCarry{};
         ensureWifiThen(PendingAction::START_STREAM, selectedManga.title.c_str(), "Connecting to page server...");
       } else if (actionSelected == 1) {
         ensureWifiThen(PendingAction::DOWNLOAD_CHAPTER, selectedManga.title.c_str(), "Preparing offline download...");
@@ -2597,6 +2804,7 @@ void NekoLiteActivity::loop() {
         Storage.remove(path.c_str());
         library::markLibraryIndexDirty();
         scanChaptersForSeries(series);
+        rebuildChapterDownloadedCache();
         if (activeSeriesChapters.empty()) {
           const std::string dirPath = std::string(kMangaRootDir) + "/" + series;
           Storage.removeDir(dirPath.c_str());
@@ -2977,6 +3185,7 @@ void NekoLiteActivity::drawMenuButtonHints(const char* backLabel, const char* co
 void NekoLiteActivity::render(RenderLock&&) {
   if (state == State::STREAM_READER) {
     renderStreamedBmpPage();
+    streamDwell.pageShown(millis());
     return;
   }
 
@@ -2985,6 +3194,54 @@ void NekoLiteActivity::render(RenderLock&&) {
   const int contentW = safe.width - kOuterX * 2;
   const int bodyTop = safe.y + 8 + renderer.getLineHeight(UI_12_FONT_ID) + 22;
   const int bodyBottom = safe.y + safe.height - 54;
+
+  if (state == State::STREAM_CHAPTER_END) {
+    drawHeader(safe, selectedManga.title.c_str(), "");
+    int y = bodyTop;
+    UITheme::drawCenteredText(renderer, safe, UI_12_FONT_ID, y, tr(STR_EOB_END_OF_CHAPTER), true, EpdFontFamily::BOLD);
+    y += renderer.getLineHeight(UI_12_FONT_ID) + 4;
+    const std::string finished =
+        renderer.truncatedText(UI_10_FONT_ID, formatChapterRowLabel(selectedChapter).c_str(), contentW);
+    UITheme::drawCenteredText(renderer, safe, UI_10_FONT_ID, y, finished.c_str());
+    y += renderer.getLineHeight(UI_10_FONT_ID) + 18;
+    chapterend::drawSummary(renderer, safe, y, streamEndLines);
+    y += chapterend::summaryHeight(renderer, streamEndLines) + 24;
+
+    const bool hasNext = streamEndHasNext();
+    const int optionCount = hasNext ? 2 : 1;
+    const int rowH = 58;
+    for (int i = 0; i < optionCount && y + rowH <= bodyBottom + 6; ++i) {
+      const bool sel = i == streamEndSelected;
+      const bool isNext = hasNext && i == 0;
+      if (sel) {
+        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 8, Color::Black);
+      } else {
+        renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 2, 8, true);
+      }
+      const char* title = isNext ? tr(STR_CHAPTER_END_NEXT_CHAPTER) : tr(STR_CHAPTER_END_BACK_TO_CHAPTERS);
+      const std::string label = renderer.truncatedText(UI_10_FONT_ID, title, contentW - 24, EpdFontFamily::BOLD);
+      renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, label.c_str(), !sel, EpdFontFamily::BOLD);
+      if (isNext && streamNextIndex < chapterList.size()) {
+        const std::string next = renderer.truncatedText(
+            SMALL_FONT_ID, formatChapterRowLabel(chapterList[streamNextIndex]).c_str(), contentW - 24);
+        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, next.c_str(), !sel);
+      }
+      y += rowH;
+    }
+
+    const bool onNext = hasNext && streamEndSelected == 0;
+    // Side buttons: Continue on the one that was turning pages forward, Last page on the
+    // other; front Left/Right move the selection (see the STREAM_CHAPTER_END input).
+    const char* continueLabel = onNext ? tr(STR_EOB_CONTINUE) : tr(STR_SELECT);
+    const char* upLabel = streamEndReversed ? continueLabel : tr(STR_EOB_LAST_PAGE);
+    const char* downLabel = streamEndReversed ? tr(STR_EOB_LAST_PAGE) : continueLabel;
+    const auto hints = mappedInput.mapMenuHints(tr(STR_BACK), tr(STR_OPEN), upLabel, downLabel, tr(STR_DIR_UP),
+                                                tr(STR_DIR_DOWN));
+    GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+    GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
+    renderer.displayBuffer();
+    return;
+  }
 
   if (state == State::HOME) {
     char badge[32];
@@ -3027,14 +3284,11 @@ void NekoLiteActivity::render(RenderLock&&) {
     int y = bodyTop + 28;
     for (int i = 0; i < 5; ++i) {
       const bool sel = (i == homeSelected);
-      if (sel) {
-        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, cardH, 10, Color::Black);
-      } else {
-        renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, cardH, 2, 10, true);
-      }
-      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + 11, rows[i].title.c_str(), !sel, EpdFontFamily::BOLD);
+      const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, cardH, 10, sel,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2);
+      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + 11, rows[i].title.c_str(), fg, EpdFontFamily::BOLD);
       const std::string sub = renderer.truncatedText(SMALL_FONT_ID, rows[i].sub.c_str(), contentW - 36);
-      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + 43, sub.c_str(), !sel);
+      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + 43, sub.c_str(), fg);
       y += cardH + cardGap;
     }
 
@@ -3065,15 +3319,15 @@ void NekoLiteActivity::render(RenderLock&&) {
       for (int i = startIdx; i < endIdx; ++i) {
         const auto& m = mangaList[static_cast<size_t>(i)];
         const bool sel = (i == mangaSelected);
-        if (sel) {
-          renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 8, Color::Black);
-        } else {
+        const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, rowH - 6, 8, sel,
+                                                        /*drawUnselectedBorder=*/false);
+        if (!sel) {
           renderer.drawLine(safe.x + kOuterX, y + rowH - 4, safe.x + safe.width - kOuterX, y + rowH - 4, true);
         }
         const bool saved = isSavedSeries(m.id);
         std::string titleLine = saved ? ("* " + m.title) : m.title;
         titleLine = renderer.truncatedText(UI_10_FONT_ID, titleLine.c_str(), contentW - 24, EpdFontFamily::BOLD);
-        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, titleLine.c_str(), !sel, EpdFontFamily::BOLD);
+        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, titleLine.c_str(), fg, EpdFontFamily::BOLD);
 
         char meta[48];
         if (m.year > 0) {
@@ -3083,7 +3337,7 @@ void NekoLiteActivity::render(RenderLock&&) {
           snprintf(meta, sizeof(meta), "%s%s", m.status.empty() ? "manga" : m.status.c_str(),
                    saved ? " · Starred" : "");
         }
-        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, meta, !sel);
+        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, meta, fg);
         y += rowH;
       }
     }
@@ -3111,35 +3365,34 @@ void NekoLiteActivity::render(RenderLock&&) {
       const bool sel = (i == chapterSelected);
       if (i == 0) {
         // Pinned Row 0: Download Entire Series / Batch action
-        if (sel) {
-          renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 8, Color::Black);
-        } else {
-          renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 2, 8, true);
-        }
+        const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, rowH - 6, 8, sel,
+                                                        /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2);
         const char* tag = "[SERIES]";
         const int tagW = renderer.getTextWidth(SMALL_FONT_ID, tag) + 12;
         const std::string label =
             renderer.truncatedText(UI_10_FONT_ID, "Download All Chapters", contentW - tagW - 20, EpdFontFamily::BOLD);
-        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, label.c_str(), !sel, EpdFontFamily::BOLD);
-        renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, !sel);
+        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, label.c_str(), fg, EpdFontFamily::BOLD);
+        renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, fg);
 
         char meta[64];
         snprintf(meta, sizeof(meta), "Save all %d ch offline (2x HD .xtc · skips downloaded)",
                  std::max(chapterTotal, static_cast<int>(chapterList.size())));
         const std::string metaStr = renderer.truncatedText(SMALL_FONT_ID, meta, contentW - 24);
-        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, metaStr.c_str(), !sel);
+        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, metaStr.c_str(), fg);
         y += rowH;
         continue;
       }
 
-      const auto& ch = chapterList[static_cast<size_t>(i - 1)];
+      const size_t chIdx = static_cast<size_t>(i - 1);
+      const auto& ch = chapterList[chIdx];
       const std::string localPath = neko::buildChapterXtcPath(selectedManga.title, ch.chapter, ch.id);
-      const bool downloaded = Storage.exists(localPath.c_str());
+      const bool useCache = efficientui::enabled() && chapterDownloadedCache.size() == chapterList.size();
+      const bool downloaded = useCache ? (chapterDownloadedCache[chIdx] != 0) : Storage.exists(localPath.c_str());
       const bool isRead = readStore.isReadPath(localPath);
 
-      if (sel) {
-        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 8, Color::Black);
-      } else {
+      const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, rowH - 6, 8, sel,
+                                                      /*drawUnselectedBorder=*/false);
+      if (!sel) {
         renderer.drawLine(safe.x + kOuterX, y + rowH - 4, safe.x + safe.width - kOuterX, y + rowH - 4, true);
       }
 
@@ -3150,9 +3403,9 @@ void NekoLiteActivity::render(RenderLock&&) {
       const int tagW = renderer.getTextWidth(SMALL_FONT_ID, tag) + 12;
       const std::string label =
           renderer.truncatedText(UI_10_FONT_ID, formatChapterRowLabel(ch).c_str(), contentW - tagW - 20);
-      renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, label.c_str(), !sel,
+      renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, label.c_str(), fg,
                         downloaded ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
-      renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, !sel);
+      renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, fg);
 
       char meta[48];
       if (!ch.volume.empty()) {
@@ -3160,7 +3413,7 @@ void NekoLiteActivity::render(RenderLock&&) {
       } else {
         snprintf(meta, sizeof(meta), "%u pages", static_cast<unsigned>(ch.pages));
       }
-      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, meta, !sel);
+      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, meta, fg);
       y += rowH;
     }
 
@@ -3218,19 +3471,16 @@ void NekoLiteActivity::render(RenderLock&&) {
     int y = bodyTop + 56;
     for (int i = 0; i < optCount; ++i) {
       const bool sel = (i == seriesConfirmSelected);
-      if (sel) {
-        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, cardH, 10, Color::Black);
-      } else {
-        renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, cardH, 2, 10, true);
-      }
+      const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, cardH, 10, sel,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2);
       const std::string t = renderer.truncatedText(UI_12_FONT_ID, seriesOptions[static_cast<size_t>(i)].title.c_str(),
                                                    contentW - 36, EpdFontFamily::BOLD);
       renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 80 ? 14 : (cardH >= 72 ? 11 : 8)),
-                        t.c_str(), !sel, EpdFontFamily::BOLD);
+                        t.c_str(), fg, EpdFontFamily::BOLD);
       const std::string sub =
           renderer.truncatedText(SMALL_FONT_ID, seriesOptions[static_cast<size_t>(i)].sub.c_str(), contentW - 36);
       renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 80 ? 48 : (cardH >= 72 ? 43 : 38)),
-                        sub.c_str(), !sel);
+                        sub.c_str(), fg);
       y += cardH + cardGap;
     }
 
@@ -3291,14 +3541,11 @@ void NekoLiteActivity::render(RenderLock&&) {
     int y = bodyTop + 36;
     for (int i = 0; i < 4; ++i) {
       const bool sel = (i == actionSelected);
-      if (sel) {
-        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, cardH, 10, Color::Black);
-      } else {
-        renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, cardH, 2, 10, true);
-      }
-      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + 12, rows[i].title, !sel, EpdFontFamily::BOLD);
+      const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, cardH, 10, sel,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2);
+      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + 12, rows[i].title, fg, EpdFontFamily::BOLD);
       const std::string sub = renderer.truncatedText(SMALL_FONT_ID, rows[i].sub, contentW - 36);
-      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + 44, sub.c_str(), !sel);
+      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + 44, sub.c_str(), fg);
       y += cardH + cardGap;
     }
 
@@ -3330,9 +3577,9 @@ void NekoLiteActivity::render(RenderLock&&) {
       for (int i = startIdx; i < endIdx; ++i) {
         const auto& s = downloadedSeries[static_cast<size_t>(i)];
         const bool sel = (i == downloadedSeriesSelected);
-        if (sel) {
-          renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 8, Color::Black);
-        } else {
+        const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, rowH - 6, 8, sel,
+                                                        /*drawUnselectedBorder=*/false);
+        if (!sel) {
           renderer.drawLine(safe.x + kOuterX, y + rowH - 4, safe.x + safe.width - kOuterX, y + rowH - 4, true);
         }
         char tag[24];
@@ -3345,13 +3592,13 @@ void NekoLiteActivity::render(RenderLock&&) {
         const int tagW = renderer.getTextWidth(SMALL_FONT_ID, tag) + 12;
         const std::string sLine =
             renderer.truncatedText(UI_10_FONT_ID, s.series.c_str(), contentW - tagW - 20, EpdFontFamily::BOLD);
-        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, sLine.c_str(), !sel, EpdFontFamily::BOLD);
-        renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, !sel);
+        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, sLine.c_str(), fg, EpdFontFamily::BOLD);
+        renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, fg);
 
         char meta[64];
         snprintf(meta, sizeof(meta), "%d ch · %d read · %s", s.totalChapters, s.readChapters,
                  neko::formatByteSize(s.totalBytes).c_str());
-        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 33, meta, !sel);
+        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 33, meta, fg);
         y += rowH;
       }
     }
@@ -3395,18 +3642,15 @@ void NekoLiteActivity::render(RenderLock&&) {
     int y = bodyTop + 16;
     for (int i = 0; i < static_cast<int>(acts.size()); ++i) {
       const bool sel = (i == downloadedSeriesActionSelected);
-      if (sel) {
-        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, cardH, 10, Color::Black);
-      } else {
-        renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, cardH, 2, 10, true);
-      }
+      const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, cardH, 10, sel,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2);
       const std::string t =
           renderer.truncatedText(UI_12_FONT_ID, acts[static_cast<size_t>(i)].title.c_str(), contentW - 36,
                                  EpdFontFamily::BOLD);
-      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + 12, t.c_str(), !sel, EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + 12, t.c_str(), fg, EpdFontFamily::BOLD);
       const std::string sub =
           renderer.truncatedText(SMALL_FONT_ID, acts[static_cast<size_t>(i)].sub.c_str(), contentW - 36);
-      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + 44, sub.c_str(), !sel);
+      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + 44, sub.c_str(), fg);
       y += cardH + cardGap;
     }
 
@@ -3436,9 +3680,9 @@ void NekoLiteActivity::render(RenderLock&&) {
       for (int i = startIdx; i < endIdx; ++i) {
         const auto& dc = activeSeriesChapters[static_cast<size_t>(i)];
         const bool sel = (i == downloadedChapterSelected);
-        if (sel) {
-          renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 8, Color::Black);
-        } else {
+        const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, rowH - 6, 8, sel,
+                                                        /*drawUnselectedBorder=*/false);
+        if (!sel) {
           renderer.drawLine(safe.x + kOuterX, y + rowH - 4, safe.x + safe.width - kOuterX, y + rowH - 4, true);
         }
         const char* tag = dc.isRead ? "[READ]" : "[UNREAD]";
@@ -3446,13 +3690,13 @@ void NekoLiteActivity::render(RenderLock&&) {
         const std::string titleStr = neko::formatOfflineChapterTitle(dc.filename);
         const std::string tLine = renderer.truncatedText(UI_10_FONT_ID, titleStr.c_str(), contentW - tagW - 20,
                                                          dc.isRead ? EpdFontFamily::REGULAR : EpdFontFamily::BOLD);
-        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, tLine.c_str(), !sel,
+        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, tLine.c_str(), fg,
                           dc.isRead ? EpdFontFamily::REGULAR : EpdFontFamily::BOLD);
-        renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, !sel);
+        renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, fg);
 
         const std::string meta = neko::formatByteSize(dc.sizeBytes) + " · " + dc.filename;
         const std::string mLine = renderer.truncatedText(SMALL_FONT_ID, meta.c_str(), contentW - 24);
-        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, mLine.c_str(), !sel);
+        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, mLine.c_str(), fg);
         y += rowH;
       }
     }
@@ -3512,19 +3756,16 @@ void NekoLiteActivity::render(RenderLock&&) {
     int y = bodyTop + 10;
     for (int i = 0; i < static_cast<int>(acts.size()); ++i) {
       const bool sel = (i == downloadedChapterActionSelected);
-      if (sel) {
-        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, cardH, 10, Color::Black);
-      } else {
-        renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, cardH, 2, 10, true);
-      }
+      const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, cardH, 10, sel,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2);
       const std::string t =
           renderer.truncatedText(UI_12_FONT_ID, acts[static_cast<size_t>(i)].title.c_str(), contentW - 36,
                                  EpdFontFamily::BOLD);
-      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 74 ? 11 : 9), t.c_str(), !sel,
+      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 74 ? 11 : 9), t.c_str(), fg,
                         EpdFontFamily::BOLD);
       const std::string sub =
           renderer.truncatedText(SMALL_FONT_ID, acts[static_cast<size_t>(i)].sub.c_str(), contentW - 36);
-      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 74 ? 42 : 38), sub.c_str(), !sel);
+      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 74 ? 42 : 38), sub.c_str(), fg);
       y += cardH + cardGap;
     }
 

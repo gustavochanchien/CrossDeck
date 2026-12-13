@@ -2,11 +2,6 @@
 
 #include <algorithm>
 
-namespace {
-constexpr uint32_t MIN_DWELL_SECONDS = 2;
-constexpr uint32_t MAX_DWELL_SECONDS = 1800;
-}  // namespace
-
 uint16_t ReaderSession::clampProgress(const int progressBp) {
   return static_cast<uint16_t>(std::clamp(progressBp, 0, 10000));
 }
@@ -28,6 +23,7 @@ void ReaderSession::onRenderComplete(const uint32_t monotonicMs, const int64_t s
       }
       duration += contribution;
       endProgress = std::max(endProgress, progress);
+      if (pages < UINT16_MAX) ++pages;
     }
   }
 
@@ -49,6 +45,7 @@ void ReaderSession::reset() {
   anchorProgress = 0;
   startProgress = 0;
   endProgress = 0;
+  pages = 0;
   hasAnchor = false;
   pendingForward = false;
 }

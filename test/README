@@ -13,3 +13,11 @@ Run a single suite directly:
 
 Google Test is fetched via CMake FetchContent on first configure; the pinned
 version lives in test/CMakeLists.txt.
+
+The ZIP/XTC format fuzzer (test/format_fuzz/) is labelled "fuzz"; CI runs it as
+its own step. Run it alone, or leave it out of a quick run:
+
+  ctest --test-dir build/test -L fuzz --output-on-failure
+  ctest --test-dir build/test -LE fuzz -j
+
+See docs/contributing/testing-debugging.md ("QA tooling").

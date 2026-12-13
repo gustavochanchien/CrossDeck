@@ -20,6 +20,7 @@
 #include "WasmAppActivity.h"
 #include "ZMachineActivity.h"
 #include "activities/anki/AnkiActivity.h"
+#include "activities/reader/ReadingStatsActivity.h"
 #include "util/AnkiStore.h"
 #include "util/DailySnippetStore.h"
 #include "util/TodoStore.h"
@@ -106,6 +107,8 @@ constexpr NativeAppSpec kNativeSpecs[] = {
      &makeNative<QrWalletActivity>, nullptr},
     {"daily_quotes", "Daily Quotes", "Quotes, words & med terms", AppCategory::Study, AppIconId::Book,
      &makeNative<DailyQuotesActivity>, &quotesWidgetSummary},
+    {"reading_stats", "Reading Stats", "Reading time, streaks & daily goal", AppCategory::Study, AppIconId::Book,
+     &makeNative<ReadingStatsActivity>, nullptr},
     {"neko_lite", "Neko-Lite", "MangaDex downloader & reader", AppCategory::Study, AppIconId::Book,
      &makeNative<NekoLiteActivity>, nullptr},
     {"calculator", "Calculator", "Scientific math & history tape", AppCategory::Tools, AppIconId::Calc,

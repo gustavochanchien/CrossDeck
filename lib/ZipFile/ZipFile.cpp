@@ -5,6 +5,7 @@
 #include <Logging.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 
 struct ZipInflateCtx {
@@ -92,8 +93,9 @@ bool ZipFile::loadAllFileStatSlims() {
   fileStatSlimCache.reserve(zipDetails.totalEntries);
 
   while (file.available()) {
-    file.read(&sig, 4);
-    if (sig != 0x02014b50) break;  // End of list
+    // A failed read leaves `sig` holding the previous entry's signature; stop
+    // instead of spinning on a card that has started failing reads.
+    if (file.read(&sig, 4) != 4 || sig != 0x02014b50) break;  // End of list
 
     FileStatSlim fileStat = {};
 
@@ -270,7 +272,7 @@ bool ZipFile::loadZipDetails() {
   int foundOffset = -1;
   for (int i = scanRange - 22; i >= 0; i--) {
     constexpr uint32_t signature = 0x06054b50;
-    if (*reinterpret_cast<uint32_t*>(&buffer[i]) == signature) {
+    if (readLe32(&buffer[i]) == signature) {
       foundOffset = i;
       break;
     }
@@ -286,8 +288,9 @@ bool ZipFile::loadZipDetails() {
   // Relative positions within EOCD:
   // Offset 10: Total number of entries (2 bytes)
   // Offset 16: Offset of start of central directory with respect to the starting disk number (4 bytes)
-  zipDetails.totalEntries = *reinterpret_cast<uint16_t*>(&buffer[foundOffset + 10]);
-  zipDetails.centralDirOffset = *reinterpret_cast<uint32_t*>(&buffer[foundOffset + 16]);
+  // The record sits at any byte offset: read through memcpy, not a cast.
+  zipDetails.totalEntries = readLe16(&buffer[foundOffset + 10]);
+  zipDetails.centralDirOffset = readLe32(&buffer[foundOffset + 16]);
   zipDetails.isSet = true;
 
   free(buffer);
@@ -341,8 +344,7 @@ int ZipFile::fillUncompressedSizes(std::deque<SizeTarget>& targets, std::deque<u
   char itemName[256];
 
   while (file.available()) {
-    file.read(&sig, 4);
-    if (sig != 0x02014b50) break;
+    if (file.read(&sig, 4) != 4 || sig != 0x02014b50) break;  // end of list or read error
 
     file.seekCur(6);
     uint16_t method;
@@ -405,7 +407,14 @@ uint8_t* ZipFile::readFileToMemory(const char* filename, size_t* size, const boo
 
   const auto deflatedDataSize = fileStat.compressedSize;
   const auto inflatedDataSize = fileStat.uncompressedSize;
-  const auto dataSize = trailingNullByte ? inflatedDataSize + 1 : inflatedDataSize;
+  // Room for the NUL must not wrap: 0xFFFFFFFF + 1 is 0 in 32 bits (size_t is
+  // 32-bit on the ESP32 too), and the read below would then fill a zero-byte
+  // buffer with the whole member.
+  if (trailingNullByte && inflatedDataSize == UINT32_MAX) {
+    LOG_ERR("ZIP", "Entry too large to extract: %s", filename);
+    return nullptr;
+  }
+  const size_t dataSize = static_cast<size_t>(inflatedDataSize) + (trailingNullByte ? 1 : 0);
   const auto data = static_cast<uint8_t*>(malloc(dataSize));
   if (data == nullptr) {
     LOG_ERR("ZIP", "Failed to allocate memory for output buffer (%zu bytes)", dataSize);
