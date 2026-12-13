@@ -9,6 +9,7 @@
 
 #include "ClippingStore.h"
 #include "ProtectedPaths.h"
+#include "WebDavPathUtils.h"
 #include "WebServerSecurity.h"
 #include "util/BookCacheUtils.h"
 #include "util/TaskWatchdog.h"
@@ -556,13 +557,44 @@ void WebDAVHandler::handleMove(WebServer& s) {
     return;
   }
 
-  if (srcPath == dstPath) {
-    s.send(204);
+  if (webdav::isSubtreePath(srcPath.c_str(), dstPath.c_str())) {
+    s.send(403, "text/plain", "Cannot move folder into its own subtree");
     return;
   }
 
   if (!Storage.exists(srcPath.c_str())) {
     s.send(404, "text/plain", "Source not found");
+    return;
+  }
+
+  // Detect same-entry moves on FAT32 (case-only or trailing-dot/space variants)
+  // BEFORE checking dstExists or deleting anything (L-29, NET-05).
+  if (webdav::isSameFatPath(srcPath.c_str(), dstPath.c_str())) {
+    if (webdav::isSameTrimmedCaseSensitive(srcPath.c_str(), dstPath.c_str())) {
+      s.send(204);
+      return;
+    }
+    // Case-only rename on FAT32: rename via a temporary sibling so the entry is
+    // never deleted and its long-filename case updates cleanly.
+    const std::string trimmedDst = webdav::canonicalizeFatPath(dstPath.c_str(), false);
+    String tmpPath = srcPath + ".davren";
+    if (Storage.exists(tmpPath.c_str())) {
+      tmpPath = srcPath + ".dr2";
+    }
+    clearBookCache(srcPath.c_str());
+    bool renamed = false;
+    if (Storage.rename(srcPath.c_str(), tmpPath.c_str())) {
+      renamed = ClippingStore::moveBook(tmpPath.c_str(), trimmedDst);
+      if (!renamed) {
+        Storage.rename(tmpPath.c_str(), srcPath.c_str());
+      }
+    }
+    if (renamed) {
+      sleepImageChanged(trimmedDst.c_str());
+      s.send(204);
+    } else {
+      s.send(500, "text/plain", "Move failed");
+    }
     return;
   }
 
@@ -582,13 +614,26 @@ void WebDAVHandler::handleMove(WebServer& s) {
     return;
   }
 
-  if (dstExists && !removeBookFile(dstPath.c_str())) {
-    s.send(500, "text/plain", "Failed to remove destination");
-    return;
+  // Stage any overwritten destination aside until moveBook succeeds so a failed
+  // move never loses the existing destination file.
+  String backupPath;
+  if (dstExists) {
+    backupPath = dstPath + ".davold";
+    if (Storage.exists(backupPath.c_str())) {
+      Storage.remove(backupPath.c_str());
+    }
+    if (!Storage.rename(dstPath.c_str(), backupPath.c_str())) {
+      if (!removeBookFile(dstPath.c_str())) {
+        s.send(500, "text/plain", "Failed to remove destination");
+        return;
+      }
+      backupPath = "";
+    }
   }
 
   HalFile file = Storage.open(srcPath.c_str());
   if (!file) {
+    if (!backupPath.isEmpty()) Storage.rename(backupPath.c_str(), dstPath.c_str());
     s.send(500, "text/plain", "Failed to open source");
     return;
   }
@@ -598,9 +643,11 @@ void WebDAVHandler::handleMove(WebServer& s) {
   const bool success = ClippingStore::moveBook(srcPath.c_str(), dstPath.c_str());
 
   if (success) {
+    if (!backupPath.isEmpty()) removeBookFile(backupPath.c_str());
     if (!dstExists) sleepImageChanged(dstPath.c_str());
     s.send(dstExists ? 204 : 201);
   } else {
+    if (!backupPath.isEmpty()) Storage.rename(backupPath.c_str(), dstPath.c_str());
     s.send(500, "text/plain", "Move failed");
   }
 }
@@ -624,13 +671,15 @@ void WebDAVHandler::handleCopy(WebServer& s) {
     return;
   }
 
-  if (srcPath == dstPath) {
-    s.send(204);
+  if (!Storage.exists(srcPath.c_str())) {
+    s.send(404, "text/plain", "Source not found");
     return;
   }
 
-  if (!Storage.exists(srcPath.c_str())) {
-    s.send(404, "text/plain", "Source not found");
+  // Copying a file onto a case-only or trailing-dot variant of itself is a no-op
+  // on FAT32; never delete the destination first (NET-05).
+  if (webdav::isSameFatPath(srcPath.c_str(), dstPath.c_str())) {
+    s.send(204);
     return;
   }
 
@@ -664,12 +713,12 @@ void WebDAVHandler::handleCopy(WebServer& s) {
     return;
   }
 
-  if (dstExists) {
-    Storage.remove(dstPath.c_str());
-  }
-
+  // Stream into a temp file and atomically replace on success so a failed copy
+  // never destroys an existing destination.
+  const String tempPath = dstPath + ".davtmp";
+  Storage.remove(tempPath.c_str());
   HalFile dstFile;
-  if (!Storage.openFileForWrite("DAV", dstPath, dstFile)) {
+  if (!Storage.openFileForWrite("DAV", tempPath, dstFile)) {
     srcFile.close();
     s.send(500, "text/plain", "Failed to create destination");
     return;
@@ -693,7 +742,14 @@ void WebDAVHandler::handleCopy(WebServer& s) {
   }
 
   srcFile.close();
-  dstFile.close();
+  if (!dstFile.close()) copyOk = false;
+
+  if (copyOk && !Storage.replaceFile(tempPath.c_str(), dstPath.c_str())) {
+    copyOk = false;
+  }
+  if (!copyOk) {
+    Storage.remove(tempPath.c_str());
+  }
 
   if (copyOk) {
     sleepImageChanged(dstPath.c_str());

@@ -1634,7 +1634,8 @@ void CrossPointWebServer::handleRename() const {
     return;
   }
 
-  if (Storage.exists(newPath.c_str())) {
+  const bool caseOnlyRename = itemName.equalsIgnoreCase(newName);
+  if (!caseOnlyRename && Storage.exists(newPath.c_str())) {
     file.close();
     server->send(409, "text/plain", "Target already exists");
     return;
@@ -1642,7 +1643,21 @@ void CrossPointWebServer::handleRename() const {
 
   clearBookCache(itemPath.c_str());
   file.close();
-  const bool success = ClippingStore::moveBook(itemPath.c_str(), newPath.c_str());
+  bool success = false;
+  if (caseOnlyRename) {
+    String tmpPath = itemPath + ".casetmp";
+    if (Storage.exists(tmpPath.c_str())) {
+      tmpPath = itemPath + ".ct2";
+    }
+    if (Storage.rename(itemPath.c_str(), tmpPath.c_str())) {
+      success = ClippingStore::moveBook(tmpPath.c_str(), newPath.c_str());
+      if (!success) {
+        Storage.rename(tmpPath.c_str(), itemPath.c_str());
+      }
+    }
+  } else {
+    success = ClippingStore::moveBook(itemPath.c_str(), newPath.c_str());
+  }
 
   if (success) {
     sleepImageChanged(newPath.c_str());
