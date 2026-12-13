@@ -401,7 +401,7 @@ async function syncSelectedReleaseAsset() {
     renderInspection();
     showStatus(
       "warn",
-      `<strong>${asset.name}</strong> is on GitHub Releases but not mirrored to Pages yet. Click <strong>Download .bin</strong> above and drop it into <strong>Custom / Local .bin</strong> to flash over USB.`
+      `<strong>${escapeHtml(asset.name)}</strong> is on GitHub Releases but not mirrored to Pages yet. Click <strong>Download .bin</strong> above and drop it into <strong>Custom / Local .bin</strong> to flash over USB.`
     );
     refreshValidationAndControls();
   }
@@ -635,7 +635,7 @@ async function flashFirmware() {
     state.selectedDevice
   );
   if (!check.ok) {
-    showStatus("error", check.errors.join(" "));
+    showStatus("error", check.errors.map(escapeHtml).join(" "));
     return;
   }
 

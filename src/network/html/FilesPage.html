@@ -2202,20 +2202,36 @@
         // Cover image - locked, cannot be split
         item.className = 'image-item cover-locked';
         item.title = `${img.width}×${img.height} - Cover image (locked)`;
-        item.innerHTML = `
-          <span class="image-state-badge cover-badge">${fileIcon('lock')}</span>
-          <img src="${img.dataUrl}" alt="${img.name}" loading="lazy">
-          <div class="image-name">${img.name}</div>
-        `;
+        const badge = document.createElement('span');
+        badge.className = 'image-state-badge cover-badge';
+        badge.innerHTML = fileIcon('lock');
+        const imgEl = document.createElement('img');
+        imgEl.src = img.dataUrl;
+        imgEl.alt = img.name;
+        imgEl.loading = 'lazy';
+        const nameEl = document.createElement('div');
+        nameEl.className = 'image-name';
+        nameEl.textContent = img.name;
+        item.appendChild(badge);
+        item.appendChild(imgEl);
+        item.appendChild(nameEl);
       } else if (isSeparator) {
         // Separator/ornament - locked, cannot be split
         item.className = 'image-item separator-locked';
         item.title = `${img.width}×${img.height} - Separator (locked)`;
-        item.innerHTML = `
-          <span class="image-state-badge separator-badge">✦</span>
-          <img src="${img.dataUrl}" alt="${img.name}" loading="lazy">
-          <div class="image-name">${img.name}</div>
-        `;
+        const badge = document.createElement('span');
+        badge.className = 'image-state-badge separator-badge';
+        badge.textContent = '✦';
+        const imgEl = document.createElement('img');
+        imgEl.src = img.dataUrl;
+        imgEl.alt = img.name;
+        imgEl.loading = 'lazy';
+        const nameEl = document.createElement('div');
+        nameEl.className = 'image-name';
+        nameEl.textContent = img.name;
+        item.appendChild(badge);
+        item.appendChild(imgEl);
+        item.appendChild(nameEl);
       } else {
         // All other images are selectable - all modes allowed
         
@@ -2244,18 +2260,6 @@
           }
         }
         
-        // Generate split line elements (numParts - 1 lines at evenly distributed positions)
-        let splitLinesHtml = '';
-        if (showSplitLines && numParts > 1) {
-          const lines = [];
-          const splitClass = state === 1 ? 'split-h' : 'split-v';
-          for (let i = 1; i < numParts; i++) {
-            const pos = (i / numParts) * 100;
-            lines.push(`<div class="split-line ${splitClass}" style="left:${pos}%"></div>`);
-          }
-          splitLinesHtml = `<div class="split-lines">${lines.join('')}</div>`;
-        }
-        
         // Build tooltip
         const stateText = stateLabels[state] || 'Normal';
         const partsText = numParts > 1 ? ` (${numParts} parts)` : '';
@@ -2266,14 +2270,38 @@
         item.className = `image-item ${stateClasses[state]} ${rotateClass} ${showCropPreview ? 'crop-preview' : ''}`.trim();
         item.onclick = () => cycleImageState(img.path);
         item.title = `${img.width}×${img.height} - ${stateText}${partsText}${cropText}`;
-        item.innerHTML = `
-          <span class="image-state-badge">${showCropPreview ? '✂' : (stateLabels[state] || '•')}</span>
-          <div class="image-preview-overlay">
-            ${splitLinesHtml}
-          </div>
-          <img src="${previewSrc}" alt="${img.name}" loading="lazy">
-          <div class="image-name">${img.name}</div>
-        `;
+
+        const badge = document.createElement('span');
+        badge.className = 'image-state-badge';
+        badge.textContent = showCropPreview ? '✂' : (stateLabels[state] || '•');
+        item.appendChild(badge);
+
+        const overlay = document.createElement('div');
+        overlay.className = 'image-preview-overlay';
+        if (showSplitLines && numParts > 1) {
+          const splitLinesEl = document.createElement('div');
+          splitLinesEl.className = 'split-lines';
+          const splitClass = state === 1 ? 'split-h' : 'split-v';
+          for (let i = 1; i < numParts; i++) {
+            const lineEl = document.createElement('div');
+            lineEl.className = 'split-line ' + splitClass;
+            lineEl.style.left = ((i / numParts) * 100) + '%';
+            splitLinesEl.appendChild(lineEl);
+          }
+          overlay.appendChild(splitLinesEl);
+        }
+        item.appendChild(overlay);
+
+        const imgEl = document.createElement('img');
+        imgEl.src = previewSrc;
+        imgEl.alt = img.name;
+        imgEl.loading = 'lazy';
+        item.appendChild(imgEl);
+
+        const nameEl = document.createElement('div');
+        nameEl.className = 'image-name';
+        nameEl.textContent = img.name;
+        item.appendChild(nameEl);
       }
 
       imageGrid.appendChild(item);
@@ -2923,7 +2951,7 @@ function getTimestamp() {
   return `[${mins}:${secs}]`;
 }
 
-// Main logging function
+// Main logging function (never interprets strings as HTML)
 function log(message, type = '', tag = '') {
   const entry = document.createElement('div');
   entry.className = 'log-entry ' + type;
@@ -2942,14 +2970,38 @@ function log(message, type = '', tag = '') {
     entry.appendChild(tagEl);
   }
 
-  // Message
+  // Message (DOM node/fragment or plain text)
   const msg = document.createElement('span');
   msg.className = 'log-message';
-  msg.innerHTML = message;
+  if (message && typeof message === 'object' && typeof message.nodeType === 'number') {
+    msg.appendChild(message);
+  } else {
+    msg.textContent = message == null ? '' : String(message);
+  }
   entry.appendChild(msg);
 
   logContainer.appendChild(entry);
   logContainer.scrollTop = logContainer.scrollHeight;
+}
+
+// Helper for a lead label plus muted detail text, built safely via textContent
+function logRich(leadText, detailText, type = '', tag = '', boldLead = true) {
+  const frag = document.createDocumentFragment();
+  if (boldLead) {
+    const strong = document.createElement('strong');
+    strong.textContent = leadText == null ? '' : String(leadText);
+    frag.appendChild(strong);
+  } else {
+    frag.appendChild(document.createTextNode(leadText == null ? '' : String(leadText)));
+  }
+  if (detailText) {
+    frag.appendChild(document.createTextNode(' '));
+    const detail = document.createElement('span');
+    detail.className = 'log-detail';
+    detail.textContent = String(detailText);
+    frag.appendChild(detail);
+  }
+  log(frag, type, tag);
 }
 
 // Log image processing details
@@ -2965,49 +3017,102 @@ function logImage(name, origW, origH, origFormat, origSize, newW, newH, newSize,
   const stateLabel = stateLabels[imageState] || '';
   const stateColor = stateColors[imageState] || '';
 
+  const buildLead = () => {
+    const frag = document.createDocumentFragment();
+    const strong = document.createElement('strong');
+    strong.textContent = name == null ? '' : String(name);
+    frag.appendChild(strong);
+    if (imageState > 0) {
+      frag.appendChild(document.createTextNode(' '));
+      const st = document.createElement('span');
+      st.style.color = stateColor;
+      st.style.fontWeight = '600';
+      st.textContent = `[${stateLabel}]`;
+      frag.appendChild(st);
+    }
+    frag.appendChild(document.createTextNode(' '));
+    return frag;
+  };
+
   if (wasSplit) {
     conversionStats.splits++;
     conversionStats.splitParts += splitCount;
     // Build parts detail string
     let partsDetail = '';
     if (partsInfo && partsInfo.length > 0) {
-      const baseName = name.replace(/\.[^.]+$/, '');
+      const baseName = String(name || '').replace(/\.[^.]+$/, '');
       partsDetail = partsInfo.map(p =>
         `${baseName}${p.suffix}.jpg (${p.width}×${p.height}, ${formatBytes(p.size)})`
       ).join(', ');
     }
-    const savedInfo = saved > 0 ? `, <span style="color:var(--success-color)">-${savedPct}%</span>` : '';
-    const stateIndicator = imageState > 0 ? ` <span style="color:${stateColor};font-weight:600;">[${stateLabel}]</span>` : '';
-    log(`<strong>${escapeHtml(name)}</strong>${stateIndicator} <span class="log-detail">(${dims} ${origFormat.toUpperCase()}, ${formatBytes(origSize)}) → ${splitCount} parts${savedInfo}</span>`, '', 'SPLIT');
+    const frag = buildLead();
+    const detail = document.createElement('span');
+    detail.className = 'log-detail';
+    detail.appendChild(document.createTextNode(`(${dims} ${String(origFormat || '').toUpperCase()}, ${formatBytes(origSize)}) → ${splitCount} parts`));
+    if (saved > 0) {
+      detail.appendChild(document.createTextNode(', '));
+      const pctEl = document.createElement('span');
+      pctEl.style.color = 'var(--success-color)';
+      pctEl.textContent = `-${savedPct}%`;
+      detail.appendChild(pctEl);
+    }
+    frag.appendChild(detail);
+    log(frag, '', 'SPLIT');
     if (partsDetail) {
-      log(`<span class="log-detail" style="margin-left: 20px;">↳ ${partsDetail}</span>`, '', '');
+      const sub = document.createElement('span');
+      sub.className = 'log-detail';
+      sub.style.marginLeft = '20px';
+      sub.textContent = `↳ ${partsDetail}`;
+      log(sub, '', '');
     }
   } else {
     conversionStats.images++;
-    const stateIndicator = imageState > 0 ? ` <span style="color:${stateColor};font-weight:600;">[${stateLabel}]</span>` : '';
-    const detail = saved > 0
-      ? `<span class="log-detail">(${dims} → ${newDims}, ${formatBytes(origSize)} → ${formatBytes(newSize)}, <span style="color:var(--success-color)">-${savedPct}%</span>)</span>`
-      : `<span class="log-detail">(${dims} → ${newDims}, ${formatBytes(newSize)})</span>`;
-    log(`<strong>${escapeHtml(name)}</strong>${stateIndicator} ${detail}`, '', 'CONVERT');
+    const frag = buildLead();
+    const detail = document.createElement('span');
+    detail.className = 'log-detail';
+    if (saved > 0) {
+      detail.appendChild(document.createTextNode(`(${dims} → ${newDims}, ${formatBytes(origSize)} → ${formatBytes(newSize)}, `));
+      const pctEl = document.createElement('span');
+      pctEl.style.color = 'var(--success-color)';
+      pctEl.textContent = `-${savedPct}%`;
+      detail.appendChild(pctEl);
+      detail.appendChild(document.createTextNode(')'));
+    } else {
+      detail.textContent = `(${dims} → ${newDims}, ${formatBytes(newSize)})`;
+    }
+    frag.appendChild(detail);
+    log(frag, '', 'CONVERT');
   }
 }
 
 // Log fix applied
 function logFix(type, detail) {
   conversionStats.fixes++;
-  log(`${type}: <span class="log-detail">${detail}</span>`, 'success', 'FIX');
+  const frag = document.createDocumentFragment();
+  frag.appendChild(document.createTextNode(`${type}: `));
+  const det = document.createElement('span');
+  det.className = 'log-detail';
+  det.textContent = detail == null ? '' : String(detail);
+  frag.appendChild(det);
+  log(frag, 'success', 'FIX');
 }
 
 // Log skipped item
 function logSkip(name, reason) {
   conversionStats.skipped++;
-  log(`${escapeHtml(name)} <span class="log-detail">(${reason})</span>`, '', 'SKIP');
+  const frag = document.createDocumentFragment();
+  frag.appendChild(document.createTextNode(`${name == null ? '' : String(name)} `));
+  const det = document.createElement('span');
+  det.className = 'log-detail';
+  det.textContent = `(${reason == null ? '' : String(reason)})`;
+  frag.appendChild(det);
+  log(frag, '', 'SKIP');
 }
 
 // Log error
 function logError(message) {
   conversionStats.errors++;
-  log(message, 'error', 'ERROR');
+  log(message == null ? '' : String(message), 'error', 'ERROR');
 }
 
 // Log summary table
@@ -3111,7 +3216,20 @@ function finalizeBatchLog() {
     fileHeader.style.marginTop = index > 0 ? '15px' : '5px';
     fileHeader.style.borderTop = index > 0 ? '1px solid var(--border-color)' : 'none';
     fileHeader.style.paddingTop = index > 0 ? '10px' : '0';
-    fileHeader.innerHTML = `<span class="log-timestamp"></span><span class="log-message"><strong>${escapeHtml(fileLog.fileName)}</strong> — ${fileLog.succeeded ? '<span style="color:var(--success-color)">✓ Success</span>' : '<span style="color:var(--danger-color)">✗ Failed</span>'}</span>`;
+    const tsSpan = document.createElement('span');
+    tsSpan.className = 'log-timestamp';
+    const msgSpan = document.createElement('span');
+    msgSpan.className = 'log-message';
+    const nameStrong = document.createElement('strong');
+    nameStrong.textContent = fileLog.fileName == null ? '' : String(fileLog.fileName);
+    msgSpan.appendChild(nameStrong);
+    msgSpan.appendChild(document.createTextNode(' — '));
+    const statusSpan = document.createElement('span');
+    statusSpan.style.color = fileLog.succeeded ? 'var(--success-color)' : 'var(--danger-color)';
+    statusSpan.textContent = fileLog.succeeded ? '✓ Success' : '✗ Failed';
+    msgSpan.appendChild(statusSpan);
+    fileHeader.appendChild(tsSpan);
+    fileHeader.appendChild(msgSpan);
     logContainer.appendChild(fileHeader);
 
     fileLog.entries.forEach(entry => {

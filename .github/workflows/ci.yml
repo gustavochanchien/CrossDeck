@@ -66,6 +66,7 @@ jobs:
           node test/scripts/test_companion_anki_weather.mjs
           node test/scripts/test_web_flasher.mjs
           node test/scripts/test_sd_manager.mjs
+          node test/scripts/test_portal_xss.mjs
           python3 scripts/build_flasher_pages.py --out /tmp/crossdeck-flasher-site --offline
 
   unit-tests:
