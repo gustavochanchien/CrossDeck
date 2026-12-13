@@ -27,13 +27,18 @@ class BmpStreamWriter {
   bool begin(Print& output, int width, int height, bool oneBit, bool originalThresholds = false,
              BmpProcessMode mode = BmpProcessMode::Standard);
   bool writeRow(const uint8_t* grayRow, int y);
+  bool flush();
 
   int getWidth() const { return width; }
   int getHeight() const { return height; }
   uint8_t* getScratchRow();
 
  private:
+  static constexpr size_t OUTPUT_BUFFER_SIZE = 2048;
   bool emitMangaSharpenedRow(const uint8_t* prevRow, const uint8_t* currRow, const uint8_t* nextRow, int y);
+  // Queues packedRow (output row y) into the batch buffer, or writes it
+  // straight through when the buffer could not be allocated.
+  bool emitPackedRow(int y);
 
   Print* output{nullptr};
   int width{0};
@@ -41,7 +46,13 @@ class BmpStreamWriter {
   int bytesPerRow{0};
   bool oneBit{false};
   BmpProcessMode mode{BmpProcessMode::Standard};
-  uint8_t rowsSinceYield{0};
+  bool outBufAttempted{false};
+  bool writeFailed{false};
+#ifdef ARDUINO
+  uint32_t lastYieldMs{0};
+#endif
+  size_t outBufUsed{0};
+  std::unique_ptr<uint8_t[]> outBuf;
   std::unique_ptr<uint8_t[]> packedRow;
   std::unique_ptr<uint8_t[]> scratchRow;
   std::unique_ptr<uint8_t[]> sharpRows;

@@ -3,6 +3,8 @@
 #include <Arduino.h>
 #include <InputManager.h>
 
+#include <atomic>
+
 // Display SPI pins (custom pins for XteinkX4, not hardware SPI defaults)
 #define EPD_SCLK 8   // SPI Clock
 #define EPD_MOSI 10  // SPI MOSI (Master Out Slave In)
@@ -45,6 +47,10 @@ class HalGPIO {
 
   bool lastUsbConnected = false;
   bool usbStateChanged = false;
+  bool usbPollSeeded = false;
+  unsigned long lastUsbPollMs = 0;
+  mutable std::atomic<bool> cachedUsbConnected{false};
+  static constexpr unsigned long USB_POLL_INTERVAL_MS = 1000;
   uint8_t previousCapacitivePageButtons = 0;
   bool capacitivePagePressed = false;
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
@@ -62,6 +68,7 @@ class HalGPIO {
 
  private:
   DeviceType _deviceType = DeviceType::X4;
+  bool hasDigitalUsbDetect() const;
 
  public:
   HalGPIO() = default;
@@ -157,8 +164,12 @@ class HalGPIO {
   // Should only be called when wakeup reason is PowerButton.
   bool verifyPowerButtonWakeup();
 
-  // Check if USB is connected
+  // Check if USB is connected (always performs a fresh hardware read; safe for boot/sleep transitions).
   bool isUsbConnected() const;
+
+  // Cached USB connection state updated by update() (and direct GPIO read when a digital detect pin exists).
+  // Safe to read from the render task without contending on the I2C bus.
+  bool isUsbConnectedCached() const;
 
   // Whether a cold boot with no USB detected can be trusted to mean a held
   // power button (Xteink-style button-energized rail with reliable USB

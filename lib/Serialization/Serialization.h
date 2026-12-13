@@ -44,7 +44,9 @@ inline void writeString(std::ostream& os, const std::string& s) {
 inline void writeString(HalFile& file, const std::string& s) {
   const uint32_t len = s.size();
   writePod(file, len);
-  file.write(reinterpret_cast<const uint8_t*>(s.data()), len);
+  if (len > 0) {
+    file.write(reinterpret_cast<const uint8_t*>(s.data()), len);
+  }
 }
 
 inline bool tryWriteString(HalFile& file, const std::string& s) {
@@ -63,7 +65,9 @@ inline void readString(HalFile& file, std::string& s) {
   uint32_t len;
   readPod(file, len);
   s.resize(len);
-  file.read(&s[0], len);
+  if (len > 0) {
+    file.read(&s[0], len);
+  }
 }
 
 inline bool tryReadString(HalFile& file, std::string& s, const size_t maxLength) {
@@ -76,6 +80,6 @@ inline bool tryReadString(HalFile& file, std::string& s, const size_t maxLength)
     return false;
   }
   s.resize(len);
-  return len == 0 || file.read(&s[0], len) == static_cast<int>(len);
+  return len == 0 || static_cast<size_t>(file.read(&s[0], len)) == len;
 }
 }  // namespace serialization

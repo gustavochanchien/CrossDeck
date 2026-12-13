@@ -38,6 +38,7 @@
 #include "util/BmpViewerActivity.h"
 #include "util/FrontlightPanelActivity.h"
 #include "util/FullScreenMessageActivity.h"
+#include "util/BootDiag.h"
 
 static portMUX_TYPE activityManagerSpinlock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -94,6 +95,7 @@ void ActivityManager::renderTaskLoop() {
       const uint32_t renderingVisit = screenVisit;
       currentActivity->render(std::move(lock));
       paintedVisit.store(renderingVisit, std::memory_order_release);
+      anyFramePainted.store(true, std::memory_order_release);
     }
     // Notify any task blocked in requestUpdateAndWait() that the render is done.
     TaskHandle_t waiter = nullptr;
@@ -213,6 +215,7 @@ void ActivityManager::loop() {
         stackActivities.pop_back();
         mappedInput.setActiveControlScope(
             AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
+        BootDiag::noteScreen(currentActivity ? currentActivity->name.c_str() : "");
         mappedInput.quarantineHeldButtons();
         LOG_DBG("ACT", "Popped from activity stack, new size = %zu", stackActivities.size());
         // Handle result if necessary
@@ -260,6 +263,7 @@ void ActivityManager::loop() {
       currentActivity = std::move(pendingActivity);
       mappedInput.setActiveControlScope(
           AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
+      BootDiag::noteScreen(currentActivity ? currentActivity->name.c_str() : "");
       mappedInput.quarantineHeldButtons();
 
       lock.unlock();  // onEnter may acquire its own lock
