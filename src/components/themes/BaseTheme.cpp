@@ -123,7 +123,7 @@ void BaseTheme::drawBatteryLightningBolt(const GfxRenderer& renderer, int boltX,
 }
 
 void BaseTheme::fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage) const {
-  const bool charging = gpio.isUsbConnected();
+  const bool charging = gpio.isUsbConnectedCached();
 
   const int maxFillWidth = rect.width - 5;
   const int fillHeight = rect.height - 4;
@@ -392,7 +392,7 @@ void BaseTheme::applyHeaderStatus(const GfxRenderer& renderer, freeink::ui::Head
   status.showBattery = true;
   const uint16_t percentage = powerManager.getBatteryPercentage();
   status.battery.percent = static_cast<uint8_t>(percentage > 100 ? 100 : percentage);
-  status.battery.charging = gpio.isUsbConnected();
+  status.battery.charging = gpio.isUsbConnectedCached();
   // Static label buffers: headers draw on the single render task, and the
   // strings only need to outlive the fui::header() call that consumes them.
   static char percentText[8];
@@ -834,12 +834,18 @@ void BaseTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
 
 int BaseTheme::getMenuRowHeight(const GfxRenderer&) const { return UITheme::getInstance().getMetrics().menuRowHeight; }
 
+menufit::Rows BaseTheme::menuRows(const GfxRenderer& renderer, const Rect rect, const int count) const {
+  const int inset = BaseMetrics::values.verticalSpacing;
+  return menufit::fit(rect.y + inset, rect.height - inset, count, BaseMetrics::values.menuRowHeight,
+                      BaseMetrics::values.menuSpacing, renderer.getLineHeight(UI_10_FONT_ID) + 8);
+}
+
 void BaseTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
                                const std::function<std::string(int index)>& buttonLabel,
                                const std::function<UIIcon(int index)>& rowIcon) const {
+  const menufit::Rows rows = menuRows(renderer, rect, buttonCount);
   for (int i = 0; i < buttonCount; ++i) {
-    const int tileY = BaseMetrics::values.verticalSpacing + rect.y +
-                      static_cast<int>(i) * (BaseMetrics::values.menuRowHeight + BaseMetrics::values.menuSpacing);
+    const int tileY = rows.top + i * rows.pitch;
 
     const bool selected = selectedIndex == i;
     const int rowX = rect.x + BaseMetrics::values.contentSidePadding;
@@ -847,12 +853,12 @@ void BaseTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount
     const bool invertTile = selected && SETTINGS.efficientMode == 0;
 
     if (invertTile) {
-      renderer.fillRect(rowX, tileY, rowW, BaseMetrics::values.menuRowHeight);
+      renderer.fillRect(rowX, tileY, rowW, rows.rowHeight);
     } else if (selected) {
-      renderer.drawRect(rowX, tileY, rowW, BaseMetrics::values.menuRowHeight, 3, true);
-      renderer.fillRect(rowX + 3, tileY + 3, 5, BaseMetrics::values.menuRowHeight - 6, true);
+      renderer.drawRect(rowX, tileY, rowW, rows.rowHeight, 3, true);
+      renderer.fillRect(rowX + 3, tileY + 3, 5, rows.rowHeight - 6, true);
     } else {
-      renderer.drawRect(rowX, tileY, rowW, BaseMetrics::values.menuRowHeight);
+      renderer.drawRect(rowX, tileY, rowW, rows.rowHeight);
     }
 
     std::string labelStr = buttonLabel(i);
@@ -860,8 +866,7 @@ void BaseTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount
     const int textWidth = renderer.getTextWidth(UI_10_FONT_ID, label);
     const int textX = rect.x + (rect.width - textWidth) / 2;
     const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
-    const int textY =
-        tileY + (BaseMetrics::values.menuRowHeight - lineHeight) / 2;  // vertically centered assuming y is top of text
+    const int textY = tileY + (rows.rowHeight - lineHeight) / 2;  // vertically centered assuming y is top of text
     // Invert text only when the tile has a solid black fill
     renderer.drawText(UI_10_FONT_ID, textX, textY, label, !invertTile);
   }

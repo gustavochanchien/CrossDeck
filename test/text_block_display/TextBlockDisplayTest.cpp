@@ -1,7 +1,9 @@
+#include <BufferedFile.h>
 #include <GfxRenderer.h>
 #include <gtest/gtest.h>
 
 #include <cstdio>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -192,3 +194,68 @@ TEST_P(TextBlockDisplayLayout, RoundTripsDisplayFormsWithOptionalFocusArrays) {
 
 INSTANTIATE_TEST_SUITE_P(WordCounts, TextBlockDisplayLayout,
                          testing::Combine(testing::Values<uint16_t>(1, 2, 3, 4), testing::Bool()));
+
+TEST(TextBlockDisplay, BufferedAndHalFileSerializationAreByteIdentical) {
+  const std::vector<std::string> words = {"Through", "the", "quiet", "morning", "mist"};
+  const std::vector<std::string> display = {"", kShaped, "", "", ""};
+  const std::vector<int16_t> xpos = {0, 48, 96, 144, 200};
+  const std::vector<EpdFontFamily::Style> styles = {EpdFontFamily::REGULAR, EpdFontFamily::BOLD,
+                                                    EpdFontFamily::ITALIC, EpdFontFamily::REGULAR,
+                                                    EpdFontFamily::REGULAR};
+  const std::vector<uint8_t> focusBoundary = {3, 0, 2, 0, 0};
+  const std::vector<uint16_t> focusSplitX = {24, 0, 16, 0, 0};
+  const std::vector<TextBlock::SourceRange> ranges = {{0, 7}, {8, 11}, {12, 17}, {18, 25}, {26, 30}};
+  TextBlock block(words, xpos, styles, focusBoundary, focusSplitX, BlockStyle(), {}, {}, ranges, 0, display);
+  ASSERT_TRUE(block.valid());
+
+  const ScopedTempDir tempDir;
+  const auto pathHal = tempDir.path() / "hal.bin";
+  const auto pathBuf = tempDir.path() / "buf.bin";
+  {
+    HalFile out;
+    ASSERT_TRUE(out.open(pathHal.c_str(), "wb"));
+    ASSERT_TRUE(block.serialize(out));
+  }
+  {
+    HalFile out;
+    ASSERT_TRUE(out.open(pathBuf.c_str(), "wb"));
+    serialization::BufferedFileWriter writer(out, 2048);
+    ASSERT_TRUE(block.serialize(writer));
+    ASSERT_TRUE(writer.flush());
+  }
+
+  auto readAll = [](const std::filesystem::path& p) {
+    HalFile f;
+    EXPECT_TRUE(f.open(p.c_str(), "rb"));
+    std::vector<uint8_t> bytes(f.size());
+    if (!bytes.empty()) EXPECT_EQ(f.read(bytes.data(), bytes.size()), static_cast<int>(bytes.size()));
+    return bytes;
+  };
+  const auto bytesHal = readAll(pathHal);
+  const auto bytesBuf = readAll(pathBuf);
+  ASSERT_FALSE(bytesHal.empty());
+  EXPECT_EQ(bytesHal, bytesBuf);
+
+  // Verify both HalFile& and BufferedFileReader& leave exact end-of-record position and identical content.
+  HalFile inHal;
+  ASSERT_TRUE(inHal.open(pathHal.c_str(), "rb"));
+  const auto restoredHal = TextBlock::deserialize(inHal);
+  ASSERT_NE(restoredHal, nullptr);
+  EXPECT_EQ(inHal.position(), bytesHal.size());
+
+  HalFile inBuf;
+  ASSERT_TRUE(inBuf.open(pathBuf.c_str(), "rb"));
+  serialization::BufferedFileReader reader(inBuf, 2048);
+  const auto restoredBuf = TextBlock::deserialize(reader);
+  ASSERT_NE(restoredBuf, nullptr);
+  ASSERT_EQ(restoredHal->wordCount(), words.size());
+  ASSERT_EQ(restoredBuf->wordCount(), words.size());
+  for (uint16_t i = 0; i < words.size(); ++i) {
+    EXPECT_STREQ(restoredBuf->wordText(i), restoredHal->wordText(i));
+    EXPECT_STREQ(restoredBuf->displayForm(i), restoredHal->displayForm(i));
+    EXPECT_EQ(restoredBuf->wordXpos(i), restoredHal->wordXpos(i));
+    EXPECT_EQ(restoredBuf->wordStyle(i), restoredHal->wordStyle(i));
+    EXPECT_EQ(restoredBuf->focusBoundary(i), restoredHal->focusBoundary(i));
+    EXPECT_EQ(restoredBuf->focusSplitX(i), restoredHal->focusSplitX(i));
+  }
+}

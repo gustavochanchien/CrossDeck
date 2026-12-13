@@ -60,6 +60,10 @@ class HalDisplay {
                  bool fromProgmem = false) const;
 
   void displayBuffer(RefreshMode mode = RefreshMode::FAST_REFRESH, bool turnOffScreen = false);
+  // Non-flashing full-pixel scrub for dense-ink B&W pages (e.g. zoomed manga):
+  // on X3 UC8253 runs the _half scrub LUT directly without escalating to a full
+  // flashing resync; falls back to FAST_REFRESH on other controllers.
+  void displayBufferScrub(bool turnOffScreen = false);
   // Non-blocking refresh (shadow-free): starts the panel waveform and returns
   // while the panel refreshes on its own. The framebuffer must stay untouched
   // until waitRefreshComplete(), and the caller must rebuild the differential

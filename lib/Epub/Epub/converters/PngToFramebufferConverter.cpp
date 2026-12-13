@@ -468,7 +468,7 @@ int pngDrawCallback(PNGDRAW* pDraw) {
     bool caching = ctx->caching;
     DirectCacheWriter cw;
     if (caching) {
-      if (!ctx->cache.advanceTo(dstY)) {
+      if (!ctx->cache.ensureRange(dstY, dstY + 1)) {
         caching = false;
         ctx->caching = false;
       } else {

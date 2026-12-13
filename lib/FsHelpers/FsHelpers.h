@@ -72,6 +72,14 @@ inline bool hasTxtExtension(const String& fileName) {
 // Check for .md extension (case-insensitive)
 bool hasMarkdownExtension(std::string_view fileName);
 
+// Check for .fb2 extension (case-insensitive). FB2 books open through the EPUB
+// reader via a converted package (lib/Fb2).
+bool hasFb2Extension(std::string_view fileName);
+inline bool hasFb2Extension(const String& fileName) {
+  return hasFb2Extension(std::string_view{fileName.c_str(), fileName.length()});
+}
+
+// EPUB, TXT, Markdown and FB2: every format EpubReaderActivity lays out.
 bool hasReflowableBookExtension(std::string_view fileName);
 
 // Check for .css extension (case-insensitive)

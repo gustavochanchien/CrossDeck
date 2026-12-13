@@ -127,6 +127,9 @@ When adding a built-in app under `src/apps/`:
    - Never hardcode physical button indices (`HalGPIO::BTN_*`).
    - Use `mappedInput.menuButton(Button::Up / Down / Left / Right)` for 2D/tabbed navigation so the user's **Settings → Controls → Front Button Layout** and **Menu Side Keys** choices work seamlessly across X3, X4, and future boards.
    - Render bottom hints through `mappedInput.mapLabels(back, confirm, prev, next)` and adapt side hints using `mappedInput.usesHorizontalSideButtonsInMenus()` and `mappedInput.hasEdgeSideButtons()`.
+   - Act on `wasReleased(Button::Confirm / Back)`, like the core screens, and leave with `finish()` (`finishAfterBackPress()` is only for screens that still act on the press). Keys held while a screen opens are quarantined by `ActivityManager`, so the press that launched your app never reaches it as a release.
+   - Use `hold_gestures::SHORT_MS` (400 ms) or `LONG_MS` (1000 ms) from `src/util/HoldGestures.h` for new hold actions.
+   - `python3 test/scripts/test_input_contract.py` (run in CI) enforces these rules for `src/apps/`.
 3. **E-Ink Etiquette:**
    - Use `renderer.getScreenWidth()` / `getScreenHeight()` and `UITheme::getInstance().getScreenSafeArea(...)` (never hardcode `528x792` or `480x800`).
    - Only call `requestUpdate()` when visual state changes so the idle e-ink power-off (`POF`) and CPU DFS savings stay active.

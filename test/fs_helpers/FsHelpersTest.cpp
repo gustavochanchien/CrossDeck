@@ -10,12 +10,20 @@ namespace {
 using namespace std::string_view_literals;
 
 TEST(ReflowableBookExtension, IncludesTextFormatsAndExcludesImageBooks) {
-  for (const auto path : {"/Books/book.epub"sv, "book.TXT"sv, "book.mD"sv}) {
+  for (const auto path : {"/Books/book.epub"sv, "book.TXT"sv, "book.mD"sv, "/Books/roman.fb2"sv, "ROMAN.FB2"sv}) {
     EXPECT_TRUE(FsHelpers::hasReflowableBookExtension(path));
   }
-  for (const auto path : {"book.xtc"sv, "book.XTCH"sv, "book.bmp"sv, "book.epub.bak"sv, ""sv}) {
+  for (const auto path : {"book.xtc"sv, "book.XTCH"sv, "book.bmp"sv, "book.epub.bak"sv, "book.fb2.zip"sv, ""sv}) {
     EXPECT_FALSE(FsHelpers::hasReflowableBookExtension(path));
   }
+}
+
+TEST(Fb2Extension, MatchesOnlyPlainFb2Files) {
+  EXPECT_TRUE(FsHelpers::hasFb2Extension("/Books/roman.fb2"sv));
+  EXPECT_TRUE(FsHelpers::hasFb2Extension("ROMAN.FB2"sv));
+  EXPECT_FALSE(FsHelpers::hasFb2Extension("roman.fb2.zip"sv));
+  EXPECT_FALSE(FsHelpers::hasFb2Extension("roman.epub"sv));
+  EXPECT_FALSE(FsHelpers::hasFb2Extension("fb2"sv));
 }
 
 TEST(IsSafePathComponent, AcceptsNamesWithRepeatedDots) {

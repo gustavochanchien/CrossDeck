@@ -31,6 +31,7 @@
 #include "OtaUpdateActivity.h"
 #include "SdCardFontSystem.h"
 #include "SdFirmwareUpdateActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "SettingsList.h"
 #include "SetupWizardActivity.h"
 #include "SilentRestart.h"
@@ -72,6 +73,7 @@ SettingsSection sectionFor(const SettingInfo& setting) {
   if (setting.category == StrId::STR_CAT_READER) return SettingsSection::Reader;
   if (setting.category == StrId::STR_CAT_CONTROLS) return SettingsSection::Controls;
   if (setting.category == StrId::STR_CAT_SYSTEM) return SettingsSection::General;
+  if (setting.category == StrId::STR_SETTINGS_NETWORK) return SettingsSection::Network;
   return SettingsSection::End;
 }
 
@@ -412,6 +414,9 @@ void SettingsActivity::toggleSelectedSetting() {
     } else {
       SETTINGS.*(setting.valuePtr) = currentValue + setting.valueRange.step;
     }
+  } else if (setting.type == SettingType::STRING) {
+    openStringEditor(setting);
+    return;
   } else if (setting.type == SettingType::ACTION) {
     auto resultHandler = [this](const ActivityResult&) { SETTINGS.saveToFile(); };
 
@@ -713,6 +718,43 @@ void SettingsActivity::openSleepTimeoutPicker() {
       });
 }
 
+namespace {
+std::string stringSettingValue(const SettingInfo& setting) {
+  if (setting.obfuscated) return "";  // credentials are never shown or prefilled
+  if (setting.stringGetter) return setting.stringGetter();
+  if (setting.stringMaxLen > 0) return reinterpret_cast<const char*>(&SETTINGS) + setting.stringOffset;
+  return "";
+}
+}  // namespace
+
+void SettingsActivity::openStringEditor(const SettingInfo& setting) {
+  // rebuildSettings() replaces `settings`, so the handler keeps its own copies.
+  auto setter = setting.stringSetter;
+  const size_t offset = setting.stringOffset;
+  const size_t bufferSize = setting.stringMaxLen;
+  const size_t maxLength = bufferSize > 0 ? bufferSize - 1 : 64;
+  auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, I18N.get(setting.nameId),
+                                                           stringSettingValue(setting), maxLength, InputType::Text);
+  if (!keyboard) {
+    LOG_ERR("SETTINGS", "OOM: keyboard for string setting");
+    return;
+  }
+  startActivityForResult(std::move(keyboard), [this, setter, offset, bufferSize](const ActivityResult& result) {
+    if (result.isCancelled) return;
+    const auto& text = std::get<KeyboardResult>(result.data).text;
+    if (setter) {
+      setter(text);
+    } else if (bufferSize > 0) {
+      char* dest = reinterpret_cast<char*>(&SETTINGS) + offset;
+      strncpy(dest, text.c_str(), bufferSize - 1);
+      dest[bufferSize - 1] = '\0';
+    }
+    SETTINGS.saveToFile();
+    rebuildSettings();
+    requestUpdate();
+  });
+}
+
 std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
   if (setting.action == SettingAction::UiFont) {
     const char* name = sdFontSystem.activeUiFontName();
@@ -749,6 +791,7 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
     }
     return "";
   }
+  if (setting.type == SettingType::STRING) return stringSettingValue(setting);
   if (setting.type == SettingType::VALUE && setting.valuePtr != nullptr) {
     if (setting.nameId == StrId::STR_TIME_TO_SLEEP) {
       if (SETTINGS.sleepTimeoutMinutes >= CrossPointSettings::SLEEP_TIMEOUT_NEVER_MINUTES) {

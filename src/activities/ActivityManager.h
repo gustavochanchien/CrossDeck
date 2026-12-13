@@ -72,6 +72,8 @@ class ActivityManager {
   uint32_t screenVisit = 0;
   // The screen visit whose frame the render task painted last.
   std::atomic<uint32_t> paintedVisit{0};
+  // Set once the render task has painted any activity frame since boot.
+  std::atomic<bool> anyFramePainted{false};
 
  public:
   explicit ActivityManager(GfxRenderer& renderer, MappedInputManager& mappedInput);
@@ -122,6 +124,9 @@ class ActivityManager {
   // Home is in front and has painted a frame of its own (not one left from the screen before).
   bool isForegroundHomeShown() const;
   uint32_t visit() const { return screenVisit; }
+  // True once any activity frame has reached the display since boot. The OTA
+  // health gate uses it as proof the new firmware can drive the UI.
+  bool hasPaintedFrame() const { return anyFramePainted.load(std::memory_order_acquire); }
   bool remoteTurn(bool forward, bool chapter);
   // A remote button mapped to the reader menu (true) or to a new clipping (false).
   bool remoteShortcut(bool readerMenu);

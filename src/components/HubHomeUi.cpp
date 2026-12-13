@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <string>
 
+#include "components/AppsGlyph.h"
 #include "components/UITheme.h"
 #include "components/UiAppHelpers.h"
 #include "components/icons/listIcons.h"
@@ -47,14 +48,6 @@ void drawFreeInkIcon(GfxRenderer& renderer, const freeink::Icon& icon, const int
       }
     }
   }
-}
-
-void drawAppsIcon(GfxRenderer& renderer, const int x, const int y, const bool fgBlack) {
-  const Color c = fgBlack ? Color::Black : Color::White;
-  renderer.fillRoundedRect(x + 3, y + 3, 11, 11, 3, c);
-  renderer.fillRoundedRect(x + 18, y + 3, 11, 11, 3, c);
-  renderer.fillRoundedRect(x + 3, y + 18, 11, 11, 3, c);
-  renderer.drawRoundedRect(x + 18, y + 18, 11, 11, 2, 3, fgBlack);
 }
 
 void drawAnkiIcon(GfxRenderer& renderer, const int x, const int y, const bool fgBlack) {
@@ -444,7 +437,7 @@ void HubHomeUi::drawTile(const int tileIndex, const TileSpec& spec, const bool s
   int curY = r.y + std::max(8, (r.height - totalContentH) / 2);
   const int iconX = r.x + (r.width - iconSize) / 2;
   if (spec.action == TileAction::Apps) {
-    drawAppsIcon(renderer, iconX, curY, fgBlack);
+    drawAppsGlyph(renderer, iconX, curY, fgBlack);
   } else if (spec.action == TileAction::Anki) {
     drawAnkiIcon(renderer, iconX, curY, fgBlack);
   } else if (spec.action == TileAction::Settings) {
@@ -508,7 +501,7 @@ void HubHomeUi::render(const State& state) {
 
   const std::array<TileSpec, TILE_COUNT> tiles = {{
       {tr(STR_LIBRARY), "Books", TileAction::Library},
-      {"Apps", appsSub, TileAction::Apps},
+      {tr(STR_APPS), appsSub, TileAction::Apps},
       {tr(STR_HUB_HOTSPOT), "Sync & Weather", TileAction::Hotspot},
       {tr(STR_BROWSE_FILES), filesSub, TileAction::Files},
       {tr(STR_ANKI), ankiSub, TileAction::Anki},

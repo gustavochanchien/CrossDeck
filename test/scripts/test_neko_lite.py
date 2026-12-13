@@ -54,7 +54,17 @@ def write_stubs(stub_dir: Path, fs_root: Path) -> None:
       "};\n",
       encoding="utf-8",
   )
-  (stub_dir / "FsHelpers.h").write_text("#pragma once\n", encoding="utf-8")
+  (stub_dir / "WString.h").write_text(
+      "#pragma once\n"
+      "#include <string>\n"
+      "class String : public std::string {\n"
+      " public:\n"
+      "  using std::string::string;\n"
+      "  String() = default;\n"
+      "  String(const std::string& s) : std::string(s) {}\n"
+      "};\n",
+      encoding="utf-8",
+  )
   (stub_dir / "HalDisplay.h").write_text(
       "#pragma once\n"
       "class HalDisplay {\n"
@@ -153,7 +163,8 @@ def write_stubs(stub_dir: Path, fs_root: Path) -> None:
       '#include <vector>\n'
       'class JpegToBmpConverter {\n'
       ' public:\n'
-      '  static bool jpegFileTo1BitBmpStreamWithSize(HalFile&, Print& bmpOut, int maxW, int maxH, bool = true, bool mangaMode = false) {\n'
+      '  static bool jpegFileTo1BitBmpStreamWithSize(HalFile&, Print& bmpOut, int maxW, int maxH, bool = true, bool mangaMode = false, bool (*shouldCancel)(void*) = nullptr, void* cancelCtx = nullptr) {\n'
+      '    if (shouldCancel && shouldCancel(cancelCtx)) return false;\n'
       '    int w = std::min(maxW, 400), h = std::min(maxH, 600);\n'
       '    BmpStreamWriter writer;\n'
       '    if (!writer.begin(bmpOut, w, h, true, false, mangaMode ? BmpProcessMode::MangaSharp : BmpProcessMode::Standard)) return false;\n'
@@ -174,7 +185,8 @@ def write_stubs(stub_dir: Path, fs_root: Path) -> None:
       '#include <vector>\n'
       'class PngToBmpConverter {\n'
       ' public:\n'
-      '  static bool pngFileTo1BitBmpStreamWithSize(HalFile&, Print& bmpOut, int maxW, int maxH, bool = true, bool mangaMode = false) {\n'
+      '  static bool pngFileTo1BitBmpStreamWithSize(HalFile&, Print& bmpOut, int maxW, int maxH, bool = true, bool mangaMode = false, bool (*shouldCancel)(void*) = nullptr, void* cancelCtx = nullptr) {\n'
+      '    if (shouldCancel && shouldCancel(cancelCtx)) return false;\n'
       '    int w = std::min(maxW, 300), h = std::min(maxH, 300);\n'
       '    BmpStreamWriter writer;\n'
       '    if (!writer.begin(bmpOut, w, h, true, false, mangaMode ? BmpProcessMode::MangaSharp : BmpProcessMode::Standard)) return false;\n'
@@ -194,13 +206,16 @@ HARNESS_CPP = r"""
 #include <HalStorage.h>
 #include <Xtc/XtcParser.h>
 
+#include <algorithm>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
 
+#include "util/LibrarySeriesHelper.h"
 #include "util/MangaDexClient.h"
+#include "util/MangaLabelMode.h"
 #include "util/MangaXtcBuilder.h"
 #include "util/MangaZoom.h"
 #include "util/NekoReadStore.h"
@@ -640,6 +655,48 @@ static void testXtcRoundTripWithRealParser() {
   assert(pxAt(264, 400) == 1);  // white center of JPEG
 
   parser.close();
+
+  // Verify fast 56-byte header + final page entry completeness probe (catches partial & truncated XTCs)
+  {
+    assert(neko::readXtcPageCount("/Manga/One Piece/Ch_0001.xtc") == 3);
+    assert(neko::isOfflineChapterComplete("/Manga/One Piece/Ch_0001.xtc", 3));
+    assert(neko::isOfflineChapterComplete("/Manga/One Piece/Ch_0001.xtc", 0));
+    assert(!neko::isOfflineChapterComplete("/Manga/One Piece/Ch_0001.xtc", 4));
+    assert(!neko::isOfflineChapterComplete("/Manga/One Piece/Ch_0001.xtc", 28));
+    assert(neko::readXtcPageCount("/Manga/One Piece/Ch_9999.xtc") == 0);
+    assert(!neko::isOfflineChapterComplete("/Manga/One Piece/Ch_9999.xtc", 1));
+    assert(neko::readXtcPageCount("/tmp/p3.bad") == 0);
+    assert(!neko::isOfflineChapterComplete("/tmp/p3.bad", 0));
+
+    // Create a truncated copy of the valid 3-page XTC (valid header, cut off mid-body)
+    HalFile src, trunc;
+    assert(Storage.openFileForRead("TEST", "/Manga/One Piece/Ch_0001.xtc", src));
+    assert(Storage.openFileForWrite("TEST", "/Manga/One Piece/Ch_Trunc.xtc", trunc));
+    std::vector<uint8_t> partial(1024);
+    const int n = src.read(partial.data(), partial.size());
+    assert(n == 1024);
+    assert(trunc.write(partial.data(), static_cast<size_t>(n)) == 1024);
+    src.close();
+    trunc.close();
+    assert(neko::readXtcPageCount("/Manga/One Piece/Ch_Trunc.xtc") == 0);
+    assert(!neko::isOfflineChapterComplete("/Manga/One Piece/Ch_Trunc.xtc", 3));
+    assert(!neko::isOfflineChapterComplete("/Manga/One Piece/Ch_Trunc.xtc", 0));
+    Storage.remove("/Manga/One Piece/Ch_Trunc.xtc");
+
+    // Verify mid-decode cancel callback aborts real WebP packing immediately and leaves no partial/tmp files
+    int pollCalls = 0;
+    auto abortMidDecode = [](void* raw) -> bool { return ++(*static_cast<int*>(raw)) >= 3; };
+    size_t cancelPacked = 99;
+    const std::string cancelXtc = "/Manga/One Piece/Ch_Cancel.xtc";
+    assert(!neko::buildChapterXtc({"/tmp/p0.webp", "/tmp/p1.png"}, "/.crossink/neko/tmp/page.bmp", cancelXtc,
+                                  "Cancel Test", "MangaDex / Neko-Lite", 528, 792, nullptr, nullptr, &cancelPacked,
+                                  abortMidDecode, &pollCalls));
+    assert(pollCalls >= 3);
+    assert(cancelPacked == 0);
+    assert(!Storage.exists(cancelXtc.c_str()));
+    assert(!Storage.exists((cancelXtc + ".tmp").c_str()));
+  }
+
   // Verify streaming 2x high-res XTC round-trip (1056x1584 -> openPageStream + 1:1 native zoom + 4-level gray map)
   {
     const std::string hdXtc = "/Manga/One Piece/Ch_0002.xtc";
@@ -667,6 +724,26 @@ static void testXtcRoundTripWithRealParser() {
     assert(((row[800 >> 3] >> (7 - (800 & 7))) & 1U) == 1);
     hdParser.closePageStream();
     hdParser.close();
+
+    // Verify readXtcPageCount width/height extraction & minWidth HD completeness check
+    {
+      uint16_t rw = 0, rh = 0;
+      assert(neko::readXtcPageCount(hdXtc, &rw, &rh) == 1);
+      assert(rw == 1056 && rh == 1584);
+      assert(neko::isOfflineChapterComplete(hdXtc, 1, 1056));
+      assert(!neko::isOfflineChapterComplete(hdXtc, 1, 1200));
+
+      const std::string sdResXtc = "/Manga/One Piece/Ch_0001_sd.xtc";
+      size_t sdPacked = 0;
+      assert(neko::buildChapterXtc({"/tmp/p0.webp"}, "/.crossink/neko/tmp/page.bmp", sdResXtc, "One Piece - Ch. 1",
+                                   "MangaDex / Neko-Lite", 528, 792, nullptr, nullptr, &sdPacked));
+      uint16_t sw1 = 0, sh1 = 0;
+      assert(neko::readXtcPageCount(sdResXtc, &sw1, &sh1) == 1);
+      assert(sw1 == 528 && sh1 == 792);
+      assert(neko::isOfflineChapterComplete(sdResXtc, 1, 0));       // Legacy no-minWidth check passes
+      assert(!neko::isOfflineChapterComplete(sdResXtc, 1, 1056));   // 2x HD check flags 1x file for upgrade
+      Storage.remove(sdResXtc.c_str());
+    }
 
     // Verify 2x->1x 4-level grayscale density mapping
     assert(neko::mapBlackCoverageToGrayLevel(0, 4) == 3);
@@ -969,6 +1046,140 @@ static void testGuidedOneButtonZoomFlow() {
   std::printf("PASS: 1-button guided RTL manga zoom flow\n");
 }
 
+static void testLibrarySeriesAndProgressHelpers() {
+  // 1. Manga series folder classification
+  std::string seriesName;
+  assert(library::isMangaSeriesFolderPath("/Manga/Dorohedoro", &seriesName));
+  assert(seriesName == "Dorohedoro");
+  assert(library::isMangaSeriesFolderPath("/manga/Berserk/", &seriesName));
+  assert(seriesName == "Berserk");
+  assert(!library::isMangaSeriesFolderPath("/Manga"));
+  assert(!library::isMangaSeriesFolderPath("/Manga/"));
+  assert(!library::isMangaSeriesFolderPath("/Books/SciFi"));
+  assert(!library::isMangaSeriesFolderPath("/"));
+
+  // 2. Series display name extraction (recovers full title when FAT folder was truncated at 44 chars)
+  assert(library::extractSeriesDisplayName("/Manga/Dorohedoro", "Dorohedoro - Ch. 1") == "Dorohedoro");
+  assert(library::extractSeriesDisplayName("/Manga/Dorohedoro All Star Directory Complete Editi",
+                                           "Dorohedoro All Star Directory Complete Edition - Oneshot") ==
+         "Dorohedoro All Star Directory Complete Edition");
+  assert(library::extractSeriesDisplayName("/Manga/Berserk", "Volume 01") == "Berserk");
+  assert(library::extractSeriesDisplayName("/Manga/Berserk", "") == "Berserk");
+
+  // 3. Natural chapter ordering (especially decimal chapters like Ch_0010 vs Ch_0010.5!)
+  std::vector<std::string> files = {
+      "Ch_0100.xtc", "Ch_Oneshot_4b612b06.xtc", "Ch_0010.5.xtc", "Ch_0002.xtc",
+      "Ch_0010.xtc", "Ch_0001.5.xtc",           "Ch_0001.xtc",   "Ch_0011.xtc",
+      "Ch_0009.xtc",
+  };
+  std::sort(files.begin(), files.end(), library::chapterNameNaturalLess);
+  const std::vector<std::string> expected = {
+      "Ch_0001.xtc", "Ch_0001.5.xtc", "Ch_0002.xtc", "Ch_0009.xtc", "Ch_0010.xtc",
+      "Ch_0010.5.xtc", "Ch_0011.xtc", "Ch_0100.xtc", "Ch_Oneshot_4b612b06.xtc",
+  };
+  assert(files == expected);
+
+  // Unpadded names also sort numerically
+  std::vector<std::string> unpadded = {"Ch_10.5.xtc", "Ch_2.xtc", "Ch_10.xtc", "Ch_1.xtc"};
+  std::sort(unpadded.begin(), unpadded.end(), library::chapterNameNaturalLess);
+  assert((unpadded == std::vector<std::string>{"Ch_1.xtc", "Ch_2.xtc", "Ch_10.xtc", "Ch_10.5.xtc"}));
+
+  // 4. Concise chapter labels inside a series folder
+  assert(library::formatSeriesChapterLabel("Ch_0001.xtc", "Dorohedoro - Ch. 1", "Dorohedoro") == "Ch. 1");
+  assert(library::formatSeriesChapterLabel("Ch_0010.5.xtc", "", "Dorohedoro") == "Ch. 10.5");
+  assert(library::formatSeriesChapterLabel("Ch_Oneshot_4b612b06.xtc", "", "Dorohedoro") == "Oneshot");
+  assert(library::formatSeriesChapterLabel("vol1.xtc", "Berserk - Vol 1", "Berserk") == "Vol 1");
+  assert(library::formatSeriesChapterLabel("Extra.xtc", "", "Berserk") == "Extra");
+
+  // 5. Book & series progress badges + subtitles
+  assert(library::formatBookProgressValue(-1, false) == "0%");
+  assert(library::formatBookProgressValue(0, false) == "0%");
+  assert(library::formatBookProgressValue(47, false) == "47%");
+  assert(library::formatBookProgressValue(100, false) == "100%");
+  assert(library::formatBookProgressValue(-1, true) == "100%");
+  assert(library::formatSeriesProgressValue(0, 9) == "0/9");
+  assert(library::formatSeriesProgressValue(3, 9) == "3/9");
+  assert(library::formatSeriesProgressValue(12, 9) == "9/9");
+  assert(library::formatSeriesSubtitle(9, 0, "", -1) == "9 chapters");
+  assert(library::formatSeriesSubtitle(9, 3, "", -1) == "9 chapters · 3 read");
+  assert(library::formatSeriesSubtitle(9, 9, "", -1) == "9 chapters · All read");
+  assert(library::formatSeriesSubtitle(9, 2, "Ch. 3", 47) == "9 chapters · Ch. 3 (47%)");
+  assert(library::formatSeriesSubtitle(9, 3, "Ch. 3", 100) == "9 chapters · Finished Ch. 3");
+
+  // 6. Auto-continue chapter selection
+  // In-progress active chapter stays selected
+  assert(library::pickContinueChapterIndex({true, true, false, false}, 2, 47) == 2);
+  // Finished active chapter advances straight to the next unread chapter
+  assert(library::pickContinueChapterIndex({true, true, true, false, false}, 2, 100) == 3);
+  // Active chapter at 100% progress (even before read flag synced) still advances
+  assert(library::pickContinueChapterIndex({true, false, false}, 1, 100) == 2);
+  // No active chapter picks first unread chapter
+  assert(library::pickContinueChapterIndex({true, true, false, false}, -1, -1) == 2);
+  // All chapters read falls back cleanly to active or 0
+  assert(library::pickContinueChapterIndex({true, true, true}, 1, 100) == 1);
+  assert(library::pickContinueChapterIndex({true, true, true}, -1, -1) == 0);
+  std::printf("PASS: Library series grouping, natural chapter order, progress badges & auto-continue\n");
+}
+
+static void testMangaLabelModes() {
+  using neko::MangaConfirmIcon;
+  using neko::MangaLabelMode;
+
+  // Legacy migration defaults
+  assert(neko::legacyDefaultMangaLabelMode(0) == MangaLabelMode::OFF);
+  assert(neko::legacyDefaultMangaLabelMode(1) == MangaLabelMode::FULL_LABELS);
+
+  // Cycling forward & backward across all 4 modes
+  assert(neko::cycleMangaLabelMode(MangaLabelMode::OFF, 1) == MangaLabelMode::COMPACT);
+  assert(neko::cycleMangaLabelMode(MangaLabelMode::COMPACT, 1) == MangaLabelMode::BOTTOM_ROW);
+  assert(neko::cycleMangaLabelMode(MangaLabelMode::BOTTOM_ROW, 1) == MangaLabelMode::FULL_LABELS);
+  assert(neko::cycleMangaLabelMode(MangaLabelMode::FULL_LABELS, 1) == MangaLabelMode::OFF);
+  assert(neko::cycleMangaLabelMode(MangaLabelMode::OFF, -1) == MangaLabelMode::FULL_LABELS);
+  assert(neko::cycleMangaLabelMode(MangaLabelMode::BOTTOM_ROW, -1) == MangaLabelMode::COMPACT);
+
+  // Names, subtitles, lift heights
+  assert(std::string(neko::mangaLabelModeName(MangaLabelMode::OFF)) == "Off");
+  assert(std::string(neko::mangaLabelModeName(MangaLabelMode::COMPACT)) == "Compact");
+  assert(std::string(neko::mangaLabelModeName(MangaLabelMode::BOTTOM_ROW)) == "Bottom Row");
+  assert(std::string(neko::mangaLabelModeName(MangaLabelMode::FULL_LABELS)) == "Full");
+  assert(neko::mangaLabelLiftPx(MangaLabelMode::OFF, 36) == 0);
+  assert(neko::mangaLabelLiftPx(MangaLabelMode::COMPACT, 36) == 22);
+  assert(neko::mangaLabelLiftPx(MangaLabelMode::BOTTOM_ROW, 36) == statusBarHints::kAlignedRowHeight + 4);
+  assert(neko::mangaLabelLiftPx(MangaLabelMode::FULL_LABELS, 36) == 40);
+
+  // JSON round-trip and malformed input rejection
+  for (uint8_t m = 0; m < static_cast<uint8_t>(MangaLabelMode::COUNT); ++m) {
+    const auto mode = static_cast<MangaLabelMode>(m);
+    MangaLabelMode parsed = MangaLabelMode::OFF;
+    assert(neko::parseMangaLabelModeJson(neko::serializeMangaLabelModeJson(mode), parsed));
+    assert(parsed == mode);
+  }
+  {
+    MangaLabelMode parsed = MangaLabelMode::COMPACT;
+    assert(!neko::parseMangaLabelModeJson("{\"mode\":99}", parsed));
+    assert(!neko::parseMangaLabelModeJson("{\"other\":1}", parsed));
+    assert(!neko::parseMangaLabelModeJson("{}", parsed));
+    assert(parsed == MangaLabelMode::COMPACT);  // unchanged on parse failure
+  }
+
+  // Icon sprite selection (Prev/Next/Back/Menu/ZoomIn/ZoomOut)
+  assert(neko::mangaButtonIconRows(statusBarHints::ReaderButtonRole::Prev, MangaConfirmIcon::ZOOM_IN) ==
+         statusBarHints::kIconRows[0]);
+  assert(neko::mangaButtonIconRows(statusBarHints::ReaderButtonRole::Next, MangaConfirmIcon::ZOOM_IN) ==
+         statusBarHints::kIconRows[1]);
+  assert(neko::mangaButtonIconRows(statusBarHints::ReaderButtonRole::Back, MangaConfirmIcon::ZOOM_IN) ==
+         statusBarHints::kIconRows[3]);
+  assert(neko::mangaButtonIconRows(statusBarHints::ReaderButtonRole::Menu, MangaConfirmIcon::MENU) ==
+         statusBarHints::kIconRows[2]);
+  assert(neko::mangaButtonIconRows(statusBarHints::ReaderButtonRole::Menu, MangaConfirmIcon::ZOOM_IN) ==
+         neko::kMangaZoomInIcon);
+  assert(neko::mangaButtonIconRows(statusBarHints::ReaderButtonRole::Menu, MangaConfirmIcon::ZOOM_OUT) ==
+         neko::kMangaZoomOutIcon);
+  assert(neko::mangaButtonIconRows(statusBarHints::ReaderButtonRole::None, MangaConfirmIcon::MENU) == nullptr);
+
+  std::printf("PASS: MangaLabelMode (Off/Compact/Bottom Row/Full), JSON persistence & icon sprites\n");
+}
+
 int main() {
   testValidatorsAndPaths();
   testMangaSearchSax();
@@ -980,6 +1191,8 @@ int main() {
   testMangaZoomViewport();
   testReadStoreAndStorageEstimator();
   testGuidedOneButtonZoomFlow();
+  testLibrarySeriesAndProgressHelpers();
+  testMangaLabelModes();
   std::printf("ALL NEKO-LITE TESTS PASSED\n");
   return 0;
 }
@@ -1045,11 +1258,16 @@ def main() -> int:
         f"-I{ROOT / 'lib' / 'GfxRenderer'}",
         f"-I{ROOT / 'lib' / 'Memory'}",
         f"-I{ROOT / 'lib' / 'Xtc'}",
+        f"-I{ROOT / 'lib' / 'FsHelpers'}",
+        f"-I{ROOT / 'lib' / 'Utf8'}",
         f"-I{ROOT / 'freeink-sdk' / 'libs' / 'network' / 'JsonSax' / 'include'}",
         str(harness),
+        str(ROOT / "src" / "util" / "LibrarySeriesHelper.cpp"),
         str(ROOT / "src" / "util" / "MangaDexClient.cpp"),
         str(ROOT / "src" / "util" / "MangaXtcBuilder.cpp"),
         str(ROOT / "src" / "util" / "NekoReadStore.cpp"),
+        str(ROOT / "lib" / "FsHelpers" / "FsHelpers.cpp"),
+        str(ROOT / "lib" / "Utf8" / "Utf8.cpp"),
         str(ROOT / "lib" / "WebpToBmpConverter" / "WebpToBmpConverter.cpp"),
         str(ROOT / "lib" / "GfxRenderer" / "BmpStreamWriter.cpp"),
         str(ROOT / "lib" / "GfxRenderer" / "BitmapHelpers.cpp"),

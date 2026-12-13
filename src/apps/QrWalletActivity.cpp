@@ -39,7 +39,7 @@ void QrWalletActivity::loop() {
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
   if (mode == Mode::ShowQr) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       mode = Mode::List;
       requestUpdate();
       return;
@@ -60,13 +60,13 @@ void QrWalletActivity::loop() {
   }
 
   // List mode
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     if (!pendingDeleteId.empty()) {
       pendingDeleteId.clear();
       requestUpdate();
       return;
     }
-    finishAfterBackPress();
+    finish();
     return;
   }
 
@@ -84,7 +84,7 @@ void QrWalletActivity::loop() {
     requestUpdate();
     return;
   }
-  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     pendingDeleteId.clear();
     mode = Mode::ShowQr;
     requestUpdate();

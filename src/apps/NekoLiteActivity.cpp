@@ -7,6 +7,7 @@
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <HalStorage.h>
+#include <I18n.h>
 #include <LibraryBuilder.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -27,6 +28,7 @@
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/MangaLabelMode.h"
 #include "util/MangaXtcBuilder.h"
 #include "util/MangaZoom.h"
 #include "util/TaskWatchdog.h"
@@ -100,6 +102,8 @@ void NekoLiteActivity::onEnter() {
   statusMetrics.clear();
   wifiUsed = isWifiConnected();
   restartingToReader = false;
+  enteringSleep = false;
+  cancelByPowerOrHome = false;
 
   loadSavedLibrary();
   readStore.load();
@@ -111,7 +115,7 @@ void NekoLiteActivity::onEnter() {
 void NekoLiteActivity::onExit() {
   cleanupTempDir();
   Activity::onExit();
-  if (!restartingToReader && (wifiUsed || WiFi.getMode() != WIFI_MODE_NULL)) {
+  if (!enteringSleep && !restartingToReader && (wifiUsed || WiFi.getMode() != WIFI_MODE_NULL)) {
     WiFi.disconnect(false);
     WiFi.mode(WIFI_OFF);
     delay(30);
@@ -421,7 +425,8 @@ void NekoLiteActivity::prepareSeriesDownloadConfirm() {
       continue;
     }
     seenPreviewPaths.push_back(localPath);
-    const bool onSd = Storage.exists(localPath.c_str());
+    const uint16_t hdMinW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
+    const bool onSd = neko::isOfflineChapterComplete(localPath, ch.pages, hdMinW);
     const bool isRead = readStore.isReadPath(localPath);
     if (!onSd) pageMissingAny++;
     if (!onSd && !isRead) pageRemainingUnread++;
@@ -545,6 +550,8 @@ void NekoLiteActivity::openXtcInReader(const std::string& xtcPath) {
 }
 
 void NekoLiteActivity::setError(const std::string& msg, State backTarget) {
+  // A failed step ends any Continue in flight, so a later chapter fetch can't stream on its own.
+  autoStreamAfterFetch = false;
   {
     RenderLock lock(*this);
     errorMsg = msg;
@@ -600,15 +607,14 @@ bool NekoLiteActivity::reconnectWifiForBatch(bool* cancelFlag) {
 
   const unsigned long t0 = millis();
   while (!isWifiConnected() && (millis() - t0) < kWifiReconnectTimeoutMs) {
-    resetTaskWatchdogIfSubscribed();
-    mappedInput.update();
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    bool localCancel = cancelFlag ? *cancelFlag : false;
+    if (pollDownloadCancel(localCancel)) {
       if (cancelFlag) *cancelFlag = true;
       WiFi.disconnect(true);
       WiFi.mode(WIFI_OFF);
       return false;
     }
-    delay(50);
+    delay(25);
   }
   if (!isWifiConnected()) {
     WiFi.disconnect(true);
@@ -734,17 +740,31 @@ void NekoLiteActivity::doFetchMangaList() {
   chapterDownloadedCache.shrink_to_fit();
   streamAtHome = neko::AtHomeInfo{};
 
+  bool cancelled = false;
+  cancelByPowerOrHome = false;
+  lastCancelPollMs = 0;
+  auto pollCancel = [this, &cancelled]() -> bool { return pollDownloadCancel(cancelled); };
+
   std::vector<neko::MangaSummary> results;
   int total = 0;
   std::string err;
 
   bool ok = false;
   if (listMode == ListMode::SEARCH) {
-    ok = neko::fetchMangaList(searchQuery, kMangaPageSize, mangaOffset, results, total, err);
+    ok = neko::fetchMangaList(searchQuery, kMangaPageSize, mangaOffset, results, total, err, pollCancel);
   } else {
-    ok = neko::fetchLatestReadable(kLatestBrowseBatch, mangaOffset, results, total, err);
+    ok = neko::fetchLatestReadable(kLatestBrowseBatch, mangaOffset, results, total, err, pollCancel);
   }
 
+  if (cancelled) {
+    if (cancelByPowerOrHome) return;
+    {
+      RenderLock lock(*this);
+      state = State::HOME;
+    }
+    requestUpdate();
+    return;
+  }
   if (!ok) {
     setError(err.empty() ? "MangaDex request failed" : err, State::HOME);
     return;
@@ -767,16 +787,34 @@ void NekoLiteActivity::doFetchMangaList() {
 }
 
 void NekoLiteActivity::doFetchChapters() {
+  // Continue from an end-of-chapter screen whose next chapter is on this page.
+  const bool autoStream = autoStreamAfterFetch;
+  autoStreamAfterFetch = false;
   chapterList.clear();
   chapterList.shrink_to_fit();
   chapterDownloadedCache.clear();
   chapterDownloadedCache.shrink_to_fit();
   streamAtHome = neko::AtHomeInfo{};
 
+  bool cancelled = false;
+  cancelByPowerOrHome = false;
+  lastCancelPollMs = 0;
+  auto pollCancel = [this, &cancelled]() -> bool { return pollDownloadCancel(cancelled); };
+
   std::vector<neko::MangaChapter> results;
   int total = 0;
   std::string err;
-  const auto status = neko::fetchChapterList(selectedManga.id, kChapterPageSize, chapterOffset, results, total, err);
+  const auto status =
+      neko::fetchChapterList(selectedManga.id, kChapterPageSize, chapterOffset, results, total, err, pollCancel);
+  if (cancelled) {
+    if (cancelByPowerOrHome) return;
+    {
+      RenderLock lock(*this);
+      state = State::MANGA_LIST;
+    }
+    requestUpdate();
+    return;
+  }
   if (status == neko::ChapterFeedStatus::NETWORK_ERROR) {
     setError(err.empty() ? "Failed to fetch chapter list" : err, State::MANGA_LIST);
     return;
@@ -802,7 +840,8 @@ void NekoLiteActivity::doFetchChapters() {
   if (coverSlash != std::string::npos && coverSlash > 0 && !Storage.exists(coverPath.c_str())) {
     const std::string seriesDirPath = coverPath.substr(0, coverSlash);
     if (Storage.exists(seriesDirPath.c_str())) {
-      ensureSeriesCoverDownloaded(nullptr);
+      ensureSeriesCoverDownloaded(&cancelled, pollCancel);
+      if (cancelled && cancelByPowerOrHome) return;
     }
   }
 
@@ -813,6 +852,13 @@ void NekoLiteActivity::doFetchChapters() {
     downloadedCache.push_back(Storage.exists(localPath.c_str()) ? 1 : 0);
   }
 
+  // The first chapter after the one just finished (the page can start with more groups' copies of it).
+  size_t autoIndex = 0;
+  if (autoStream && !streamFinishedChapter.empty()) {
+    while (autoIndex < results.size() && results[autoIndex].chapter == streamFinishedChapter) ++autoIndex;
+  }
+  const bool startNext = autoStream && autoIndex < results.size();
+
   {
     RenderLock lock(*this);
     chapterList = std::move(results);
@@ -820,14 +866,137 @@ void NekoLiteActivity::doFetchChapters() {
     chapterTotal = total;
     // Row 0 is the "Download All Chapters" action; default highlight to first chapter (row 1) when present.
     chapterSelected = chapterList.empty() ? 0 : 1;
+    if (startNext) {
+      chapterSelected = static_cast<int>(autoIndex) + 1;
+      selectedChapter = chapterList[autoIndex];
+      statusDetail = "Connecting to page server...";
+    }
+    state = startNext ? State::LOADING : State::CHAPTER_LIST;
+  }
+  if (startNext) {
+    // Wi-Fi is already up inside this pending action: stream straight on.
+    doStartStream();
+    return;
+  }
+  requestUpdate();
+}
+
+void NekoLiteActivity::enterStreamChapterEnd() {
+  // Find the finished chapter by id (the list highlight may have moved), then the next
+  // distinct chapter number after it.
+  size_t current = chapterList.size();
+  for (size_t i = 0; i < chapterList.size(); ++i) {
+    if (chapterList[i].id == selectedChapter.id) {
+      current = i;
+      break;
+    }
+  }
+  const auto numberAt = [](const void* list, const size_t index) {
+    return (*static_cast<const std::vector<neko::MangaChapter>*>(list))[index].chapter.c_str();
+  };
+  streamNextIndex = current < chapterList.size()
+                        ? chapterend::nextDistinctChapter(&chapterList, chapterList.size(), current, numberAt)
+                        : chapterList.size();
+  streamNextOnNextPage = streamNextIndex >= chapterList.size() && current < chapterList.size() &&
+                         chapterOffset + static_cast<int>(chapterList.size()) < chapterTotal;
+
+  const auto pageCount = static_cast<uint32_t>(streamAtHome.preferredPages().size());
+  chapterend::Stats stats;
+  {
+    RenderLock lock(*this);
+    stats = chapterend::compose(chapterend::History{}, streamDwell, streamCarry,
+                                static_cast<uint16_t>(std::min<uint32_t>(pageCount, 0xFFFF)));
+  }
+  // Series progress against the whole MangaDex feed, as the chapter list counts it.
+  const size_t readInSeries = readStore.countReadInSeries(neko::sanitizePathComponent(selectedManga.title, 44));
+  if (chapterTotal > 0) {
+    stats.seriesTotal = static_cast<uint16_t>(std::min(chapterTotal, 0xFFFF));
+    stats.seriesRead = static_cast<uint16_t>(std::min<size_t>(readInSeries, 0xFFFF));
+  }
+
+  {
+    RenderLock lock(*this);
+    chapterend::formatSummary(stats, streamEndLines);
+    streamEndSelected = 0;
+    // The press that turned the final page must not continue straight away.
+    streamEndContinueArmed = false;
+    streamEndReversed = streamZoom.rtlControlsActive();
+    streamZoom.exitZoom();
+    state = State::STREAM_CHAPTER_END;
+  }
+  requestUpdate();
+}
+
+void NekoLiteActivity::leaveStreamToChapterList() {
+  Storage.remove(kNekoStreamBmp);
+  {
+    RenderLock lock(*this);
+    streamPageReady = false;
+    streamZoom.exitZoom();
+    // Highlight the next chapter when it is on this page, else keep the finished one.
+    if (streamNextIndex < chapterList.size()) chapterSelected = static_cast<int>(streamNextIndex) + 1;
     state = State::CHAPTER_LIST;
   }
   requestUpdate();
 }
 
+void NekoLiteActivity::continueToNextChapter() {
+  {
+    RenderLock lock(*this);
+    streamCarry = chapterend::carryForward(streamCarry, streamDwell);
+  }
+  Storage.remove(kNekoStreamBmp);
+  streamPageReady = false;
+
+  if (streamNextIndex < chapterList.size()) {
+    selectedChapter = chapterList[streamNextIndex];
+    chapterSelected = static_cast<int>(streamNextIndex) + 1;
+    const std::string localXtc =
+        neko::buildChapterXtcPath(selectedManga.title, selectedChapter.chapter, selectedChapter.id);
+    const uint16_t hdMinW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
+    if (neko::isOfflineChapterComplete(localXtc, selectedChapter.pages, hdMinW)) {
+      // Same rule as the chapter list: a chapter already on the card opens offline.
+      openXtcInReader(localXtc);
+      return;
+    }
+    ensureWifiThen(PendingAction::START_STREAM, selectedManga.title.c_str(), "Connecting to page server...");
+    return;
+  }
+  if (streamNextOnNextPage) {
+    streamFinishedChapter = selectedChapter.chapter;
+    autoStreamAfterFetch = true;
+    chapterOffset += kChapterPageSize;
+    ensureWifiThen(PendingAction::FETCH_CHAPTERS, selectedManga.title.c_str(), "Fetching next chapters...");
+    return;
+  }
+  leaveStreamToChapterList();
+}
+
+bool NekoLiteActivity::pollDownloadCancel(bool& cancelled) {
+  if (cancelled) return true;
+  const unsigned long now = millis();
+  if (lastCancelPollMs != 0 && (now - lastCancelPollMs) < 25) {
+    return false;
+  }
+  lastCancelPollMs = now;
+  resetTaskWatchdogIfSubscribed();
+  mappedInput.update(true);
+  const bool powerOrHome =
+      mappedInput.powerSleepRequested() || mappedInput.powerSleepClick() || mappedInput.wasHomeGesture();
+  if (powerOrHome || mappedInput.wasPressed(MappedInputManager::Button::Back) ||
+      mappedInput.isPressed(MappedInputManager::Button::Back) ||
+      mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    cancelled = true;
+    cancelByPowerOrHome = cancelByPowerOrHome || powerOrHome;
+    return true;
+  }
+  return false;
+}
+
 bool NekoLiteActivity::downloadBestPage(neko::PageSession& session, const neko::AtHomeInfo& atHome,
                                         const size_t pageIdx, const std::string& destPath, const bool* cancelFlag,
-                                        std::string& outErr) const {
+                                        std::string& outErr, const std::function<bool()>& shouldCancel) const {
+  auto isCancelled = [&]() -> bool { return (cancelFlag && *cancelFlag) || (shouldCancel && shouldCancel()); };
   const std::string primaryUrl = atHome.pageUrl(pageIdx);
   if (primaryUrl.empty()) {
     outErr = "Invalid page URL";
@@ -835,8 +1004,8 @@ bool NekoLiteActivity::downloadBestPage(neko::PageSession& session, const neko::
   }
 
   Storage.remove(destPath.c_str());
-  bool primaryOk = session.downloadToFile(primaryUrl, destPath, cancelFlag, outErr);
-  if (cancelFlag && *cancelFlag) {
+  bool primaryOk = session.downloadToFile(primaryUrl, destPath, cancelFlag, outErr, shouldCancel);
+  if (isCancelled()) {
     Storage.remove(destPath.c_str());
     return false;
   }
@@ -857,7 +1026,7 @@ bool NekoLiteActivity::downloadBestPage(neko::PageSession& session, const neko::
     const std::string fbPath = destPath + ".fb";
     Storage.remove(fbPath.c_str());
     std::string fbErr;
-    if (session.downloadToFile(fallbackUrl, fbPath, cancelFlag, fbErr)) {
+    if (session.downloadToFile(fallbackUrl, fbPath, cancelFlag, fbErr, shouldCancel)) {
       const auto fbProbe = neko::probeImageFile(fbPath);
       const bool fbBetter = fbProbe.fullResDecodable || !primaryProbe.decodable ||
                             (fbProbe.decodable && fbProbe.width > primaryProbe.width);
@@ -869,7 +1038,7 @@ bool NekoLiteActivity::downloadBestPage(neko::PageSession& session, const neko::
       Storage.remove(fbPath.c_str());
     } else {
       Storage.remove(fbPath.c_str());
-      if (cancelFlag && *cancelFlag) {
+      if (isCancelled()) {
         Storage.remove(destPath.c_str());
         outErr = "Download cancelled";
         return false;
@@ -914,8 +1083,10 @@ void NekoLiteActivity::refreshSeriesCoverCaches(const std::string& seriesDirPath
   HomeActivity::clearCoverFailureCache();
 }
 
-void NekoLiteActivity::ensureSeriesCoverDownloaded(const bool* cancelFlag) {
-  if (cancelFlag && *cancelFlag) return;
+void NekoLiteActivity::ensureSeriesCoverDownloaded(const bool* cancelFlag,
+                                                   const std::function<bool()>& shouldCancel) {
+  auto isCancelled = [&]() -> bool { return (cancelFlag && *cancelFlag) || (shouldCancel && shouldCancel()); };
+  if (isCancelled()) return;
   if (selectedManga.title.empty() || !neko::isValidUuid(selectedManga.id)) return;
 
   const std::string coverPath = neko::buildSeriesCoverPath(selectedManga.title);
@@ -923,12 +1094,12 @@ void NekoLiteActivity::ensureSeriesCoverDownloaded(const bool* cancelFlag) {
 
   if (selectedManga.coverFile.empty()) {
     std::string metaErr;
-    if (!neko::fetchMangaCoverFilename(selectedManga.id, selectedManga.coverFile, metaErr)) {
+    if (!neko::fetchMangaCoverFilename(selectedManga.id, selectedManga.coverFile, metaErr, shouldCancel)) {
       LOG_INF("NEKO", "Cover metadata unavailable for %s: %s", selectedManga.id.c_str(), metaErr.c_str());
       return;
     }
   }
-  if (cancelFlag && *cancelFlag) return;
+  if (isCancelled()) return;
 
   const std::string coverUrl = neko::buildCoverImageUrl(selectedManga.id, selectedManga.coverFile, 512);
   if (coverUrl.empty()) return;
@@ -939,7 +1110,7 @@ void NekoLiteActivity::ensureSeriesCoverDownloaded(const bool* cancelFlag) {
   if (!Storage.ensureDirectoryExists(seriesDirPath.c_str())) return;
 
   std::string dlErr;
-  if (!neko::downloadPageToFile(coverUrl, coverPath, cancelFlag, dlErr)) {
+  if (!neko::downloadPageToFile(coverUrl, coverPath, cancelFlag, dlErr, shouldCancel)) {
     LOG_INF("NEKO", "Cover download skipped (%s): %s", coverPath.c_str(), dlErr.c_str());
     return;
   }
@@ -963,9 +1134,23 @@ void NekoLiteActivity::ensureSeriesCoverDownloaded(const bool* cancelFlag) {
 }
 
 void NekoLiteActivity::doStartStream() {
+  bool cancelled = false;
+  cancelByPowerOrHome = false;
+  lastCancelPollMs = 0;
+  auto pollCancel = [this, &cancelled]() -> bool { return pollDownloadCancel(cancelled); };
+
   neko::AtHomeInfo info;
   std::string err;
-  if (!neko::fetchAtHomeServer(selectedChapter.id, info, err)) {
+  if (!neko::fetchAtHomeServer(selectedChapter.id, info, err, pollCancel)) {
+    if (cancelled) {
+      if (cancelByPowerOrHome) return;
+      {
+        RenderLock lock(*this);
+        state = State::CHAPTER_ACTION;
+      }
+      requestUpdate();
+      return;
+    }
     setError(err.empty() ? "Failed fetching page server" : err, State::CHAPTER_ACTION);
     return;
   }
@@ -977,6 +1162,10 @@ void NekoLiteActivity::doStartStream() {
   streamPageIdx = 0;
   streamZoom.exitZoom();
   streamPageReady = false;
+  {
+    RenderLock lock(*this);
+    streamDwell.reset();
+  }
   doFetchStreamPage();
 }
 
@@ -986,6 +1175,19 @@ void NekoLiteActivity::doFetchStreamPage() {
     setError("End of chapter", State::CHAPTER_LIST);
     return;
   }
+
+  bool cancelled = false;
+  cancelByPowerOrHome = false;
+  lastCancelPollMs = 0;
+  auto pollCancel = [this, &cancelled]() -> bool { return pollDownloadCancel(cancelled); };
+  struct StreamCancelCtx {
+    NekoLiteActivity* self;
+    bool* cancelled;
+  } cancelCtx{this, &cancelled};
+  auto cancelTrampoline = [](void* raw) -> bool {
+    auto* c = static_cast<StreamCancelCtx*>(raw);
+    return c->self->pollDownloadCancel(*c->cancelled);
+  };
 
   char detail[64];
   snprintf(detail, sizeof(detail), "Streaming page %u / %u over Wi-Fi...", static_cast<unsigned>(streamPageIdx + 1),
@@ -1000,13 +1202,21 @@ void NekoLiteActivity::doFetchStreamPage() {
     statusBadge.clear();
   }
   requestUpdateAndWait();
+  if (pollCancel()) {
+    if (cancelByPowerOrHome) return;
+    {
+      RenderLock lock(*this);
+      state = streamPageReady ? State::STREAM_READER : State::CHAPTER_ACTION;
+    }
+    requestUpdate();
+    return;
+  }
 
   if (!Storage.ensureDirectoryExists(kNekoTmpDir)) {
     setError("Failed creating SD temp folder", State::CHAPTER_ACTION);
     return;
   }
 
-  bool cancelled = false;
   std::string err;
   bool decoded = false;
   const int pageW = renderer.getScreenWidth();
@@ -1016,9 +1226,18 @@ void NekoLiteActivity::doFetchStreamPage() {
 
   {
     neko::PageSession session;
-    if (!downloadBestPage(session, streamAtHome, streamPageIdx, kNekoStreamImg, &cancelled, err)) {
+    if (!downloadBestPage(session, streamAtHome, streamPageIdx, kNekoStreamImg, &cancelled, err, pollCancel)) {
       session.close();
       Storage.remove(kNekoStreamImg);
+      if (cancelled) {
+        if (cancelByPowerOrHome) return;
+        {
+          RenderLock lock(*this);
+          state = streamPageReady ? State::STREAM_READER : State::CHAPTER_ACTION;
+        }
+        requestUpdate();
+        return;
+      }
       setError(err.empty() ? "Failed downloading streamed page" : err, State::CHAPTER_ACTION);
       return;
     }
@@ -1026,28 +1245,40 @@ void NekoLiteActivity::doFetchStreamPage() {
   }
 
   // Decode at 2x display resolution so 1x renders crisp 4-level grayscale and 2x zoom shows true native detail.
-  decoded = neko::convertImageTo1BitBmp(kNekoStreamImg, kNekoStreamBmp, page2xW, page2xH);
+  decoded = neko::convertImageTo1BitBmp(kNekoStreamImg, kNekoStreamBmp, page2xW, page2xH, cancelTrampoline, &cancelCtx);
 
   // If a massive full-quality PNG hit Wi-Fi-on RAM headroom, retry with /data-saver/ at 2x, then 1x fallback.
-  if (!decoded) {
+  if (!decoded && !cancelled) {
     const std::string fallbackUrl = streamAtHome.fallbackPageUrl(streamPageIdx);
     if (!fallbackUrl.empty()) {
       neko::PageSession fbSession;
       std::string fbErr;
       Storage.remove(kNekoStreamImg);
-      if (fbSession.downloadToFile(fallbackUrl, kNekoStreamImg, &cancelled, fbErr)) {
+      if (fbSession.downloadToFile(fallbackUrl, kNekoStreamImg, &cancelled, fbErr, pollCancel)) {
         fbSession.close();
-        decoded = neko::convertImageTo1BitBmp(kNekoStreamImg, kNekoStreamBmp, page2xW, page2xH);
-        if (!decoded) {
-          decoded = neko::convertImageTo1BitBmp(kNekoStreamImg, kNekoStreamBmp, pageW, pageH);
+        decoded =
+            neko::convertImageTo1BitBmp(kNekoStreamImg, kNekoStreamBmp, page2xW, page2xH, cancelTrampoline, &cancelCtx);
+        if (!decoded && !cancelled) {
+          decoded =
+              neko::convertImageTo1BitBmp(kNekoStreamImg, kNekoStreamBmp, pageW, pageH, cancelTrampoline, &cancelCtx);
         }
       }
       fbSession.close();
     } else {
-      decoded = neko::convertImageTo1BitBmp(kNekoStreamImg, kNekoStreamBmp, pageW, pageH);
+      decoded = neko::convertImageTo1BitBmp(kNekoStreamImg, kNekoStreamBmp, pageW, pageH, cancelTrampoline, &cancelCtx);
     }
   }
   Storage.remove(kNekoStreamImg);
+
+  if (cancelled) {
+    if (cancelByPowerOrHome) return;
+    {
+      RenderLock lock(*this);
+      state = streamPageReady ? State::STREAM_READER : State::CHAPTER_ACTION;
+    }
+    requestUpdate();
+    return;
+  }
 
   if (!decoded) {
     Storage.remove(kNekoStreamBmp);
@@ -1055,7 +1286,7 @@ void NekoLiteActivity::doFetchStreamPage() {
     return;
   }
 
-  mappedInput.update();
+  mappedInput.update(true);
   if (streamPageIdx + 1 >= pages.size()) {
     const std::string chPath =
         neko::buildChapterXtcPath(selectedManga.title, selectedChapter.chapter, selectedChapter.id);
@@ -1074,6 +1305,19 @@ void NekoLiteActivity::doFetchStreamPage() {
 
 void NekoLiteActivity::doDownloadAndConvertChapter() {
   captureWifiCredentials();
+  bool cancelled = false;
+  cancelByPowerOrHome = false;
+  lastCancelPollMs = 0;
+  auto pollCancel = [this, &cancelled]() -> bool { return pollDownloadCancel(cancelled); };
+  struct CancelPollCtx {
+    NekoLiteActivity* self;
+    bool* cancelled;
+  } cancelCtx{this, &cancelled};
+  auto cancelTrampoline = [](void* raw) -> bool {
+    auto* c = static_cast<CancelPollCtx*>(raw);
+    return c->self->pollDownloadCancel(*c->cancelled);
+  };
+
   // Phase 1: Fetch at-home page URLs & download full-quality raw pages over Wi-Fi to SD temp dir
   {
     RenderLock lock(*this);
@@ -1087,11 +1331,19 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
     progressTotal = std::max<int>(1, selectedChapter.pages);
   }
   requestUpdateAndWait();
+  pollCancel();
 
   neko::AtHomeInfo atHome;
   std::string err;
-  if (!neko::fetchAtHomeServer(selectedChapter.id, atHome, err)) {
-    setError(err.empty() ? "Failed fetching chapter pages" : err, State::CHAPTER_LIST);
+  if (!neko::fetchAtHomeServer(selectedChapter.id, atHome, err, pollCancel)) {
+    if (cancelled) {
+      WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
+      if (cancelByPowerOrHome) return;
+      mappedInput.update(true);
+    }
+    setError(cancelled ? "Download cancelled" : (err.empty() ? "Failed fetching chapter pages" : err),
+             State::CHAPTER_LIST);
     return;
   }
 
@@ -1109,19 +1361,13 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
 
   std::vector<std::string> downloadedFiles;
   downloadedFiles.reserve(pages.size());
-  bool cancelled = false;
   neko::PageSession pageSession;
   uint64_t dlBytesTotal = 0;
   uint64_t dlElapsedMs = 0;
   uint64_t smoothedBps = 0;
 
   for (size_t i = 0; i < pages.size(); ++i) {
-    resetTaskWatchdogIfSubscribed();
-    mappedInput.update();
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      cancelled = true;
-      break;
-    }
+    if (pollCancel()) break;
 
     char msg[64];
     snprintf(msg, sizeof(msg), "Downloading page %u / %u...", static_cast<unsigned>(i + 1),
@@ -1142,20 +1388,21 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
       progressTotal = static_cast<int>(pages.size());
     }
     requestUpdateAndWait();
+    if (pollCancel()) break;
 
     char tmpPath[80];
     snprintf(tmpPath, sizeof(tmpPath), "%s/p%04u.img", kNekoTmpDir, static_cast<unsigned>(i));
 
     const uint64_t bytesBefore = pageSession.totalBytesDownloaded();
     const unsigned long pageStartMs = millis();
-    bool pageOk = downloadBestPage(pageSession, atHome, i, tmpPath, &cancelled, err);
+    bool pageOk = downloadBestPage(pageSession, atHome, i, tmpPath, &cancelled, err, pollCancel);
     if (!pageOk) {
       if (cancelled) break;
       // If Wi-Fi dropped mid-chapter, close TLS, reconnect once, and retry this page.
       if (!isWifiConnected() && !cancelled) {
         pageSession.close();
         if (reconnectWifiForBatch(&cancelled)) {
-          pageOk = downloadBestPage(pageSession, atHome, i, tmpPath, &cancelled, err);
+          pageOk = downloadBestPage(pageSession, atHome, i, tmpPath, &cancelled, err, pollCancel);
         }
         if (cancelled) break;
       }
@@ -1179,6 +1426,12 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
 
   if (cancelled || downloadedFiles.empty()) {
     cleanupTempDir();
+    if (cancelled) {
+      WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
+      if (cancelByPowerOrHome) return;
+      mappedInput.update(true);
+    }
     setError(cancelled ? "Download cancelled" : "Failed to download any chapter pages", State::CHAPTER_LIST);
     return;
   }
@@ -1192,7 +1445,16 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
   }
 
   // Fetch official MangaDex series cover art once per series while Wi-Fi is still connected.
-  ensureSeriesCoverDownloaded(&cancelled);
+  ensureSeriesCoverDownloaded(&cancelled, pollCancel);
+  if (cancelled) {
+    cleanupTempDir();
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+    if (cancelByPowerOrHome) return;
+    mappedInput.update(true);
+    setError("Download cancelled", State::CHAPTER_LIST);
+    return;
+  }
 
   // Phase 2: Disconnect Wi-Fi BEFORE image decoding to reclaim ~50+ KB heap on ESP32-C3!
   {
@@ -1208,6 +1470,13 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
   WiFi.disconnect(true);
   WiFi.mode(WIFI_OFF);
   delay(60);
+  if (pollCancel()) {
+    cleanupTempDir();
+    if (cancelByPowerOrHome) return;
+    mappedInput.update(true);
+    setError("Conversion cancelled", State::CHAPTER_LIST);
+    return;
+  }
 
   const uint16_t pageW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
   const uint16_t pageH = static_cast<uint16_t>(renderer.getScreenHeight() * 2);
@@ -1220,13 +1489,8 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
   const unsigned long packStartMs = millis();
   const bool built = neko::buildChapterXtc(
       downloadedFiles, kNekoTmpBmp, outXtcPath, xtcTitle, "MangaDex / Neko-Lite", pageW, pageH,
-      [this, &cancelled, packStartMs](size_t done, size_t total) {
-        resetTaskWatchdogIfSubscribed();
-        mappedInput.update();
-        if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-          cancelled = true;
-          return;
-        }
+      [this, &cancelled, &pollCancel, packStartMs](size_t done, size_t total) {
+        if (pollCancel()) return;
         char msg[64];
         snprintf(msg, sizeof(msg), "Packing HD page %u / %u to XTC...", static_cast<unsigned>(done),
                  static_cast<unsigned>(total));
@@ -1252,15 +1516,21 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
           progressTotal = static_cast<int>(total);
         }
         requestUpdateAndWait();
+        pollCancel();
       },
-      &cancelled, &packedPages);
+      &cancelled, &packedPages, cancelTrampoline, &cancelCtx);
 
   cleanupTempDir();
   if (!built || packedPages == 0) {
+    if (cancelled) {
+      if (cancelByPowerOrHome) return;
+      mappedInput.update(true);
+    }
     setError(cancelled ? "Conversion cancelled" : "Failed converting pages to XTC", State::CHAPTER_LIST);
     return;
   }
 
+  Xtc(outXtcPath, "/.crosspoint").clearCoverCache();
   library::markLibraryIndexDirty();
   scanDownloadedSeries();
   {
@@ -1287,6 +1557,8 @@ void NekoLiteActivity::doDownloadSeries() {
   };
 
   bool cancelled = false;
+  cancelByPowerOrHome = false;
+  lastCancelPollMs = 0;
   bool stoppedForLowSpace = false;
   int savedCount = 0;
   int alreadyOfflineCount = 0;
@@ -1366,14 +1638,16 @@ void NekoLiteActivity::doDownloadSeries() {
   size_t seriesDlPages = 0;
   bool coverChecked = false;
 
-  auto checkCancel = [&]() -> bool {
-    resetTaskWatchdogIfSubscribed();
-    mappedInput.update();
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      cancelled = true;
-    }
-    return cancelled;
+  auto checkCancel = [&]() -> bool { return pollDownloadCancel(cancelled); };
+  struct CancelPollCtx {
+    NekoLiteActivity* self;
+    bool* cancelled;
+  } cancelCtx{this, &cancelled};
+  auto cancelTrampoline = [](void* raw) -> bool {
+    auto* c = static_cast<CancelPollCtx*>(raw);
+    return c->self->pollDownloadCancel(*c->cancelled);
   };
+  lastCancelPollMs = 0;
 
   std::vector<std::string> handledPaths;
   std::vector<neko::MangaChapter> chunk;
@@ -1405,7 +1679,8 @@ void NekoLiteActivity::doDownloadSeries() {
 
     if (!coverChecked) {
       coverChecked = true;
-      ensureSeriesCoverDownloaded(&cancelled);
+      ensureSeriesCoverDownloaded(&cancelled, checkCancel);
+      if (cancelled) return;
     }
 
     cleanupTempDir();
@@ -1423,7 +1698,8 @@ void NekoLiteActivity::doDownloadSeries() {
       if (!hasRoomForAnotherChapter()) break;
       const auto& ch = batch[ci];
       const std::string outPath = neko::buildChapterXtcPath(selectedManga.title, ch.chapter, ch.id);
-      if (Storage.exists(outPath.c_str())) {
+      const uint16_t hdMinW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
+      if (neko::isOfflineChapterComplete(outPath, ch.pages, hdMinW)) {
         if (firstReadyPath.empty()) firstReadyPath = outPath;
         continue;
       }
@@ -1441,9 +1717,9 @@ void NekoLiteActivity::doDownloadSeries() {
       const unsigned long now = millis();
       if (lastAtHomeMs != 0 && (now - lastAtHomeMs) < kAtHomeMinIntervalMs) {
         const unsigned long waitMs = kAtHomeMinIntervalMs - (now - lastAtHomeMs);
-        for (unsigned long w = 0; w < waitMs; w += 50) {
+        for (unsigned long w = 0; w < waitMs; w += 25) {
           if (checkCancel()) break;
-          delay(50);
+          delay(25);
         }
         if (cancelled) break;
       }
@@ -1455,12 +1731,14 @@ void NekoLiteActivity::doDownloadSeries() {
       snprintf(badge, sizeof(badge), "Ch %d/%d", seenChapters, std::max(seenChapters, displayGoal));
       const std::string chTag = ch.chapter.empty() ? "Oneshot" : ("Ch. " + ch.chapter);
       updateSeriesUi(State::DOWNLOADING, badge, chTag + " — Contacting server...", 0, std::max<int>(1, ch.pages));
+      if (checkCancel()) break;
 
       // IMPORTANT (ESP32-C3 RAM safety): Never hold a PageSession TLS connection open
       // while calling fetchAtHomeServer(). Each chapter opens and closes its own session.
       neko::AtHomeInfo atHome;
       std::string err;
-      if (!neko::fetchAtHomeServer(ch.id, atHome, err)) {
+      if (!neko::fetchAtHomeServer(ch.id, atHome, err, checkCancel)) {
+        if (cancelled) break;
         LOG_ERR("NEKO", "Series batch: failed at-home for %s: %s", chTag.c_str(), err.c_str());
         unhandlePath(outPath);
         recordFailedPath(outPath);
@@ -1517,11 +1795,12 @@ void NekoLiteActivity::doDownloadSeries() {
           }
           updateSeriesUi(State::DOWNLOADING, badge, detail, static_cast<int>(pi), static_cast<int>(pages.size()),
                          metrics);
+          if (checkCancel()) break;
           char tmpPath[96];
           snprintf(tmpPath, sizeof(tmpPath), "%s/p%04u.img", chTmpDir, static_cast<unsigned>(pi));
           const uint64_t bytesBefore = pageSession.totalBytesDownloaded();
           const unsigned long pageStartMs = millis();
-          bool pageOk = downloadBestPage(pageSession, atHome, pi, tmpPath, &cancelled, err);
+          bool pageOk = downloadBestPage(pageSession, atHome, pi, tmpPath, &cancelled, err, checkCancel);
           if (!pageOk) {
             if (cancelled) break;
             if (!isWifiConnected() && !cancelled) {
@@ -1529,7 +1808,7 @@ void NekoLiteActivity::doDownloadSeries() {
               updateSeriesUi(State::DOWNLOADING, "Wi-Fi", "Reconnecting Wi-Fi...", static_cast<int>(pi),
                              static_cast<int>(pages.size()));
               if (reconnectWifiForBatch(&cancelled)) {
-                pageOk = downloadBestPage(pageSession, atHome, pi, tmpPath, &cancelled, err);
+                pageOk = downloadBestPage(pageSession, atHome, pi, tmpPath, &cancelled, err, checkCancel);
               }
               if (cancelled) break;
             }
@@ -1620,14 +1899,16 @@ void NekoLiteActivity::doDownloadSeries() {
               metrics = "Finalizing XTC...";
             }
             updateSeriesUi(State::CONVERTING, badge, detail, static_cast<int>(done), static_cast<int>(total), metrics);
+            checkCancel();
           },
-          &cancelled, &packedPages);
+          &cancelled, &packedPages, cancelTrampoline, &cancelCtx);
       batchDoneBefore += sc.files.size();
 
       // Immediately free SD scratch for this chapter
       Storage.removeDir(sc.tmpDir.c_str());
       if (built && neko::chapterDownloadMeetsCompleteness(packedPages, sc.files.size())) {
         savedCount++;
+        Xtc(sc.outXtcPath, "/.crosspoint").clearCoverCache();
         library::markLibraryIndexDirty();
         clearFailedPath(sc.outXtcPath);
         if (firstReadyPath.empty()) firstReadyPath = sc.outXtcPath;
@@ -1654,7 +1935,8 @@ void NekoLiteActivity::doDownloadSeries() {
       if (std::find(handledPaths.begin(), handledPaths.end(), outPath) != handledPaths.end()) {
         continue;
       }
-      if (Storage.exists(outPath.c_str())) {
+      const uint16_t hdMinW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
+      if (neko::isOfflineChapterComplete(outPath, ch.pages, hdMinW)) {
         handledPaths.push_back(outPath);
         if (firstReadyPath.empty()) firstReadyPath = outPath;
         alreadyOfflineCount++;
@@ -1693,15 +1975,17 @@ void NekoLiteActivity::doDownloadSeries() {
       updateSeriesUi(State::DOWNLOADING, badge, "Fetching next chapter list page...", 0, 1);
       int fetchedTotal = 0;
       std::string err;
-      auto st =
-          neko::fetchChapterList(selectedManga.id, kChapterPageSize, feedOffset, pageChapters, fetchedTotal, err);
+      auto st = neko::fetchChapterList(selectedManga.id, kChapterPageSize, feedOffset, pageChapters, fetchedTotal, err,
+                                       checkCancel);
+      if (cancelled) break;
       if (st != neko::ChapterFeedStatus::OK && !cancelled && !isWifiConnected()) {
         updateSeriesUi(State::DOWNLOADING, "Wi-Fi", "Reconnecting Wi-Fi for chapter list...", 0, 1);
         if (reconnectWifiForBatch(&cancelled)) {
-          st = neko::fetchChapterList(selectedManga.id, kChapterPageSize, feedOffset, pageChapters, fetchedTotal, err);
+          st = neko::fetchChapterList(selectedManga.id, kChapterPageSize, feedOffset, pageChapters, fetchedTotal, err,
+                                      checkCancel);
         }
       }
-      if (st != neko::ChapterFeedStatus::OK || pageChapters.empty()) {
+      if (cancelled || st != neko::ChapterFeedStatus::OK || pageChapters.empty()) {
         break;
       }
       if (fetchedTotal > 0) feedTotal = fetchedTotal;
@@ -1718,6 +2002,14 @@ void NekoLiteActivity::doDownloadSeries() {
   }
 
   cleanupTempDir();
+  if (cancelled) {
+    if (isWifiConnected()) {
+      WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
+    }
+    if (cancelByPowerOrHome) return;
+    mappedInput.update(true);
+  }
   scanDownloadedSeries();
 
   const int totalSkipped = alreadyOfflineCount + readSkippedCount;
@@ -1841,8 +2133,7 @@ void NekoLiteActivity::loop() {
       streamIgnoreConfirmRelease = false;
       {
         RenderLock lock(*this);
-        SETTINGS.mangaReadingLabels = SETTINGS.mangaReadingLabels ? 0 : 1;
-        SETTINGS.saveToFile();
+        neko::cycleAndSaveMangaLabelMode(1);
       }
       requestUpdate();
       return;
@@ -1882,24 +2173,23 @@ void NekoLiteActivity::loop() {
         requestUpdate();
         return;
       }
+      {
+        // Zoom steps returned above: a page's dwell runs across its panels, and it ends
+        // here, before the next page downloads.
+        RenderLock lock(*this);
+        streamDwell.leavePage(millis(), true);
+      }
       if (streamPageIdx + 1 < totalPages) {
         streamPageIdx++;
         ensureWifiThen(PendingAction::FETCH_STREAM_PAGE, selectedManga.title.c_str(), "Loading next page...");
       } else {
-        // End of chapter -> auto-mark read & return cleanly to Chapter list
+        // End of chapter -> auto-mark read & show the end-of-chapter summary
         const std::string chPath =
             neko::buildChapterXtcPath(selectedManga.title, selectedChapter.chapter, selectedChapter.id);
         if (readStore.setReadPath(chPath, true)) {
           readStore.save();
         }
-        Storage.remove(kNekoStreamBmp);
-        {
-          RenderLock lock(*this);
-          streamPageReady = false;
-          streamZoom.exitZoom();
-          state = State::CHAPTER_LIST;
-        }
-        requestUpdate();
+        enterStreamChapterEnd();
       }
       return;
     }
@@ -1915,6 +2205,10 @@ void NekoLiteActivity::loop() {
       }
       if (streamPageIdx > 0) {
         streamPageIdx--;
+        {
+          RenderLock lock(*this);
+          streamDwell.leavePage(millis(), false);
+        }
         ensureWifiThen(PendingAction::FETCH_STREAM_PAGE, selectedManga.title.c_str(), "Loading previous page...");
       } else {
         {
@@ -1923,6 +2217,54 @@ void NekoLiteActivity::loop() {
         }
         requestUpdate();
       }
+    }
+    return;
+  }
+
+  if (state == State::STREAM_CHAPTER_END) {
+    // As in the stream reader: the side button that turned pages forward (Down, or Up
+    // when the chapter ended zoomed in) continues, the other side button returns to the
+    // last page, and the front Left/Right move the selection. A page turner's Next
+    // click continues and must not also move the selection.
+    const auto continueSide = streamEndReversed ? navUp : navDown;
+    const auto otherSide = streamEndReversed ? navDown : navUp;
+    const bool remoteNext = mappedInput.remoteButton() == RemoteButton::Next;
+    chapterend::KeyFrame frame;
+    frame.confirmReleased = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
+    frame.continuePressed = mappedInput.wasPressed(continueSide) || remoteNext;
+    frame.continueReleased = mappedInput.wasReleased(continueSide) || remoteNext;
+    frame.previousTriggered = !remoteNext && mappedInput.wasPressed(navLeft);
+    frame.nextTriggered = !remoteNext && mappedInput.wasPressed(navRight);
+    frame.backShortReleased =
+        mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasReleased(otherSide);
+    const int optionCount = streamEndHasNext() ? 2 : 1;
+    switch (chapterend::routeMenuKeys(frame, streamEndContinueArmed)) {
+      case chapterend::MenuKey::Activate:
+        if (streamEndHasNext() && streamEndSelected == 0) {
+          continueToNextChapter();
+        } else {
+          leaveStreamToChapterList();
+        }
+        return;
+      case chapterend::MenuKey::LastPage:
+        // The final page is still decoded on SD: back to it without a download.
+        {
+          RenderLock lock(*this);
+          streamZoom.exitZoom();
+          state = State::STREAM_READER;
+        }
+        requestUpdate();
+        return;
+      case chapterend::MenuKey::Previous:
+        streamEndSelected = (streamEndSelected + optionCount - 1) % optionCount;
+        requestUpdate();
+        return;
+      case chapterend::MenuKey::Next:
+        streamEndSelected = (streamEndSelected + 1) % optionCount;
+        requestUpdate();
+        return;
+      case chapterend::MenuKey::None:
+        return;
     }
     return;
   }
@@ -1948,6 +2290,9 @@ void NekoLiteActivity::loop() {
     }
     if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
       if (actionSelected == 0) {
+        // Streaming picked from the list starts a new session; Continue on the
+        // end-of-chapter screen carries it instead.
+        streamCarry = chapterend::SessionCarry{};
         ensureWifiThen(PendingAction::START_STREAM, selectedManga.title.c_str(), "Connecting to page server...");
       } else if (actionSelected == 1) {
         ensureWifiThen(PendingAction::DOWNLOAD_CHAPTER, selectedManga.title.c_str(), "Preparing offline download...");
@@ -2028,6 +2373,11 @@ void NekoLiteActivity::loop() {
       requestUpdate();
       return;
     }
+    if (homeSelected == 4 && (mappedInput.wasPressed(navRight) || mappedInput.wasPressed(navLeft))) {
+      neko::cycleAndSaveMangaLabelMode(mappedInput.wasPressed(navLeft) ? -1 : 1);
+      requestUpdate();
+      return;
+    }
     if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
       if (homeSelected == 0) {
         launchSearchKeyboard();
@@ -2063,8 +2413,7 @@ void NekoLiteActivity::loop() {
         }
         requestUpdate();
       } else {
-        SETTINGS.mangaReadingLabels = SETTINGS.mangaReadingLabels ? 0 : 1;
-        SETTINGS.saveToFile();
+        neko::cycleAndSaveMangaLabelMode(1);
         requestUpdate();
       }
     }
@@ -2195,7 +2544,8 @@ void NekoLiteActivity::loop() {
       selectedChapter = chapterList[static_cast<size_t>(chapterSelected - 1)];
       const std::string localXtc =
           neko::buildChapterXtcPath(selectedManga.title, selectedChapter.chapter, selectedChapter.id);
-      if (Storage.exists(localXtc.c_str())) {
+      const uint16_t hdMinW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
+      if (neko::isOfflineChapterComplete(localXtc, selectedChapter.pages, hdMinW)) {
         openXtcInReader(localXtc);
       } else {
         actionSelected = 0;
@@ -2513,15 +2863,19 @@ void NekoLiteActivity::drawStreamOverlays(const bool isGrayDifferentialPass) con
     }
   }
 
-  // Subtle page & Wi-Fi indicator pill: top-left when reading labels are ON (zero overlap with bottom hints),
-  // bottom-left when reading labels are OFF.
+  const auto labelMode = neko::getMangaLabelMode();
+  if (labelMode == neko::MangaLabelMode::OFF) {
+    return;
+  }
+
+  // Subtle page & Wi-Fi indicator pill at top-left (zero overlap with bottom guides)
   char badge[48];
   snprintf(badge, sizeof(badge), "%u/%u%s · Wi-Fi", static_cast<unsigned>(streamPageIdx + 1),
            static_cast<unsigned>(streamAtHome.preferredPages().size()), isZoomed ? " · 2x" : "");
   const int bw = renderer.getTextWidth(SMALL_FONT_ID, badge) + 14;
   const int bh = renderer.getLineHeight(SMALL_FONT_ID) + 6;
   const int bx = 10;
-  const int by = SETTINGS.mangaReadingLabels ? 10 : (screenH - bh - 8);
+  const int by = 10;
   if (isGrayDifferentialPass) {
     renderer.fillRect(bx, by, bw, bh, true);
   } else {
@@ -2530,30 +2884,34 @@ void NekoLiteActivity::drawStreamOverlays(const bool isGrayDifferentialPass) con
     renderer.drawText(SMALL_FONT_ID, bx + 7, by + 3, badge, true);
   }
 
-  // Toggleable reading control labels (matching exact mapped front + side keys)
-  if (SETTINGS.mangaReadingLabels) {
-    const char* backLabel = isZoomed ? "1x" : "Back";
-    const char* confirmLabel = isZoomed ? "1x" : "2x Zoom";
-    const char* leftLabel = rtlActive ? "<" : "Prev";
-    const char* rightLabel = rtlActive ? ">" : "Next";
-    const char* sideLeft = "<";
-    const char* sideRight = ">";
-    const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
-    const auto hints = mappedInput.mapMenuHints(backLabel, confirmLabel, sideHoriz ? leftLabel : sideLeft,
-                                                sideHoriz ? rightLabel : sideRight, sideHoriz ? sideLeft : leftLabel,
-                                                sideHoriz ? sideRight : rightLabel);
-    GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
-    if (isGrayDifferentialPass) {
-      const int sbw = UITheme::getInstance().getMetrics().sideButtonHintsWidth + 6;
-      if (mappedInput.hasEdgeSideButtons()) {
-        renderer.fillRect(0, 150, sbw, 90, true);
-        renderer.fillRect(screenW - sbw, 150, sbw, 90, true);
-      } else {
-        renderer.fillRect(screenW - sbw, 300, sbw, 220, true);
-      }
+  // Reading control labels: Compact / Bottom Row (regular reader styles) or Full text labels
+  if (labelMode == neko::MangaLabelMode::COMPACT || labelMode == neko::MangaLabelMode::BOTTOM_ROW) {
+    const auto confirmIcon = isZoomed ? neko::MangaConfirmIcon::ZOOM_OUT : neko::MangaConfirmIcon::ZOOM_IN;
+    neko::drawCompactOrAlignedMangaGuides(renderer, mappedInput, labelMode, confirmIcon, isGrayDifferentialPass);
+    return;
+  }
+
+  const char* backLabel = isZoomed ? "1x" : "Back";
+  const char* confirmLabel = isZoomed ? "1x" : "2x Zoom";
+  const char* leftLabel = rtlActive ? "<" : "Prev";
+  const char* rightLabel = rtlActive ? ">" : "Next";
+  const char* sideLeft = "<";
+  const char* sideRight = ">";
+  const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+  const auto hints = mappedInput.mapMenuHints(backLabel, confirmLabel, sideHoriz ? leftLabel : sideLeft,
+                                              sideHoriz ? rightLabel : sideRight, sideHoriz ? sideLeft : leftLabel,
+                                              sideHoriz ? sideRight : rightLabel);
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  if (isGrayDifferentialPass) {
+    const int sbw = UITheme::getInstance().getMetrics().sideButtonHintsWidth + 6;
+    if (mappedInput.hasEdgeSideButtons()) {
+      renderer.fillRect(0, 150, sbw, 90, true);
+      renderer.fillRect(screenW - sbw, 150, sbw, 90, true);
     } else {
-      GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
+      renderer.fillRect(screenW - sbw, 300, sbw, 220, true);
     }
+  } else {
+    GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
   }
 }
 
@@ -2624,7 +2982,7 @@ void NekoLiteActivity::renderStreamedBmpPage() const {
       }
       bmp.close();
       drawStreamOverlays(false);
-      renderer.displayBuffer();
+      renderer.displayBufferScrub();
       return;
     }
 
@@ -2637,7 +2995,8 @@ void NekoLiteActivity::renderStreamedBmpPage() const {
     }
     uint8_t* row0 = twoRows.get();
     uint8_t* row1 = row0 + bmpRowBytes;
-    const bool absolute = renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported();
+    const bool directGray = renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Direct).supported();
+    const bool absolute = directGray || renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Absolute).supported();
 
     auto readBmpRow = [&](int sy, uint8_t* dst) -> bool {
       if (sy < 0 || sy >= bmpH) return false;
@@ -2678,6 +3037,24 @@ void NekoLiteActivity::renderStreamedBmpPage() const {
         }
       }
     };
+
+    if (directGray && renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Direct, HalDisplay::FAST_REFRESH)) {
+      for (const auto mode : {GfxRenderer::GRAYSCALE_LSB, GfxRenderer::GRAYSCALE_MSB}) {
+        renderer.clearScreen(0xFF);
+        renderer.setRenderMode(mode);
+        drawDownsampledPass(mode);
+        drawStreamOverlays(false);
+        if (mode == GfxRenderer::GRAYSCALE_LSB) {
+          renderer.copyGrayscaleLsbBuffers();
+        } else {
+          renderer.copyGrayscaleMsbBuffers();
+        }
+      }
+      renderer.displayGrayBuffer();
+      renderer.setRenderMode(GfxRenderer::BW);
+      bmp.close();
+      return;
+    }
 
     renderer.setRenderMode(GfxRenderer::BW);
     renderer.clearScreen();
@@ -2778,7 +3155,7 @@ void NekoLiteActivity::renderStreamedBmpPage() const {
   bmp.close();
 
   drawStreamOverlays(false);
-  renderer.displayBuffer();
+  renderer.displayBufferScrub();
 }
 
 void NekoLiteActivity::drawHeader(const Rect& safe, const char* title, const std::string& rightBadge) const {
@@ -2808,6 +3185,7 @@ void NekoLiteActivity::drawMenuButtonHints(const char* backLabel, const char* co
 void NekoLiteActivity::render(RenderLock&&) {
   if (state == State::STREAM_READER) {
     renderStreamedBmpPage();
+    streamDwell.pageShown(millis());
     return;
   }
 
@@ -2816,6 +3194,54 @@ void NekoLiteActivity::render(RenderLock&&) {
   const int contentW = safe.width - kOuterX * 2;
   const int bodyTop = safe.y + 8 + renderer.getLineHeight(UI_12_FONT_ID) + 22;
   const int bodyBottom = safe.y + safe.height - 54;
+
+  if (state == State::STREAM_CHAPTER_END) {
+    drawHeader(safe, selectedManga.title.c_str(), "");
+    int y = bodyTop;
+    UITheme::drawCenteredText(renderer, safe, UI_12_FONT_ID, y, tr(STR_EOB_END_OF_CHAPTER), true, EpdFontFamily::BOLD);
+    y += renderer.getLineHeight(UI_12_FONT_ID) + 4;
+    const std::string finished =
+        renderer.truncatedText(UI_10_FONT_ID, formatChapterRowLabel(selectedChapter).c_str(), contentW);
+    UITheme::drawCenteredText(renderer, safe, UI_10_FONT_ID, y, finished.c_str());
+    y += renderer.getLineHeight(UI_10_FONT_ID) + 18;
+    chapterend::drawSummary(renderer, safe, y, streamEndLines);
+    y += chapterend::summaryHeight(renderer, streamEndLines) + 24;
+
+    const bool hasNext = streamEndHasNext();
+    const int optionCount = hasNext ? 2 : 1;
+    const int rowH = 58;
+    for (int i = 0; i < optionCount && y + rowH <= bodyBottom + 6; ++i) {
+      const bool sel = i == streamEndSelected;
+      const bool isNext = hasNext && i == 0;
+      if (sel) {
+        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 8, Color::Black);
+      } else {
+        renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 2, 8, true);
+      }
+      const char* title = isNext ? tr(STR_CHAPTER_END_NEXT_CHAPTER) : tr(STR_CHAPTER_END_BACK_TO_CHAPTERS);
+      const std::string label = renderer.truncatedText(UI_10_FONT_ID, title, contentW - 24, EpdFontFamily::BOLD);
+      renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, label.c_str(), !sel, EpdFontFamily::BOLD);
+      if (isNext && streamNextIndex < chapterList.size()) {
+        const std::string next = renderer.truncatedText(
+            SMALL_FONT_ID, formatChapterRowLabel(chapterList[streamNextIndex]).c_str(), contentW - 24);
+        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, next.c_str(), !sel);
+      }
+      y += rowH;
+    }
+
+    const bool onNext = hasNext && streamEndSelected == 0;
+    // Side buttons: Continue on the one that was turning pages forward, Last page on the
+    // other; front Left/Right move the selection (see the STREAM_CHAPTER_END input).
+    const char* continueLabel = onNext ? tr(STR_EOB_CONTINUE) : tr(STR_SELECT);
+    const char* upLabel = streamEndReversed ? continueLabel : tr(STR_EOB_LAST_PAGE);
+    const char* downLabel = streamEndReversed ? tr(STR_EOB_LAST_PAGE) : continueLabel;
+    const auto hints = mappedInput.mapMenuHints(tr(STR_BACK), tr(STR_OPEN), upLabel, downLabel, tr(STR_DIR_UP),
+                                                tr(STR_DIR_DOWN));
+    GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+    GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
+    renderer.displayBuffer();
+    return;
+  }
 
   if (state == State::HOME) {
     char badge[32];
@@ -2843,15 +3269,14 @@ void NekoLiteActivity::render(RenderLock&&) {
                totalDownloadedChapters, neko::formatByteSize(totalMangaBytes).c_str());
     }
 
-    const bool labelsOn = SETTINGS.mangaReadingLabels != 0;
+    const auto labelMode = neko::getMangaLabelMode();
+    const std::string labelTitle = std::string("Reading Labels: ") + neko::mangaLabelModeName(labelMode);
     const HomeRow rows[5] = {
         {"Search MangaDex...", searchQuery.empty() ? "Find any manga by title (Wi-Fi)" : ("Last: " + searchQuery)},
         {"Latest Readable (EN)", "Directly hosted English chapters (Wi-Fi)"},
         {"Starred Books", savedSub},
         {"Downloads", dlSub},
-        {labelsOn ? "Reading Control Labels: On" : "Reading Control Labels: Off",
-         labelsOn ? "Show button labels while reading (or hold Select)"
-                  : "Hide labels for full-screen art (hold Select to show)"},
+        {labelTitle, neko::mangaLabelModeSubtitle(labelMode)},
     };
 
     const int cardH = 74;
@@ -3077,13 +3502,34 @@ void NekoLiteActivity::render(RenderLock&&) {
     const std::string localXtc =
         neko::buildChapterXtcPath(selectedManga.title, selectedChapter.chapter, selectedChapter.id);
     const bool isRead = readStore.isReadPath(localXtc);
+    const bool partialOnSd = Storage.exists(localXtc.c_str());
+    const uint16_t hdMinW = static_cast<uint16_t>(renderer.getScreenWidth() * 2);
+    uint16_t localW = 0, localH = 0;
+    const uint16_t localPages = partialOnSd ? neko::readXtcPageCount(localXtc, &localW, &localH) : 0;
+    const bool isLowResOnSd = partialOnSd && localPages > 0 && localW > 0 && localW < hdMinW;
+    char dlSub[80];
+    if (isLowResOnSd) {
+      snprintf(dlSub, sizeof(dlSub), "Local file is low-res (%ux%u) — upgrade to 2x HD",
+               static_cast<unsigned>(localW), static_cast<unsigned>(localH));
+    } else if (partialOnSd) {
+      if (localPages > 0) {
+        snprintf(dlSub, sizeof(dlSub), "Local file has %u/%u pages — redownload full 2x HD",
+                 static_cast<unsigned>(localPages), static_cast<unsigned>(selectedChapter.pages));
+      } else {
+        snprintf(dlSub, sizeof(dlSub), "Local .xtc is incomplete/damaged — redownload 2x HD");
+      }
+    } else {
+      snprintf(dlSub, sizeof(dlSub), "Save 2x HD .xtc to SD for crisp offline zoom");
+    }
     struct ActRow {
       const char* title;
       const char* sub;
     };
     const ActRow rows[4] = {
         {"Read over Wi-Fi", "Stream 2x HD live with grayscale & native zoom"},
-        {"Download for Later (.xtc)", "Save 2x HD .xtc to SD for crisp offline zoom"},
+        {isLowResOnSd ? "Upgrade to 2x HD (.xtc)"
+                      : (partialOnSd ? "Redownload Incomplete (.xtc)" : "Download for Later (.xtc)"),
+         dlSub},
         {isRead ? "Mark as Unread" : "Mark as Read",
          isRead ? "Clear read badge for this chapter" : "Mark finished so batch downloads skip it"},
         {starred ? "Remove Star" : "Star This Book",

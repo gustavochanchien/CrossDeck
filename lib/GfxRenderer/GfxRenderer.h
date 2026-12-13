@@ -165,6 +165,8 @@ class GfxRenderer {
   // per-pixel rotation, no per-pixel RMW.
   template <Color color>
   void fillRectImpl(int x, int y, int width, int height, DitherMode mode = DitherMode::Replace) const;
+  void blitScaledRowDirectFb(const uint8_t* outputRow, int cropPixX, int bmpXEnd, int x, int screenY, bool isScaled,
+                             uint32_t scaleFp, int clipMinX, int clipMaxX, const int8_t valAction[4]) const;
 
  public:
   explicit GfxRenderer(HalDisplay& halDisplay)
@@ -266,6 +268,7 @@ class GfxRenderer {
   int getScreenHeight() const;
   void tapToLogical(float nx, float ny, int& outX, int& outY) const;
   void displayBuffer(HalDisplay::RefreshMode refreshMode = HalDisplay::FAST_REFRESH) const;
+  void displayBufferScrub() const;
   // Compatibility wrapper for apps requesting a regional update; delegates to full-frame refresh.
   void displayRegion(int, int, int, int, HalDisplay::RefreshMode refreshMode = HalDisplay::FAST_REFRESH) const {
     displayBuffer(refreshMode);
@@ -375,6 +378,10 @@ class GfxRenderer {
   bool drawBitmap(const Bitmap& bitmap, int x, int y, int maxWidth, int maxHeight, float cropX = 0, float cropY = 0,
                   bool whiteAsTransparent = false) const;
   bool drawBitmap1Bit(const Bitmap& bitmap, int x, int y, int maxWidth, int maxHeight) const;
+  // Direct byte-plane blit for full-screen Portrait 2-bit XTH pages; returns false when
+  // orientation, geometry, clipping, or strip targeting requires per-pixel fallback.
+  bool drawXthPortraitPlane(const uint8_t* plane1, const uint8_t* plane2, uint16_t pageWidth, uint16_t pageHeight,
+                            RenderMode mode) const;
   // Counter-invert content images in the logical framebuffer so output-level
   // dark mode leaves their original polarity unchanged.
   void preserveImagePolarity(int x, int y, int width, int height) const;

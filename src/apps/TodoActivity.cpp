@@ -41,8 +41,8 @@ int TodoActivity::totalRows() const {
 }
 
 void TodoActivity::loop() {
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-    finishAfterBackPress();
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    finish();
     return;
   }
 
@@ -77,7 +77,7 @@ void TodoActivity::loop() {
   }
 
   const bool isClearRow = (doneCount > 0 && selectedIdx == static_cast<int>(list.items.size()));
-  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     if (isClearRow) {
       todo::clearCompleted();
       reload();

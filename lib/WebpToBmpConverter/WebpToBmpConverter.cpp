@@ -779,7 +779,8 @@ bool WebpToBmpConverter::probeDimensions(HalFile& webpFile, int& outWidth, int& 
 
 bool WebpToBmpConverter::webpFileToBmpStreamInternal(HalFile& webpFile, Print& bmpOut, int targetWidth,
                                                      int targetHeight, bool oneBit, bool crop,
-                                                     bool originalThresholds, bool mangaMode) {
+                                                     bool originalThresholds, bool mangaMode,
+                                                     bool (*shouldCancel)(void*), void* cancelCtx) {
   Vp8ContainerInfo info;
   if (!parseWebpContainer(webpFile, info)) return false;
 
@@ -830,6 +831,10 @@ bool WebpToBmpConverter::webpFileToBmpStreamInternal(HalFile& webpFile, Print& b
   memset(aboveNzV.get(), 0, static_cast<size_t>(mbW) * 2);
 
   for (int mbY = 0; mbY < mbH; ++mbY) {
+    if (shouldCancel && shouldCancel(cancelCtx)) {
+      LOG_DBG("WEBP", "Cancelled WebP decode at macroblock row %d/%d", mbY, mbH);
+      return false;
+    }
     Vp8BoolDecoder& tok = st->tokenParts[mbY & (st->numTokenParts - 1)];
 
     uint8_t leftBModes[4] = {vp8::B_DC_PRED, vp8::B_DC_PRED, vp8::B_DC_PRED, vp8::B_DC_PRED};
@@ -1046,6 +1051,8 @@ bool WebpToBmpConverter::webpFileToBmpStream(HalFile& webpFile, Print& bmpOut, b
 }
 
 bool WebpToBmpConverter::webpFileTo1BitBmpStreamWithSize(HalFile& webpFile, Print& bmpOut, int targetMaxWidth,
-                                                         int targetMaxHeight, bool crop, bool mangaMode) {
-  return webpFileToBmpStreamInternal(webpFile, bmpOut, targetMaxWidth, targetMaxHeight, true, crop, false, mangaMode);
+                                                         int targetMaxHeight, bool crop, bool mangaMode,
+                                                         bool (*shouldCancel)(void*), void* cancelCtx) {
+  return webpFileToBmpStreamInternal(webpFile, bmpOut, targetMaxWidth, targetMaxHeight, true, crop, false, mangaMode,
+                                     shouldCancel, cancelCtx);
 }

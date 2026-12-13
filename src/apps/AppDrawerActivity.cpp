@@ -226,7 +226,12 @@ void AppDrawerActivity::launchSelected() {
 
 void AppDrawerActivity::loop() {
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-    finishAfterBackPress();
+    // The drawer is always the root screen (goToAppDrawer replaces): go Home
+    // onto its Apps entry. A plain finish() pops it first, so Home could not
+    // tell where Back came from. Suppress the release, which on Home would
+    // reopen the last book.
+    mappedInput.suppressNextBackRelease();
+    onGoHome(HomeMenuItem::APPS);
     return;
   }
 

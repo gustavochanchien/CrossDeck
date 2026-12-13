@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "MappedInputManager.h"
+#include "AppsGlyph.h"
 #include "UITheme.h"
 #include "icons/blocks.h"
 #include "icons/book.h"
@@ -290,10 +291,13 @@ void CoverGridHomeUi::drawGrid(UiScreen& screen) {
 }
 
 void CoverGridHomeUi::drawTabs(UiScreen& screen, fui::Rect rect) {
-  static constexpr const uint8_t* ICONS[] = {FolderIcon, LibraryIcon, BlocksIcon, TransferIcon, Settings2Icon};
+  // Same order as HomeActivity's menu: Files, Library, Apps, [Plugins/OPDS], Transfer, Settings.
+  static constexpr const uint8_t* ICONS[] = {FolderIcon, LibraryIcon, nullptr, BlocksIcon, TransferIcon, Settings2Icon};
+  static constexpr int APPS_TAB = 2;
+  static constexpr int SLOT_TAB = 3;
   int count = 0;
-  for (int i = 0; i < 5; ++i) {
-    if (i == 2 && slotTab == SlotTab::NONE) continue;
+  for (int i = 0; i < 6; ++i) {
+    if (i == SLOT_TAB && slotTab == SlotTab::NONE) continue;
     auto& tab = tabItems[count];
     tab.value = books->size() + count;
     tab.selected = selected == tab.value;
@@ -310,8 +314,12 @@ void CoverGridHomeUi::drawTabs(UiScreen& screen, fui::Rect rect) {
   tabs.iconPainter = [](fui::DrawTarget&, fui::Rect iconRect, const fui::TabItem& tab, uint8_t, void* user) {
     const auto& self = *static_cast<CoverGridHomeUi*>(user);
     const int index = tab.value - static_cast<int>(self.books->size());
-    const int icon = self.slotTab == SlotTab::NONE && index >= 2 ? index + 1 : index;
-    const uint8_t* bitmap = icon == 2 && self.slotTab == SlotTab::OPDS ? BookIcon : ICONS[icon];
+    const int icon = self.slotTab == SlotTab::NONE && index >= SLOT_TAB ? index + 1 : index;
+    if (icon == APPS_TAB) {
+      drawAppsGlyph(self.renderer, iconRect.x, iconRect.y, true);
+      return true;
+    }
+    const uint8_t* bitmap = icon == SLOT_TAB && self.slotTab == SlotTab::OPDS ? BookIcon : ICONS[icon];
     self.renderer.drawIcon(bitmap, iconRect.x, iconRect.y, iconRect.width);
     return true;
   };

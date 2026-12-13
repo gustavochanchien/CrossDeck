@@ -139,16 +139,23 @@ int RoundedRaffTheme::getMenuRowHeight(const GfxRenderer& renderer) const {
   return renderer.getLineHeight(kTitleFontId) + 20;  // 10px top + 10px bottom
 }
 
+menufit::Rows RoundedRaffTheme::menuRows(const GfxRenderer& renderer, const Rect rect, const int count) const {
+  return menufit::fit(rect.y, rect.height, count, getMenuRowHeight(renderer), kSelectableRowGap,
+                      renderer.getLineHeight(kTitleFontId) + 8);
+}
+
 void RoundedRaffTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
                                       const std::function<std::string(int index)>& buttonLabel,
                                       const std::function<UIIcon(int index)>& rowIcon) const {
   (void)rowIcon;
   const int sidePadding = RoundedRaffMetrics::values.contentSidePadding;
   const int rowX = rect.x + sidePadding;
-  const int rowHeight = getMenuRowHeight(renderer);  // shared with HomeActivity's touch grid
+  const menufit::Rows rows = menuRows(renderer, rect, buttonCount);  // shared with HomeActivity's touch grid
+  const int rowHeight = rows.rowHeight;
   const int rowGap = kSelectableRowGap;
-  const int rowStep = rowHeight + rowGap;
-  const int pageItems = std::max(1, rect.height / rowStep);
+  const int rowStep = rows.pitch;
+  // Pages only when even the shrunk rows cannot fit; the last row needs no trailing gap.
+  const int pageItems = std::max(1, (rect.height + rowGap) / rowStep);
   const int safeSelectedIndex = std::max(0, selectedIndex);
   const int pageStartIndex = (safeSelectedIndex / pageItems) * pageItems;
   const int menuTop = rect.y;

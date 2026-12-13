@@ -1,0 +1,15 @@
+{
+  "name": "Fb2",
+  "version": "1.0.0",
+  "description": "Streaming FB2 (FictionBook 2) to unpacked EPUB package converter, adapted from InkPointX (MIT)",
+  "build": {
+    "srcDir": "."
+  },
+  "dependencies": {
+    "expat": "*",
+    "hal": "*",
+    "Logging": "*",
+    "Memory": "*",
+    "Serialization": "*"
+  }
+}

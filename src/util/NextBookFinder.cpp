@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "CrossPointSettings.h"
+#include "util/LibrarySeriesHelper.h"
 
 namespace {
 constexpr size_t NAME_BUFFER_SIZE = 500;
@@ -49,7 +50,7 @@ std::vector<std::string> NextBookFinder::findNextBooks(const std::string& curren
   // allocation here would abort like any STL growth in this codebase; the reserve
   // below makes vector growth a single up-front allocation.
   result.reserve(maxCount + 1);
-  const auto less = [](const std::string& a, const std::string& b) { return FsHelpers::naturalLess(a, b); };
+  const auto less = [](const std::string& a, const std::string& b) { return library::chapterNameNaturalLess(a, b); };
 
   for (auto file = dir.openNextFile(); file; file = dir.openNextFile()) {
     if (file.isDirectory()) {
@@ -65,7 +66,7 @@ std::vector<std::string> NextBookFinder::findNextBooks(const std::string& curren
     std::string name{nameBuffer.get()};
     // Keep only files ordering strictly after the current one; equal names (the book
     // itself, or a case-variant of it) compare "not less" both ways and drop out here.
-    if (!FsHelpers::naturalLess(currentName, name)) {
+    if (!library::chapterNameNaturalLess(currentName, name)) {
       continue;
     }
     // Bounded insertion sort: keep the maxCount lowest-ordering candidates

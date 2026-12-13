@@ -6,6 +6,7 @@
 
 #include "activities/Activity.h"
 #include "components/UITheme.h"
+#include "util/ChapterEndStats.h"
 #include "util/MangaDexClient.h"
 #include "util/MangaZoom.h"
 #include "util/NekoReadStore.h"
@@ -23,6 +24,11 @@ class NekoLiteActivity final : public Activity {
 
   void onEnter() override;
   void onExit() override;
+  void prepareForSleep() override { enteringSleep = true; }
+  bool handleHomeGesture() override {
+    onGoHome();
+    return true;
+  }
   void loop() override;
   void render(RenderLock&&) override;
 
@@ -46,6 +52,7 @@ class NekoLiteActivity final : public Activity {
     DOWNLOADED_CHAPTERS,
     DOWNLOADED_CHAPTER_ACTION,
     STREAM_READER,
+    STREAM_CHAPTER_END,
     LOADING,
     DOWNLOADING,
     CONVERTING,
@@ -143,6 +150,25 @@ class NekoLiteActivity final : public Activity {
   bool streamPageReady = false;
   bool streamIgnoreConfirmRelease = false;
 
+  // End of a streamed chapter (STREAM_CHAPTER_END): a reading summary and Next chapter /
+  // Back to chapters, with the front Right button continuing (chapterend::routeMenuKeys).
+  // streamDwell times the chapter being streamed; streamCarry holds the session's earlier
+  // chapters, continued from this screen. Main task only, except streamDwell.pageShown()
+  // on the render task: every streamDwell access holds the RenderLock.
+  chapterend::DwellTimer streamDwell;
+  chapterend::SessionCarry streamCarry;
+  chapterend::Lines streamEndLines;
+  size_t streamNextIndex = 0;  // chapterList index of the next chapter; size() when it is not loaded
+  bool streamNextOnNextPage = false;
+  int streamEndSelected = 0;
+  bool streamEndContinueArmed = false;
+  // Zoom (right-to-left turns, Up advancing) was on when the chapter ended: Up continues.
+  bool streamEndReversed = false;
+  // Set by Continue when the next chapter is on the next chapter-feed page: the fetch
+  // then streams the first chapter after streamFinishedChapter.
+  bool autoStreamAfterFetch = false;
+  std::string streamFinishedChapter;
+
   std::vector<SavedSeries> savedLibrary;
   neko::NekoReadStore readStore;
 
@@ -171,6 +197,9 @@ class NekoLiteActivity final : public Activity {
   std::string cachedWifiPass;
   bool wifiUsed = false;
   bool restartingToReader = false;
+  bool enteringSleep = false;
+  bool cancelByPowerOrHome = false;
+  unsigned long lastCancelPollMs = 0;
 
   // SD-card-only persistence (/.crossink/neko/library.json, read_state.txt, /Manga/*/*.xtc)
   void loadSavedLibrary();
@@ -200,14 +229,21 @@ class NekoLiteActivity final : public Activity {
   void runPendingAction();
   void doFetchMangaList();
   void doFetchChapters();
+  bool pollDownloadCancel(bool& cancelled);
   bool downloadBestPage(neko::PageSession& session, const neko::AtHomeInfo& atHome, size_t pageIdx,
-                        const std::string& destPath, const bool* cancelFlag, std::string& outErr) const;
+                        const std::string& destPath, const bool* cancelFlag, std::string& outErr,
+                        const std::function<bool()>& shouldCancel = {}) const;
   void refreshSeriesCoverCaches(const std::string& seriesDirPath) const;
-  void ensureSeriesCoverDownloaded(const bool* cancelFlag);
+  void ensureSeriesCoverDownloaded(const bool* cancelFlag, const std::function<bool()>& shouldCancel = {});
   void doDownloadAndConvertChapter();
   void doDownloadSeries();
   void doStartStream();
   void doFetchStreamPage();
+
+  void enterStreamChapterEnd();
+  bool streamEndHasNext() const { return streamNextIndex < chapterList.size() || streamNextOnNextPage; }
+  void continueToNextChapter();
+  void leaveStreamToChapterList();
 
   void drawStreamOverlays(bool isGrayDifferentialPass) const;
   void renderStreamedBmpPage() const;

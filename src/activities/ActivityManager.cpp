@@ -40,6 +40,7 @@
 #include "util/BmpViewerActivity.h"
 #include "util/FrontlightPanelActivity.h"
 #include "util/FullScreenMessageActivity.h"
+#include "util/BootDiag.h"
 
 static portMUX_TYPE activityManagerSpinlock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -111,6 +112,7 @@ void ActivityManager::renderTaskLoop() {
                 static_cast<unsigned long>((bench.drawUs + bench.epdUs) / 1000u));
       }
       paintedVisit.store(renderingVisit, std::memory_order_release);
+      anyFramePainted.store(true, std::memory_order_release);
     }
     // Notify any task blocked in requestUpdateAndWait() that the render is done.
     TaskHandle_t waiter = nullptr;
@@ -230,6 +232,8 @@ void ActivityManager::loop() {
         stackActivities.pop_back();
         mappedInput.setActiveControlScope(
             AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
+        BootDiag::noteScreen(currentActivity ? currentActivity->name.c_str() : "");
+        mappedInput.quarantineHeldButtons();
         LOG_DBG("ACT", "Popped from activity stack, new size = %zu", stackActivities.size());
         // Handle result if necessary
         if (currentActivity->resultHandler) {
@@ -278,6 +282,8 @@ void ActivityManager::loop() {
       mappedInput.setActiveControlScope(
           AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
       renderer.suppressFastUiForNextRefresh();
+      BootDiag::noteScreen(currentActivity ? currentActivity->name.c_str() : "");
+      mappedInput.quarantineHeldButtons();
 
       lock.unlock();  // onEnter may acquire its own lock
       currentActivity->onEnter();
@@ -450,6 +456,8 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
       initialMenuItem = HomeMenuItem::FILE_TRANSFER;
     } else if (activityName == "Settings" || activityName == "SettingsList") {
       initialMenuItem = HomeMenuItem::SETTINGS_MENU;
+    } else if (activityName == "AppDrawer") {
+      initialMenuItem = HomeMenuItem::APPS;
     }
   }
   // EEGO A4: after a gray reader page, a fast refresh leaves the page ghosting
