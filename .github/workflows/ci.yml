@@ -61,6 +61,8 @@ jobs:
           python3 test/scripts/test_free_books.py
           python3 test/scripts/test_deck_home_file_transfer.py
           python3 test/scripts/test_weather_opt_in.py
+          # I18nKeys.h is generated (gitignored); the firmware build normally creates it.
+          python3 scripts/gen_i18n.py lib/I18n/translations lib/I18n/
           python3 test/scripts/test_efficient_mode.py
 
       - name: Validate translations & built-in UI font glyph coverage
