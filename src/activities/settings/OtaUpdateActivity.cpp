@@ -11,6 +11,25 @@
 #include "fontIds.h"
 #include "network/OtaUpdater.h"
 
+namespace {
+
+// Extra line under "Update failed" for errors the user can act on; nullptr
+// keeps the generic heading alone.
+const char* failureDetail(const OtaUpdater::OtaUpdaterError err) {
+  switch (err) {
+    case OtaUpdater::WRONG_DEVICE_ERROR:
+      return tr(STR_FIRMWARE_WRONG_DEVICE);
+    case OtaUpdater::LOW_MEMORY_ERROR:
+      return tr(STR_UPDATE_LOW_MEMORY);
+    case OtaUpdater::VERIFY_ERROR:
+      return tr(STR_UPDATE_VERIFY_FAILED);
+    default:
+      return nullptr;
+  }
+}
+
+}  // namespace
+
 void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
   if (!success) {
     LOG_ERR("OTA", "WiFi connection failed, exiting");
@@ -41,6 +60,7 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
     LOG_DBG("OTA", "Update check failed: %d", res);
     {
       RenderLock lock(*this);
+      failedDetail = failureDetail(res);
       state = FAILED;
     }
     return;
@@ -192,7 +212,7 @@ void OtaUpdateActivity::runUpdateInstall() {
     LOG_DBG("OTA", "Update failed: %d", res);
     {
       RenderLock lock(*this);
-      failedDetail = res == OtaUpdater::WRONG_DEVICE_ERROR ? tr(STR_FIRMWARE_WRONG_DEVICE) : nullptr;
+      failedDetail = failureDetail(res);
       state = FAILED;
     }
     requestUpdate();
