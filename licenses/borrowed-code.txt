@@ -393,7 +393,7 @@ ON AN "AS IS" BASIS, AND THE COPYRIGHT HOLDER HAS NO OBLIGATION TO
 PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 
 
-========================================================================
+=================================================================
 InkPointX (field diagnostics and X3 display-driver fixes)
 Source: https://github.com/yokki-vans/InkPointX
         https://github.com/yokki-vans/community-sdk (branch inkpointx-v2.2)
@@ -405,6 +405,9 @@ own storage, HAL and FreeInk SDK APIs.
 
 =======
 InkPointX (reading stats)
+=======
+========================================================================
+InkPointX (library and sleep utilities)
 Source: https://github.com/yokki-vans/InkPointX
 ========================================================================
 

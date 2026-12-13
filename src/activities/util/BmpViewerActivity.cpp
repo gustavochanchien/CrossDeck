@@ -18,6 +18,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
+#include "util/SleepImageInstaller.h"
 
 namespace {
 constexpr char CUSTOM_SLEEP_ROOT_BMP[] = "/sleep.bmp";
@@ -102,8 +103,9 @@ void BmpViewerActivity::loadSiblingImages() {
 }
 
 bool BmpViewerActivity::canSetSleepCover() const {
+  // PNG: copied as a transparent overlay in overlay modes, converted to /sleep.bmp otherwise.
   return FsHelpers::hasBmpExtension(filePath) || FsHelpers::hasJpgExtension(filePath) ||
-         (overlaySleepMode() && FsHelpers::hasPngExtension(filePath));
+         FsHelpers::hasPngExtension(filePath);
 }
 
 bool BmpViewerActivity::renderImage() {
@@ -403,6 +405,9 @@ void BmpViewerActivity::doSetSleepCover() {
 
   if (jpeg) {
     success = saveJpegSleepCover();
+  } else if (!transparentMode && FsHelpers::hasPngExtension(filePath)) {
+    const bool crop = SETTINGS.sleepScreenCoverMode == CrossPointSettings::SLEEP_SCREEN_COVER_MODE::CROP;
+    success = SleepImageInstaller::install(filePath, crop);
   } else if (!success) {
     auto buffer = makeUniqueNoThrow<uint8_t[]>(COPY_BUFFER_SIZE);
     if (!buffer) {

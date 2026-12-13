@@ -33,6 +33,7 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
 
   static constexpr StrId OFF_ON_VALUES[] = {StrId::STR_STATE_OFF, StrId::STR_STATE_ON};
   static constexpr StrId COVER_MODE_VALUES[] = {StrId::STR_FIT, StrId::STR_CROP};
+  static constexpr StrId SLEEP_REFRESH_VALUES[] = {StrId::STR_SLEEP_REFRESH_FAST, StrId::STR_SLEEP_REFRESH_COMPLETE};
   static constexpr StrId COVER_FILTER_VALUES[] = {StrId::STR_NONE_OPT, StrId::STR_FILTER_CONTRAST, StrId::STR_INVERTED};
   static constexpr StrId HIDE_BATTERY_VALUES[] = {StrId::STR_NEVER, StrId::STR_IN_READER, StrId::STR_ALWAYS};
   static constexpr StrId REFRESH_FREQ_VALUES[] = {StrId::STR_PAGES_1,  StrId::STR_PAGES_5,  StrId::STR_PAGES_10,
@@ -93,6 +94,9 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                                COVER_MODE_VALUES, "sleepScreenCoverMode", StrId::STR_CAT_DISPLAY));
   emit(SettingInfo::StaticEnum(StrId::STR_SLEEP_COVER_FILTER, &CrossPointSettings::sleepScreenCoverFilter,
                                COVER_FILTER_VALUES, "sleepScreenCoverFilter", StrId::STR_CAT_DISPLAY));
+  // Persisted on every board; isHiddenOnDevice() drops it where Fast and Complete are the same clean.
+  emit(SettingInfo::StaticEnum(StrId::STR_SLEEP_SCREEN_REFRESH, &CrossPointSettings::sleepScreenRefresh,
+                               SLEEP_REFRESH_VALUES, "sleepScreenRefresh", StrId::STR_CAT_DISPLAY));
   emit(SettingInfo::StaticEnum(StrId::STR_QUICK_RESUME_TIMEOUT, &CrossPointSettings::quickResumeSleepScreen,
                                OFF_ON_VALUES, "quickResumeSleepScreen", StrId::STR_CAT_DISPLAY));
   emit(SettingInfo::StaticEnum(StrId::STR_HIDE_BATTERY, &CrossPointSettings::hideBatteryPercentage,
