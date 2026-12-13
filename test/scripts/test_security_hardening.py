@@ -482,6 +482,11 @@ def check_static_security_invariants() -> None:
     assert "#define WOLFSSL_ALT_CERT_CHAINS" in wolfssl_patch, (
         "scripts/patch_wolfssl.py must define WOLFSSL_ALT_CERT_CHAINS for cross-signed chains (e.g. archive.org, gutenberg.org)."
     )
+    for define, reason in (
+        ("WOLFSSL_SHA384", "ecdsa-with-SHA384 chains (gutendex.com, api.mangadex.org) fail with HASH_TYPE_E -232"),
+        ("WOLFSSL_SP_384", "fast-math P-384 makes the MangaDex handshake outlast its ~5 s edge timeout on ESP32-C3"),
+    ):
+        assert f"#define {define}" in wolfssl_patch, f"scripts/patch_wolfssl.py must define {define}: {reason}."
 
     # OTA updater must enforce GitHub host allow-list and mandatory SHA-256 verification
     ota_cpp = strip_cpp_comments((ROOT / "src/network/OtaUpdater.cpp").read_text(encoding="utf-8"))
