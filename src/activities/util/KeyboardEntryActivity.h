@@ -115,6 +115,9 @@ class KeyboardEntryActivity : public Activity {
   unsigned long huffF1DownMs = 0;
   bool huffF4Held = false;
   bool huffF4LongHandled = false;
+  bool huffF4InsertedChar = false;
+  uint8_t huffF4PrevDepth = 0;
+  uint8_t huffF4PrevLayer = 0;
   unsigned long huffF4DownMs = 0;
   bool huffLHeld = false;
   bool huffLLongHandled = false;
@@ -187,9 +190,9 @@ class KeyboardEntryActivity : public Activity {
   static constexpr uint16_t ALT_MODE_HOLD_MS = 750;
   static constexpr uint16_t ALT_MODE_SUBMIT_HOLD_MS = 650;
   static constexpr uint16_t DPAD_REPEAT_START_MS = 420;
-  static constexpr uint16_t DPAD_REPEAT_INTERVAL_MS = 150;
-  static constexpr uint8_t ANTI_GHOST_STREAK = 8;
-  static constexpr uint16_t ANTI_GHOST_IDLE_MS = 700;
+  static constexpr uint16_t DPAD_REPEAT_INTERVAL_MS = 200;
+  static constexpr uint8_t ANTI_GHOST_STREAK = 60;
+  static constexpr uint16_t ANTI_GHOST_IDLE_MS = 3000;
 
   // App-specific key id: toggles the URL snippet panel (URL fields only).
   static constexpr int16_t URL_PANEL_KEY = -3;

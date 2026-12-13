@@ -2,10 +2,10 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/branding/crossdeck-banner-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="./assets/branding/crossdeck-banner-light.svg" />
-    <img alt="CrossDeck — Open-Source Pocket E-Ink OS" src="./assets/branding/crossdeck-banner-light.svg" width="680" />
+    <img alt="CrossDeck — Open-Source Pocket E-Ink OS for Xteink &amp; ESP32" src="./assets/branding/crossdeck-banner-light.svg" width="680" />
   </picture>
 
-  <br /><br />
+  <h1>CrossDeck — Open-Source Pocket E-Ink OS for Xteink &amp; ESP32</h1>
 
   <p>
     <a href="https://gustavochanchien.github.io/CrossDeck/"><img src="https://img.shields.io/badge/Web%20Flasher-Install%20via%20USB-4E7A64.svg?style=flat-square" alt="CrossDeck Web Flasher" /></a>
@@ -31,6 +31,12 @@
     <a href="#companion-pwa">Companion PWA</a> &bull;
     <a href="#upstream-lineage--credits">Credits</a>
   </p>
+
+  <br />
+
+  <img src="./docs/images/crossdeck-apps.jpg" alt="CrossDeck Apps Launcher running on an Xteink X3 e-reader" width="380" />
+  <br />
+  <sub><em>CrossDeck Apps Launcher running on Xteink X3 (ESP32-C3, 400 KB SRAM)</em></sub>
 </div>
 
 ---
@@ -67,13 +73,13 @@
 - See the full **[WASM App SDK Reference](./docs/WASM_APP_SDK.md)** and starter project in **[examples/wasm-hello-counter](./examples/wasm-hello-counter)**.
 
 ### 🛠️ Built-In Utilities & Offline Games
-- **Daily Tools:** Scientific **Calculator**, **To-Do List**, **QR Wallet** (with Companion `jsQR` cleaner for crisp scannable tickets/passes), and `/quotes` daily reader.
-- **Solo Games & Toys:** **Minesweeper**, **Z-Machine Interactive Fiction** (`.z3`/`.z5` text adventures), **400p Fixed-Point IMU Fluid Lab** (tilt-driven particle physics on e-ink!), and **Magic 8-Ball**.
+- **Daily Tools:** Scientific **Calculator**, **To-Do List**, **QR Wallet** (with Companion `jsQR` cleaner for crisp scannable tickets/passes), **Display Bench** (automated hardware diagnostic, waveform Hz sweep, 4-level grayscale & 16-step halftone color scales, dead-pixel/sharpness patterns, and live key/sensor tester), and `/quotes` daily reader.
+- **Solo Games & Toys:** **Minesweeper**, **Z-Machine Interactive Fiction** (`.z3`/`.z5` text adventures), and **Magic 8-Ball**.
 - **ESP-NOW P2P Multiplayer *(Zero Router / Zero Internet)*:** Direct device-to-device wireless play between two CrossDeck handhelds for **Chess**, **Battleship**, **Mastermind**, and **Tic-Tac-Toe**.
 
 ### ⚡ Hardware Efficiency & Speed Packs *(Inspired by Bo's InkBoy)*
 - **Speed Pack (E-Ink Waveform & Bus Optimizations):** Inspired by **Bo (*Bo Made It*)**'s high-refresh e-ink research on [**InkBoy**](https://github.com/kuslota/InkBoy) ([video breakdown](https://www.youtube.com/watch?v=XiZmM6hwwAU)):
-  - **Shortened 6-Frame Single-Phase Turbo UI LUT (`_ultra`):** Pure HOLD on unchanged pixels with direct single-phase BW/WB drive (**~80–95 ms** vs. ~260 ms standard fast refresh) when opt-in **Fast UI Refresh** is enabled in Display settings (also powering the tilt-driven IMU Fluid Lab).
+  - **Shortened 6-Frame Single-Phase Turbo UI LUT (`_ultra`):** Pure HOLD on unchanged pixels with direct single-phase BW/WB drive (**~80–95 ms** vs. ~260 ms standard fast refresh) when opt-in **Fast UI Refresh** is enabled in Display settings (benchmarkable live in **Display Bench**).
   - **Automatic Idle Settle:** Runs a clean half-refresh settle pass ~1.2 s after turbo updates so rapid menu navigation stays razor-sharp without constant full-screen flashes.
   - **16 MHz Display SPI & Partial-Window (`PTL`) Updates:** Cuts frame transfer latency across menus and interactive apps.
 - **Efficiency Pack (ESP32-C3 / X3):** Idle e-ink panel power-off (`POF`) to park the high-voltage booster while the screen is static, ISR-driven async UC8253 display waits, adaptive ADC button-poll backoff, deadline-driven idle wait, busy-wait CPU frequency scaling, and streaming `/api/settings` to eliminate C3 OOM crashes.
@@ -222,4 +228,4 @@ See [SCOPE.md](./SCOPE.md) for CrossDeck's mission and [CONTRIBUTING.md](./CONTR
 
 ## License
 
-Released under the **[MIT License](./LICENSE)**.
+Maintained by [Gustavo Chanchien](https://github.com/gustavochanchien). Released under the **[MIT License](./LICENSE)**.

@@ -19,7 +19,7 @@ export const BUILTIN_APPS = [
   { id: "neko_lite", name: "Neko-Lite", subtitle: "MangaDex downloader & reader", category: "study" },
   { id: "calculator", name: "Calculator", subtitle: "Scientific math & history tape", category: "tools" },
   { id: "magic_8ball", name: "Magic 8-Ball", subtitle: "Shake X3 or tap to ask fate", category: "games" },
-  { id: "fluid_lab", name: "IMU Fluid Lab", subtitle: "Gravity particles & Hz refresh test", category: "tools" },
+  { id: "display_bench", name: "Display Bench", subtitle: "Refresh, grayscale & diagnostics", category: "tools" },
   { id: "minesweeper", name: "Minesweeper", subtitle: "Classic puzzle with best times", category: "games" },
   { id: "zmachine", name: "Interactive Fiction", subtitle: "Hitchhiker's & /games .z3/.z5", category: "games" },
   { id: "tictactoe", name: "Tic-Tac-Toe", subtitle: "Solo AI, Pass & Play & P2P", category: "games" },

@@ -6,10 +6,10 @@
 #include <cstdio>
 
 #include "BattleshipActivity.h"
+#include "BenchmarkActivity.h"
 #include "CalculatorActivity.h"
 #include "ChessActivity.h"
 #include "DailyQuotesActivity.h"
-#include "FluidLabActivity.h"
 #include "Magic8BallActivity.h"
 #include "MastermindActivity.h"
 #include "MinesweeperActivity.h"
@@ -115,8 +115,8 @@ constexpr NativeAppSpec kNativeSpecs[] = {
      &makeNative<CalculatorActivity>, nullptr},
     {"magic_8ball", "Magic 8-Ball", "Shake X3 or tap to ask fate", AppCategory::Games, AppIconId::Dice,
      &makeNative<Magic8BallActivity>, nullptr},
-    {"fluid_lab", "IMU Fluid Lab", "Gravity particles & Hz refresh test", AppCategory::Tools, AppIconId::Fluid,
-     &makeNative<FluidLabActivity>, nullptr},
+    {"display_bench", "Display Bench", "Refresh, grayscale & diagnostics", AppCategory::Tools, AppIconId::Benchmark,
+     &makeNative<BenchmarkActivity>, nullptr},
     {"minesweeper", "Minesweeper", "Classic puzzle with best times", AppCategory::Games, AppIconId::Minesweeper,
      &makeNative<MinesweeperActivity>, nullptr},
     {"zmachine", "Interactive Fiction", "Hitchhiker's & /games .z3/.z5", AppCategory::Games, AppIconId::Book,

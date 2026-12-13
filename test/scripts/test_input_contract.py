@@ -18,7 +18,6 @@ APPS = REPO / "src" / "apps"
 PRESS_ALLOWLIST = {
     "AppDrawerActivity.cpp": "launcher rewrite in progress",
     "AppManagerActivity.cpp": "launcher rewrite in progress",
-    "FluidLabActivity.cpp": "being removed",
     "MinesweeperActivity.cpp": "hold-to-flag measures from the press",
     "NekoLiteActivity.cpp": "streaming screens; migrate with their own device test",
     "WasmAppActivity.cpp": "host exit gesture; WASM apps get raw key events via the ABI",

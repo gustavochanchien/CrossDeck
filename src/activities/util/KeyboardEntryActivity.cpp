@@ -11,6 +11,7 @@
 
 #include "CrossPointSettings.h"
 #include "HapticFeedback.h"
+#include "HuffmanLayouts.h"
 #include "KeyboardLayoutSet.h"
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
@@ -133,116 +134,101 @@ const fui::KeyboardLayout URL_LAYOUT{URL_ROWS, 5};
 const fui::KeyboardLayout URL_SHIFT_LAYOUT{URL_SHIFT_ROWS, 5};
 const fui::KeyboardLayout URL_SNIPPET_LAYOUT{URL_SNIP_ROWS, 4};
 
-// ---------------------------------------------------------------------------
-// 4-Key Huffman (H4-Writer) tables — 3 layers (ABC, 123, #+=)
-// Exact Kraft 4-ary tree on ABC: 11 letters at 2 taps + 20 leaves at 3 taps.
-// ---------------------------------------------------------------------------
-constexpr char HUFF_ACT_SHIFT = '\x01';
-constexpr char HUFF_ACT_NUM = '\x02';
-constexpr char HUFF_ACT_SYM = '\x03';
-constexpr char HUFF_ACT_ABC = '\x04';
-constexpr char HUFF_ACT_OK = '\x05';
-constexpr char HUFF_ACT_URL0 = '\x06';  // https://
-constexpr char HUFF_ACT_URL1 = '\x07';  // http://
-constexpr char HUFF_ACT_URL2 = '\x08';  // .com
-constexpr char HUFF_ACT_URL3 = '\x09';  // .org
+namespace hl = huffman_layouts;
 
-struct HuffSubBranch {
-  char leaves[4];
-  const char* shortLabel;
-};
-
-constexpr HuffSubBranch HUFF_ALPHA_SUB[5] = {
-    {{'c', 'u', 'm', 'w'}, "cumw"},
-    {{'f', 'g', 'y', 'p'}, "fgyp"},
-    {{'b', 'v', 'k', 'j'}, "bvkj"},
-    {{'x', 'q', 'z', '.'}, "xqz."},
-    {{',', HUFF_ACT_SHIFT, HUFF_ACT_NUM, HUFF_ACT_OK}, "cmd"},
-};
-
-struct HuffAlphaRoot {
-  char leaf[4];
-  int8_t subIdx[4];
-  const char* shortLabel;
-  const char* line1;
-  const char* line2;
-};
-
-constexpr HuffAlphaRoot HUFF_ALPHA[4] = {
-    {{'e', 't', 'a', 0}, {-1, -1, -1, 0}, "e t a+", "e t a", "cumw >"},
-    {{'o', 'i', 'n', 0}, {-1, -1, -1, 1}, "o i n+", "o i n", "fgyp >"},
-    {{'s', 'h', 'r', 0}, {-1, -1, -1, 2}, "s h r+", "s h r", "bvkj >"},
-    {{'d', 'l', 0, 0}, {-1, -1, 3, 4}, "d l+", "d l", "xqz / cmd"},
-};
-
-// Layer 1 (123): 16 pure 2-tap slots (all digits + core URL/password chars)
-constexpr char HUFF_NUM[4][4] = {
-    {'1', '2', '3', '4'},
-    {'5', '6', '7', '8'},
-    {'9', '0', '.', '-'},
-    {'/', ':', HUFF_ACT_SYM, HUFF_ACT_ABC},
-};
-constexpr const char* HUFF_NUM_SHORT[4] = {"1-4", "5-8", "9 0 . -", "/ : #+="};
-constexpr const char* HUFF_NUM_LINE1[4] = {"1 2 3 4", "5 6 7 8", "9 0 . -", "/ :"};
-constexpr const char* HUFF_NUM_LINE2[4] = {"", "", "", "#+=  ABC"};
-
-// Layer 2 (#+=): extended symbols (+ URL snippets on F3->F4 when InputType::Url)
-constexpr HuffSubBranch HUFF_SYM_SUB[4] = {
-    {{'!', '#', '$', '%'}, "!#$%"},
-    {{'=', '(', ')', '\''}, "=()'"},
-    {{'<', '>', '[', ']'}, "<>[]"},
-    {{HUFF_ACT_URL0, HUFF_ACT_URL1, HUFF_ACT_URL2, HUFF_ACT_URL3}, "url"},
-};
-
-constexpr HuffAlphaRoot HUFF_SYM[4] = {
-    {{'@', '_', '?', 0}, {-1, -1, -1, 0}, "@ _ ?+", "@ _ ?", "!#$% >"},
-    {{'&', '*', '+', 0}, {-1, -1, -1, 1}, "& * ++", "& * +", "=()' >"},
-    {{'"', ',', ';', 0}, {-1, -1, -1, 2}, "\" , ;+", "\" , ;", "<>[] >"},
-    {{'~', '\\', HUFF_ACT_NUM, HUFF_ACT_ABC}, {-1, -1, -1, -1}, "~ \\ 123", "~ \\", "123 ABC"},
-};
-
-const char* huffLeafLabel(const char c, const uint8_t shiftMode, char scratch[10]) {
-  switch (c) {
-    case HUFF_ACT_SHIFT:
-      return shiftMode == 2 ? "CAP*" : (shiftMode == 1 ? "Shf*" : "Shf");
-    case HUFF_ACT_NUM:
-      return "123";
-    case HUFF_ACT_SYM:
-      return "#+=";
-    case HUFF_ACT_ABC:
-      return "ABC";
-    case HUFF_ACT_OK:
-      return "OK";
-    case HUFF_ACT_URL0:
-      return "https://";
-    case HUFF_ACT_URL1:
-      return "http://";
-    case HUFF_ACT_URL2:
-      return ".com";
-    case HUFF_ACT_URL3:
-      return ".org";
-    default:
-      scratch[0] = (shiftMode > 0 && c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
-      scratch[1] = '\0';
-      return scratch;
+size_t utf8CodePointCount(const char* s) {
+  if (!s) return 0;
+  size_t count = 0;
+  for (const unsigned char* p = reinterpret_cast<const unsigned char*>(s); *p; ++p) {
+    if ((*p & 0xC0) != 0x80) ++count;
   }
+  return count;
 }
 
-void computeHuffCols(const int screenW, int xs[4], int& colW) {
-  if (screenW >= 520) {
-    // Aligned over X3 calibrated 2+2 bottom physical button centers (105, 197, 331, 423)
+void computeHuffCols(const Rect& content, int xs[4], int& colW) {
+  if (content.x == 0 && content.width >= 520) {
+    // Aligned over X3 calibrated 2+2 bottom physical button centers (105, 197, 331, 423).
     colW = 104;
     xs[0] = 36;
     xs[1] = 148;
     xs[2] = 276;
     xs[3] = 388;
-  } else {
+    return;
+  }
+
+  // On X4 (480x800), the compact static map + live bar sits below the right side-button rail
+  // (y > 505), so all 4 columns use the full panel width with calibrated 2+2 alignment.
+  if (content.x == 0 && content.width >= 476) {
     colW = 98;
     xs[0] = 24;
     xs[1] = 130;
     xs[2] = 252;
     xs[3] = 358;
+    return;
   }
+
+  const int gridLeft = content.x + 8;
+  const int gridRight = content.x + content.width - 8;
+  const int gridW = std::max(200, gridRight - gridLeft);
+  constexpr int pairGap = 6;
+  constexpr int centerGap = 16;
+  colW = (gridW - 2 * pairGap - centerGap) / 4;
+  const int usedW = colW * 4 + 2 * pairGap + centerGap;
+  const int startX = gridLeft + (gridW - usedW) / 2;
+  xs[0] = startX;
+  xs[1] = xs[0] + colW + pairGap;
+  xs[2] = xs[1] + colW + centerGap;
+  xs[3] = xs[2] + colW + pairGap;
+}
+
+void drawUpChevron(const GfxRenderer& renderer, const int cx, const int cy) {
+  // Crisp 2px-thick upward chevron pointing directly at the static group card above.
+  constexpr int halfW = 8;
+  constexpr int halfH = 4;
+  renderer.drawLine(cx - halfW, cy + halfH, cx, cy - halfH, 2, true);
+  renderer.drawLine(cx, cy - halfH, cx + halfW, cy + halfH, 2, true);
+}
+
+void formatHuffPairRow(char* out, const size_t outSize, const hl::AlphaLayout& alpha, const char* a, const char* b,
+                       const uint8_t shiftMode, const bool showLangKey, const char* langTag) {
+  char s0[10], s1[10];
+  const char* t0 = hl::resolveLeafToken(alpha, a, showLangKey);
+  const char* t1 = hl::resolveLeafToken(alpha, b, showLangKey);
+  std::snprintf(out, outSize, "%s  %s", hl::leafDisplayLabel(t0, shiftMode, langTag, s0),
+                hl::leafDisplayLabel(t1, shiftMode, langTag, s1));
+}
+
+void formatHuffQuadRow(char* out, const size_t outSize, const hl::AlphaLayout& alpha, const char* const leaves[4],
+                       const uint8_t shiftMode, const bool showLangKey, const char* langTag) {
+  char s0[10], s1[10], s2[10], s3[10];
+  const char* t0 = hl::resolveLeafToken(alpha, leaves[0], showLangKey);
+  const char* t1 = hl::resolveLeafToken(alpha, leaves[1], showLangKey);
+  const char* t2 = hl::resolveLeafToken(alpha, leaves[2], showLangKey);
+  const char* t3 = hl::resolveLeafToken(alpha, leaves[3], showLangKey);
+  std::snprintf(out, outSize, "%s %s %s %s", hl::leafDisplayLabel(t0, shiftMode, langTag, s0),
+                hl::leafDisplayLabel(t1, shiftMode, langTag, s1), hl::leafDisplayLabel(t2, shiftMode, langTag, s2),
+                hl::leafDisplayLabel(t3, shiftMode, langTag, s3));
+}
+
+void drawFittedCenteredText(const GfxRenderer& renderer, const int preferredFont, const int fallbackFont, const int x,
+                            const int y, const int w, const int h, const char* text,
+                            const EpdFontFamily::Style style = EpdFontFamily::BOLD) {
+  if (!text || !*text) return;
+  int fid = preferredFont;
+  if (renderer.getTextWidth(fid, text, style) > w - 6) {
+    fid = fallbackFont;
+    if (fid != SMALL_FONT_ID && renderer.getTextWidth(fid, text, style) > w - 6) {
+      fid = SMALL_FONT_ID;
+    }
+  }
+  const int tw = renderer.getTextWidth(fid, text, style);
+  const int th = renderer.getLineHeight(fid);
+  renderer.drawText(fid, x + (w - tw) / 2, y + (h - th) / 2, text, true, style);
+}
+
+uint8_t saturatingAddU8(const uint8_t value, const uint8_t delta) {
+  const int sum = static_cast<int>(value) + static_cast<int>(delta);
+  return static_cast<uint8_t>(sum > 255 ? 255 : sum);
 }
 
 void drawCenteredTextInRect(const GfxRenderer& renderer, const int fontId, const int x, const int y, const int w,
@@ -273,8 +259,9 @@ void KeyboardEntryActivity::onEnter() {
   passwordVisible = false;
   selRow = 0;
   selCol = 0;
-  activeKeyboardStyle =
-      mappedInput.hasTouch() ? CrossPointSettings::KEYBOARD_STANDARD : SETTINGS.keyboardStyle;
+  activeKeyboardStyle = (mappedInput.hasTouch() || !BoardConfig::hasHorizontalKeys())
+                            ? CrossPointSettings::KEYBOARD_STANDARD
+                            : SETTINGS.keyboardStyle;
   if (activeKeyboardStyle >= CrossPointSettings::KEYBOARD_STYLE_COUNT) {
     activeKeyboardStyle = CrossPointSettings::KEYBOARD_STANDARD;
   }
@@ -288,7 +275,9 @@ void KeyboardEntryActivity::onEnter() {
   huffDepth = 0;
   huffShiftMode = 0;
   huffF1Held = huffF1LongHandled = false;
-  huffF4Held = huffF4LongHandled = false;
+  huffF4Held = huffF4LongHandled = huffF4InsertedChar = false;
+  huffF4PrevDepth = 0;
+  huffF4PrevLayer = 0;
   huffLHeld = huffLLongHandled = false;
   huffRHeld = huffRLongHandled = huffRInsertedChar = false;
   dpadF1Held = dpadF1LongHandled = false;
@@ -296,8 +285,7 @@ void KeyboardEntryActivity::onEnter() {
   dpadRepeatBtn = 0xFF;
   fastRefreshStreak = 0;
   lastKeyActivityMs = millis();
-  cleanRefreshPending.store(activeKeyboardStyle != CrossPointSettings::KEYBOARD_STANDARD,
-                            std::memory_order_release);
+  cleanRefreshPending.store(false, std::memory_order_release);
   delPressCount = 0;
   hintVisible = false;
   hintShowTime = 0;
@@ -1108,11 +1096,15 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   auto drawTip = [&](const char* tip, int y) { renderer.drawCenteredText(SMALL_FONT_ID, y, tip, true); };
 
   if (activeKeyboardStyle == CrossPointSettings::KEYBOARD_DPAD_QWERTY) {
-    const int availTipSpace = kbRect.y - underlineBottom;
-    if (availTipSpace >= tipsLh * 2) {
-      const int ty = underlineBottom + (availTipSpace - tipsLh * 2) / 2;
-      drawTip("L/R: Row   |   F3/F4: Col   |   F2: OK (hold Alt)", ty);
-      drawTip(isPassword ? "F1: Del (hold Cancel)   |   L+F2: Show/Hide"
+    // Bottom-anchored above the keyboard so wrapping text never shifts the tips.
+    const int ty = kbRect.y - tipsLh * 2 - 10;
+    if (ty >= underlineBottom + 4) {
+      const bool edgeSides = gpio.hasEdgeSideButtons();
+      drawTip(edgeSides ? "L/R: Row   |   F3/F4: Col   |   F2: OK (hold Alt)"
+                        : "Up/Dn: Row   |   F3/F4: Col   |   F2: OK (hold Alt)",
+              ty);
+      drawTip(isPassword ? (edgeSides ? "F1: Del (hold Cancel)   |   L+F2: Show/Hide"
+                                      : "F1: Del (hold Cancel)   |   Up+F2: Show/Hide")
                          : "F1: Del (hold Cancel)   |   Hold F2 on Del: Clear",
               ty + tipsLh);
     }
@@ -1197,6 +1189,7 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   props.gap = props.rowGap = static_cast<int16_t>(keyboardGap(metrics));
   if (urlPanel) props.uniformKeyWidth = false;  // Shortcut rows stretch independently.
   if (efficientui::enabled()) {
+    // Efficient Mode: hollow 3px outline on every keyboard style, square corners, no fills.
     fui::StyleSet effKeyStyles = fui::defaultKeyStyles();
     effKeyStyles.normal.background = fui::Paint::none();
     effKeyStyles.selected.background = fui::Paint::none();
@@ -1208,8 +1201,20 @@ void KeyboardEntryActivity::render(RenderLock&&) {
     props.keyStyles = effKeyStyles;
     props.keyRadius = 0;
     props.background = fui::Paint::none();
-  } else if (!mappedInput.hasTouch()) {
-    props.background = fui::Paint::none();
+  } else {
+    if (!mappedInput.hasTouch()) props.background = fui::Paint::none();
+    if (activeKeyboardStyle == CrossPointSettings::KEYBOARD_DPAD_QWERTY) {
+      // E-ink low-ghost selection: keep the key interior white and glyphs untouched, highlighting
+      // only a crisp 3px hollow border instead of inverting an entire ~44x42 black block per step.
+      fui::StyleSet dpadStyles = fui::defaultKeyStyles();
+      dpadStyles.selected.background = fui::Paint::solid(fui::Color::White);
+      dpadStyles.selected.foreground = fui::Paint::solid(fui::Color::Black);
+      dpadStyles.selected.border = fui::Paint::solid(fui::Color::Black);
+      dpadStyles.selected.borderWidth = 3;
+      dpadStyles.active = dpadStyles.selected;
+      props.keyRadius = 4;  // GfxRenderer::drawRoundedRect clamps stroke to min(lineWidth, radius).
+      props.keyStyles = dpadStyles;
+    }
   }
   frame.target().fill(kbRect, props.background);
   const int bottomEdge =
@@ -1220,7 +1225,7 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   interactionsReady = true;
 
   if (activeKeyboardStyle == CrossPointSettings::KEYBOARD_DPAD_QWERTY) {
-    GUI.drawButtonHints(renderer, "Del", "OK", "<", ">");
+    GUI.drawButtonHints(renderer, tr(STR_KB_DEL_SHORT), tr(STR_OK_BUTTON), "<", ">");
     GUI.drawSideButtonHints(renderer, "^", "v");
     const bool doClean = cleanRefreshPending.exchange(false, std::memory_order_acq_rel);
     renderer.displayBuffer(efficientui::uiRefreshMode(doClean));
@@ -1241,12 +1246,16 @@ void KeyboardEntryActivity::render(RenderLock&&) {
 }
 
 bool KeyboardEntryActivity::checkIdleSettleCleanup(const unsigned long now, const bool anyKeyDown) {
+  // On X3 with the Turbo UI LUT (Fast UI Refresh or Efficient Mode), Uc8253X3Driver::runMaintenance()
+  // already runs a non-flashing _half settle pass automatically after idle: skip flashing HALF_REFRESH here.
   if (efficientui::fastUiLutEnabled()) {
-    // X3 Turbo UI LUT already performs a non-flashing idle settle pass automatically.
+    fastRefreshStreak = 0;
     return false;
   }
-  const uint8_t streakThreshold = efficientui::enabled() ? static_cast<uint8_t>(ANTI_GHOST_STREAK * 2) : ANTI_GHOST_STREAK;
+  const uint8_t streakThreshold =
+      efficientui::enabled() ? static_cast<uint8_t>(ANTI_GHOST_STREAK * 2) : ANTI_GHOST_STREAK;
   if (anyKeyDown || fastRefreshStreak < streakThreshold) return false;
+  if (activeKeyboardStyle == CrossPointSettings::KEYBOARD_HUFFMAN && huffDepth > 0) return false;
   if (now - lastKeyActivityMs < ANTI_GHOST_IDLE_MS) return false;
   fastRefreshStreak = 0;
   cleanRefreshPending.store(true, std::memory_order_release);
@@ -1255,54 +1264,76 @@ bool KeyboardEntryActivity::checkIdleSettleCleanup(const unsigned long now, cons
 }
 
 void KeyboardEntryActivity::handleHuffmanFrontPress(const int fIdx) {
-  auto commitChar = [&](const char ch) {
-    char out[2] = {ch, '\0'};
-    if (huffShiftMode > 0 && ch >= 'a' && ch <= 'z') {
-      out[0] = static_cast<char>(ch - 'a' + 'A');
-      if (huffShiftMode == 1) huffShiftMode = 0;
+  const hl::AlphaLayout& alpha = hl::alphaLayoutFor(layoutId);
+  uint8_t refreshWeight = 1;
+
+  auto commitUtf8 = [&](const char* tok) {
+    if (!tok || !*tok) return;
+    if (huffLayer == 0 && alpha.hasCase && huffShiftMode > 0) {
+      char upperBuf[8];
+      insertUtf8(hl::uppercaseUtf8(tok, upperBuf));
+      if (huffShiftMode == 1) {
+        huffShiftMode = 0;
+        refreshWeight = 3;
+      }
+      return;
     }
-    insertUtf8(out);
+    insertUtf8(tok);
   };
 
-  auto applyLeaf = [&](const char ch) -> bool {
-    switch (ch) {
-      case HUFF_ACT_SHIFT:
-        huffShiftMode = static_cast<uint8_t>((huffShiftMode + 1) % 3);
-        return false;
-      case HUFF_ACT_NUM:
-        huffLayer = 1;
-        cleanRefreshPending.store(true, std::memory_order_release);
-        fastRefreshStreak = 0;
-        return false;
-      case HUFF_ACT_SYM:
-        huffLayer = 2;
-        cleanRefreshPending.store(true, std::memory_order_release);
-        fastRefreshStreak = 0;
-        return false;
-      case HUFF_ACT_ABC:
-        huffLayer = 0;
-        cleanRefreshPending.store(true, std::memory_order_release);
-        fastRefreshStreak = 0;
-        return false;
-      case HUFF_ACT_OK:
-        onComplete(text);
-        return true;
-      case HUFF_ACT_URL0:
-        insertUtf8("https://");
-        return false;
-      case HUFF_ACT_URL1:
-        insertUtf8("http://");
-        return false;
-      case HUFF_ACT_URL2:
-        insertUtf8(".com");
-        return false;
-      case HUFF_ACT_URL3:
-        insertUtf8(".org");
-        return false;
-      default:
-        commitChar(ch);
-        return false;
+  auto applyLeaf = [&](const char* rawTok) -> bool {
+    const char* tok = (huffLayer == 0) ? hl::resolveLeafToken(alpha, rawTok, showLangKey) : rawTok;
+    if (!tok) return false;
+    if (hl::isActionToken(tok)) {
+      switch (tok[0]) {
+        case hl::ACT_SHIFT:
+          if (alpha.hasCase) {
+            huffShiftMode = static_cast<uint8_t>((huffShiftMode + 1) % 3);
+            refreshWeight = 3;
+          }
+          return false;
+        case hl::ACT_NUM:
+          huffLayer = 1;
+          refreshWeight = 6;
+          return false;
+        case hl::ACT_SYM:
+          huffLayer = 2;
+          refreshWeight = 6;
+          return false;
+        case hl::ACT_ABC:
+          huffLayer = 0;
+          refreshWeight = 6;
+          return false;
+        case hl::ACT_LANG: {
+          const fui::KeyboardLayoutId nextId = keyboard_layouts::next(layoutId);
+          if (nextId != layoutId) {
+            layoutId = nextId;
+            huffShiftMode = 0;
+            refreshWeight = 6;
+          }
+          return false;
+        }
+        case hl::ACT_OK:
+          onComplete(text);
+          return true;
+        case hl::ACT_URL0:
+          insertUtf8("https://");
+          return false;
+        case hl::ACT_URL1:
+          insertUtf8("http://");
+          return false;
+        case hl::ACT_URL2:
+          insertUtf8(".com");
+          return false;
+        case hl::ACT_URL3:
+          insertUtf8(".org");
+          return false;
+        default:
+          return false;
+      }
     }
+    commitUtf8(tok);
+    return false;
   };
 
   bool finished = false;
@@ -1312,20 +1343,20 @@ void KeyboardEntryActivity::handleHuffmanFrontPress(const int fIdx) {
       huffPath[0] = static_cast<uint8_t>(fIdx);
       huffDepth = 1;
     } else {
-      const char ch = HUFF_NUM[huffPath[0]][fIdx];
+      const char* tok = hl::NUM_GRID[huffPath[0]][fIdx];
       huffDepth = 0;
-      finished = applyLeaf(ch);
+      finished = applyLeaf(tok);
     }
   } else {
-    // 2-to-3 tap tree (ABC or #+=)
-    const HuffAlphaRoot* table = (huffLayer == 0) ? HUFF_ALPHA : HUFF_SYM;
-    const HuffSubBranch* subTable = (huffLayer == 0) ? HUFF_ALPHA_SUB : HUFF_SYM_SUB;
+    // 2-to-3 tap tree (multilanguage alpha or #+=)
+    const hl::Column* cols = (huffLayer == 0) ? alpha.cols : hl::SYM_COLS;
+    const hl::SubBranch* subs = (huffLayer == 0) ? alpha.subs : hl::SYM_SUBS;
     if (huffDepth == 0) {
       huffPath[0] = static_cast<uint8_t>(fIdx);
       huffDepth = 1;
     } else if (huffDepth == 1) {
-      const HuffAlphaRoot& br = table[huffPath[0]];
-      if (br.leaf[fIdx] != 0) {
+      const hl::Column& br = cols[huffPath[0]];
+      if (br.leaf[fIdx] != nullptr) {
         huffDepth = 0;
         finished = applyLeaf(br.leaf[fIdx]);
       } else {
@@ -1333,18 +1364,20 @@ void KeyboardEntryActivity::handleHuffmanFrontPress(const int fIdx) {
         huffDepth = 2;
       }
     } else {
-      int8_t sub = table[huffPath[0]].subIdx[huffPath[1]];
+      int8_t sub = cols[huffPath[0]].subIdx[huffPath[1]];
       if (huffLayer == 2 && sub == 2 && inputType == InputType::Url) sub = 3;
       huffDepth = 0;
       if (sub >= 0) {
-        finished = applyLeaf(subTable[sub].leaves[fIdx]);
+        finished = applyLeaf(subs[sub].leaves[fIdx]);
       }
     }
   }
 
   if (!finished) {
     lastKeyActivityMs = millis();
-    if (!cleanRefreshPending.load(std::memory_order_relaxed)) ++fastRefreshStreak;
+    if (!cleanRefreshPending.load(std::memory_order_relaxed)) {
+      fastRefreshStreak = saturatingAddU8(fastRefreshStreak, refreshWeight);
+    }
     requestUpdate();
   }
 }
@@ -1366,7 +1399,7 @@ void KeyboardEntryActivity::loopHuffman() {
       backspaceUtf8();
     }
     lastKeyActivityMs = now;
-    ++fastRefreshStreak;
+    fastRefreshStreak = saturatingAddU8(fastRefreshStreak, 1);
     requestUpdate();
   }
   if (huffLHeld && !huffLLongHandled) {
@@ -1395,7 +1428,7 @@ void KeyboardEntryActivity::loopHuffman() {
     insertUtf8(inputType == InputType::Url ? "." : " ");
     huffRInsertedChar = (text.length() > beforeLen);
     lastKeyActivityMs = now;
-    ++fastRefreshStreak;
+    fastRefreshStreak = saturatingAddU8(fastRefreshStreak, 1);
     requestUpdate();
   }
   if (huffRHeld && !huffRLongHandled) {
@@ -1424,9 +1457,16 @@ void KeyboardEntryActivity::loopHuffman() {
       } else if (i == 3 && inputType == InputType::Password) {
         huffF4Held = true;
         huffF4LongHandled = false;
+        huffF4InsertedChar = false;
+        huffF4PrevDepth = huffDepth;
+        huffF4PrevLayer = huffLayer;
         huffF4DownMs = now;
       }
+      const size_t beforeLen = text.length();
       handleHuffmanFrontPress(i);
+      if (i == 3 && huffF4Held) {
+        huffF4InsertedChar = (text.length() > beforeLen);
+      }
       return;
     }
   }
@@ -1444,14 +1484,20 @@ void KeyboardEntryActivity::loopHuffman() {
     }
   }
 
-  // Hold F4 (alone, Password mode) -> Toggle password visibility
+  // Hold F4 (alone, Password mode) -> Toggle password visibility, undoing the press step cleanly
   if (huffF4Held && !huffF4LongHandled) {
     if (!gpio.isPressed(frontBtns[3]) || sideUp || sideDown) {
       huffF4Held = false;
+      huffF4InsertedChar = false;
     } else if (now - huffF4DownMs >= ALT_MODE_HOLD_MS) {
       huffF4LongHandled = true;
       huffF4Held = false;
-      if (huffDepth > 0) --huffDepth;
+      if (huffF4InsertedChar) {
+        backspaceUtf8();
+        huffF4InsertedChar = false;
+      }
+      huffDepth = huffF4PrevDepth;
+      huffLayer = huffF4PrevLayer;
       passwordVisible = !passwordVisible;
       fastRefreshStreak = 0;
       cleanRefreshPending.store(true, std::memory_order_release);
@@ -1467,117 +1513,265 @@ void KeyboardEntryActivity::loopHuffman() {
 
 void KeyboardEntryActivity::renderHuffman(const int underlineBottom) {
   const auto& metrics = UITheme::getInstance().getMetrics();
-  const int screenW = renderer.getScreenWidth();
+  const Rect content = UITheme::getContentArea(renderer);
   const int screenH = renderer.getScreenHeight();
-  const int bodyBottom = screenH - metrics.buttonHintsHeight - 12;
+  const bool edgeSides = gpio.hasEdgeSideButtons();
+  const int bodyBottom = screenH - metrics.buttonHintsHeight - 10;
 
   int colX[4];
-  int colW = 100;
-  computeHuffCols(screenW, colX, colW);
+  int colW = 98;
+  computeHuffCols(content, colX, colW);
 
-  // Compact control & status header above the 4 Huffman cards
+  // E-ink optimized multilanguage horizontal Huffman layout:
+  // 1) Compact static 4-group reference map on top — all characters are written horizontally
+  //    left-to-right and NEVER move or redraw while typing (only a thin 5px bottom bar marks the
+  //    selected group).
+  // 2) Single 74px live 4-key action row directly above physical buttons 1..4 — ONLY this compact
+  //    row updates its 4 horizontal choices on each tap (~0.2-0.35% of screen pixels!), so all 3
+  //    taps stay 100% left-to-right with zero mental rotation and zero full-screen flashes.
+  // Total height (148 + 14 + 74 = 236px) sits cleanly below X4's stacked side-button rail (y=505).
+  constexpr int kBarH = 74;
+  constexpr int kGap = 14;
+  constexpr int kMapH = 148;
+  const int barY = bodyBottom - kBarH;
+  const int mapY = barY - kGap - kMapH;
+  const int statusLh = renderer.getLineHeight(UI_10_FONT_ID);
+  const int statusY = mapY - statusLh - 8;
   const int tipsLh = renderer.getLineHeight(SMALL_FONT_ID);
-  const int tipY = std::max(underlineBottom + 10, 240);
-  renderer.drawCenteredText(
-      SMALL_FONT_ID, tipY,
-      inputType == InputType::Password ? "Hold R: OK  |  Hold F1: Cancel  |  Hold L: Clear  |  Hold F4: Show"
-                                       : "Hold R: OK  |  Hold F1: Cancel  |  Hold L: Clear",
-      true);
+  const int tipY = statusY - tipsLh - 4;
 
-  const char* layerTag = huffLayer == 0 ? (huffShiftMode == 2 ? "CAPS" : (huffShiftMode == 1 ? "SHIFT" : "abc"))
-                                        : (huffLayer == 1 ? "123" : "#+=");
-  char pathBuf[64];
-  if (huffDepth == 0) {
-    std::snprintf(pathBuf, sizeof(pathBuf), "4-Key Huffman  [%s]", layerTag);
-  } else if (huffDepth == 1) {
-    std::snprintf(pathBuf, sizeof(pathBuf), "[%s]  Step 2: F%u -> pick key   (L = back)", layerTag,
-                  static_cast<unsigned>(huffPath[0] + 1));
-  } else {
-    std::snprintf(pathBuf, sizeof(pathBuf), "[%s]  Step 3: F%u -> F%u -> pick key   (L = back)", layerTag,
-                  static_cast<unsigned>(huffPath[0] + 1), static_cast<unsigned>(huffPath[1] + 1));
+  const hl::AlphaLayout& alpha = hl::alphaLayoutFor(layoutId);
+  const hl::AlphaLayout& nextAlpha = hl::alphaLayoutFor(keyboard_layouts::next(layoutId));
+  const char* langSwitchTag = nextAlpha.isoTag;
+  const char* abcReturnTag = alpha.isLatin ? "ABC" : alpha.isoTag;
+  const uint8_t shiftForDisplay = (huffLayer == 0 && alpha.hasCase) ? huffShiftMode : 0;
+
+  // Static shortcut tip line (shifted clear of X4's right side-button rail when needed).
+  if (underlineBottom + 4 <= tipY) {
+    const char* tip = nullptr;
+    if (inputType == InputType::Password) {
+      tip = edgeSides ? "Hold R: OK | 1: Cancel | L: Clear | 4: Show"
+                      : "Hold Dn: OK | 1: Cancel | Up: Clear | 4: Show";
+    } else {
+      tip = edgeSides ? "Hold R: OK  |  Hold 1: Cancel  |  Hold L: Clear"
+                      : "Hold Dn: OK  |  Hold 1: Cancel  |  Hold Up: Clear";
+    }
+    const int availW = edgeSides ? renderer.getScreenWidth()
+                                 : (renderer.getScreenWidth() - metrics.sideButtonHintsWidth - 8);
+    const int tipW = renderer.getTextWidth(SMALL_FONT_ID, tip);
+    renderer.drawText(SMALL_FONT_ID, std::max(4, (availW - tipW) / 2), tipY, tip, true);
   }
-  const int pathY = tipY + tipsLh + 14;
-  renderer.drawText(UI_10_FONT_ID, colX[0], pathY, pathBuf, true, EpdFontFamily::BOLD);
 
-  // 4 airy white cards with crisp 1px/2px borders (no giant black fills -> minimal e-ink ghosting!)
-  const int cardY = pathY + renderer.getLineHeight(UI_10_FONT_ID) + 12;
-  const int footerReserve = (huffDepth == 0 && huffLayer == 0) ? 58 : 16;
-  const int cardH = std::clamp(bodyBottom - cardY - footerReserve, 170, 280);
-  const int borderW = (huffDepth > 0) ? 2 : 1;
-
-  char hintF[4][12] = {"F1", "F2", "F3", "F4"};
-  char scratch[10];
-
-  for (int i = 0; i < 4; ++i) {
-    efficientui::drawStaticCard(renderer, colX[i], cardY, colW, cardH, 10, borderW, /*fillWhite=*/true);
-
-    char fTag[6];
-    std::snprintf(fTag, sizeof(fTag), "F%d", i + 1);
-    drawCenteredTextInRect(renderer, SMALL_FONT_ID, colX[i], cardY + 10, colW, 22, fTag, true);
-
-    if (huffLayer == 1) {
-      if (huffDepth == 0) {
-        drawCenteredTextInRect(renderer, UI_12_FONT_ID, colX[i], cardY + cardH / 2 - 28, colW, 36, HUFF_NUM_LINE1[i],
-                               true, EpdFontFamily::BOLD);
-        if (HUFF_NUM_LINE2[i][0] != '\0') {
-          drawCenteredTextInRect(renderer, UI_10_FONT_ID, colX[i], cardY + cardH / 2 + 16, colW, 30, HUFF_NUM_LINE2[i],
-                                 true);
-        }
-        std::snprintf(hintF[i], sizeof(hintF[i]), "%s", HUFF_NUM_SHORT[i]);
+  // Static layer status line (only changes on layer, language, or shift toggle).
+  if (underlineBottom + 2 <= statusY) {
+    char layerTag[20];
+    if (huffLayer == 0) {
+      if (alpha.hasCase && huffShiftMode == 2) {
+        std::snprintf(layerTag, sizeof(layerTag), "%s CAPS", alpha.isoTag);
+      } else if (alpha.hasCase && huffShiftMode == 1) {
+        std::snprintf(layerTag, sizeof(layerTag), "%s SHIFT", alpha.isoTag);
       } else {
-        const char* lbl = huffLeafLabel(HUFF_NUM[huffPath[0]][i], 0, scratch);
-        const int fid = (std::strlen(lbl) > 2) ? UI_12_FONT_ID : NOTOSANS_18_FONT_ID;
-        drawCenteredTextInRect(renderer, fid, colX[i], cardY + cardH / 2 - 26, colW, 52, lbl, true,
-                               EpdFontFamily::BOLD);
-        std::snprintf(hintF[i], sizeof(hintF[i]), "%s", lbl);
+        std::snprintf(layerTag, sizeof(layerTag), "%s", alpha.isoTag);
       }
     } else {
-      const HuffAlphaRoot* table = (huffLayer == 0) ? HUFF_ALPHA : HUFF_SYM;
-      const HuffSubBranch* subTable = (huffLayer == 0) ? HUFF_ALPHA_SUB : HUFF_SYM_SUB;
-      if (huffDepth == 0) {
-        const HuffAlphaRoot& br = table[i];
-        const char* l2 = (huffLayer == 2 && i == 2 && inputType == InputType::Url) ? "url >" : br.line2;
-        drawCenteredTextInRect(renderer, UI_12_FONT_ID, colX[i], cardY + cardH / 2 - 36, colW, 36, br.line1, true,
-                               EpdFontFamily::BOLD);
-        renderer.drawLine(colX[i] + 14, cardY + cardH / 2 + 4, colX[i] + colW - 14, cardY + cardH / 2 + 4, 1, true);
-        drawCenteredTextInRect(renderer, UI_10_FONT_ID, colX[i], cardY + cardH / 2 + 14, colW, 32, l2, true);
-        std::snprintf(hintF[i], sizeof(hintF[i]), "%s", br.shortLabel);
-      } else if (huffDepth == 1) {
-        const HuffAlphaRoot& br = table[huffPath[0]];
-        if (br.leaf[i] != 0) {
-          const char* lbl = huffLeafLabel(br.leaf[i], huffLayer == 0 ? huffShiftMode : 0, scratch);
-          const int fid = (std::strlen(lbl) > 2) ? UI_12_FONT_ID : NOTOSANS_18_FONT_ID;
-          drawCenteredTextInRect(renderer, fid, colX[i], cardY + cardH / 2 - 26, colW, 52, lbl, true,
-                                 EpdFontFamily::BOLD);
-          std::snprintf(hintF[i], sizeof(hintF[i]), "%s", lbl);
-        } else {
-          int8_t sub = br.subIdx[i];
-          if (huffLayer == 2 && sub == 2 && inputType == InputType::Url) sub = 3;
-          drawCenteredTextInRect(renderer, UI_12_FONT_ID, colX[i], cardY + cardH / 2 - 22, colW, 36,
-                                 subTable[sub].shortLabel, true, EpdFontFamily::BOLD);
-          drawCenteredTextInRect(renderer, SMALL_FONT_ID, colX[i], cardY + cardH / 2 + 20, colW, 24, "(more)", true);
-          std::snprintf(hintF[i], sizeof(hintF[i]), "%s", subTable[sub].shortLabel);
-        }
+      std::snprintf(layerTag, sizeof(layerTag), "%s", huffLayer == 1 ? "123" : "#+=");
+    }
+    char statusBuf[48];
+    std::snprintf(statusBuf, sizeof(statusBuf), "%s  [%s]", tr(STR_KB_STYLE_HUFFMAN), layerTag);
+    renderer.drawText(UI_10_FONT_ID, colX[0], statusY, statusBuf, true, EpdFontFamily::BOLD);
+  }
+
+  const hl::Column* cols = (huffLayer == 0) ? alpha.cols : hl::SYM_COLS;
+  const hl::SubBranch* subs = (huffLayer == 0) ? alpha.subs : hl::SYM_SUBS;
+
+  // Helper to check if a sub-branch contains multi-codepoint labels (cmd / url).
+  auto subHasMultiChar = [&](const hl::SubBranch& sb) -> bool {
+    char sc[10];
+    for (int k = 0; k < 4; ++k) {
+      const char* tok = (huffLayer == 0) ? hl::resolveLeafToken(alpha, sb.leaves[k], showLangKey) : sb.leaves[k];
+      const char* lbl = hl::leafDisplayLabel(tok, shiftForDisplay, langSwitchTag, sc);
+      if (utf8CodePointCount(lbl) > 1) return true;
+    }
+    return false;
+  };
+
+  // 1) Static 4-group Reference Map (text stays pixel-identical across Depth 0, 1, and 2).
+  for (int c = 0; c < 4; ++c) {
+    const int x = colX[c];
+    const bool groupActive = (huffDepth >= 1 && huffPath[0] == c);
+    efficientui::drawStaticCard(renderer, x, mapY, colW, kMapH, 8, 1);
+
+    char lineBuf[48];
+    char s0[10], s1[10], s2[10];
+
+    if (huffLayer == 1) {
+      if (c < 3) {
+        formatHuffQuadRow(lineBuf, sizeof(lineBuf), alpha, hl::NUM_GRID[c], 0, false, abcReturnTag);
+        drawFittedCenteredText(renderer, UI_12_FONT_ID, UI_10_FONT_ID, x, mapY + 26, colW, 96, lineBuf);
       } else {
-        int8_t sub = table[huffPath[0]].subIdx[huffPath[1]];
-        if (huffLayer == 2 && sub == 2 && inputType == InputType::Url) sub = 3;
-        const char* lbl = huffLeafLabel(subTable[sub].leaves[i], huffLayer == 0 ? huffShiftMode : 0, scratch);
-        const int fid = (std::strlen(lbl) > 3) ? UI_10_FONT_ID : (std::strlen(lbl) > 1 ? UI_12_FONT_ID : NOTOSANS_18_FONT_ID);
-        drawCenteredTextInRect(renderer, fid, colX[i], cardY + cardH / 2 - 26, colW, 52, lbl, true,
-                               EpdFontFamily::BOLD);
-        std::snprintf(hintF[i], sizeof(hintF[i]), "%.7s", lbl);
+        formatHuffPairRow(lineBuf, sizeof(lineBuf), alpha, hl::NUM_GRID[c][0], hl::NUM_GRID[c][1], 0, false,
+                          abcReturnTag);
+        drawFittedCenteredText(renderer, UI_12_FONT_ID, UI_10_FONT_ID, x, mapY + 18, colW, 40, lineBuf);
+        renderer.drawLine(x + 12, mapY + 66, x + colW - 12, mapY + 66, 1, true);
+        formatHuffPairRow(lineBuf, sizeof(lineBuf), alpha, hl::NUM_GRID[c][2], hl::NUM_GRID[c][3], 0, false,
+                          abcReturnTag);
+        drawFittedCenteredText(renderer, UI_10_FONT_ID, SMALL_FONT_ID, x, mapY + 80, colW, 44, lineBuf);
       }
+    } else {
+      const hl::Column& br = cols[c];
+      int leafCount = 0;
+      while (leafCount < 4 && br.leaf[leafCount] != nullptr) ++leafCount;
+      const char* tagForLeaf = (huffLayer == 0) ? langSwitchTag : abcReturnTag;
+
+      if (leafCount == 4) {
+        // 4 direct leaves (e.g. #+= Col 4: ~ \ / 123 ABC).
+        formatHuffPairRow(lineBuf, sizeof(lineBuf), alpha, br.leaf[0], br.leaf[1], 0, false, tagForLeaf);
+        drawFittedCenteredText(renderer, UI_12_FONT_ID, UI_10_FONT_ID, x, mapY + 18, colW, 40, lineBuf);
+        renderer.drawLine(x + 12, mapY + 66, x + colW - 12, mapY + 66, 1, true);
+        formatHuffPairRow(lineBuf, sizeof(lineBuf), alpha, br.leaf[2], br.leaf[3], 0, false, tagForLeaf);
+        drawFittedCenteredText(renderer, UI_10_FONT_ID, SMALL_FONT_ID, x, mapY + 80, colW, 44, lineBuf);
+      } else if (leafCount == 3) {
+        // 3 two-tap leaves on top, 1 four-item sub-branch below (EN Cols 0-2, DE Col 0, HE Cols 0-1, #+= Cols 0-2).
+        std::snprintf(lineBuf, sizeof(lineBuf), "%s  %s  %s",
+                      hl::leafDisplayLabel(br.leaf[0], shiftForDisplay, tagForLeaf, s0),
+                      hl::leafDisplayLabel(br.leaf[1], shiftForDisplay, tagForLeaf, s1),
+                      hl::leafDisplayLabel(br.leaf[2], shiftForDisplay, tagForLeaf, s2));
+        drawFittedCenteredText(renderer, UI_12_FONT_ID, UI_10_FONT_ID, x, mapY + 16, colW, 38, lineBuf);
+        renderer.drawLine(x + 12, mapY + 62, x + colW - 12, mapY + 62, 1, true);
+
+        int8_t sub = br.subIdx[3];
+        if (huffLayer == 2 && sub == 2 && inputType == InputType::Url) sub = 3;
+        if (sub >= 0) {
+          if (huffLayer == 2 && sub == 3) {
+            formatHuffPairRow(lineBuf, sizeof(lineBuf), alpha, subs[sub].leaves[0], subs[sub].leaves[1], 0, false,
+                              tagForLeaf);
+            drawFittedCenteredText(renderer, SMALL_FONT_ID, SMALL_FONT_ID, x, mapY + 74, colW, 28, lineBuf,
+                                   EpdFontFamily::REGULAR);
+            formatHuffPairRow(lineBuf, sizeof(lineBuf), alpha, subs[sub].leaves[2], subs[sub].leaves[3], 0, false,
+                              tagForLeaf);
+            drawFittedCenteredText(renderer, SMALL_FONT_ID, SMALL_FONT_ID, x, mapY + 104, colW, 28, lineBuf,
+                                   EpdFontFamily::REGULAR);
+          } else {
+            formatHuffQuadRow(lineBuf, sizeof(lineBuf), alpha, subs[sub].leaves, shiftForDisplay,
+                              huffLayer == 0 && showLangKey, tagForLeaf);
+            drawFittedCenteredText(renderer, UI_10_FONT_ID, SMALL_FONT_ID, x, mapY + 76, colW, 48, lineBuf);
+          }
+        }
+      } else if (leafCount == 2) {
+        // 2 two-tap leaves on top + 2 four-item sub-branches below (EN Col 3, FR/DE/ES/RU/UK/BE/HE/AR/KK).
+        formatHuffPairRow(lineBuf, sizeof(lineBuf), alpha, br.leaf[0], br.leaf[1], shiftForDisplay,
+                          huffLayer == 0 && showLangKey, tagForLeaf);
+        drawFittedCenteredText(renderer, UI_12_FONT_ID, UI_10_FONT_ID, x, mapY + 8, colW, 34, lineBuf);
+        renderer.drawLine(x + 12, mapY + 46, x + colW - 12, mapY + 46, 1, true);
+
+        const int8_t subA = br.subIdx[2];
+        const int8_t subB = br.subIdx[3];
+        if (subA >= 0) {
+          formatHuffQuadRow(lineBuf, sizeof(lineBuf), alpha, subs[subA].leaves, shiftForDisplay,
+                            huffLayer == 0 && showLangKey, tagForLeaf);
+          drawFittedCenteredText(renderer, UI_10_FONT_ID, SMALL_FONT_ID, x, mapY + 52, colW, 32, lineBuf);
+        }
+        if (subB >= 0) {
+          if (subHasMultiChar(subs[subB])) {
+            const char* const* cmdLeaves = subs[subB].leaves;
+            formatHuffPairRow(lineBuf, sizeof(lineBuf), alpha, cmdLeaves[0], cmdLeaves[1], shiftForDisplay,
+                              huffLayer == 0 && showLangKey, tagForLeaf);
+            drawFittedCenteredText(renderer, SMALL_FONT_ID, SMALL_FONT_ID, x, mapY + 88, colW, 22, lineBuf,
+                                   EpdFontFamily::REGULAR);
+            formatHuffPairRow(lineBuf, sizeof(lineBuf), alpha, cmdLeaves[2], cmdLeaves[3], shiftForDisplay,
+                              huffLayer == 0 && showLangKey, tagForLeaf);
+            drawFittedCenteredText(renderer, SMALL_FONT_ID, SMALL_FONT_ID, x, mapY + 112, colW, 22, lineBuf,
+                                   EpdFontFamily::REGULAR);
+          } else {
+            formatHuffQuadRow(lineBuf, sizeof(lineBuf), alpha, subs[subB].leaves, shiftForDisplay,
+                              huffLayer == 0 && showLangKey, tagForLeaf);
+            drawFittedCenteredText(renderer, UI_10_FONT_ID, SMALL_FONT_ID, x, mapY + 92, colW, 34, lineBuf);
+          }
+        }
+      } else if (leafCount == 1) {
+        // 1 two-tap leaf on top + 3 four-item sub-branches below (Kazakh 42-letter cols 0-1).
+        const char* topLbl = hl::leafDisplayLabel(br.leaf[0], shiftForDisplay, tagForLeaf, s0);
+        drawFittedCenteredText(renderer, UI_12_FONT_ID, UI_10_FONT_ID, x, mapY + 6, colW, 30, topLbl);
+        renderer.drawLine(x + 12, mapY + 40, x + colW - 12, mapY + 40, 1, true);
+        for (int row = 0; row < 3; ++row) {
+          const int8_t sub = br.subIdx[row + 1];
+          if (sub >= 0) {
+            formatHuffQuadRow(lineBuf, sizeof(lineBuf), alpha, subs[sub].leaves, shiftForDisplay,
+                              huffLayer == 0 && showLangKey, tagForLeaf);
+            drawFittedCenteredText(renderer, UI_10_FONT_ID, SMALL_FONT_ID, x, mapY + 46 + row * 30, colW, 28, lineBuf);
+          }
+        }
+      }
+    }
+
+    // Minimal active-group marker: 5px solid accent bar along the bottom edge facing the live row.
+    if (groupActive) {
+      renderer.fillRect(x + 6, mapY + kMapH - 6, colW - 12, 5, true);
     }
   }
 
-  if (huffDepth == 0 && huffLayer == 0) {
-    const int refY = cardY + cardH + 14;
-    renderer.drawCenteredText(SMALL_FONT_ID, refY, "2-tap: e=11 t=12 a=13 | o=21 i=22 n=23", true);
-    renderer.drawCenteredText(SMALL_FONT_ID, refY + tipsLh + 2, "s=31 h=32 r=33 | d=41 l=42", true);
+  // 2) Live 4-Key Horizontal Action Row directly above physical buttons 1..4.
+  //    Borders remain fixed; only the 4 centered labels inside change across taps.
+  const int barBorderW = (huffDepth > 0) ? 2 : 1;
+  char scratch[24];
+  for (int i = 0; i < 4; ++i) {
+    const int x = colX[i];
+    efficientui::drawStaticCard(renderer, x, barY, colW, kBarH, 8, barBorderW);
+
+    if (huffDepth == 0) {
+      drawUpChevron(renderer, x + colW / 2, barY + kBarH / 2);
+      continue;
+    }
+
+    const char* lbl = nullptr;
+    if (huffLayer == 1) {
+      lbl = hl::leafDisplayLabel(hl::NUM_GRID[huffPath[0]][i], 0, abcReturnTag, scratch);
+    } else if (huffDepth == 1) {
+      const hl::Column& br = cols[huffPath[0]];
+      const char* tagForLeaf = (huffLayer == 0) ? langSwitchTag : abcReturnTag;
+      if (br.leaf[i] != nullptr) {
+        const char* tok = (huffLayer == 0) ? hl::resolveLeafToken(alpha, br.leaf[i], showLangKey) : br.leaf[i];
+        lbl = hl::leafDisplayLabel(tok, shiftForDisplay, tagForLeaf, scratch);
+      } else {
+        int8_t sub = br.subIdx[i];
+        if (huffLayer == 2 && sub == 2 && inputType == InputType::Url) sub = 3;
+        if (sub >= 0) {
+          if (huffLayer == 0 && shiftForDisplay > 0 && !subHasMultiChar(subs[sub])) {
+            // Show shifted sub-branch preview in uppercase when Shift/CAPS is active.
+            char u0[8], u1[8], u2[8], u3[8];
+            std::snprintf(scratch, sizeof(scratch), "%s%s%s%s", hl::uppercaseUtf8(subs[sub].leaves[0], u0),
+                          hl::uppercaseUtf8(subs[sub].leaves[1], u1), hl::uppercaseUtf8(subs[sub].leaves[2], u2),
+                          hl::uppercaseUtf8(subs[sub].leaves[3], u3));
+            lbl = scratch;
+          } else {
+            lbl = subs[sub].shortLabel;
+          }
+        }
+      }
+    } else {
+      int8_t sub = cols[huffPath[0]].subIdx[huffPath[1]];
+      if (huffLayer == 2 && sub == 2 && inputType == InputType::Url) sub = 3;
+      if (sub >= 0) {
+        const char* rawTok = subs[sub].leaves[i];
+        const char* tok = (huffLayer == 0) ? hl::resolveLeafToken(alpha, rawTok, showLangKey) : rawTok;
+        const char* tagForLeaf = (huffLayer == 0) ? langSwitchTag : abcReturnTag;
+        lbl = hl::leafDisplayLabel(tok, shiftForDisplay, tagForLeaf, scratch);
+      }
+    }
+
+    if (lbl) {
+      const size_t cpCount = utf8CodePointCount(lbl);
+      const bool useBigFont = (cpCount <= 1) && !(huffLayer == 0 && alpha.needsUiFont);
+      const int prefFont = useBigFont ? NOTOSANS_18_FONT_ID : (cpCount <= 4 ? UI_12_FONT_ID : UI_10_FONT_ID);
+      const int fallFont = useBigFont ? UI_12_FONT_ID : (prefFont == UI_12_FONT_ID ? UI_10_FONT_ID : SMALL_FONT_ID);
+      drawFittedCenteredText(renderer, prefFont, fallFont, x, barY, colW, kBarH, lbl);
+    }
   }
 
-  GUI.drawButtonHints(renderer, hintF[0], hintF[1], hintF[2], hintF[3]);
-  GUI.drawSideButtonHints(renderer, huffDepth > 0 ? "Back" : "Del", inputType == InputType::Url ? "." : "Spc");
+  // Bottom hints stay 100% static (0 pixels flipped!) directly under the live 4-key action row.
+  GUI.drawButtonHints(renderer, "1", "2", "3", "4");
+  GUI.drawSideButtonHints(renderer, huffDepth > 0 ? tr(STR_KB_BACK_SHORT) : tr(STR_KB_DEL_SHORT),
+                          inputType == InputType::Url ? "." : tr(STR_KB_SPACE_SHORT));
 
   const bool doClean = cleanRefreshPending.exchange(false, std::memory_order_acq_rel);
   renderer.displayBuffer(efficientui::uiRefreshMode(doClean));
@@ -1600,7 +1794,7 @@ void KeyboardEntryActivity::loopDpadQwerty() {
       moveSelectionCol(1);
     }
     lastKeyActivityMs = now;
-    ++fastRefreshStreak;
+    fastRefreshStreak = saturatingAddU8(fastRefreshStreak, 1);
     requestUpdate();
   };
 
@@ -1633,7 +1827,7 @@ void KeyboardEntryActivity::loopDpadQwerty() {
     dpadF1DownMs = now;
     if (backspaceUtf8()) {
       lastKeyActivityMs = now;
-      ++fastRefreshStreak;
+      fastRefreshStreak = saturatingAddU8(fastRefreshStreak, 1);
       requestUpdate();
     }
   }
@@ -1671,12 +1865,7 @@ void KeyboardEntryActivity::loopDpadQwerty() {
       if (activateValue(key->value, false)) {
         dpadF2InsertedNormal = (text.length() > beforeLen);
         lastKeyActivityMs = now;
-        if (isLayerKey) {
-          fastRefreshStreak = 0;
-          cleanRefreshPending.store(true, std::memory_order_release);
-        } else {
-          ++fastRefreshStreak;
-        }
+        fastRefreshStreak = saturatingAddU8(fastRefreshStreak, isLayerKey ? 4 : 1);
         requestUpdate();
       }
       return;
@@ -1707,7 +1896,7 @@ void KeyboardEntryActivity::loopDpadQwerty() {
           insertUtf8(alt);
           dpadF2InsertedNormal = false;
           lastKeyActivityMs = now;
-          ++fastRefreshStreak;
+          fastRefreshStreak = saturatingAddU8(fastRefreshStreak, 1);
           requestUpdate();
           return;
         }
