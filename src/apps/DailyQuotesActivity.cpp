@@ -46,11 +46,11 @@ void DailyQuotesActivity::loop() {
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
   if (mode == Mode::Card) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      finishAfterBackPress();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      finish();
       return;
     }
-    if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       mode = Mode::Settings;
       selectedRow = 0;
       daily::listSourceFiles(sources, &config);
@@ -72,7 +72,7 @@ void DailyQuotesActivity::loop() {
 
   // Settings mode: Row 0 = Rotate Cadence, Row 1 = Show on Sleep Screen, Rows 2..N = /quotes files
   const int totalRows = 2 + static_cast<int>(sources.size());
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     mode = Mode::Card;
     daily::resolveCurrentSnippet(false, current);
     requestUpdate();
@@ -89,7 +89,7 @@ void DailyQuotesActivity::loop() {
     return;
   }
 
-  const bool confirm = mappedInput.wasPressed(MappedInputManager::Button::Confirm);
+  const bool confirm = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
   const bool nextOpt = mappedInput.wasPressed(navRight);
   const bool prevOpt = mappedInput.wasPressed(navLeft);
   if (!confirm && !nextOpt && !prevOpt) return;

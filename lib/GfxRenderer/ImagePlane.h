@@ -27,4 +27,18 @@ __attribute__((always_inline)) inline void merge(uint8_t& destination, uint8_t l
   }
 }
 
+// Combines a matching byte from XTH's two 1-bit column-major planes (pv = (b1 << 1) | b2)
+// into one Portrait framebuffer byte (MSB-first, 0 = black in BW, 1 = active in gray planes).
+__attribute__((always_inline)) inline uint8_t xthPortraitPlaneByte(uint8_t p1, uint8_t p2, glyphBitmap::Plane plane) {
+  switch (plane) {
+    case glyphBitmap::Plane::BW:
+      return static_cast<uint8_t>(~(p1 | p2));
+    case glyphBitmap::Plane::GrayLSB:
+      return static_cast<uint8_t>((~p1) & p2);
+    case glyphBitmap::Plane::GrayMSB:
+      return static_cast<uint8_t>(p1 ^ p2);
+  }
+  return 0xFF;
+}
+
 }  // namespace imagePlane

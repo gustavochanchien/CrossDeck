@@ -104,7 +104,7 @@ TEST_F(ImageCacheReplayTest, JpegPixelsAndCacheSurviveRowScratchOomAndCacheWrite
   FileTest::files["image.jpg"] = std::move(jpegBytes);
   JpegToFramebufferConverter jpeg;
   const auto level = [&](int x, int y) { return dither(SHADES[x / 8], x, y); };
-  for (const auto [fail, writes] : {std::pair{0u, -1}, {8 * 32 + 15u, -1}, {0u, 5}}) {
+  for (const auto [fail, writes] : {std::pair{0u, -1}, {8 * 32 + 15u, -1}, {0u, 1}}) {
     SCOPED_TRACE(::testing::Message() << "failBytes=" << fail << " writesUntilFailure=" << writes);
     AllocationTest::failures = 0;
     AllocationTest::failBytes = fail;

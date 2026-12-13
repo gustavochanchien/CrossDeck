@@ -687,6 +687,15 @@ void XtcReaderActivity::renderPage() {
     const uint16_t drawW = isZoomed ? screenW : pageWidth;
     const uint16_t drawH = isZoomed ? screenH : pageHeight;
 
+    // Unzoomed full-page portrait frames take GfxRenderer's byte-plane blit,
+    // which writes the whole framebuffer from plane1/plane2 in one pass (about
+    // 9x faster than drawPixel on C3). It declines (returns false) for zoom,
+    // rotation, clipping or a page that does not fill the panel, and the
+    // per-pixel loops below handle those.
+    auto blitPlane = [&](const GfxRenderer::RenderMode mode) {
+      return !isZoomed && renderer.drawXthPortraitPlane(plane1, plane2, pageWidth, pageHeight, mode);
+    };
+
     if (renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Direct).supported() &&
         renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Direct, HalDisplay::FAST_REFRESH)) {
       static constexpr uint8_t kXtc2BitToLevel[4] = {3, 1, 2, 0};
@@ -719,10 +728,12 @@ void XtcReaderActivity::renderPage() {
       return;
     }
 
-    for (uint16_t y = 0; y < drawH; y++) {
-      for (uint16_t x = 0; x < drawW; x++) {
-        if (sampleValue(x, y) >= 1) {
-          renderer.drawPixel(x, y, true);
+    if (!blitPlane(GfxRenderer::BW)) {
+      for (uint16_t y = 0; y < drawH; y++) {
+        for (uint16_t x = 0; x < drawW; x++) {
+          if (sampleValue(x, y) >= 1) {
+            renderer.drawPixel(x, y, true);
+          }
         }
       }
     }
@@ -743,10 +754,12 @@ void XtcReaderActivity::renderPage() {
 
     renderer.clearScreen(0x00);
     renderer.setRenderMode(GfxRenderer::GRAYSCALE_LSB);
-    for (uint16_t y = 0; y < drawH; y++) {
-      for (uint16_t x = 0; x < drawW; x++) {
-        if (sampleValue(x, y) == 1) {
-          renderer.drawPixel(x, y, false);
+    if (!blitPlane(GfxRenderer::GRAYSCALE_LSB)) {
+      for (uint16_t y = 0; y < drawH; y++) {
+        for (uint16_t x = 0; x < drawW; x++) {
+          if (sampleValue(x, y) == 1) {
+            renderer.drawPixel(x, y, false);
+          }
         }
       }
     }
@@ -755,11 +768,13 @@ void XtcReaderActivity::renderPage() {
 
     renderer.clearScreen(0x00);
     renderer.setRenderMode(GfxRenderer::GRAYSCALE_MSB);
-    for (uint16_t y = 0; y < drawH; y++) {
-      for (uint16_t x = 0; x < drawW; x++) {
-        const uint8_t pv = sampleValue(x, y);
-        if (pv == 1 || pv == 2) {
-          renderer.drawPixel(x, y, false);
+    if (!blitPlane(GfxRenderer::GRAYSCALE_MSB)) {
+      for (uint16_t y = 0; y < drawH; y++) {
+        for (uint16_t x = 0; x < drawW; x++) {
+          const uint8_t pv = sampleValue(x, y);
+          if (pv == 1 || pv == 2) {
+            renderer.drawPixel(x, y, false);
+          }
         }
       }
     }
@@ -770,10 +785,12 @@ void XtcReaderActivity::renderPage() {
 
     renderer.setRenderMode(GfxRenderer::BW);
     renderer.clearScreen();
-    for (uint16_t y = 0; y < drawH; y++) {
-      for (uint16_t x = 0; x < drawW; x++) {
-        if (sampleValue(x, y) >= 1) {
-          renderer.drawPixel(x, y, true);
+    if (!blitPlane(GfxRenderer::BW)) {
+      for (uint16_t y = 0; y < drawH; y++) {
+        for (uint16_t x = 0; x < drawW; x++) {
+          if (sampleValue(x, y) >= 1) {
+            renderer.drawPixel(x, y, true);
+          }
         }
       }
     }

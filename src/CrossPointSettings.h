@@ -606,6 +606,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   char dictionaryName[128] = "";
   // Save successful dictionary lookups to vocabulary history (default off).
   uint8_t vocabularyHistoryEnabled = 0;
+  // Daily reading goal on the Reading Stats screen: index into
+  // readingstats::GOAL_MINUTES (Off, 10, 20, 30, 45, 60 minutes).
+  uint8_t readingGoal = 0;
   // Master switch for all SD-card plugin discovery/execution. New installs keep
   // this disabled; settings migration enables it when pre-existing plugin files
   // are found so a firmware update never silently disables an existing setup.
@@ -668,6 +671,17 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   bleturner::Config ble;
   // Quick Resume: keep current content visible with moon icon instead of showing a static sleep screen.
   uint8_t quickResumeSleepScreen = QUICK_RESUME_NEVER;
+  // Sleep screen clean pass: FAST keeps the single-pass HALF clean; COMPLETE runs the panel's full
+  // waveform, which lands on clean white instead of leaving faint residue of the previous screen.
+  enum SLEEP_SCREEN_REFRESH { SLEEP_REFRESH_FAST = 0, SLEEP_REFRESH_COMPLETE = 1, SLEEP_SCREEN_REFRESH_COUNT };
+  uint8_t sleepScreenRefresh = SLEEP_REFRESH_FAST;
+  // Nothing to choose where HALF is already a full clean (the X3 HAL resyncs it into the full-bank
+  // waveform plus a settle pass) or where the sleep screen always runs FULL (Metalio).
+  static bool sleepScreenRefreshSupported() {
+    const auto board = BoardConfig::ACTIVE.board;
+    return board != BoardConfig::Board::XteinkX3 && board != BoardConfig::Board::XteinkX3Uc8279 &&
+           board != BoardConfig::Board::MetalioEInk4;
+  }
 
   static constexpr uint8_t MIN_SLEEP_TIMEOUT_MINUTES = 1;
   static constexpr uint8_t SLEEP_TIMEOUT_NEVER_MINUTES = 31;

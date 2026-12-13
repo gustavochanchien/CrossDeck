@@ -352,6 +352,8 @@ size_t countBaseSettings();
 // run at load time, so the base list keeps these keys persisted.
 inline bool isHiddenOnDevice(const SettingInfo& s) {
   switch (s.nameId) {
+    case StrId::STR_SLEEP_SCREEN_REFRESH:
+      return !CrossPointSettings::sleepScreenRefreshSupported();
     // Frontlit and lightless variants of a board share one binary (EEGO A4);
     // presence is the I2C probe result from Frontlight.begin(). The slide
     // switch's position owns its bound function (the light at boot too).
@@ -403,6 +405,14 @@ inline void buildFontOptions(SettingInfo& s, const SdCardFontRegistry* registry)
     // built-in family rather than a fixed Small/Medium/Large/XL enum.
     s = buildFontSizeSetting(registry);
   }
+}
+
+// Returns true when any requested key depends on SD /dictionaries discovery
+// (either the dictionary selector itself or vocabularyHistoryEnabled, which is
+// hidden when no dictionaries are installed).
+template <typename Wants>
+inline bool settingsNeedDictionaries(Wants wants) {
+  return wants(DICTIONARY_SETTING_KEY) || wants("vocabularyHistoryEnabled");
 }
 
 // Visits the settings shown on this device in list order, one at a time, for

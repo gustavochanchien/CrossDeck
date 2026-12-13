@@ -94,8 +94,8 @@ void CalculatorActivity::pressCurrentKey() {
 }
 
 void CalculatorActivity::loop() {
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-    finishAfterBackPress();
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    finish();
     return;
   }
 
@@ -124,7 +124,7 @@ void CalculatorActivity::loop() {
     requestUpdate();
     return;
   }
-  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     pressCurrentKey();
     requestUpdate();
     return;

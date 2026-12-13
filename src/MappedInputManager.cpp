@@ -516,6 +516,17 @@ bool MappedInputManager::wasLongPressed(const Button button, const unsigned long
   return true;
 }
 
+void MappedInputManager::quarantineHeldButtons() const {
+  // Physical keys only: Power has its own click classifier, and the Screen*
+  // values are orientation aliases of these.
+  static constexpr Button kGuarded[] = {Button::Back,     Button::Confirm,     Button::Left,    Button::Right,
+                                        Button::Up,       Button::Down,        Button::PageBack, Button::PageForward,
+                                        Button::NavNext,  Button::NavPrevious};
+  for (const Button button : kGuarded) {
+    if (mapButton(button, &HalGPIO::isPressed)) suppressNextRelease(button);
+  }
+}
+
 void MappedInputManager::suppressNextRelease(const Button button) const {
   suppressedReleaseButtons |= 1u << static_cast<uint8_t>(button);
 }

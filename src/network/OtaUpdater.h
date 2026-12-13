@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 
 class OtaUpdater {
@@ -7,6 +8,9 @@ class OtaUpdater {
   std::string latestVersion;
   std::string otaUrl;
   size_t otaSize = 0;
+  // SHA-256 GitHub publishes for the asset; checked before the image can boot.
+  uint8_t expectedSha256[32] = {};
+  bool hasExpectedSha256 = false;
   size_t processedSize = 0;
   size_t totalSize = 0;
 
@@ -22,6 +26,10 @@ class OtaUpdater {
     INTERNAL_UPDATE_ERROR,
     OOM_ERROR,
     WRONG_DEVICE_ERROR,
+    // Not enough internal heap to open a TLS session safely.
+    LOW_MEMORY_ERROR,
+    // The download did not match the published size or SHA-256.
+    VERIFY_ERROR,
   };
 
   size_t getProcessedSize() const { return processedSize; }

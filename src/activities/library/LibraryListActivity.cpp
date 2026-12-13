@@ -13,10 +13,12 @@
 #include <Utf8.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdio>
 #include <cstring>
 
 #include "CrossPointSettings.h"
+#include "FavoriteBooksStore.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
 #include "activities/util/ConfirmationActivity.h"
@@ -30,6 +32,7 @@
 #include "util/BookCacheUtils.h"
 #include "util/BookProgress.h"
 #include "util/LibrarySeriesHelper.h"
+#include "util/HoldGestures.h"
 
 namespace fui = freeink::ui;
 
@@ -42,12 +45,17 @@ int bottomCornerClearance() {
   return board.bottomCornerRadius != 0 ? board.bottomCornerRadius : board.cornerRadius;
 }
 
-constexpr unsigned long LONG_PRESS_MS = 1000;
+constexpr unsigned long LONG_PRESS_MS = hold_gestures::LONG_MS;
 
 constexpr int RECENT_TAB = 0;
 constexpr int TITLE_TAB = 1;
 constexpr int AUTHOR_TAB = 2;
-constexpr int TAB_SLOTS = AUTHOR_TAB + 1;
+// Store-backed like the opened-only Recent view: rows come from
+// FavoriteBooksStore, newest first, and use the Recent sort's options menu.
+constexpr int FAVORITES_TAB = 3;
+constexpr int TAB_SLOTS = FAVORITES_TAB + 1;
+// How long a favorites result popup stays up before the list repaints.
+constexpr unsigned long FAVORITE_POPUP_MS = 800;
 
 constexpr bool isDescending(const library::SortOrder order) {
   return order == library::SortOrder::RecentDesc || order == library::SortOrder::TitleDesc ||
@@ -72,6 +80,7 @@ constexpr library::SortOrder orderForTab(const int tab, const uint8_t descending
 const char* tabLabelFor(const int tab) {
   if (tab == TITLE_TAB) return tr(STR_LIBRARY_TAB_TITLE);
   if (tab == AUTHOR_TAB) return tr(STR_LIBRARY_TAB_AUTHOR);
+  if (tab == FAVORITES_TAB) return tr(STR_LIBRARY_TAB_FAVORITES);
   return tr(STR_LIBRARY_TAB_RECENT);
 }
 
@@ -88,7 +97,7 @@ std::string basenameOf(const std::string& path) {
 
 LibraryListActivity::LibraryListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
     : UiTabListActivity("Library", renderer, mappedInput, true) {
-  // Three short tab labels: a full-slot pill would stretch across a third of
+  // Four short tab labels: a full-slot pill would stretch across a quarter of
   // the screen, so cap it at the label plus padding (slots stay put).
   tabPillMaxPad = 16;
   clearProgressCache();
@@ -177,6 +186,7 @@ void LibraryListActivity::onEnter() {
   if (index.isOpen() && index.dedupDegraded()) {
     LOG_ERR("LIB", "index was built without duplicate detection");
   }
+  FAVORITE_BOOKS.ensureLoaded();
   resolvePinned();
   buildSeriesFolders();
 
@@ -189,6 +199,7 @@ void LibraryListActivity::onEnter() {
 void LibraryListActivity::onExit() {
   index.close();
   readStore.clearMemory();
+  FAVORITE_BOOKS.releaseMemory();
   Activity::onExit();
 }
 
@@ -337,8 +348,13 @@ void LibraryListActivity::rebuildTopEntries() {
     return 0xFFFF;
   };
 
-  // Step 1: Pinned RecentBooksStore entries (collapsed by series folder).
+  // Step 1: Pinned RecentBooksStore entries (collapsed by series folder), or
+  // the favorites, which stay individual books.
   const int pinned = pinnedCount();
+  if (favoritesOnly()) {
+    for (int i = 0; i < pinned; i++) topEntries.push_back({TopEntry::Kind::StoreBook, static_cast<uint16_t>(i)});
+    return;
+  }
   if (!hasQuery && pinned > 0) {
     for (int i = 0; i < pinned; i++) {
       const RecentBook* book = storeBook(i);
@@ -588,6 +604,7 @@ int LibraryListActivity::selectedEntry() const {
 }
 
 int LibraryListActivity::pinnedCount() const {
+  if (favoritesOnly()) return static_cast<int>(FAVORITE_BOOKS.count());
   if (openedOnly()) return pinnedTotal;
   if (activeTabIndex != RECENT_TAB || !query.empty() || !isDescending(sortOrder)) return 0;
   return pinnedTotal;
@@ -597,9 +614,13 @@ bool LibraryListActivity::openedOnly() const {
   return SETTINGS.libraryRecentOpenedOnly != 0 && activeTabIndex == RECENT_TAB && query.empty();
 }
 
+bool LibraryListActivity::favoritesOnly() const { return activeTabIndex == FAVORITES_TAB && query.empty(); }
+
 const RecentBook* LibraryListActivity::storeBook(const int entry) const {
-  const auto& books = RECENT_BOOKS.getBooks();
-  const int count = std::min(static_cast<int>(books.size()), static_cast<int>(pinnedTotal));
+  const bool favorites = favoritesOnly();
+  const auto& books = favorites ? FAVORITE_BOOKS.getBooks() : RECENT_BOOKS.getBooks();
+  const int count = favorites ? static_cast<int>(books.size())
+                              : std::min(static_cast<int>(books.size()), static_cast<int>(pinnedTotal));
   if (entry < 0 || entry >= count) return nullptr;
   return &books[static_cast<size_t>(isDescending(sortOrder) ? entry : count - 1 - entry)];
 }
@@ -812,6 +833,7 @@ void LibraryListActivity::showRecentBookOptions(const int entry) {
 
   std::string path;
   std::string title;
+  std::string author;
   bool isStoreRow = false;
   if (useGroupedTopView()) {
     const auto& te = topEntries[static_cast<size_t>(entry)];
@@ -821,10 +843,10 @@ void LibraryListActivity::showRecentBookOptions(const int entry) {
       if (!book) return;
       path = book->path;
       title = book->title;
+      author = book->author;
     } else {
       if (!index.isOpen()) return;
       library::ClixRecord record{};
-      std::string author;
       if (!index.readRecord(te.ref, record) || !index.readPath(record, path) || !rowTextFor(entry, title, author)) {
         LOG_ERR("LIB", "cannot resolve Recent row %d", entry);
         return;
@@ -837,11 +859,11 @@ void LibraryListActivity::showRecentBookOptions(const int entry) {
       if (!book) return;
       path = book->path;
       title = book->title;
+      author = book->author;
     } else {
       if (!index.isOpen()) return;
       const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
       library::ClixRecord record{};
-      std::string author;
       if (ordinal == 0xFFFF || !index.readRecord(ordinal, record) || !index.readPath(record, path) ||
           !rowTextFor(entry, title, author)) {
         LOG_ERR("LIB", "cannot resolve Recent row %d", entry);
@@ -850,36 +872,76 @@ void LibraryListActivity::showRecentBookOptions(const int entry) {
     }
   }
 
-  const char* STORE_OPTIONS[] = {tr(STR_OPEN), tr(STR_REMOVE_FROM_RECENTS), tr(STR_DELETE), tr(STR_LIBRARY_REBUILD)};
-  const char* INDEX_OPTIONS[] = {tr(STR_OPEN), tr(STR_DELETE), tr(STR_LIBRARY_REBUILD)};
+  // Rows list only the actions that apply, so each maps back through its id.
+  enum : uint8_t { OPT_OPEN, OPT_FAVORITE, OPT_REMOVE_RECENT, OPT_DELETE, OPT_REBUILD, OPT_COUNT };
+  std::array<uint8_t, OPT_COUNT> ids{};
+  const char* labels[OPT_COUNT] = {};
+  int optionCount = 0;
+  const auto add = [&](const uint8_t id, const char* label) {
+    ids[optionCount] = id;
+    labels[optionCount++] = label;
+  };
+  add(OPT_OPEN, tr(STR_OPEN));
+  add(OPT_FAVORITE, FAVORITE_BOOKS.contains(path) ? tr(STR_REMOVE_FAVORITE) : tr(STR_ADD_FAVORITE));
+  if (isStoreRow && !favoritesOnly()) add(OPT_REMOVE_RECENT, tr(STR_REMOVE_FROM_RECENTS));
+  add(OPT_DELETE, tr(STR_DELETE));
+  add(OPT_REBUILD, tr(STR_LIBRARY_REBUILD));
+
   app.clearTapFlash();
-  optionPopup.show(tr(STR_LIBRARY), title.c_str(), isStoreRow ? STORE_OPTIONS : INDEX_OPTIONS, isStoreRow ? 4 : 3, 0,
-                   [this, path, title, isStoreRow](const int choice) {
+  optionPopup.show(tr(STR_LIBRARY), title.c_str(), labels, optionCount, 0,
+                   [this, path, title, author, ids, optionCount](const int choice) {
                      swallowHeldReleases();
-                     switch (choice) {
-                       case 0:
+                     if (choice < 0 || choice >= optionCount) return;
+                     switch (ids[choice]) {
+                       case OPT_OPEN:
                          openBookByPath(path);
                          break;
-                       case 1:
-                         if (isStoreRow) {
-                           promptRemoveRecentBook(path, title);
-                         } else {
-                           promptDeleteBookByPath(path, title);
-                         }
+                       case OPT_FAVORITE:
+                         toggleFavorite(path, title, author);
                          break;
-                       case 2:
-                         if (isStoreRow)
-                           promptDeleteBookByPath(path, title);
-                         else
-                           promptRebuildIndex();
+                       case OPT_REMOVE_RECENT:
+                         promptRemoveRecentBook(path, title);
                          break;
-                       case 3:
-                         if (isStoreRow) promptRebuildIndex();
+                       case OPT_DELETE:
+                         promptDeleteBookByPath(path, title);
+                         break;
+                       case OPT_REBUILD:
+                         promptRebuildIndex();
                          break;
                        default:
                          break;
                      }
                    });
+  requestUpdate();
+}
+
+void LibraryListActivity::toggleFavorite(const std::string& path, const std::string& title, const std::string& author) {
+  // Held across the change and its popup: buildScreen() reads the favorites
+  // list on the render task, and the repaint must not cover the popup early.
+  RenderLock lock(*this);
+  const auto result = FAVORITE_BOOKS.toggle(path, title, author);
+  if (result == FavoriteBooksStore::ToggleResult::Removed && favoritesOnly()) {
+    applyFilter();
+    auto& nav = activeNav();
+    const int count = listCount();
+    if (count == 0) {
+      nav.selected = 0;
+    } else if (nav.selected > count) {
+      nav.selected = count;
+    }
+    nav.followOnBuild = true;
+  }
+  const char* message = tr(STR_FAVORITE_ADDED);
+  if (result == FavoriteBooksStore::ToggleResult::Removed) {
+    message = tr(STR_FAVORITE_REMOVED);
+  } else if (result == FavoriteBooksStore::ToggleResult::Full) {
+    message = tr(STR_FAVORITES_FULL);
+  } else if (result == FavoriteBooksStore::ToggleResult::Failed) {
+    message = tr(STR_FAILED_LOWER);
+  }
+  GUI.drawPopup(renderer, message);
+  delay(FAVORITE_POPUP_MS);
+  lock.unlock();
   requestUpdate();
 }
 
@@ -1033,6 +1095,7 @@ void LibraryListActivity::promptDeleteBookByPath(const std::string& path, const 
         LOG_DBG("LIB", "deleting %s", path.c_str());
         if (!removeBookFile(path)) LOG_ERR("LIB", "cannot delete %s", path.c_str());
         RECENT_BOOKS.removeByPath(path);
+        FAVORITE_BOOKS.remove(path);
         GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
         rebuildIndex();
       }
@@ -1118,6 +1181,7 @@ int LibraryListActivity::bookRowCount() const {
   if (inSeriesFolder) return static_cast<int>(seriesChapters.size());
   if (useGroupedTopView()) return static_cast<int>(topEntries.size());
   if (!query.empty()) return static_cast<int>(filteredCount);
+  if (favoritesOnly()) return pinnedCount();
   if (openedOnly()) return pinnedTotal;
   const int pinned = pinnedCount();
   return static_cast<int>(index.bookCount()) + (pinned > 0 ? pinned - overlapCount : 0);
@@ -1758,6 +1822,8 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
     const char* message = tr(STR_LIBRARY_NO_RESULTS);
     if (filterFailed) {
       message = tr(STR_LIBRARY_SEARCH_UNAVAILABLE);
+    } else if (favoritesOnly()) {
+      message = tr(STR_LIBRARY_NO_FAVORITES);
     } else if (openedOnly() && index.bookCount() > 0) {
       message = tr(STR_LIBRARY_NO_OPENED);
     } else if (query.empty()) {

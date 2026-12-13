@@ -153,7 +153,7 @@ void ReaderActivity::flushReaderSession() {
   readingSessionLog::append(binaryMatch ? document : KOReaderDocumentId::calculateFromFilename(bookPath), bookPath,
                             getBookTitle(), readerSession.startTime(), readerSession.startFromChip(),
                             readerSession.durationSeconds(), readerSession.startProgressBp(),
-                            readerSession.endProgressBp());
+                            readerSession.endProgressBp(), readerSession.pagesRead());
 
   const bool validDocument =
       document.size() == 32 && std::all_of(document.begin(), document.end(), [](const unsigned char c) {

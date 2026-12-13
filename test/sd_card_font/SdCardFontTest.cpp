@@ -735,4 +735,28 @@ TEST(SdCardFontTest, BitmapBatchesReduceReadsAndKeepTheSamePixels) {
   }
   sdFontFailPsram = false;
 }
+#else
+TEST(SdCardFontTest, NonPsramCoalescingReducesReadsAndMatchesBitmaps) {
+  makeFont();
+  SdCardFont font;
+  ASSERT_TRUE(font.load("fixture"));
+  sdFontTestReads = 0;
+  ASSERT_EQ(0, font.prewarm(page(FIRST, 100).c_str(), 1, false, false, false));
+  // 100 glyphs (1600B metadata + 3200B bitmaps) coalesce into a handful of 2KB reads instead of 200+.
+  EXPECT_LE(sdFontTestReads, 16u);
+  expectPageBitmaps(font, FIRST, 100);
+
+  // Sparse codepoints across distant regions still fetch exact bitmaps.
+  const std::string sparse = page(FIRST, 1) + page(FIRST + 100, 1) + page(FIRST + 250, 1);
+  ASSERT_EQ(0, font.prewarm(sparse.c_str(), 1, false, false, false));
+  expectPageBitmaps(font, FIRST, 1);
+  expectPageBitmaps(font, FIRST + 100, 1);
+  expectPageBitmaps(font, FIRST + 250, 1);
+
+  // Advance table batching also coalesces reads without losing accuracy.
+  font.clearPersistentCache();
+  sdFontTestReads = 0;
+  ASSERT_EQ(0, font.buildAdvanceTable(page(FIRST, 100).c_str(), 1));
+  EXPECT_LE(sdFontTestReads, 8u);
+}
 #endif
