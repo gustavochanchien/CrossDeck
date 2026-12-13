@@ -47,11 +47,15 @@ def open_port(port: str, baud: int):
     ser.port = port
     ser.baudrate = baud
     ser.timeout = 0.2
-    # ESP32-C3/S3 USB-Serial/JTAG resets the chip on some DTR/RTS sequences;
-    # keep both released so opening the port never reboots the device.
-    ser.dtr = False
-    ser.rts = False
+    # ESP32-C3/S3 USB-Serial/JTAG resets the chip while RTS is asserted with
+    # DTR released. pyserial applies DTR before RTS after open(), so asking
+    # for both released up front passes through exactly that state and reboots
+    # the device. Open with both asserted, then drop RTS before DTR.
+    ser.dtr = True
+    ser.rts = True
     ser.open()
+    ser.rts = False
+    ser.dtr = False
     return ser
 
 
