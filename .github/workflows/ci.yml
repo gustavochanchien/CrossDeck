@@ -49,6 +49,9 @@ jobs:
       - name: Run security hardening audit (ASan/UBSan + static invariants)
         run: python3 test/scripts/test_security_hardening.py
 
+      - name: Validate translations & built-in UI font glyph coverage
+        run: python3 scripts/validate_i18n.py
+
       - name: Run streaming WebP decoder & Neko-Lite manga tests (ASan/UBSan)
         run: |
           python3 test/scripts/test_webp_decoder.py
@@ -88,7 +91,19 @@ jobs:
         run: cmake --build build/test
 
       - name: Run tests
-        run: ctest --test-dir build/test --output-on-failure -j
+        run: ctest --test-dir build/test --output-on-failure -LE fuzz -j
+
+      - name: Run ZIP/XTC format fuzzer (ASan/UBSan, fixed seed, 20k cases)
+        timeout-minutes: 5
+        run: ctest --test-dir build/test --output-on-failure -L fuzz
+
+      - name: Upload fuzzer reproducer
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: format-fuzz-reproducer
+          path: build/test/format_fuzz/artifacts/
+          if-no-files-found: ignore
 
   build:
     name: Build Firmware (${{ matrix.env }})
