@@ -10,12 +10,14 @@ namespace efficientui {
 
 inline bool enabled() { return SETTINGS.efficientMode != 0; }
 
-// Returns true when X3's shortened Turbo UI LUT should be active.
-// Enabling Efficient Mode automatically engages the Turbo UI LUT on X3 because
-// hollow low-ink selection indicators ghost far less than full inverted fills.
+// Returns true when X3's shortened Turbo UI LUT should be active. This is the
+// single source of truth for every setFastUiMode()/setAdaptiveFastUi() call.
+// Only the explicit Fast UI Refresh setting engages it. Efficient Mode does not:
+// the 6-frame Turbo waveform under-drives changed pixels, leaving a grey ghost
+// until the driver's ~340 ms idle settle scrub runs 1.2 s later, and that
+// blocking scrub landed on top of the next button press.
 inline bool fastUiLutEnabled() {
-  return (SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0) &&
-         CrossPointSettings::fastUiRefreshSupported();
+  return SETTINGS.fastUiRefresh != 0 && CrossPointSettings::fastUiRefreshSupported();
 }
 
 // Corner radius for cards/buttons: 0 in Efficient Mode to skip 4-corner arc

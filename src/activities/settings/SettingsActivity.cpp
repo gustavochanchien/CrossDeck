@@ -43,6 +43,7 @@
 #include "components/UIThemeTokens.h"
 #include "components/UiAppHelpers.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 #include "util/PluginEvents.h"
 
 namespace fui = freeink::ui;
@@ -317,7 +318,7 @@ void SettingsActivity::activateIndex(const int index) {
 void SettingsActivity::applyUiSettingChange(uint8_t CrossPointSettings::* valuePtr) {
   if (valuePtr == &CrossPointSettings::fastUiRefresh) {
     if (CrossPointSettings::fastUiRefreshSupported()) {
-      const bool fastUi = SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0;
+      const bool fastUi = efficientui::fastUiLutEnabled();
       display.setFastUiMode(fastUi);
       renderer.setAdaptiveFastUi(fastUi);
       renderer.suppressFastUiForNextRefresh();
@@ -331,7 +332,7 @@ void SettingsActivity::applyUiSettingChange(uint8_t CrossPointSettings::* valueP
   }
   UITheme::getInstance().reload();
   if (CrossPointSettings::fastUiRefreshSupported()) {
-    const bool fastUi = SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0;
+    const bool fastUi = efficientui::fastUiLutEnabled();
     display.setFastUiMode(fastUi);
     renderer.setAdaptiveFastUi(fastUi);
   }
@@ -643,7 +644,7 @@ void SettingsActivity::toggleSelectedSetting() {
           startActivityForResult(std::move(activity), [this](const ActivityResult&) {
             UITheme::getInstance().reload();
             if (CrossPointSettings::fastUiRefreshSupported()) {
-              const bool fastUi = SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0;
+              const bool fastUi = efficientui::fastUiLutEnabled();
               display.setFastUiMode(fastUi);
               renderer.setAdaptiveFastUi(fastUi);
             }

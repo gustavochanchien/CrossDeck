@@ -32,13 +32,49 @@ def test_settings_and_i18n():
 
     settings_act = read_text("src/activities/settings/SettingsActivity.cpp")
     assert "&CrossPointSettings::efficientMode" in settings_act, "SettingsActivity must live-reload on efficientMode toggle"
-    assert "SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0" in settings_act, (
-        "SettingsActivity must sync X3 fastUiMode with efficientMode"
+    assert "const bool fastUi = efficientui::fastUiLutEnabled();" in settings_act, (
+        "SettingsActivity must derive X3 fastUiMode from efficientui::fastUiLutEnabled()"
     )
 
     main_cpp = read_text("src/main.cpp")
-    assert "SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0" in main_cpp, (
-        "main.cpp boot path must engage X3 Turbo UI LUT when efficientMode is enabled"
+    assert "const bool wantFastUi = efficientui::fastUiLutEnabled();" in main_cpp, (
+        "main.cpp must derive X3 fastUiMode from efficientui::fastUiLutEnabled()"
+    )
+
+
+def test_efficient_mode_does_not_engage_turbo_lut():
+    # Issue #95: Efficient Mode used to switch on the X3 6-frame Turbo UI LUT, which
+    # ghosts until a ~340 ms settle scrub 1.2 s later that collided with button presses.
+    efficient_ui = read_text("src/util/EfficientUi.h")
+    start = efficient_ui.index("inline bool fastUiLutEnabled()")
+    body = efficient_ui[start : efficient_ui.index("}", start)]
+    assert "fastUiRefresh" in body, "fastUiLutEnabled() must follow the Fast UI Refresh setting"
+    assert "efficientMode" not in body, "Efficient Mode must not engage the X3 Turbo UI LUT"
+
+    coupled = "SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0"
+    for rel_path in (
+        "src/main.cpp",
+        "src/activities/settings/SettingsActivity.cpp",
+        "src/activities/settings/SetupWizardActivity.cpp",
+    ):
+        assert coupled not in read_text(rel_path), f"{rel_path} must use efficientui::fastUiLutEnabled()"
+
+
+def test_turbo_settle_runs_off_the_input_loop():
+    # The settle scrub busy-waits for the whole waveform; X3 buttons are polled from
+    # the main loop, so it must run on the render task and yield to pending input.
+    main_cpp = read_text("src/main.cpp")
+    assert "display.runMaintenance()" not in main_cpp, "main loop must not block on display maintenance"
+    assert "activityManager.requestDisplayMaintenance();" in main_cpp
+    assert "runDisplayMaintenanceWhileAwake(userInput);" in main_cpp
+    assert "gpio.rawInputActive()" in main_cpp[main_cpp.index("static void runDisplayMaintenanceWhileAwake") :][:600]
+
+    act_mgr = read_text("src/activities/ActivityManager.cpp")
+    loop_start = act_mgr.index("void ActivityManager::renderTaskLoop()")
+    render_loop = act_mgr[loop_start : act_mgr.index("void ActivityManager::loop()")]
+    assert "runRequestedDisplayMaintenance();" in render_loop, "render task must run requested maintenance"
+    assert "xTaskNotify(renderTaskHandle, 0, eNoAction);" in act_mgr, (
+        "maintenance nudge must not count as a render request"
     )
 
 
@@ -156,6 +192,8 @@ def test_setup_wizard_efficient_mode_step():
 def main():
     tests = [
         test_settings_and_i18n,
+        test_efficient_mode_does_not_engage_turbo_lut,
+        test_turbo_settle_runs_off_the_input_loop,
         test_theme_tokens_and_popup_visibility,
         test_sd_io_caches,
         test_telemetry_and_analyzer,

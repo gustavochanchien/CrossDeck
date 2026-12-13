@@ -1246,7 +1246,7 @@ void KeyboardEntryActivity::render(RenderLock&&) {
 }
 
 bool KeyboardEntryActivity::checkIdleSettleCleanup(const unsigned long now, const bool anyKeyDown) {
-  // On X3 with the Turbo UI LUT (Fast UI Refresh or Efficient Mode), Uc8253X3Driver::runMaintenance()
+  // On X3 with the Turbo UI LUT (Fast UI Refresh only), Uc8253X3Driver::runMaintenance()
   // already runs a non-flashing _half settle pass automatically after idle: skip flashing HALF_REFRESH here.
   if (efficientui::fastUiLutEnabled()) {
     fastRefreshStreak = 0;

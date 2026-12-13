@@ -63,6 +63,7 @@
 #include "network/CrossPointWebServer.h"
 #include "network/OtaHealthGate.h"
 #include "util/BootDiag.h"
+#include "util/EfficientUi.h"
 #include <HalEpdTrace.h>
 #include "network/WeatherSync.h"
 #include "platform/UsbSerialJtagHandoff.h"
@@ -218,10 +219,14 @@ enum class BootResume : uint8_t {
 static bool deepSleepInProgress = false;
 static unsigned long lastInputTime = 0;
 
-static void runDisplayMaintenanceWhileAwake() {
-  if (!display.hasPendingMaintenance()) return;
-  RenderLock lock(RenderLock::Mode::Try);
-  if (lock.ownsLock()) display.runMaintenance();
+// Deferred panel upkeep, today only the X3 Turbo UI settle scrub (~340 ms busy
+// wait). It runs on the render task, not here: this loop is the only thing that
+// samples the X3's polled ADC buttons, so blocking it for the scrub delayed or
+// dropped presses. Skip it while input is arriving, since the paint that input
+// triggers either resets the settle timer or clears the ghost itself.
+static void runDisplayMaintenanceWhileAwake(const bool userInput) {
+  if (userInput || !display.hasPendingMaintenance() || gpio.rawInputActive()) return;
+  activityManager.requestDisplayMaintenance();
 }
 
 // Screens that block auto-sleep can hold one static image for as long as they
@@ -1359,8 +1364,7 @@ void loop() {
   if (userInput) lastInputTime = millis();
   static int8_t lastWantFastUi = -1;
   if (!activityManager.controlsFastUiMode()) {
-    const bool wantFastUi = (SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0) &&
-                            CrossPointSettings::fastUiRefreshSupported();
+    const bool wantFastUi = efficientui::fastUiLutEnabled();
     if (lastWantFastUi != static_cast<int8_t>(wantFastUi ? 1 : 0)) {
       lastWantFastUi = static_cast<int8_t>(wantFastUi ? 1 : 0);
       display.setFastUiMode(wantFastUi);
@@ -1369,7 +1373,7 @@ void loop() {
   } else {
     lastWantFastUi = -1;
   }
-  runDisplayMaintenanceWhileAwake();
+  runDisplayMaintenanceWhileAwake(userInput);
   idleDisplayWhileAwake();
   if (userInput || activityManager.preventAutoSleep() || debugWifiConnecting ||
       (debugWebServer && debugWebServer->isRunning())) {

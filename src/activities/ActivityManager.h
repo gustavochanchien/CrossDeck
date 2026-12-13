@@ -67,6 +67,10 @@ class ActivityManager {
   // This variable must only be set by the main loop, to avoid race conditions
   std::atomic<bool> requestedUpdate{false};
 
+  // Set by requestDisplayMaintenance() from the main loop; consumed by the render task.
+  std::atomic<bool> displayMaintenanceRequested{false};
+  void runRequestedDisplayMaintenance();
+
   // Counts screen changes, so the Bluetooth page turner can tell one visit of a book from the next.
   // Written by the main loop under RenderLock; the render task captures it under that lock.
   uint32_t screenVisit = 0;
@@ -144,6 +148,11 @@ class ActivityManager {
   // Trigger a render and block until it completes.
   // Must NOT be called from the render task or while holding a RenderLock.
   void requestUpdateAndWait();
+
+  // Run the display's pending maintenance (HalDisplay::runMaintenance) on the
+  // render task, so its busy wait never stalls the caller's input polling.
+  // Main loop only. A pending render always goes first.
+  void requestDisplayMaintenance();
 };
 
 extern ActivityManager activityManager;  // singleton, to be defined in main.cpp

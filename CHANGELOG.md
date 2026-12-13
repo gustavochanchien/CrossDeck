@@ -50,6 +50,7 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 - **No more silent refresh failures on slow panels:** The X3 now waits up to 3 seconds for the panel to start a refresh, retries once, and resets the display controller if it never starts. Previously it gave up after 50 ms, and on some units that left the screen out of sync.
 - **Night mode residue:** On UC8279 X3 units, fast refreshes in night mode now re-drive every pixel, so faint light trails no longer build up in the black background.
 - **Full refresh after idle (UC8253):** A requested full refresh after the screen has idled now runs as a full refresh instead of a lighter one.
+- **Efficient Mode no longer ghosts or lags (UC8253):** Efficient Mode no longer switches on the Turbo UI waveform behind your back, so cursor moves are clean straight away instead of leaving a grey ghost for about a second. Turbo stays available through **Fast UI Refresh**. With Fast UI Refresh on, its delayed clean-up pass now runs in the background and waits while a button is held, so it no longer delays or swallows the next button press.
 
 ### Added — Field Diagnostics
 - **Boot diagnostics log:** Each boot appends one line to `/.crosspoint/diag.log` saying how the previous session ended: a normal sleep, a restart, or an unexpected shutdown (power loss, crash, or watchdog), along with the screen or WASM app that was open and the battery level.
