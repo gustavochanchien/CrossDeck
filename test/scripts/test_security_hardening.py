@@ -457,16 +457,31 @@ def check_static_security_invariants() -> None:
         tls_cpp,
         flags=re.DOTALL,
     )
-    assert len(raw_pems) >= 10, f"Expected >= 10 root CAs in lib/TlsTrust/TlsTrust.cpp, got {len(raw_pems)}"
+    assert len(raw_pems) >= 24, f"Expected >= 24 root CAs in lib/TlsTrust/TlsTrust.cpp, got {len(raw_pems)}"
+    subjects = []
     for idx, chunk in enumerate(raw_pems):
         pem = "".join(re.findall(r'"([^"]*)"', '"' + chunk + '"')).replace("\\n", "\n")
         res = subprocess.run(
-            ["openssl", "x509", "-noout", "-checkend", "0"],
+            ["openssl", "x509", "-noout", "-checkend", "0", "-subject"],
             input=pem,
             text=True,
             capture_output=True,
         )
         assert res.returncode == 0, f"Root CA #{idx + 1} in lib/TlsTrust/TlsTrust.cpp failed openssl validation: {res.stderr}"
+        subjects.append(res.stdout)
+    all_subjects = "\n".join(subjects)
+    for required_ca in (
+        "ISRG Root X1",
+        "SSL.com TLS RSA Root CA 2022",
+        "SSL.com Root Certification Authority RSA",
+        "Go Daddy Root Certificate Authority - G2",
+    ):
+        assert required_ca in all_subjects, f"Missing required root CA '{required_ca}' in lib/TlsTrust/TlsTrust.cpp"
+
+    wolfssl_patch = (ROOT / "scripts/patch_wolfssl.py").read_text(encoding="utf-8")
+    assert "#define WOLFSSL_ALT_CERT_CHAINS" in wolfssl_patch, (
+        "scripts/patch_wolfssl.py must define WOLFSSL_ALT_CERT_CHAINS for cross-signed chains (e.g. archive.org, gutenberg.org)."
+    )
 
     # OTA updater must enforce GitHub host allow-list and mandatory SHA-256 verification
     ota_cpp = strip_cpp_comments((ROOT / "src/network/OtaUpdater.cpp").read_text(encoding="utf-8"))

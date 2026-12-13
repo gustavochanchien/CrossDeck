@@ -7,9 +7,10 @@ class SecureHttpClient;
 namespace tlstrust {
 
 // Curated Mozilla NSS root CA bundle (PEM) stored in flash (.rodata).
-// Covers Let's Encrypt, DigiCert, Sectigo/USERTrust, Google Trust Services,
-// Amazon/Starfield, GlobalSign, and Microsoft (~22.5 KB flash, ~7-8 KB transient
-// wolfSSL CertManager heap during handshake — safe within ESP32-C3 RAM limits).
+// Covers Let's Encrypt, DigiCert, Sectigo/USERTrust/COMODO, Google Trust
+// Services, Amazon/Starfield, GlobalSign, Microsoft, SSL.com, and GoDaddy
+// (~38 KB flash, ~11-12 KB transient wolfSSL CertManager heap during handshake
+// — safe within ESP32-C3 RAM limits).
 const char* rootCaBundle();
 
 // Ensures the system clock is plausible (via TrustedTime / SNTP) so X.509
