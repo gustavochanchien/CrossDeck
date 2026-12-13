@@ -28,6 +28,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import crossdeck_usb_mount as bridge  # noqa: E402
 
 CPP_TEST_AND_SIM = r"""
+#include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -36,6 +37,7 @@ CPP_TEST_AND_SIM = r"""
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "network/UsbSerialProtocol.h"
