@@ -995,16 +995,55 @@ bool NekoLiteActivity::pollDownloadCancel(bool& cancelled) {
 
 bool NekoLiteActivity::downloadBestPage(neko::PageSession& session, const neko::AtHomeInfo& atHome,
                                         const size_t pageIdx, const std::string& destPath, const bool* cancelFlag,
-                                        std::string& outErr, const std::function<bool()>& shouldCancel) const {
+                                        std::string& outErr, const std::function<bool()>& shouldCancel,
+                                        int* consecutiveFallbackCount) const {
+  constexpr int kStickyFallbackThreshold = 2;
   auto isCancelled = [&]() -> bool { return (cancelFlag && *cancelFlag) || (shouldCancel && shouldCancel()); };
   const std::string primaryUrl = atHome.pageUrl(pageIdx);
   if (primaryUrl.empty()) {
     outErr = "Invalid page URL";
     return false;
   }
+  const std::string fallbackUrl = atHome.fallbackPageUrl(pageIdx);
 
   Storage.remove(destPath.c_str());
-  bool primaryOk = session.downloadToFile(primaryUrl, destPath, cancelFlag, outErr, shouldCancel);
+
+  // After 2 consecutive pages reject oversized/unsupported /data/ in favor of crisp
+  // full-res /data-saver/, go straight to /data-saver/ over one keep-alive TLS session.
+  if (!fallbackUrl.empty() && consecutiveFallbackCount && *consecutiveFallbackCount >= kStickyFallbackThreshold) {
+    std::string fbErr;
+    if (session.downloadToFile(fallbackUrl, destPath, cancelFlag, fbErr, shouldCancel)) {
+      const auto fbProbe = neko::probeImageFile(destPath);
+      if (fbProbe.fullResDecodable && !fbProbe.oversizedForFastDownload) {
+        return true;
+      }
+      Storage.remove(destPath.c_str());
+    } else if (isCancelled()) {
+      Storage.remove(destPath.c_str());
+      outErr = "Download cancelled";
+      return false;
+    }
+    *consecutiveFallbackCount = 0;
+  }
+
+  // When a /data-saver/ fallback exists, inspect the first header bytes mid-stream so
+  // multi-megabyte print-master PNGs (> 2560x3840) or unsupported formats abort after
+  // ~2 KB instead of downloading 6-13 MB only to be discarded.
+  struct EarlyRejectCtx {
+    neko::MangaImageProbe probe{};
+  } earlyCtx;
+  auto earlyRejectOversized = [](const uint8_t* prefix, size_t len, void* raw) -> bool {
+    const auto probe = neko::probeImageHeaderBytes(prefix, len);
+    if (neko::shouldEarlyRejectPrimary(probe)) {
+      if (raw) static_cast<EarlyRejectCtx*>(raw)->probe = probe;
+      return true;
+    }
+    return false;
+  };
+  bool earlyRejected = false;
+  bool primaryOk = session.downloadToFile(primaryUrl, destPath, cancelFlag, outErr, shouldCancel,
+                                          fallbackUrl.empty() ? nullptr : +earlyRejectOversized, &earlyCtx,
+                                          &earlyRejected);
   if (isCancelled()) {
     Storage.remove(destPath.c_str());
     return false;
@@ -1013,29 +1052,43 @@ bool NekoLiteActivity::downloadBestPage(neko::PageSession& session, const neko::
   neko::MangaImageProbe primaryProbe{};
   if (primaryOk) {
     primaryProbe = neko::probeImageFile(destPath);
-    if (primaryProbe.fullResDecodable) {
+    if (primaryProbe.fullResDecodable && !primaryProbe.oversizedForFastDownload) {
+      if (consecutiveFallbackCount) *consecutiveFallbackCount = 0;
       return true;
     }
-    LOG_INF("NEKO", "Primary page %u not full-res decodable (fmt=%u %dx%d prog=%d); checking fallback",
+    LOG_INF("NEKO", "Primary page %u requires fallback check (fmt=%u %dx%d prog=%d oversized=%d)",
             static_cast<unsigned>(pageIdx + 1), static_cast<unsigned>(primaryProbe.format), primaryProbe.width,
-            primaryProbe.height, primaryProbe.progressiveJpeg ? 1 : 0);
+            primaryProbe.height, primaryProbe.progressiveJpeg ? 1 : 0,
+            primaryProbe.oversizedForFastDownload ? 1 : 0);
+  } else if (earlyRejected) {
+    primaryProbe = earlyCtx.probe;
+    // Clear internal early-reject reason so real fallback/SD errors are surfaced cleanly.
+    outErr.clear();
+    LOG_INF("NEKO", "Primary page %u early-rejected from header (fmt=%u %dx%d oversized=%d); switching to fallback",
+            static_cast<unsigned>(pageIdx + 1), static_cast<unsigned>(primaryProbe.format), primaryProbe.width,
+            primaryProbe.height, primaryProbe.oversizedForFastDownload ? 1 : 0);
   }
 
-  const std::string fallbackUrl = atHome.fallbackPageUrl(pageIdx);
   if (!fallbackUrl.empty()) {
     const std::string fbPath = destPath + ".fb";
     Storage.remove(fbPath.c_str());
     std::string fbErr;
+    bool saveFailed = false;
     if (session.downloadToFile(fallbackUrl, fbPath, cancelFlag, fbErr, shouldCancel)) {
       const auto fbProbe = neko::probeImageFile(fbPath);
-      const bool fbBetter = fbProbe.fullResDecodable || !primaryProbe.decodable ||
-                            (fbProbe.decodable && fbProbe.width > primaryProbe.width);
-      if (fbBetter) {
+      if (neko::shouldPreferFallback(primaryProbe, fbProbe)) {
         if (Storage.replaceFile(fbPath.c_str(), destPath.c_str())) {
+          if (consecutiveFallbackCount && fbProbe.fullResDecodable && !fbProbe.oversizedForFastDownload) {
+            (*consecutiveFallbackCount)++;
+          }
           return true;
         }
+        Storage.remove(fbPath.c_str());
+        outErr = "SD card save error";
+        saveFailed = true;
+      } else {
+        Storage.remove(fbPath.c_str());
       }
-      Storage.remove(fbPath.c_str());
     } else {
       Storage.remove(fbPath.c_str());
       if (isCancelled()) {
@@ -1043,11 +1096,30 @@ bool NekoLiteActivity::downloadBestPage(neko::PageSession& session, const neko::
         outErr = "Download cancelled";
         return false;
       }
-      if (!primaryOk) outErr = fbErr;
+      if (!primaryOk && !fbErr.empty()) outErr = fbErr;
+    }
+
+    // If we aborted a decodable primary early expecting fallback, and fallback failed or returned
+    // an undecodable/inferior body, retry primary without early-reject so decodable mega-PNGs
+    // (<= 4608x6144) still succeed.
+    if (earlyRejected && primaryProbe.decodable && !saveFailed) {
+      std::string retryErr;
+      primaryOk = session.downloadToFile(primaryUrl, destPath, cancelFlag, retryErr, shouldCancel);
+      if (isCancelled()) {
+        Storage.remove(destPath.c_str());
+        outErr = "Download cancelled";
+        return false;
+      }
+      if (primaryOk) {
+        primaryProbe = neko::probeImageFile(destPath);
+      } else if (!retryErr.empty()) {
+        outErr = retryErr;
+      }
     }
   }
 
   if (primaryOk && primaryProbe.decodable) {
+    if (consecutiveFallbackCount) *consecutiveFallbackCount = 0;
     return true;
   }
   Storage.remove(destPath.c_str());
@@ -1160,6 +1232,7 @@ void NekoLiteActivity::doStartStream() {
   }
   streamAtHome = std::move(info);
   streamPageIdx = 0;
+  streamConsecutiveFallbacks = 0;
   streamZoom.exitZoom();
   streamPageReady = false;
   {
@@ -1226,7 +1299,8 @@ void NekoLiteActivity::doFetchStreamPage() {
 
   {
     neko::PageSession session;
-    if (!downloadBestPage(session, streamAtHome, streamPageIdx, kNekoStreamImg, &cancelled, err, pollCancel)) {
+    if (!downloadBestPage(session, streamAtHome, streamPageIdx, kNekoStreamImg, &cancelled, err, pollCancel,
+                          &streamConsecutiveFallbacks)) {
       session.close();
       Storage.remove(kNekoStreamImg);
       if (cancelled) {
@@ -1365,6 +1439,7 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
   uint64_t dlBytesTotal = 0;
   uint64_t dlElapsedMs = 0;
   uint64_t smoothedBps = 0;
+  int consecutiveFallbacks = 0;
 
   for (size_t i = 0; i < pages.size(); ++i) {
     if (pollCancel()) break;
@@ -1395,14 +1470,15 @@ void NekoLiteActivity::doDownloadAndConvertChapter() {
 
     const uint64_t bytesBefore = pageSession.totalBytesDownloaded();
     const unsigned long pageStartMs = millis();
-    bool pageOk = downloadBestPage(pageSession, atHome, i, tmpPath, &cancelled, err, pollCancel);
+    bool pageOk = downloadBestPage(pageSession, atHome, i, tmpPath, &cancelled, err, pollCancel, &consecutiveFallbacks);
     if (!pageOk) {
       if (cancelled) break;
       // If Wi-Fi dropped mid-chapter, close TLS, reconnect once, and retry this page.
       if (!isWifiConnected() && !cancelled) {
         pageSession.close();
         if (reconnectWifiForBatch(&cancelled)) {
-          pageOk = downloadBestPage(pageSession, atHome, i, tmpPath, &cancelled, err, pollCancel);
+          pageOk =
+              downloadBestPage(pageSession, atHome, i, tmpPath, &cancelled, err, pollCancel, &consecutiveFallbacks);
         }
         if (cancelled) break;
       }
@@ -1768,6 +1844,7 @@ void NekoLiteActivity::doDownloadSeries() {
       {
         neko::PageSession pageSession;
         uint64_t chDlMs = 0;
+        int chConsecutiveFallbacks = 0;
         const int remChaptersAfter = std::max(0, displayGoal - seenChapters);
         for (size_t pi = 0; pi < pages.size(); ++pi) {
           if (checkCancel()) break;
@@ -1800,7 +1877,8 @@ void NekoLiteActivity::doDownloadSeries() {
           snprintf(tmpPath, sizeof(tmpPath), "%s/p%04u.img", chTmpDir, static_cast<unsigned>(pi));
           const uint64_t bytesBefore = pageSession.totalBytesDownloaded();
           const unsigned long pageStartMs = millis();
-          bool pageOk = downloadBestPage(pageSession, atHome, pi, tmpPath, &cancelled, err, checkCancel);
+          bool pageOk =
+              downloadBestPage(pageSession, atHome, pi, tmpPath, &cancelled, err, checkCancel, &chConsecutiveFallbacks);
           if (!pageOk) {
             if (cancelled) break;
             if (!isWifiConnected() && !cancelled) {
@@ -1808,7 +1886,8 @@ void NekoLiteActivity::doDownloadSeries() {
               updateSeriesUi(State::DOWNLOADING, "Wi-Fi", "Reconnecting Wi-Fi...", static_cast<int>(pi),
                              static_cast<int>(pages.size()));
               if (reconnectWifiForBatch(&cancelled)) {
-                pageOk = downloadBestPage(pageSession, atHome, pi, tmpPath, &cancelled, err, checkCancel);
+                pageOk = downloadBestPage(pageSession, atHome, pi, tmpPath, &cancelled, err, checkCancel,
+                                          &chConsecutiveFallbacks);
               }
               if (cancelled) break;
             }

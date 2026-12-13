@@ -91,8 +91,12 @@ class PageSession {
   PageSession(const PageSession&) = delete;
   PageSession& operator=(const PageSession&) = delete;
 
+  using EarlyRejectFn = bool (*)(const uint8_t* prefix, size_t len, void* ctx);
+
   bool downloadToFile(const std::string& url, const std::string& destPath, const bool* cancelFlag,
-                      std::string& outError, const std::function<bool()>& shouldCancel = {});
+                      std::string& outError, const std::function<bool()>& shouldCancel = {},
+                      EarlyRejectFn earlyReject = nullptr, void* earlyRejectCtx = nullptr,
+                      bool* outEarlyRejected = nullptr);
   uint64_t totalBytesDownloaded() const;
   void close();
 

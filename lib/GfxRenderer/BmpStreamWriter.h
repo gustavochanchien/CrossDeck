@@ -25,7 +25,8 @@ class BmpStreamWriter {
   BmpStreamWriter& operator=(const BmpStreamWriter&) = delete;
 
   bool begin(Print& output, int width, int height, bool oneBit, bool originalThresholds = false,
-             BmpProcessMode mode = BmpProcessMode::Standard);
+             BmpProcessMode mode = BmpProcessMode::Standard, bool deferHeader = false);
+  bool writeHeader();
   bool writeRow(const uint8_t* grayRow, int y);
   bool flush();
 

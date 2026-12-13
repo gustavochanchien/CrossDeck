@@ -146,6 +146,7 @@ class NekoLiteActivity final : public Activity {
   // Wi-Fi streaming reader state (one decoded high-res page BMP on SD at a time)
   neko::AtHomeInfo streamAtHome;
   size_t streamPageIdx = 0;
+  int streamConsecutiveFallbacks = 0;
   neko::GuidedZoomState streamZoom;
   bool streamPageReady = false;
   bool streamIgnoreConfirmRelease = false;
@@ -232,7 +233,8 @@ class NekoLiteActivity final : public Activity {
   bool pollDownloadCancel(bool& cancelled);
   bool downloadBestPage(neko::PageSession& session, const neko::AtHomeInfo& atHome, size_t pageIdx,
                         const std::string& destPath, const bool* cancelFlag, std::string& outErr,
-                        const std::function<bool()>& shouldCancel = {}) const;
+                        const std::function<bool()>& shouldCancel = {},
+                        int* consecutiveFallbackCount = nullptr) const;
   void refreshSeriesCoverCaches(const std::string& seriesDirPath) const;
   void ensureSeriesCoverDownloaded(const bool* cancelFlag, const std::function<bool()>& shouldCancel = {});
   void doDownloadAndConvertChapter();

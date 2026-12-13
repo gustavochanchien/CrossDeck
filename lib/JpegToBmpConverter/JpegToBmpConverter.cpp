@@ -13,6 +13,7 @@
 #include <cstring>
 
 #include "BmpStreamWriter.h"
+#include "ProgressiveJpegDecoder.h"
 
 namespace {
 
@@ -257,6 +258,19 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
     return false;
   }
 
+  // Try streaming concurrent-scan full-resolution decode for progressive JPEGs (SOF2)
+  // BEFORE allocating JPEGDEC (~20 KB) so progressive manga/covers avoid 1/8 downscale
+  // without ever coexisting both decoders in ESP32-C3 heap.
+  const auto progRes = ProgressiveJpegDecoder::tryDecodeToBmpStream(
+      jpegFile, bmpOut, targetWidth, targetHeight, oneBit, crop, originalThresholds, mangaMode, shouldCancel,
+      cancelCtx);
+  if (progRes == ProgressiveDecodeResult::Decoded) {
+    return true;
+  }
+  if (progRes == ProgressiveDecodeResult::Failed) {
+    return false;
+  }
+
   s_jpegFile = &jpegFile;
 
   const auto jpeg = makeUniqueNoThrow<JPEGDEC>();
@@ -334,71 +348,75 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
   LOG_DBG("JPG", "Scaling source %dx%d (decode grid %dx%d) -> %dx%d (target %dx%d)", srcWidth, srcHeight, scaleSrcWidth,
           scaleSrcHeight, outWidth, outHeight, targetWidth, targetHeight);
 
-  BmpConvertCtx ctx = {};
-  ctx.srcWidth = scaleSrcWidth;
-  ctx.srcHeight = scaleSrcHeight;
-  ctx.outWidth = outWidth;
-  ctx.outHeight = outHeight;
-  ctx.smoothUpscale = smoothUpscale;
-  ctx.smoothScaleX_fp = interpolationStep(ctx.srcWidth, outWidth);
-  ctx.smoothScaleY_fp = interpolationStep(ctx.srcHeight, outHeight);
-  ctx.smoothNextOutY = 0;
-  ctx.smoothPrevY = -1;
-  ctx.error = false;
-  ctx.shouldCancel = shouldCancel;
-  ctx.cancelCtx = cancelCtx;
+  // Allocate BmpConvertCtx inside a heap-backed block or inner scope after the progressive
+  // early return above so its stack frame does not overlap ProgressiveJpegDecoder.
+  {
+    BmpConvertCtx ctx = {};
+    ctx.srcWidth = scaleSrcWidth;
+    ctx.srcHeight = scaleSrcHeight;
+    ctx.outWidth = outWidth;
+    ctx.outHeight = outHeight;
+    ctx.smoothUpscale = smoothUpscale;
+    ctx.smoothScaleX_fp = interpolationStep(ctx.srcWidth, outWidth);
+    ctx.smoothScaleY_fp = interpolationStep(ctx.srcHeight, outHeight);
+    ctx.smoothNextOutY = 0;
+    ctx.smoothPrevY = -1;
+    ctx.error = false;
+    ctx.shouldCancel = shouldCancel;
+    ctx.cancelCtx = cancelCtx;
 
-  if (!ctx.output.begin(bmpOut, outWidth, outHeight, oneBit, originalThresholds, processMode)) return false;
-  if (!smoothUpscale && !ctx.scaler.begin(scaleSrcWidth, scaleSrcHeight, ctx.output, processMode)) return false;
+    if (!ctx.output.begin(bmpOut, outWidth, outHeight, oneBit, originalThresholds, processMode)) return false;
+    if (!smoothUpscale && !ctx.scaler.begin(scaleSrcWidth, scaleSrcHeight, ctx.output, processMode)) return false;
 
-  // Size MCU row buffers to the actual decoded MCU height and allocate one row
-  // per heap block (<= 2 KB) so wide manga pages never fail contiguous-block OOM.
-  const int subSample = jpeg->getSubSample();
-  const int baseMcuH = (subSample == 0x22 || subSample == 0x12) ? 16 : 8;
-  ctx.mcuRowCount = progressiveDecode
-                        ? ((baseMcuH + 7) >> 3)
-                        : (decodeScaleOption == JPEG_SCALE_HALF ? ((baseMcuH + 1) >> 1) : baseMcuH);
-  if (ctx.mcuRowCount < 1) ctx.mcuRowCount = 1;
-  if (ctx.mcuRowCount > MAX_MCU_HEIGHT) ctx.mcuRowCount = MAX_MCU_HEIGHT;
-  for (int r = 0; r < ctx.mcuRowCount; ++r) {
-    ctx.mcuRows[r] = makeUniqueNoThrow<uint8_t[]>(ctx.srcWidth);
-    if (!ctx.mcuRows[r]) {
-      LOG_ERR("JPG", "OOM: MCU row %d/%d (%d bytes)", r + 1, ctx.mcuRowCount, ctx.srcWidth);
+    // Size MCU row buffers to the actual decoded MCU height and allocate one row
+    // per heap block (<= 2 KB) so wide manga pages never fail contiguous-block OOM.
+    const int subSample = jpeg->getSubSample();
+    const int baseMcuH = (subSample == 0x22 || subSample == 0x12) ? 16 : 8;
+    ctx.mcuRowCount = progressiveDecode
+                          ? ((baseMcuH + 7) >> 3)
+                          : (decodeScaleOption == JPEG_SCALE_HALF ? ((baseMcuH + 1) >> 1) : baseMcuH);
+    if (ctx.mcuRowCount < 1) ctx.mcuRowCount = 1;
+    if (ctx.mcuRowCount > MAX_MCU_HEIGHT) ctx.mcuRowCount = MAX_MCU_HEIGHT;
+    for (int r = 0; r < ctx.mcuRowCount; ++r) {
+      ctx.mcuRows[r] = makeUniqueNoThrow<uint8_t[]>(ctx.srcWidth);
+      if (!ctx.mcuRows[r]) {
+        LOG_ERR("JPG", "OOM: MCU row %d/%d (%d bytes)", r + 1, ctx.mcuRowCount, ctx.srcWidth);
+        return false;
+      }
+      memset(ctx.mcuRows[r].get(), 0, ctx.srcWidth);
+    }
+
+    if (smoothUpscale) {
+      // One contiguous allocation avoids three heap blocks while keeping smoothing line-buffered.
+      const size_t smoothRowsBytes = static_cast<size_t>(outWidth) * 3;
+      ctx.smoothRows = makeUniqueNoThrow<uint8_t[]>(smoothRowsBytes);
+      if (!ctx.smoothRows) {
+        LOG_ERR("JPG", "OOM: progressive smoothing buffers");
+        return false;
+      }
+      ctx.smoothPrevRow = ctx.smoothRows.get();
+      ctx.smoothCurrRow = ctx.smoothPrevRow + outWidth;
+      ctx.smoothOutRow = ctx.smoothCurrRow + outWidth;
+      LOG_DBG("JPG", "Progressive smoothing: %dx%d -> %dx%d, buffers=%u bytes", ctx.srcWidth, ctx.srcHeight, outWidth,
+              outHeight, static_cast<unsigned>(smoothRowsBytes));
+    }
+
+    jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
+    jpeg->setUserPointer(&ctx);
+
+    rc = jpeg->decode(0, 0, decodeScaleOption);
+
+    if (rc == 1 && ctx.smoothUpscale && !ctx.error) {
+      finishSmoothUpscale(&ctx);
+    }
+    if (rc == 1 && !ctx.error && !ctx.output.flush()) {
+      ctx.error = true;
+    }
+
+    if (rc != 1 || ctx.error) {
+      LOG_ERR("JPG", "JPEG decode failed (rc=%d, err=%d)", rc, jpeg->getLastError());
       return false;
     }
-    memset(ctx.mcuRows[r].get(), 0, ctx.srcWidth);
-  }
-
-  if (smoothUpscale) {
-    // One contiguous allocation avoids three heap blocks while keeping smoothing line-buffered.
-    const size_t smoothRowsBytes = static_cast<size_t>(outWidth) * 3;
-    ctx.smoothRows = makeUniqueNoThrow<uint8_t[]>(smoothRowsBytes);
-    if (!ctx.smoothRows) {
-      LOG_ERR("JPG", "OOM: progressive smoothing buffers");
-      return false;
-    }
-    ctx.smoothPrevRow = ctx.smoothRows.get();
-    ctx.smoothCurrRow = ctx.smoothPrevRow + outWidth;
-    ctx.smoothOutRow = ctx.smoothCurrRow + outWidth;
-    LOG_DBG("JPG", "Progressive smoothing: %dx%d -> %dx%d, buffers=%u bytes", ctx.srcWidth, ctx.srcHeight, outWidth,
-            outHeight, static_cast<unsigned>(smoothRowsBytes));
-  }
-
-  jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
-  jpeg->setUserPointer(&ctx);
-
-  rc = jpeg->decode(0, 0, decodeScaleOption);
-
-  if (rc == 1 && ctx.smoothUpscale && !ctx.error) {
-    finishSmoothUpscale(&ctx);
-  }
-  if (rc == 1 && !ctx.error && !ctx.output.flush()) {
-    ctx.error = true;
-  }
-
-  if (rc != 1 || ctx.error) {
-    LOG_ERR("JPG", "JPEG decode failed (rc=%d, err=%d)", rc, jpeg->getLastError());
-    return false;
   }
 
   LOG_DBG("JPG", "Successfully converted JPEG to BMP");

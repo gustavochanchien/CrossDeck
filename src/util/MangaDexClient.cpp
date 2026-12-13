@@ -1311,6 +1311,7 @@ struct PageSession::Impl {
   freeink::SecureHttpClient http;
   std::string connectedOrigin;
   uint64_t totalBytes = 0;
+  uint8_t headerPrefix[256] = {};
 };
 
 PageSession::PageSession() : impl_(new (std::nothrow) Impl()) {}
@@ -1331,8 +1332,10 @@ void PageSession::close() {
 uint64_t PageSession::totalBytesDownloaded() const { return impl_ ? impl_->totalBytes : 0; }
 
 bool PageSession::downloadToFile(const std::string& url, const std::string& destPath, const bool* cancelFlag,
-                                 std::string& outError, const std::function<bool()>& shouldCancel) {
+                                 std::string& outError, const std::function<bool()>& shouldCancel,
+                                 EarlyRejectFn earlyReject, void* earlyRejectCtx, bool* outEarlyRejected) {
   outError.clear();
+  if (outEarlyRejected) *outEarlyRejected = false;
   if (!impl_) {
     outError = "Out of memory initializing downloader";
     return false;
@@ -1402,11 +1405,30 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
 
     size_t downloaded = 0;
     bool writeFailed = false;
+    bool earlyRejected = false;
+    size_t headerLen = 0;
+    bool headerChecked = false;
     const int status = impl_->http.GET(
         [&](const uint8_t* data, size_t len) {
           if (isCancelled()) return false;
           const int st = impl_->http.getStatus();
           if (st < 200 || st >= 300) return true;
+          if (earlyReject && !headerChecked) {
+            const size_t take = std::min(sizeof(impl_->headerPrefix) - headerLen, len);
+            if (take > 0) {
+              memcpy(impl_->headerPrefix + headerLen, data, take);
+              headerLen += take;
+            }
+            if (headerLen >= 32 || len > 0) {
+              if (earlyReject(impl_->headerPrefix, headerLen, earlyRejectCtx)) {
+                earlyRejected = true;
+                return false;
+              }
+              if (headerLen >= sizeof(impl_->headerPrefix)) {
+                headerChecked = true;
+              }
+            }
+          }
           if (file.write(data, len) != len) {
             writeFailed = true;
             return false;
@@ -1418,6 +1440,14 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
     file.flush();
     file.close();
 
+    if (earlyRejected) {
+      impl_->http.end();
+      impl_->connectedOrigin.clear();
+      Storage.remove(partPath.c_str());
+      if (outEarlyRejected) *outEarlyRejected = true;
+      outError = "Skipped oversized or unsupported primary image";
+      return false;
+    }
     if (impl_->http.aborted() || isCancelled()) {
       impl_->http.end();
       impl_->connectedOrigin.clear();

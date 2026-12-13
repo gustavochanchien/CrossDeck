@@ -161,7 +161,7 @@ bool BmpStreamWriter::flush() {
 }
 
 bool BmpStreamWriter::begin(Print& output, const int width, const int height, const bool oneBit,
-                            const bool originalThresholds, const BmpProcessMode mode) {
+                            const bool originalThresholds, const BmpProcessMode mode, const bool deferHeader) {
   constexpr int kMaxBmpDim = 3072;
   constexpr uint64_t kMaxBmpPixels = 4ULL * 1024ULL * 1024ULL;
   if (width <= 0 || height <= 0 || width > kMaxBmpDim || height > kMaxBmpDim ||
@@ -225,7 +225,15 @@ bool BmpStreamWriter::begin(Print& output, const int width, const int height, co
     }
   }
 
-  if (!writeBmpHeader(output, width, height, oneBit)) {
+  if (!deferHeader && !writeHeader()) {
+    return false;
+  }
+  return true;
+}
+
+bool BmpStreamWriter::writeHeader() {
+  if (!output || width <= 0 || height <= 0) return false;
+  if (!writeBmpHeader(*output, width, height, oneBit)) {
     LOG_ERR("BMP", "Failed to write BMP header");
     return false;
   }
@@ -466,18 +474,31 @@ bool GrayRowScaler::writeRow(const uint8_t* sourceRow, const int sourceY) {
   if (!rowSums) return output->writeRow(sourceRow, sourceY);
 
   const bool rmsInk = (mode == BmpProcessMode::MangaSharp);
-  for (int outputX = 0; outputX < outputWidth; outputX++) {
-    const int sourceStart = (static_cast<uint32_t>(outputX) * scaleX) >> 16;
-    int sourceEnd = (static_cast<uint32_t>(outputX + 1) * scaleX) >> 16;
-    if (sourceEnd > sourceWidth) sourceEnd = sourceWidth;
-    if (sourceEnd <= sourceStart) sourceEnd = sourceStart + 1;
-    if (rmsInk) {
+  uint32_t sxFp = 0;
+  if (rmsInk) {
+    for (int outputX = 0; outputX < outputWidth; outputX++) {
+      const int sourceStart = static_cast<int>(sxFp >> 16);
+      sxFp += scaleX;
+      int sourceEnd = static_cast<int>(sxFp >> 16);
+      if (sourceEnd > sourceWidth) sourceEnd = sourceWidth;
+      if (sourceEnd <= sourceStart) sourceEnd = sourceStart + 1;
+      uint32_t sum = rowSums[outputX];
       for (int sourceX = sourceStart; sourceX < sourceEnd; sourceX++) {
         const uint32_t ink = 255u - sourceRow[sourceX];
-        rowSums[outputX] += ink * ink;
+        sum += ink * ink;
       }
-    } else {
-      for (int sourceX = sourceStart; sourceX < sourceEnd; sourceX++) rowSums[outputX] += sourceRow[sourceX];
+      rowSums[outputX] = sum;
+    }
+  } else {
+    for (int outputX = 0; outputX < outputWidth; outputX++) {
+      const int sourceStart = static_cast<int>(sxFp >> 16);
+      sxFp += scaleX;
+      int sourceEnd = static_cast<int>(sxFp >> 16);
+      if (sourceEnd > sourceWidth) sourceEnd = sourceWidth;
+      if (sourceEnd <= sourceStart) sourceEnd = sourceStart + 1;
+      uint32_t sum = rowSums[outputX];
+      for (int sourceX = sourceStart; sourceX < sourceEnd; sourceX++) sum += sourceRow[sourceX];
+      rowSums[outputX] = sum;
     }
   }
   accumulatedSourceRows++;
@@ -485,12 +506,15 @@ bool GrayRowScaler::writeRow(const uint8_t* sourceRow, const int sourceY) {
   const uint32_t sourceBoundary = static_cast<uint32_t>(sourceY + 1) << 16;
   while (sourceBoundary >= nextOutputBoundary && currentOutputY < outputHeight) {
     uint8_t* outputRow = output->getScratchRow();
+    uint32_t outSxFp = 0;
     for (int outputX = 0; outputX < outputWidth; outputX++) {
-      const int sourceStart = (static_cast<uint32_t>(outputX) * scaleX) >> 16;
-      int sourceEnd = (static_cast<uint32_t>(outputX + 1) * scaleX) >> 16;
+      const int sourceStart = static_cast<int>(outSxFp >> 16);
+      outSxFp += scaleX;
+      int sourceEnd = static_cast<int>(outSxFp >> 16);
       if (sourceEnd > sourceWidth) sourceEnd = sourceWidth;
       if (sourceEnd <= sourceStart) sourceEnd = sourceStart + 1;
-      const uint32_t count = static_cast<uint32_t>(sourceEnd - sourceStart) * static_cast<uint32_t>(accumulatedSourceRows);
+      const uint32_t count =
+          static_cast<uint32_t>(sourceEnd - sourceStart) * static_cast<uint32_t>(accumulatedSourceRows);
       if (rmsInk) {
         outputRow[outputX] = static_cast<uint8_t>(255u - isqrtInk(rowSums[outputX] / count));
       } else {

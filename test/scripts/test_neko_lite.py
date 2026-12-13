@@ -500,13 +500,19 @@ static void testMangaSharpThinLinePreservationAndProbe() {
     const auto progJpg = neko::probeImageFile("/tmp/prog.jpg");
     assert(progJpg.format == neko::MangaImageFormat::JPEG);
     assert(progJpg.width == 1200 && progJpg.height == 1800);
-    assert(progJpg.progressiveJpeg && !progJpg.fullResDecodable && progJpg.decodable);
+    assert(progJpg.progressiveJpeg && progJpg.fullResDecodable && progJpg.decodable);
   }
   {
     const auto wideProgJpg = neko::probeImageFile("/tmp/wide_prog.jpg");
     assert(wideProgJpg.format == neko::MangaImageFormat::JPEG);
     assert(wideProgJpg.width == 2800 && wideProgJpg.height == 1240);
-    assert(wideProgJpg.progressiveJpeg && !wideProgJpg.fullResDecodable && wideProgJpg.decodable);
+    assert(wideProgJpg.progressiveJpeg && wideProgJpg.fullResDecodable && wideProgJpg.decodable);
+  }
+  {
+    const auto rgbProgJpg = neko::probeImageFile("/tmp/rgb_prog.jpg");
+    assert(rgbProgJpg.format == neko::MangaImageFormat::JPEG);
+    assert(rgbProgJpg.width == 1200 && rgbProgJpg.height == 1800);
+    assert(rgbProgJpg.progressiveJpeg && !rgbProgJpg.fullResDecodable && rgbProgJpg.decodable);
   }
   {
     const auto okPng = neko::probeImageFile("/tmp/valid.png");
@@ -515,9 +521,57 @@ static void testMangaSharpThinLinePreservationAndProbe() {
     assert(okPng.fullResDecodable && okPng.decodable);
   }
   {
+    // Standard B4/A4 manga PNG (e.g. Blue Lock Legions Ch 0.1-63 at 2150x3035) decodes losslessly
+    const auto b4Png = neko::probeImageFile("/tmp/b4_manga.png");
+    assert(b4Png.format == neko::MangaImageFormat::PNG);
+    assert(b4Png.width == 2150 && b4Png.height == 3035);
+    assert(b4Png.headerComplete && b4Png.fullResDecodable && !b4Png.oversizedForFastDownload && b4Png.decodable);
+    assert(!neko::shouldEarlyRejectPrimary(b4Png));
+  }
+  {
+    // Print-master mega PNG (4299x6071 gray, rawRowBytes=4299 <= 16384): factually full-res
+    // decodable, flagged oversizedForFastDownload so it early-aborts in favor of fast full-res
+    // /data-saver/ when available while remaining decodable if no fallback exists.
+    const auto megaPng = neko::probeImageFile("/tmp/mega.png");
+    assert(megaPng.format == neko::MangaImageFormat::PNG);
+    assert(megaPng.width == 4299 && megaPng.height == 6071);
+    assert(megaPng.headerComplete && megaPng.fullResDecodable && megaPng.oversizedForFastDownload && megaPng.decodable);
+    assert(neko::shouldEarlyRejectPrimary(megaPng));
+  }
+  {
+    // Oversized RGB spread PNG (8598x6071, rawRowBytes=25794 > 16384): rejected immediately
     const auto hugePng = neko::probeImageFile("/tmp/huge.png");
     assert(hugePng.format == neko::MangaImageFormat::PNG);
-    assert(!hugePng.fullResDecodable && !hugePng.decodable);
+    assert(hugePng.headerComplete && !hugePng.fullResDecodable && !hugePng.decodable);
+    assert(neko::shouldEarlyRejectPrimary(hugePng));
+  }
+  {
+    // Fallback preference policy (regression tests for HTTP 200 undecodable fallback & mega-PNG retry)
+    const auto megaPng = neko::probeImageFile("/tmp/mega.png");
+    const auto progSaver = neko::probeImageFile("/tmp/prog.jpg");
+    const auto rgbProg = neko::probeImageFile("/tmp/rgb_prog.jpg");
+    const auto hugePng = neko::probeImageFile("/tmp/huge.png");
+    const neko::MangaImageProbe undecodable{};
+    // Never accept an undecodable fallback (e.g. HTTP 200 HTML error page), even if primary was empty/rejected
+    assert(!neko::shouldPreferFallback(undecodable, undecodable));
+    assert(!neko::shouldPreferFallback(megaPng, undecodable));
+    assert(!neko::shouldPreferFallback(hugePng, undecodable));
+    // Prefer fast full-res /data-saver/ progressive JPEG over 26MP mega PNG or literal-RGB progressive JPEG
+    assert(neko::shouldPreferFallback(megaPng, progSaver));
+    assert(neko::shouldPreferFallback(rgbProg, progSaver));
+    assert(neko::shouldPreferFallback(hugePng, progSaver));
+    // Reject inferior 1/8-only fallback when primary mega-PNG is full-res decodable
+    assert(!neko::shouldPreferFallback(megaPng, rgbProg));
+    // Keep fast full-res B4 PNG when fallback is smaller or equal
+    const auto b4Png = neko::probeImageFile("/tmp/b4_manga.png");
+    assert(!neko::shouldPreferFallback(b4Png, progSaver));
+  }
+  {
+    // In-memory prefix probe rejects VP8L lossless WebP from first 20 bytes
+    const uint8_t vp8lPrefix[20] = {'R','I','F','F', 0x20,0,0,0, 'W','E','B','P', 'V','P','8','L', 0x08,0,0,0};
+    const auto vp8lProbe = neko::probeImageHeaderBytes(vp8lPrefix, sizeof(vp8lPrefix));
+    assert(vp8lProbe.format == neko::MangaImageFormat::WEBP);
+    assert(vp8lProbe.headerComplete && !vp8lProbe.fullResDecodable && !vp8lProbe.decodable);
   }
 
   // 2. Verify MangaSharp preserves 1px thin black lines under 3x downscaling (where Standard box+Atkinson loses them!)
@@ -1224,16 +1278,26 @@ def main() -> int:
     (fs_root / "tmp" / "prog.jpg").write_bytes(
         b"\xff\xd8\xff\xe0\x00\x04\x00\x00\xff\xc2\x00\x0b\x08\x07\x08\x04\xb0\x01\x01\x11\x00"
     )
-    # Wide double-page progressive SOF2 JPEG spread (2800x1240 -> decodes cleanly at 1/8 scale)
+    # Wide double-page progressive SOF2 JPEG spread (2800x1240 -> 1/2-scale 4x4 full-res decode)
     (fs_root / "tmp" / "wide_prog.jpg").write_bytes(
         b"\xff\xd8\xff\xe0\x00\x04\x00\x00\xff\xc2\x00\x0b\x08\x04\xd8\x0a\xf0\x01\x01\x11\x00"
     )
-    # Valid 1200x1800 grayscale PNG IHDR and oversized 3000x4000 PNG IHDR
+    # Non-YCbCr literal RGB progressive SOF2 JPEG ('R','G','B' component IDs -> fallback only)
+    (fs_root / "tmp" / "rgb_prog.jpg").write_bytes(
+        b"\xff\xd8\xff\xc2\x00\x11\x08\x07\x08\x04\xb0\x03R\x11\x00G\x11\x00B\x11\x00"
+    )
+    # Valid 1200x1800, B4 manga 2150x3035, 26MP mega 4299x6071 gray, and oversized 8598x6071 RGB PNGs
     (fs_root / "tmp" / "valid.png").write_bytes(
         b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x04\xb0\x00\x00\x07\x08\x08\x00\x00\x00\x00"
     )
+    (fs_root / "tmp" / "b4_manga.png").write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x08\x66\x00\x00\x0b\xdb\x08\x02\x00\x00\x00"
+    )
+    (fs_root / "tmp" / "mega.png").write_bytes(
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x10\xcb\x00\x00\x17\xb7\x08\x00\x00\x00\x00"
+    )
     (fs_root / "tmp" / "huge.png").write_bytes(
-        b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x0b\xb8\x00\x00\x0f\xa0\x08\x02\x00\x00\x00"
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR\x00\x00\x21\x96\x00\x00\x17\xb7\x08\x02\x00\x00\x00"
     )
 
     write_stubs(stub_dir, fs_root)
