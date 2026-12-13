@@ -86,6 +86,9 @@ def check_firmware_size(source, target, env):
         print(f'No app partition found in {partition_file}', file=sys.stderr)
         env.Exit(1)
 
+    min_free_opt = _get_project_option(env, "custom_firmware_min_free_bytes")
+    min_free = _parse_size(min_free_opt) if min_free_opt else 0
+
     remaining = limit - firmware_size
     rel_partition_file = os.path.relpath(partition_file, project_dir)
     if remaining < 0:
@@ -97,10 +100,21 @@ def check_firmware_size(source, target, env):
         )
         env.Exit(1)
 
+    if remaining < min_free:
+        print(
+            f'Firmware image leaves less than required headroom in OTA app partition: '
+            f'{firmware_size} bytes / {limit} bytes '
+            f'({remaining} bytes free < {min_free} bytes required; '
+            f'{rel_partition_file}: {labels})',
+            file=sys.stderr,
+        )
+        env.Exit(1)
+
+    headroom_note = f', min headroom {min_free} bytes' if min_free > 0 else ''
     print(
         f'Firmware image fits OTA app partition: '
         f'{firmware_size} bytes <= {limit} bytes '
-        f'({remaining} bytes free)',
+        f'({remaining} bytes free{headroom_note})',
     )
 
 

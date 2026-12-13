@@ -8,8 +8,18 @@ namespace chess {
 
 enum Piece : int8_t {
   EMPTY = 0,
-  WP = 1, WN = 2, WB = 3, WR = 4, WQ = 5, WK = 6,
-  BP = -1, BN = -2, BB = -3, BR = -4, BQ = -5, BK = -6,
+  W_PAWN = 1,
+  W_KNIGHT = 2,
+  W_BISHOP = 3,
+  W_ROOK = 4,
+  W_QUEEN = 5,
+  W_KING = 6,
+  B_PAWN = -1,
+  B_KNIGHT = -2,
+  B_BISHOP = -3,
+  B_ROOK = -4,
+  B_QUEEN = -5,
+  B_KING = -6,
 };
 
 struct Move {
@@ -34,12 +44,12 @@ struct Position {
   uint16_t ply = 0;
 
   void resetStart() {
-    static constexpr int8_t back[8] = {WR, WN, WB, WQ, WK, WB, WN, WR};
+    static constexpr int8_t back[8] = {W_ROOK, W_KNIGHT, W_BISHOP, W_QUEEN, W_KING, W_BISHOP, W_KNIGHT, W_ROOK};
     std::memset(sq, 0, sizeof(sq));
     for (int c = 0; c < 8; ++c) {
       sq[0 * 8 + c] = static_cast<int8_t>(-back[c]);
-      sq[1 * 8 + c] = BP;
-      sq[6 * 8 + c] = WP;
+      sq[1 * 8 + c] = B_PAWN;
+      sq[6 * 8 + c] = W_PAWN;
       sq[7 * 8 + c] = back[c];
     }
     whiteToMove = true;
@@ -53,7 +63,7 @@ struct Position {
   static int absType(const int8_t p) { return p < 0 ? -p : p; }
 
   int findKing(const bool white) const {
-    const int8_t target = white ? WK : BK;
+    const int8_t target = white ? W_KING : B_KING;
     for (int i = 0; i < 64; ++i) {
       if (sq[i] == target) return i;
     }
@@ -66,7 +76,7 @@ struct Position {
 
     // Pawn attacks
     const int pr = byWhite ? (r + 1) : (r - 1);
-    const int8_t pawn = byWhite ? WP : BP;
+    const int8_t pawn = byWhite ? W_PAWN : B_PAWN;
     if (pr >= 0 && pr < 8) {
       if (c > 0 && sq[pr * 8 + (c - 1)] == pawn) return true;
       if (c < 7 && sq[pr * 8 + (c + 1)] == pawn) return true;
@@ -75,7 +85,7 @@ struct Position {
     // Knight attacks
     static constexpr int knDr[8] = {-2, -2, -1, -1, 1, 1, 2, 2};
     static constexpr int knDc[8] = {-1, 1, -2, 2, -2, 2, -1, 1};
-    const int8_t knight = byWhite ? WN : BN;
+    const int8_t knight = byWhite ? W_KNIGHT : B_KNIGHT;
     for (int i = 0; i < 8; ++i) {
       const int nr = r + knDr[i];
       const int nc = c + knDc[i];
@@ -83,7 +93,7 @@ struct Position {
     }
 
     // King attacks
-    const int8_t king = byWhite ? WK : BK;
+    const int8_t king = byWhite ? W_KING : B_KING;
     for (int dr = -1; dr <= 1; ++dr) {
       for (int dc = -1; dc <= 1; ++dc) {
         if (dr == 0 && dc == 0) continue;
@@ -96,9 +106,9 @@ struct Position {
     // Sliding rays: 0..3 orthogonal (R/Q), 4..7 diagonal (B/Q)
     static constexpr int dr[8] = {-1, 1, 0, 0, -1, -1, 1, 1};
     static constexpr int dc[8] = {0, 0, -1, 1, -1, 1, -1, 1};
-    const int8_t rook = byWhite ? WR : BR;
-    const int8_t bishop = byWhite ? WB : BB;
-    const int8_t queen = byWhite ? WQ : BQ;
+    const int8_t rook = byWhite ? W_ROOK : B_ROOK;
+    const int8_t bishop = byWhite ? W_BISHOP : B_BISHOP;
+    const int8_t queen = byWhite ? W_QUEEN : B_QUEEN;
     for (int d = 0; d < 8; ++d) {
       int nr = r + dr[d];
       int nc = c + dc[d];
@@ -143,10 +153,10 @@ struct Position {
 
     // Castling rook shift
     if (pt == 6) {
-      if (m.from == 60 && m.to == 62) { sq[63] = EMPTY; sq[61] = WR; }
-      else if (m.from == 60 && m.to == 58) { sq[56] = EMPTY; sq[59] = WR; }
-      else if (m.from == 4 && m.to == 6) { sq[7] = EMPTY; sq[5] = BR; }
-      else if (m.from == 4 && m.to == 2) { sq[0] = EMPTY; sq[3] = BR; }
+      if (m.from == 60 && m.to == 62) { sq[63] = EMPTY; sq[61] = W_ROOK; }
+      else if (m.from == 60 && m.to == 58) { sq[56] = EMPTY; sq[59] = W_ROOK; }
+      else if (m.from == 4 && m.to == 6) { sq[7] = EMPTY; sq[5] = B_ROOK; }
+      else if (m.from == 4 && m.to == 2) { sq[0] = EMPTY; sq[3] = B_ROOK; }
     }
 
     // Update castling rights when king or rook moves/captured
@@ -262,20 +272,20 @@ struct Position {
         }
         // Castling
         if (w && i == 60 && !isSquareAttacked(60, false)) {
-          if ((castleRights & 0x01u) && sq[61] == EMPTY && sq[62] == EMPTY && sq[63] == WR &&
+          if ((castleRights & 0x01u) && sq[61] == EMPTY && sq[62] == EMPTY && sq[63] == W_ROOK &&
               !isSquareAttacked(61, false) && !isSquareAttacked(62, false)) {
             tryAdd(60, 62);
           }
-          if ((castleRights & 0x02u) && sq[59] == EMPTY && sq[58] == EMPTY && sq[57] == EMPTY && sq[56] == WR &&
+          if ((castleRights & 0x02u) && sq[59] == EMPTY && sq[58] == EMPTY && sq[57] == EMPTY && sq[56] == W_ROOK &&
               !isSquareAttacked(59, false) && !isSquareAttacked(58, false)) {
             tryAdd(60, 58);
           }
         } else if (!w && i == 4 && !isSquareAttacked(4, true)) {
-          if ((castleRights & 0x04u) && sq[5] == EMPTY && sq[6] == EMPTY && sq[7] == BR &&
+          if ((castleRights & 0x04u) && sq[5] == EMPTY && sq[6] == EMPTY && sq[7] == B_ROOK &&
               !isSquareAttacked(5, true) && !isSquareAttacked(6, true)) {
             tryAdd(4, 6);
           }
-          if ((castleRights & 0x08u) && sq[3] == EMPTY && sq[2] == EMPTY && sq[1] == EMPTY && sq[0] == BR &&
+          if ((castleRights & 0x08u) && sq[3] == EMPTY && sq[2] == EMPTY && sq[1] == EMPTY && sq[0] == B_ROOK &&
               !isSquareAttacked(3, true) && !isSquareAttacked(2, true)) {
             tryAdd(4, 2);
           }

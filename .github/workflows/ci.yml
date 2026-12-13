@@ -44,6 +44,7 @@ jobs:
           python3 test/scripts/test_custom_keyboards.py
           python3 test/scripts/test_status_bar_layout.py
           python3 test/scripts/test_sd_persistence_policy.py
+          python3 test/scripts/test_firmware_size_check.py
           python3 test/test_button_remap_release.py
           python3 test/test_side_button_orientation.py
           python3 test/test_patch_qrcode.py
@@ -116,6 +117,10 @@ jobs:
         include:
           - env: default
             asset: crossdeck-x3-x4.bin
+          - env: x4pro
+            asset: crossdeck-x4pro.bin
+          - env: sticky
+            asset: crossdeck-sticky.bin
     steps:
       - uses: actions/checkout@v6
         with:
@@ -167,7 +172,7 @@ jobs:
           {
             echo "## CrossDeck \`${{ matrix.env }}\` build stats"
             echo "- Binary size: \`${SIZE}\` bytes"
-            grep -E "RAM:\s|Flash:\s" "pio-${{ matrix.env }}.log" | while read -r line; do echo "- ${line}"; done
+            grep -E "Firmware image fits OTA app partition|RAM:\s|Flash:\s" "pio-${{ matrix.env }}.log" | while read -r line; do echo "- ${line}"; done
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload firmware artifact

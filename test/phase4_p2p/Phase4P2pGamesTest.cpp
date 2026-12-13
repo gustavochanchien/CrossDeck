@@ -6,7 +6,11 @@
 #include <thread>
 
 #include "apps/BattleshipGame.h"
+// Regression guard: Xtensa ESP32-S3 SDK (xtensa/config/specreg.h) defines `#define BR 4`.
+// ChessEngine.h must compile cleanly even when BR is defined as a macro.
+#define BR 4
 #include "apps/ChessEngine.h"
+#undef BR
 #include "apps/MastermindGame.h"
 #include "apps/P2pLink.h"
 #include "apps/TicTacToeGame.h"
@@ -207,37 +211,47 @@ TEST(ChessEngineTest, OpeningMovesFoolsMateCastlingEnPassantAndAi) {
 
   // Verify castling right + execution (White king-side O-O)
   chess::Position castlePos;
-  castlePos.sq[60] = chess::WK;
-  castlePos.sq[63] = chess::WR;
-  castlePos.sq[4] = chess::BK;
+  castlePos.sq[60] = chess::W_KING;
+  castlePos.sq[63] = chess::W_ROOK;
+  castlePos.sq[4] = chess::B_KING;
   castlePos.castleRights = 0x01;
   castlePos.whiteToMove = true;
-  ASSERT_TRUE(castlePos.makeMove({60, 62, 0}));  // O-O
-  EXPECT_EQ(castlePos.sq[62], chess::WK);
-  EXPECT_EQ(castlePos.sq[61], chess::WR);
+  ASSERT_TRUE(castlePos.makeMove({60, 62, 0}));  // White O-O
+  EXPECT_EQ(castlePos.sq[62], chess::W_KING);
+  EXPECT_EQ(castlePos.sq[61], chess::W_ROOK);
+
+  // Verify Black king-side O-O (exercises chess::B_ROOK)
+  chess::Position blackCastlePos;
+  blackCastlePos.sq[60] = chess::W_KING;
+  blackCastlePos.sq[4] = chess::B_KING;
+  blackCastlePos.sq[7] = chess::B_ROOK;
+  blackCastlePos.castleRights = 0x04;
+  blackCastlePos.whiteToMove = false;
+  ASSERT_TRUE(blackCastlePos.makeMove({4, 6, 0}));  // Black O-O
+  EXPECT_EQ(blackCastlePos.sq[6], chess::B_KING);
+  EXPECT_EQ(blackCastlePos.sq[5], chess::B_ROOK);
 
   // Verify En Passant capture (White pawn e5 captures Black d7-d5 on d6)
   chess::Position epPos;
-  epPos.sq[60] = chess::WK;
-  epPos.sq[4] = chess::BK;
-  epPos.sq[28] = chess::WP;  // e5
-  epPos.sq[11] = chess::BP;  // d7
+  epPos.sq[60] = chess::W_KING;
+  epPos.sq[4] = chess::B_KING;
+  epPos.sq[28] = chess::W_PAWN;  // e5
+  epPos.sq[11] = chess::B_PAWN;  // d7
   epPos.whiteToMove = false;
   epPos.castleRights = 0;
   ASSERT_TRUE(epPos.makeMove({11, 27, 0}));  // d7-d5 (sets epSq = d6 = 19)
   EXPECT_EQ(epPos.epSq, 19);
   ASSERT_TRUE(epPos.makeMove({28, 19, 0}));  // e5xd6 e.p.
-  EXPECT_EQ(epPos.sq[19], chess::WP);
+  EXPECT_EQ(epPos.sq[19], chess::W_PAWN);
   EXPECT_EQ(epPos.sq[27], chess::EMPTY);
 
   // Verify 2-ply AI finds immediate mate-in-1 (Qa8# or Rb8#)
   chess::Position matePos;
-  matePos.sq[60] = chess::WK;
-  matePos.sq[7] = chess::BK;    // h8
-  matePos.sq[14] = chess::WP;   // g7 (not needed, use back-rank mate with Black pawns on g7/h7)
-  matePos.sq[14] = chess::BP;   // g7
-  matePos.sq[15] = chess::BP;   // h7
-  matePos.sq[56] = chess::WR;   // a1 -> a8#
+  matePos.sq[60] = chess::W_KING;
+  matePos.sq[7] = chess::B_KING;  // h8
+  matePos.sq[14] = chess::B_PAWN;  // g7
+  matePos.sq[15] = chess::B_PAWN;  // h7
+  matePos.sq[56] = chess::W_ROOK;  // a1 -> a8#
   matePos.whiteToMove = true;
   matePos.castleRights = 0;
   chess::Move best{};
