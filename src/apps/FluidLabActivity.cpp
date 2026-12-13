@@ -111,6 +111,7 @@ void FluidLabActivity::onEnter() {
   requestedUseManualTilt.store(true, std::memory_order_relaxed);
 #endif
 
+  renderer.setAdaptiveFastUi(false);
   renderer.setFastUiMode(true);
   userDirty.store(false, std::memory_order_relaxed);
   frameInFlight.store(true, std::memory_order_release);
@@ -118,8 +119,11 @@ void FluidLabActivity::onEnter() {
 }
 
 void FluidLabActivity::onExit() {
-  // Restore user's global Fast UI Refresh preference cleanly!
-  renderer.setFastUiMode(SETTINGS.fastUiRefresh != 0 && CrossPointSettings::fastUiRefreshSupported());
+  // Restore user's global Fast UI Refresh / Efficient Mode preference cleanly!
+  const bool fastUi = (SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0) &&
+                      CrossPointSettings::fastUiRefreshSupported();
+  renderer.setFastUiMode(fastUi);
+  renderer.setAdaptiveFastUi(fastUi);
 #ifndef SIMULATOR
   if (imuActive) {
     halTiltSensor.releaseAppSensor();

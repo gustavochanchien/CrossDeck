@@ -28,6 +28,7 @@ enum class SettingAction {
   CheckForUpdates,
   SdFirmwareUpdate,
   Language,
+  SetupWizard,
   DownloadFonts,
   TextSettings,
   Plugins,

@@ -217,6 +217,7 @@ void GfxRenderer::begin() {
   panelHeight = display.getDisplayHeight();
   panelWidthBytes = display.getDisplayWidthBytes();
   frameBufferSize = display.getBufferSize();
+  prevTileHashesValid_ = false;
   bwBufferChunks.assign((frameBufferSize + BW_BUFFER_CHUNK_SIZE - 1) / BW_BUFFER_CHUNK_SIZE, nullptr);
 
   // Evictable-cache sinks for the SDK memory manager: layout's OOM choke
@@ -280,6 +281,7 @@ bool GfxRenderer::restoreFrameBufferAfterBuild() {
   buildscratch::reclaim();
   display.returnFrameBufferStorage();  // cannot fail: the allocation was never freed
   frameBuffer = display.getFrameBuffer();
+  prevTileHashesValid_ = false;
   return frameBuffer != nullptr;
 }
 
@@ -1943,9 +1945,19 @@ void GfxRenderer::fillPolygon(const int* xPoints, const int* yPoints, int numPoi
 
 // For performance measurement (using static to allow "const" methods)
 static unsigned long start_ms = 0;
+static unsigned long start_us = 0;
+
+static unsigned long benchNowUs() {
+#ifdef ARDUINO
+  return micros();
+#else
+  return static_cast<unsigned long>(millis()) * 1000UL;
+#endif
+}
 
 void GfxRenderer::clearScreen(const uint8_t color) const {
   start_ms = millis();
+  start_us = benchNowUs();
   if (_stripActive) {
     // Clear only the active band's scratch, not the shared framebuffer.
     memset(_stripBuf, color, static_cast<size_t>(panelWidthBytes) * _stripRows);
@@ -2013,15 +2025,95 @@ HalDisplay::RefreshMode GfxRenderer::applyPromotedRefresh(const HalDisplay::Refr
   return promotedRefresh_;
 }
 
+uint16_t GfxRenderer::measureChangedTiles() const {
+  if (!frameBuffer || panelWidthBytes == 0 || panelHeight == 0) {
+    prevTileHashesValid_ = false;
+    return ADAPTIVE_TILE_COUNT;
+  }
+  uint16_t cur[ADAPTIVE_TILE_COUNT];
+  std::fill(cur, cur + ADAPTIVE_TILE_COUNT, static_cast<uint16_t>(0x811Cu));
+
+  uint16_t xEnd[ADAPTIVE_TILE_GRID];
+  for (uint8_t tx = 0; tx < ADAPTIVE_TILE_GRID; ++tx) {
+    xEnd[tx] = static_cast<uint16_t>(((static_cast<uint32_t>(tx + 1) * panelWidthBytes)) / ADAPTIVE_TILE_GRID);
+  }
+
+  for (uint16_t py = 0; py < panelHeight; ++py) {
+    const uint16_t rowBase =
+        static_cast<uint16_t>(((static_cast<uint32_t>(py) * ADAPTIVE_TILE_GRID) / panelHeight) * ADAPTIVE_TILE_GRID);
+    const uint8_t* row = frameBuffer + static_cast<size_t>(py) * panelWidthBytes;
+    uint16_t bx = 0;
+    for (uint8_t tx = 0; tx < ADAPTIVE_TILE_GRID; ++tx) {
+      const uint16_t end = xEnd[tx];
+      uint16_t h = cur[rowBase + tx];
+      while (bx < end) {
+        h = static_cast<uint16_t>((h ^ row[bx++]) * 257u + 13u);
+      }
+      cur[rowBase + tx] = h;
+    }
+  }
+
+  uint16_t changed = 0;
+  if (!prevTileHashesValid_) {
+    changed = ADAPTIVE_TILE_COUNT;
+  } else {
+    for (uint16_t i = 0; i < ADAPTIVE_TILE_COUNT; ++i) {
+      if (cur[i] != prevTileHashes_[i]) ++changed;
+    }
+  }
+  std::memcpy(prevTileHashes_.data(), cur, sizeof(cur));
+  prevTileHashesValid_ = true;
+  return changed;
+}
+
 void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode) const {
+  const unsigned long drawEndUs = benchNowUs();
+  const unsigned long drawUs = drawEndUs - start_us;
   auto elapsed = millis() - start_ms;
   LOG_DBG("GFX", "Time = %lu ms from clearScreen to displayBuffer", elapsed);
   refreshMode = applyPromotedRefresh(refreshMode);
+
+  const bool suppressRequested = suppressFastUiNext_;
+  suppressFastUiNext_ = false;
+  const bool fastUiActive = display.isFastUiMode();
+  uint16_t changedTiles = 0;
+  if (fastUiActive && adaptiveFastUi_) {
+    changedTiles = measureChangedTiles();
+  } else {
+    prevTileHashesValid_ = false;
+  }
+
+  // Only use the 6-frame _ultra UI LUT when the screen delta is small (in-screen
+  // cursor/selection move). Full screen transitions, tab switches, page flips, and
+  // popup open/close automatically drop to the clean 19-frame _fast waveform so
+  // previous-screen ghosting clears immediately instead of waiting 1.2 s for idle settle.
+  const bool forceCleanFast =
+      fastUiActive && refreshMode == HalDisplay::FAST_REFRESH &&
+      (suppressRequested || (adaptiveFastUi_ && changedTiles >= ADAPTIVE_ULTRA_MAX_TILES));
+  const bool usedUltra = fastUiActive && refreshMode == HalDisplay::FAST_REFRESH && !forceCleanFast;
+
+  if (forceCleanFast) {
+    display.setFastUiMode(false);
+  }
+  const unsigned long epdStartUs = benchNowUs();
   display.displayBuffer(refreshMode, fadingFix);
+  const unsigned long epdUs = benchNowUs() - epdStartUs;
+  if (forceCleanFast) {
+    display.setFastUiMode(true);
+  }
+
+  lastFrameBench_.drawUs = static_cast<uint32_t>(drawUs);
+  lastFrameBench_.epdUs = static_cast<uint32_t>(epdUs);
+  lastFrameBench_.refreshMode = refreshMode;
+  lastFrameBench_.changedTiles = changedTiles;
+  lastFrameBench_.usedUltra = usedUltra;
+  ++lastFrameBench_.frameSeq;
 }
 
 void GfxRenderer::displayBufferAsync(HalDisplay::RefreshMode refreshMode) const {
   refreshMode = applyPromotedRefresh(refreshMode);
+  suppressFastUiNext_ = false;
+  prevTileHashesValid_ = false;
   // The async path has no turn-off-screen hook, which the sunlight fading fix
   // relies on; keep those users on the blocking path.
   if (fadingFix) {
@@ -2778,11 +2870,13 @@ size_t GfxRenderer::getBufferSize() const { return frameBufferSize; }
 
 void GfxRenderer::displayGrayscaleBase(HalDisplay::RefreshMode fallback) const {
   absoluteGrayPlanes = false;
+  prevTileHashesValid_ = false;
   display.displayGrayscaleBase(applyPromotedRefresh(fallback), fadingFix);
 }
 
 bool GfxRenderer::displayGrayscaleBase(HalDisplay::GrayscaleMode mode, HalDisplay::RefreshMode fallback) const {
   absoluteGrayPlanes = false;
+  prevTileHashesValid_ = false;
   if (!display.displayGrayscaleBase(mode, promotedRefreshPending_ ? promotedRefresh_ : fallback, fadingFix))
     return false;
   promotedRefreshPending_ = false;

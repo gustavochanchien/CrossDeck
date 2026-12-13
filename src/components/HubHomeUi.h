@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -52,6 +53,7 @@ class HubHomeUi final {
 
   void computeLayout();
   void render(const State& state);
+  void invalidateCoverCache();
   int hitTest(int x, int y) const;
   TileAction tileActionAt(int tileIndex) const;
   int heroCoverHeight() const { return lastHeroCoverHeight; }
@@ -67,6 +69,17 @@ class HubHomeUi final {
   Rect heroRect{0, 0, 0, 0};
   std::array<Rect, TILE_COUNT> tileRects;
   int lastHeroCoverHeight = 180;
+
+  // Efficient Mode RAM snapshot of the hero cover region (~2-3 KB) to avoid
+  // reopening, parsing, and rescaling the BMP from SD on every tile cursor step.
+  std::unique_ptr<uint8_t[]> cachedCoverBuf;
+  size_t cachedCoverSize = 0;
+  std::string cachedCoverPath;
+  Rect cachedCoverRect{0, 0, 0, 0};
+  int cachedCoverOrientation = -1;
+  bool cachedCoverInverted = false;
+  bool cachedCoverValid = false;
+  bool cachedCoverHasImage = false;
 
   void drawGlanceStrip(const State& state);
   void drawHeroCard(const State& state, bool selected);

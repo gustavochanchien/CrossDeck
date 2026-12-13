@@ -585,8 +585,13 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Opt-in Fast UI Refresh (shortened single-phase Turbo UI LUT + idle settle on X3).
   uint8_t fastUiRefresh = 0;
   static bool fastUiRefreshSupported() { return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3; }
+  // Opt-in Efficient Mode: low-ink outline/triangle UI indicators, cached Hub/app metadata,
+  // zero-dither chrome, and Turbo UI waveform on supported boards for faster response and less ghosting.
+  uint8_t efficientMode = 0;
   // Keyboard input style (Standard / 4-Key Huffman / D-Pad QWERTY) on non-touch boards.
   uint8_t keyboardStyle = KEYBOARD_STANDARD;
+  // First-boot Setup Wizard completed flag (0 on fresh SD -> launch wizard; existing installs default to 1 in fromJson).
+  uint8_t setupCompleted = 0;
   // Use book's embedded CSS styles for EPUB rendering (1 = enabled, 0 = disabled)
   uint8_t embeddedStyle = 1;
   // Book-embedded @font-face fonts (PublisherFonts); PSRAM boards only.

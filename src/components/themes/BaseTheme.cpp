@@ -685,10 +685,11 @@ void BaseTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
 
     if (!bufferRestored && !coverRendered) {
       // No cover image: draw border or fill, plus bookmark as visual flair
-      if (bookSelected) {
+      const bool invertCard = bookSelected && SETTINGS.efficientMode == 0;
+      if (invertCard) {
         renderer.fillRect(bookX, bookY, bookWidth, bookHeight);
       } else {
-        renderer.drawRect(bookX, bookY, bookWidth, bookHeight);
+        renderer.drawRect(bookX, bookY, bookWidth, bookHeight, bookSelected ? 3 : 1, true);
       }
 
       // Draw bookmark ribbon when no cover image (visual decoration)
@@ -711,8 +712,8 @@ void BaseTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
             bookmarkY + bookmarkHeight                // bottom-left
         };
 
-        // Draw bookmark ribbon (inverted if selected)
-        renderer.fillPolygon(xPoints, yPoints, 5, !bookSelected);
+        // Draw bookmark ribbon (inverted if selected in normal mode)
+        renderer.fillPolygon(xPoints, yPoints, 5, !invertCard);
       }
     }
 
@@ -770,26 +771,27 @@ void BaseTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
       const int boxX = rect.x + (rect.width - boxWidth) / 2;
       const int boxY = titleYStart - boxPadding;
 
-      // Draw box (inverted when selected: black box instead of white)
-      renderer.fillRect(boxX, boxY, boxWidth, boxHeight, bookSelected);
-      // Draw border around the box (inverted when selected: white border instead of black)
-      renderer.drawRect(boxX, boxY, boxWidth, boxHeight, !bookSelected);
+      const bool invertBox = bookSelected && SETTINGS.efficientMode == 0;
+      // Draw box (inverted when selected in normal mode; crisp 3px outline in Efficient Mode)
+      renderer.fillRect(boxX, boxY, boxWidth, boxHeight, invertBox);
+      renderer.drawRect(boxX, boxY, boxWidth, boxHeight, (bookSelected && !invertBox) ? 3 : 1, !invertBox);
     }
 
+    const bool invertText = bookSelected && SETTINGS.efficientMode == 0;
     for (const auto& line : lines) {
-      renderer.drawCenteredText(UI_12_FONT_ID, titleYStart, line.c_str(), !bookSelected);
+      renderer.drawCenteredText(UI_12_FONT_ID, titleYStart, line.c_str(), !invertText);
       titleYStart += renderer.getLineHeight(UI_12_FONT_ID);
     }
 
     if (!truncatedAuthor.empty()) {
       titleYStart += renderer.getLineHeight(UI_10_FONT_ID) / 2;
-      renderer.drawCenteredText(UI_10_FONT_ID, titleYStart, truncatedAuthor.c_str(), !bookSelected);
+      renderer.drawCenteredText(UI_10_FONT_ID, titleYStart, truncatedAuthor.c_str(), !invertText);
     }
 
     // "Continue Reading" label at the bottom
     const int continueY = bookY + bookHeight - renderer.getLineHeight(UI_10_FONT_ID) * 3 / 2;
     if (coverRendered) {
-      // Draw box behind "Continue Reading" text (inverted when selected: black box instead of white)
+      // Draw box behind "Continue Reading" text
       const char* continueText = tr(STR_CONTINUE_READING);
       const int continueTextWidth = renderer.getTextWidth(UI_10_FONT_ID, continueText);
       constexpr int continuePadding = 6;
@@ -797,11 +799,12 @@ void BaseTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
       const int continueBoxHeight = renderer.getLineHeight(UI_10_FONT_ID) + continuePadding;
       const int continueBoxX = rect.x + (rect.width - continueBoxWidth) / 2;
       const int continueBoxY = continueY - continuePadding / 2;
-      renderer.fillRect(continueBoxX, continueBoxY, continueBoxWidth, continueBoxHeight, bookSelected);
-      renderer.drawRect(continueBoxX, continueBoxY, continueBoxWidth, continueBoxHeight, !bookSelected);
-      renderer.drawCenteredText(UI_10_FONT_ID, continueY, continueText, !bookSelected);
+      renderer.fillRect(continueBoxX, continueBoxY, continueBoxWidth, continueBoxHeight, invertText);
+      renderer.drawRect(continueBoxX, continueBoxY, continueBoxWidth, continueBoxHeight,
+                        (bookSelected && !invertText) ? 2 : 1, !invertText);
+      renderer.drawCenteredText(UI_10_FONT_ID, continueY, continueText, !invertText);
     } else {
-      renderer.drawCenteredText(UI_10_FONT_ID, continueY, tr(STR_CONTINUE_READING), !bookSelected);
+      renderer.drawCenteredText(UI_10_FONT_ID, continueY, tr(STR_CONTINUE_READING), !invertText);
     }
   } else {
     // No book to continue reading. Keep each line inside the empty cover frame: a longer translation
@@ -839,13 +842,17 @@ void BaseTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount
                       static_cast<int>(i) * (BaseMetrics::values.menuRowHeight + BaseMetrics::values.menuSpacing);
 
     const bool selected = selectedIndex == i;
+    const int rowX = rect.x + BaseMetrics::values.contentSidePadding;
+    const int rowW = rect.width - BaseMetrics::values.contentSidePadding * 2;
+    const bool invertTile = selected && SETTINGS.efficientMode == 0;
 
-    if (selected) {
-      renderer.fillRect(rect.x + BaseMetrics::values.contentSidePadding, tileY,
-                        rect.width - BaseMetrics::values.contentSidePadding * 2, BaseMetrics::values.menuRowHeight);
+    if (invertTile) {
+      renderer.fillRect(rowX, tileY, rowW, BaseMetrics::values.menuRowHeight);
+    } else if (selected) {
+      renderer.drawRect(rowX, tileY, rowW, BaseMetrics::values.menuRowHeight, 3, true);
+      renderer.fillRect(rowX + 3, tileY + 3, 5, BaseMetrics::values.menuRowHeight - 6, true);
     } else {
-      renderer.drawRect(rect.x + BaseMetrics::values.contentSidePadding, tileY,
-                        rect.width - BaseMetrics::values.contentSidePadding * 2, BaseMetrics::values.menuRowHeight);
+      renderer.drawRect(rowX, tileY, rowW, BaseMetrics::values.menuRowHeight);
     }
 
     std::string labelStr = buttonLabel(i);
@@ -855,8 +862,8 @@ void BaseTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount
     const int lineHeight = renderer.getLineHeight(UI_10_FONT_ID);
     const int textY =
         tileY + (BaseMetrics::values.menuRowHeight - lineHeight) / 2;  // vertically centered assuming y is top of text
-    // Invert text when the tile is selected, to contrast with the filled background
-    renderer.drawText(UI_10_FONT_ID, textX, textY, label, selectedIndex != i);
+    // Invert text only when the tile has a solid black fill
+    renderer.drawText(UI_10_FONT_ID, textX, textY, label, !invertTile);
   }
 }
 
@@ -874,7 +881,7 @@ Rect BaseTheme::drawPopup(const GfxRenderer& renderer, const char* message) cons
   const int h = textHeight + marginY * 2;
   const int x = (renderer.getScreenWidth() - w) / 2;
 
-  const bool useRoundedPopup = metrics.popupCornerRadius > 0;
+  const bool useRoundedPopup = metrics.popupCornerRadius > 0 && SETTINGS.efficientMode == 0;
   if (useRoundedPopup) {
     renderer.fillRoundedRect(x - frameThickness, y - frameThickness, w + frameThickness * 2, h + frameThickness * 2,
                              metrics.popupCornerRadius + frameThickness, Color::White);
@@ -886,7 +893,8 @@ Rect BaseTheme::drawPopup(const GfxRenderer& renderer, const char* message) cons
 
   const int textX = x + (w - textWidth) / 2;
   const int textY = y + marginY + metrics.popupTextBaselineOffsetY;
-  renderer.drawText(UI_12_FONT_ID, textX, textY, message, metrics.popupTextInverted, popupFontFamily);
+  const bool blackText = useRoundedPopup ? metrics.popupTextInverted : true;
+  renderer.drawText(UI_12_FONT_ID, textX, textY, message, blackText, popupFontFamily);
   renderer.displayBuffer();
   return Rect{x, y, w, h};
 }
@@ -906,11 +914,15 @@ void BaseTheme::fillPopupProgress(const GfxRenderer& renderer, const Rect& layou
   const int scaledProgress = metrics.popupProgressClampPercent ? std::clamp(progress, 0, 100) : progress;
   const int fillWidth = barWidth * scaledProgress / 100;
 
+  const bool useRoundedPopup = metrics.popupCornerRadius > 0 && SETTINGS.efficientMode == 0;
+  const bool outlineBlack = useRoundedPopup ? metrics.popupProgressOutlineInverted : true;
+  const bool fillBlack = useRoundedPopup ? metrics.popupProgressFillInverted : true;
+
   if (metrics.popupProgressDrawOutline) {
-    renderer.drawRect(barX, barY, barWidth, barHeight, 1, metrics.popupProgressOutlineInverted);
+    renderer.drawRect(barX, barY, barWidth, barHeight, 1, outlineBlack);
   }
   if (fillWidth > 0) {
-    renderer.fillRect(barX, barY, fillWidth, barHeight, metrics.popupProgressFillInverted);
+    renderer.fillRect(barX, barY, fillWidth, barHeight, fillBlack);
   }
 
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);

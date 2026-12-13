@@ -1060,6 +1060,10 @@ void setup() {
     // through to the sleep-wake "resume reader" logic, which fires on stale
     // openEpubPath + lastSleepFromReader from a prior session.
     activityManager.goHome();
+  } else if (SETTINGS.setupCompleted == 0) {
+    // First-boot setup on a fresh SD card (or explicitly reset in settings.json):
+    // let the user pick language, controls, keyboard style, and display mode before Home.
+    activityManager.goToSetupWizard();
   } else if (APP_STATE.openEpubPath.empty() || !APP_STATE.lastSleepFromReader ||
              (!isSharedBackPower && mappedInputManager.isPressed(MappedInputManager::Button::Back)) ||
              APP_STATE.readerActivityLoadCount > 0) {
@@ -1306,8 +1310,17 @@ void loop() {
   const bool userInput = gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity() ||
                          halTiltSensor.hadActivity() || remoteActed;
   if (userInput) lastInputTime = millis();
+  static int8_t lastWantFastUi = -1;
   if (!activityManager.controlsFastUiMode()) {
-    display.setFastUiMode(SETTINGS.fastUiRefresh != 0 && CrossPointSettings::fastUiRefreshSupported());
+    const bool wantFastUi = (SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0) &&
+                            CrossPointSettings::fastUiRefreshSupported();
+    if (lastWantFastUi != static_cast<int8_t>(wantFastUi ? 1 : 0)) {
+      lastWantFastUi = static_cast<int8_t>(wantFastUi ? 1 : 0);
+      display.setFastUiMode(wantFastUi);
+      renderer.setAdaptiveFastUi(wantFastUi);
+    }
+  } else {
+    lastWantFastUi = -1;
   }
   runDisplayMaintenanceWhileAwake();
   idleDisplayWhileAwake();

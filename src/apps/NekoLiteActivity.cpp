@@ -18,6 +18,7 @@
 #include <cstring>
 
 #include "CrossPointSettings.h"
+#include "util/EfficientUi.h"
 #include "CrossPointState.h"
 #include "SilentRestart.h"
 #include "WifiCredentialStore.h"
@@ -288,6 +289,28 @@ void NekoLiteActivity::scanDownloadedSeries(const bool refreshFreeSpace) {
             [](const DownloadedSeriesSummary& a, const DownloadedSeriesSummary& b) { return a.series < b.series; });
   if (downloadedSeriesSelected >= static_cast<int>(downloadedSeries.size())) {
     downloadedSeriesSelected = downloadedSeries.empty() ? 0 : static_cast<int>(downloadedSeries.size()) - 1;
+  }
+  rebuildChapterDownloadedCache();
+}
+
+void NekoLiteActivity::rebuildChapterDownloadedCache() {
+  if (chapterList.empty()) {
+    if (!chapterDownloadedCache.empty()) {
+      RenderLock lock(*this);
+      chapterDownloadedCache.clear();
+      chapterDownloadedCache.shrink_to_fit();
+    }
+    return;
+  }
+  std::vector<uint8_t> nextCache;
+  nextCache.reserve(chapterList.size());
+  for (const auto& ch : chapterList) {
+    const std::string localPath = neko::buildChapterXtcPath(selectedManga.title, ch.chapter, ch.id);
+    nextCache.push_back(Storage.exists(localPath.c_str()) ? 1 : 0);
+  }
+  {
+    RenderLock lock(*this);
+    chapterDownloadedCache = std::move(nextCache);
   }
 }
 
@@ -707,6 +730,8 @@ void NekoLiteActivity::doFetchMangaList() {
   // Reclaim stale list memory before opening a TLS session.
   chapterList.clear();
   chapterList.shrink_to_fit();
+  chapterDownloadedCache.clear();
+  chapterDownloadedCache.shrink_to_fit();
   streamAtHome = neko::AtHomeInfo{};
 
   std::vector<neko::MangaSummary> results;
@@ -744,6 +769,8 @@ void NekoLiteActivity::doFetchMangaList() {
 void NekoLiteActivity::doFetchChapters() {
   chapterList.clear();
   chapterList.shrink_to_fit();
+  chapterDownloadedCache.clear();
+  chapterDownloadedCache.shrink_to_fit();
   streamAtHome = neko::AtHomeInfo{};
 
   std::vector<neko::MangaChapter> results;
@@ -779,9 +806,17 @@ void NekoLiteActivity::doFetchChapters() {
     }
   }
 
+  std::vector<uint8_t> downloadedCache;
+  downloadedCache.reserve(results.size());
+  for (const auto& ch : results) {
+    const std::string localPath = neko::buildChapterXtcPath(selectedManga.title, ch.chapter, ch.id);
+    downloadedCache.push_back(Storage.exists(localPath.c_str()) ? 1 : 0);
+  }
+
   {
     RenderLock lock(*this);
     chapterList = std::move(results);
+    chapterDownloadedCache = std::move(downloadedCache);
     chapterTotal = total;
     // Row 0 is the "Download All Chapters" action; default highlight to first chapter (row 1) when present.
     chapterSelected = chapterList.empty() ? 0 : 1;
@@ -2419,6 +2454,7 @@ void NekoLiteActivity::loop() {
         Storage.remove(path.c_str());
         library::markLibraryIndexDirty();
         scanChaptersForSeries(series);
+        rebuildChapterDownloadedCache();
         if (activeSeriesChapters.empty()) {
           const std::string dirPath = std::string(kMangaRootDir) + "/" + series;
           Storage.removeDir(dirPath.c_str());
@@ -2823,14 +2859,11 @@ void NekoLiteActivity::render(RenderLock&&) {
     int y = bodyTop + 28;
     for (int i = 0; i < 5; ++i) {
       const bool sel = (i == homeSelected);
-      if (sel) {
-        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, cardH, 10, Color::Black);
-      } else {
-        renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, cardH, 2, 10, true);
-      }
-      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + 11, rows[i].title.c_str(), !sel, EpdFontFamily::BOLD);
+      const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, cardH, 10, sel,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2);
+      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + 11, rows[i].title.c_str(), fg, EpdFontFamily::BOLD);
       const std::string sub = renderer.truncatedText(SMALL_FONT_ID, rows[i].sub.c_str(), contentW - 36);
-      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + 43, sub.c_str(), !sel);
+      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + 43, sub.c_str(), fg);
       y += cardH + cardGap;
     }
 
@@ -2861,15 +2894,15 @@ void NekoLiteActivity::render(RenderLock&&) {
       for (int i = startIdx; i < endIdx; ++i) {
         const auto& m = mangaList[static_cast<size_t>(i)];
         const bool sel = (i == mangaSelected);
-        if (sel) {
-          renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 8, Color::Black);
-        } else {
+        const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, rowH - 6, 8, sel,
+                                                        /*drawUnselectedBorder=*/false);
+        if (!sel) {
           renderer.drawLine(safe.x + kOuterX, y + rowH - 4, safe.x + safe.width - kOuterX, y + rowH - 4, true);
         }
         const bool saved = isSavedSeries(m.id);
         std::string titleLine = saved ? ("* " + m.title) : m.title;
         titleLine = renderer.truncatedText(UI_10_FONT_ID, titleLine.c_str(), contentW - 24, EpdFontFamily::BOLD);
-        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, titleLine.c_str(), !sel, EpdFontFamily::BOLD);
+        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, titleLine.c_str(), fg, EpdFontFamily::BOLD);
 
         char meta[48];
         if (m.year > 0) {
@@ -2879,7 +2912,7 @@ void NekoLiteActivity::render(RenderLock&&) {
           snprintf(meta, sizeof(meta), "%s%s", m.status.empty() ? "manga" : m.status.c_str(),
                    saved ? " · Starred" : "");
         }
-        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, meta, !sel);
+        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, meta, fg);
         y += rowH;
       }
     }
@@ -2907,35 +2940,34 @@ void NekoLiteActivity::render(RenderLock&&) {
       const bool sel = (i == chapterSelected);
       if (i == 0) {
         // Pinned Row 0: Download Entire Series / Batch action
-        if (sel) {
-          renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 8, Color::Black);
-        } else {
-          renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 2, 8, true);
-        }
+        const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, rowH - 6, 8, sel,
+                                                        /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2);
         const char* tag = "[SERIES]";
         const int tagW = renderer.getTextWidth(SMALL_FONT_ID, tag) + 12;
         const std::string label =
             renderer.truncatedText(UI_10_FONT_ID, "Download All Chapters", contentW - tagW - 20, EpdFontFamily::BOLD);
-        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, label.c_str(), !sel, EpdFontFamily::BOLD);
-        renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, !sel);
+        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, label.c_str(), fg, EpdFontFamily::BOLD);
+        renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, fg);
 
         char meta[64];
         snprintf(meta, sizeof(meta), "Save all %d ch offline (2x HD .xtc · skips downloaded)",
                  std::max(chapterTotal, static_cast<int>(chapterList.size())));
         const std::string metaStr = renderer.truncatedText(SMALL_FONT_ID, meta, contentW - 24);
-        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, metaStr.c_str(), !sel);
+        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, metaStr.c_str(), fg);
         y += rowH;
         continue;
       }
 
-      const auto& ch = chapterList[static_cast<size_t>(i - 1)];
+      const size_t chIdx = static_cast<size_t>(i - 1);
+      const auto& ch = chapterList[chIdx];
       const std::string localPath = neko::buildChapterXtcPath(selectedManga.title, ch.chapter, ch.id);
-      const bool downloaded = Storage.exists(localPath.c_str());
+      const bool useCache = efficientui::enabled() && chapterDownloadedCache.size() == chapterList.size();
+      const bool downloaded = useCache ? (chapterDownloadedCache[chIdx] != 0) : Storage.exists(localPath.c_str());
       const bool isRead = readStore.isReadPath(localPath);
 
-      if (sel) {
-        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 8, Color::Black);
-      } else {
+      const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, rowH - 6, 8, sel,
+                                                      /*drawUnselectedBorder=*/false);
+      if (!sel) {
         renderer.drawLine(safe.x + kOuterX, y + rowH - 4, safe.x + safe.width - kOuterX, y + rowH - 4, true);
       }
 
@@ -2946,9 +2978,9 @@ void NekoLiteActivity::render(RenderLock&&) {
       const int tagW = renderer.getTextWidth(SMALL_FONT_ID, tag) + 12;
       const std::string label =
           renderer.truncatedText(UI_10_FONT_ID, formatChapterRowLabel(ch).c_str(), contentW - tagW - 20);
-      renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, label.c_str(), !sel,
+      renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, label.c_str(), fg,
                         downloaded ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
-      renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, !sel);
+      renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, fg);
 
       char meta[48];
       if (!ch.volume.empty()) {
@@ -2956,7 +2988,7 @@ void NekoLiteActivity::render(RenderLock&&) {
       } else {
         snprintf(meta, sizeof(meta), "%u pages", static_cast<unsigned>(ch.pages));
       }
-      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, meta, !sel);
+      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, meta, fg);
       y += rowH;
     }
 
@@ -3014,19 +3046,16 @@ void NekoLiteActivity::render(RenderLock&&) {
     int y = bodyTop + 56;
     for (int i = 0; i < optCount; ++i) {
       const bool sel = (i == seriesConfirmSelected);
-      if (sel) {
-        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, cardH, 10, Color::Black);
-      } else {
-        renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, cardH, 2, 10, true);
-      }
+      const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, cardH, 10, sel,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2);
       const std::string t = renderer.truncatedText(UI_12_FONT_ID, seriesOptions[static_cast<size_t>(i)].title.c_str(),
                                                    contentW - 36, EpdFontFamily::BOLD);
       renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 80 ? 14 : (cardH >= 72 ? 11 : 8)),
-                        t.c_str(), !sel, EpdFontFamily::BOLD);
+                        t.c_str(), fg, EpdFontFamily::BOLD);
       const std::string sub =
           renderer.truncatedText(SMALL_FONT_ID, seriesOptions[static_cast<size_t>(i)].sub.c_str(), contentW - 36);
       renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 80 ? 48 : (cardH >= 72 ? 43 : 38)),
-                        sub.c_str(), !sel);
+                        sub.c_str(), fg);
       y += cardH + cardGap;
     }
 
@@ -3066,14 +3095,11 @@ void NekoLiteActivity::render(RenderLock&&) {
     int y = bodyTop + 36;
     for (int i = 0; i < 4; ++i) {
       const bool sel = (i == actionSelected);
-      if (sel) {
-        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, cardH, 10, Color::Black);
-      } else {
-        renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, cardH, 2, 10, true);
-      }
-      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + 12, rows[i].title, !sel, EpdFontFamily::BOLD);
+      const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, cardH, 10, sel,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2);
+      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + 12, rows[i].title, fg, EpdFontFamily::BOLD);
       const std::string sub = renderer.truncatedText(SMALL_FONT_ID, rows[i].sub, contentW - 36);
-      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + 44, sub.c_str(), !sel);
+      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + 44, sub.c_str(), fg);
       y += cardH + cardGap;
     }
 
@@ -3105,9 +3131,9 @@ void NekoLiteActivity::render(RenderLock&&) {
       for (int i = startIdx; i < endIdx; ++i) {
         const auto& s = downloadedSeries[static_cast<size_t>(i)];
         const bool sel = (i == downloadedSeriesSelected);
-        if (sel) {
-          renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 8, Color::Black);
-        } else {
+        const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, rowH - 6, 8, sel,
+                                                        /*drawUnselectedBorder=*/false);
+        if (!sel) {
           renderer.drawLine(safe.x + kOuterX, y + rowH - 4, safe.x + safe.width - kOuterX, y + rowH - 4, true);
         }
         char tag[24];
@@ -3120,13 +3146,13 @@ void NekoLiteActivity::render(RenderLock&&) {
         const int tagW = renderer.getTextWidth(SMALL_FONT_ID, tag) + 12;
         const std::string sLine =
             renderer.truncatedText(UI_10_FONT_ID, s.series.c_str(), contentW - tagW - 20, EpdFontFamily::BOLD);
-        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, sLine.c_str(), !sel, EpdFontFamily::BOLD);
-        renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, !sel);
+        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, sLine.c_str(), fg, EpdFontFamily::BOLD);
+        renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, fg);
 
         char meta[64];
         snprintf(meta, sizeof(meta), "%d ch · %d read · %s", s.totalChapters, s.readChapters,
                  neko::formatByteSize(s.totalBytes).c_str());
-        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 33, meta, !sel);
+        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 33, meta, fg);
         y += rowH;
       }
     }
@@ -3170,18 +3196,15 @@ void NekoLiteActivity::render(RenderLock&&) {
     int y = bodyTop + 16;
     for (int i = 0; i < static_cast<int>(acts.size()); ++i) {
       const bool sel = (i == downloadedSeriesActionSelected);
-      if (sel) {
-        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, cardH, 10, Color::Black);
-      } else {
-        renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, cardH, 2, 10, true);
-      }
+      const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, cardH, 10, sel,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2);
       const std::string t =
           renderer.truncatedText(UI_12_FONT_ID, acts[static_cast<size_t>(i)].title.c_str(), contentW - 36,
                                  EpdFontFamily::BOLD);
-      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + 12, t.c_str(), !sel, EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + 12, t.c_str(), fg, EpdFontFamily::BOLD);
       const std::string sub =
           renderer.truncatedText(SMALL_FONT_ID, acts[static_cast<size_t>(i)].sub.c_str(), contentW - 36);
-      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + 44, sub.c_str(), !sel);
+      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + 44, sub.c_str(), fg);
       y += cardH + cardGap;
     }
 
@@ -3211,9 +3234,9 @@ void NekoLiteActivity::render(RenderLock&&) {
       for (int i = startIdx; i < endIdx; ++i) {
         const auto& dc = activeSeriesChapters[static_cast<size_t>(i)];
         const bool sel = (i == downloadedChapterSelected);
-        if (sel) {
-          renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, rowH - 6, 8, Color::Black);
-        } else {
+        const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, rowH - 6, 8, sel,
+                                                        /*drawUnselectedBorder=*/false);
+        if (!sel) {
           renderer.drawLine(safe.x + kOuterX, y + rowH - 4, safe.x + safe.width - kOuterX, y + rowH - 4, true);
         }
         const char* tag = dc.isRead ? "[READ]" : "[UNREAD]";
@@ -3221,13 +3244,13 @@ void NekoLiteActivity::render(RenderLock&&) {
         const std::string titleStr = neko::formatOfflineChapterTitle(dc.filename);
         const std::string tLine = renderer.truncatedText(UI_10_FONT_ID, titleStr.c_str(), contentW - tagW - 20,
                                                          dc.isRead ? EpdFontFamily::REGULAR : EpdFontFamily::BOLD);
-        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, tLine.c_str(), !sel,
+        renderer.drawText(UI_10_FONT_ID, safe.x + kOuterX + 12, y + 6, tLine.c_str(), fg,
                           dc.isRead ? EpdFontFamily::REGULAR : EpdFontFamily::BOLD);
-        renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, !sel);
+        renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - kOuterX - tagW, y + 10, tag, fg);
 
         const std::string meta = neko::formatByteSize(dc.sizeBytes) + " · " + dc.filename;
         const std::string mLine = renderer.truncatedText(SMALL_FONT_ID, meta.c_str(), contentW - 24);
-        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, mLine.c_str(), !sel);
+        renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 12, y + 32, mLine.c_str(), fg);
         y += rowH;
       }
     }
@@ -3287,19 +3310,16 @@ void NekoLiteActivity::render(RenderLock&&) {
     int y = bodyTop + 10;
     for (int i = 0; i < static_cast<int>(acts.size()); ++i) {
       const bool sel = (i == downloadedChapterActionSelected);
-      if (sel) {
-        renderer.fillRoundedRect(safe.x + kOuterX, y, contentW, cardH, 10, Color::Black);
-      } else {
-        renderer.drawRoundedRect(safe.x + kOuterX, y, contentW, cardH, 2, 10, true);
-      }
+      const bool fg = efficientui::drawSelectableCard(renderer, safe.x + kOuterX, y, contentW, cardH, 10, sel,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2);
       const std::string t =
           renderer.truncatedText(UI_12_FONT_ID, acts[static_cast<size_t>(i)].title.c_str(), contentW - 36,
                                  EpdFontFamily::BOLD);
-      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 74 ? 11 : 9), t.c_str(), !sel,
+      renderer.drawText(UI_12_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 74 ? 11 : 9), t.c_str(), fg,
                         EpdFontFamily::BOLD);
       const std::string sub =
           renderer.truncatedText(SMALL_FONT_ID, acts[static_cast<size_t>(i)].sub.c_str(), contentW - 36);
-      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 74 ? 42 : 38), sub.c_str(), !sel);
+      renderer.drawText(SMALL_FONT_ID, safe.x + kOuterX + 18, y + (cardH >= 74 ? 42 : 38), sub.c_str(), fg);
       y += cardH + cardGap;
     }
 

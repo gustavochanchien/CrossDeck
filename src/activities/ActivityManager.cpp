@@ -10,6 +10,7 @@
 #include <VectorFontSupport.h>
 
 #include <algorithm>
+#include <cstdio>
 
 #include "Activity.h"
 #include "CrossPointSettings.h"
@@ -34,6 +35,7 @@
 #include "reader/RemoteTurnGate.h"
 #include "settings/OpdsServerListActivity.h"
 #include "settings/SettingsListActivity.h"
+#include "settings/SetupWizardActivity.h"
 #include "util/AppControls.h"
 #include "util/BmpViewerActivity.h"
 #include "util/FrontlightPanelActivity.h"
@@ -92,7 +94,22 @@ void ActivityManager::renderTaskLoop() {
       // The sleep screen forces normal polarity itself (SleepActivity).
       display.setInverted(SETTINGS.screenInverted != 0);
       const uint32_t renderingVisit = screenVisit;
+      const uint32_t prevFrameSeq = renderer.lastFrameBench().frameSeq;
+      char activityName[24];
+      snprintf(activityName, sizeof(activityName), "%s", currentActivity->name.c_str());
       currentActivity->render(std::move(lock));
+      const auto& bench = renderer.lastFrameBench();
+      if (bench.frameSeq != prevFrameSeq) {
+        const char* modeStr = (bench.refreshMode == HalDisplay::FULL_REFRESH)   ? "FULL"
+                              : (bench.refreshMode == HalDisplay::HALF_REFRESH) ? "HALF"
+                              : bench.usedUltra                                 ? "ULTRA"
+                                                                                : "FAST";
+        LOG_INF("UIBENCH", "screen=%s eff=%u mode=%s tiles=%u draw_us=%lu epd_ms=%lu total_ms=%lu", activityName,
+                static_cast<unsigned>(SETTINGS.efficientMode != 0 ? 1 : 0), modeStr,
+                static_cast<unsigned>(bench.changedTiles), static_cast<unsigned long>(bench.drawUs),
+                static_cast<unsigned long>(bench.epdUs / 1000u),
+                static_cast<unsigned long>((bench.drawUs + bench.epdUs) / 1000u));
+      }
       paintedVisit.store(renderingVisit, std::memory_order_release);
     }
     // Notify any task blocked in requestUpdateAndWait() that the render is done.
@@ -227,6 +244,7 @@ void ActivityManager::loop() {
 
         // Request an update to ensure the popped activity gets re-rendered
         if (pendingAction == PendingAction::None) {
+          renderer.suppressFastUiForNextRefresh();
           requestUpdate();
         }
 
@@ -259,6 +277,7 @@ void ActivityManager::loop() {
       currentActivity = std::move(pendingActivity);
       mappedInput.setActiveControlScope(
           AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
+      renderer.suppressFastUiForNextRefresh();
 
       lock.unlock();  // onEnter may acquire its own lock
       currentActivity->onEnter();
@@ -439,6 +458,16 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
   replaceActivity(std::make_unique<HomeActivity>(renderer, mappedInput, initialMenuItem, cleanInitialRefresh));
 }
 void ActivityManager::goToCrashReport() { replaceActivity(std::make_unique<CrashActivity>(renderer, mappedInput)); }
+
+void ActivityManager::goToSetupWizard() {
+  auto activity = makeUniqueNoThrow<SetupWizardActivity>(renderer, mappedInput, /*firstBoot=*/true);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: SetupWizardActivity");
+    goHome();
+    return;
+  }
+  replaceActivity(std::move(activity));
+}
 
 void ActivityManager::pushActivity(std::unique_ptr<Activity>&& activity) {
   mappedInput.resetHomeButtonInput();

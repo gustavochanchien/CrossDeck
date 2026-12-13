@@ -15,6 +15,7 @@
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace fui = freeink::ui;
 
@@ -1195,7 +1196,21 @@ void KeyboardEntryActivity::render(RenderLock&&) {
   props.altText.font = fui::GfxRendererTarget::FONT_SMALL;
   props.gap = props.rowGap = static_cast<int16_t>(keyboardGap(metrics));
   if (urlPanel) props.uniformKeyWidth = false;  // Shortcut rows stretch independently.
-  if (!mappedInput.hasTouch()) props.background = fui::Paint::none();
+  if (efficientui::enabled()) {
+    fui::StyleSet effKeyStyles = fui::defaultKeyStyles();
+    effKeyStyles.normal.background = fui::Paint::none();
+    effKeyStyles.selected.background = fui::Paint::none();
+    effKeyStyles.selected.foreground = fui::Paint::solid(fui::Color::Black);
+    effKeyStyles.selected.border = fui::Paint::solid(fui::Color::Black);
+    effKeyStyles.selected.borderWidth = 3;
+    effKeyStyles.focused = effKeyStyles.selected;
+    effKeyStyles.active = effKeyStyles.selected;
+    props.keyStyles = effKeyStyles;
+    props.keyRadius = 0;
+    props.background = fui::Paint::none();
+  } else if (!mappedInput.hasTouch()) {
+    props.background = fui::Paint::none();
+  }
   frame.target().fill(kbRect, props.background);
   const int bottomEdge =
       mappedInput.hasTouch() ? renderer.getScreenHeight() : renderer.getScreenHeight() - metrics.buttonHintsHeight;
@@ -1208,7 +1223,7 @@ void KeyboardEntryActivity::render(RenderLock&&) {
     GUI.drawButtonHints(renderer, "Del", "OK", "<", ">");
     GUI.drawSideButtonHints(renderer, "^", "v");
     const bool doClean = cleanRefreshPending.exchange(false, std::memory_order_acq_rel);
-    renderer.displayBuffer(doClean ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+    renderer.displayBuffer(efficientui::uiRefreshMode(doClean));
     return;
   }
 
@@ -1226,7 +1241,12 @@ void KeyboardEntryActivity::render(RenderLock&&) {
 }
 
 bool KeyboardEntryActivity::checkIdleSettleCleanup(const unsigned long now, const bool anyKeyDown) {
-  if (anyKeyDown || fastRefreshStreak < ANTI_GHOST_STREAK) return false;
+  if (efficientui::fastUiLutEnabled()) {
+    // X3 Turbo UI LUT already performs a non-flashing idle settle pass automatically.
+    return false;
+  }
+  const uint8_t streakThreshold = efficientui::enabled() ? static_cast<uint8_t>(ANTI_GHOST_STREAK * 2) : ANTI_GHOST_STREAK;
+  if (anyKeyDown || fastRefreshStreak < streakThreshold) return false;
   if (now - lastKeyActivityMs < ANTI_GHOST_IDLE_MS) return false;
   fastRefreshStreak = 0;
   cleanRefreshPending.store(true, std::memory_order_release);
@@ -1489,8 +1509,7 @@ void KeyboardEntryActivity::renderHuffman(const int underlineBottom) {
   char scratch[10];
 
   for (int i = 0; i < 4; ++i) {
-    renderer.fillRoundedRect(colX[i], cardY, colW, cardH, 10, Color::White);
-    renderer.drawRoundedRect(colX[i], cardY, colW, cardH, borderW, 10, true);
+    efficientui::drawStaticCard(renderer, colX[i], cardY, colW, cardH, 10, borderW, /*fillWhite=*/true);
 
     char fTag[6];
     std::snprintf(fTag, sizeof(fTag), "F%d", i + 1);
@@ -1561,7 +1580,7 @@ void KeyboardEntryActivity::renderHuffman(const int underlineBottom) {
   GUI.drawSideButtonHints(renderer, huffDepth > 0 ? "Back" : "Del", inputType == InputType::Url ? "." : "Spc");
 
   const bool doClean = cleanRefreshPending.exchange(false, std::memory_order_acq_rel);
-  renderer.displayBuffer(doClean ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
+  renderer.displayBuffer(efficientui::uiRefreshMode(doClean));
 }
 
 void KeyboardEntryActivity::loopDpadQwerty() {

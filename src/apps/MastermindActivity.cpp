@@ -6,6 +6,7 @@
 
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace apps {
 
@@ -289,13 +290,13 @@ void MastermindActivity::render(RenderLock&&) {
     for (int i = 0; i < mastermind::CODE_LEN; ++i) {
       const int bx = sx + i * (boxW + gap);
       const bool sel = (i == slotCursor);
-      renderer.fillRoundedRect(bx, sy, boxW, 86, 10, sel ? Color::Black : Color::White);
-      renderer.drawRoundedRect(bx, sy, boxW, 86, 2, 10, true);
-      drawSymbolPeg(bx + boxW / 2, sy + 34, 16, draft[i], !sel, sel);
+      const bool fg = efficientui::drawSelectableKey(renderer, bx, sy, boxW, 86, 10, sel, 2,
+                                                     /*fillUnselectedWhite=*/true);
+      drawSymbolPeg(bx + boxW / 2, sy + 34, 16, draft[i], fg, !fg);
       char num[4];
       std::snprintf(num, sizeof(num), "%d", draft[i] + 1);
       const int tw = renderer.getTextWidth(SMALL_FONT_ID, num, EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, bx + (boxW - tw) / 2, sy + 60, num, !sel, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, bx + (boxW - tw) / 2, sy + 60, num, fg, EpdFontFamily::BOLD);
     }
     renderer.drawCenteredText(SMALL_FONT_ID, sy + 108, "< / > choose slot  ·  Up / Down change symbol");
     const auto hints = mappedInput.mapMenuHints("Menu", "Lock Code", "Sym+", "Sym-", "<", ">");
@@ -387,13 +388,13 @@ void MastermindActivity::render(RenderLock&&) {
     for (int i = 0; i < mastermind::CODE_LEN; ++i) {
       const int bx = sx + i * (slotW + gap);
       const bool sel = (i == slotCursor);
-      renderer.fillRoundedRect(bx, barY + 8, slotW, barH - 16, 8, sel ? Color::Black : Color::White);
-      renderer.drawRoundedRect(bx, barY + 8, slotW, barH - 16, 2, 8, true);
-      drawSymbolPeg(bx + slotW / 2, barY + 30, 12, draft[i], !sel, sel);
+      const bool fg = efficientui::drawSelectableKey(renderer, bx, barY + 8, slotW, barH - 16, 8, sel, 2,
+                                                     /*fillUnselectedWhite=*/true);
+      drawSymbolPeg(bx + slotW / 2, barY + 30, 12, draft[i], fg, !fg);
       char num[4];
       std::snprintf(num, sizeof(num), "%d", draft[i] + 1);
       const int tw = renderer.getTextWidth(SMALL_FONT_ID, num, EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, bx + (slotW - tw) / 2, barY + 46, num, !sel, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, bx + (slotW - tw) / 2, barY + 46, num, fg, EpdFontFamily::BOLD);
     }
     renderer.drawText(SMALL_FONT_ID, listX + listW - 92, barY + 18, "Select:", true, EpdFontFamily::BOLD);
     renderer.drawText(SMALL_FONT_ID, listX + listW - 92, barY + 38, "Guess!", true);

@@ -88,7 +88,10 @@ void HalDisplay::deepSleep() { einkDisplay.deepSleep(); }
 
 void HalDisplay::controllerIdle() { einkDisplay.controllerIdle(); }
 
-void HalDisplay::setFastUiMode(bool enabled) { einkDisplay.setFastUiMode(enabled); }
+void HalDisplay::setFastUiMode(bool enabled) {
+  fastUiMode_ = enabled;
+  einkDisplay.setFastUiMode(enabled);
+}
 
 bool HalDisplay::hasPendingMaintenance() const { return einkDisplay.hasPendingMaintenance(); }
 

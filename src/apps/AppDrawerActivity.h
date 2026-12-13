@@ -24,6 +24,7 @@ class AppDrawerActivity final : public Activity {
   std::vector<const AppDescriptor*> items;
 
   void reloadItems();
+  void filterItems();
   int tabCategoryFilter() const;
   static const char* tabTitle(int tab);
   void launchSelected();

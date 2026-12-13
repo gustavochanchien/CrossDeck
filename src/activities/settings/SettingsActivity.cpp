@@ -32,6 +32,7 @@
 #include "SdCardFontSystem.h"
 #include "SdFirmwareUpdateActivity.h"
 #include "SettingsList.h"
+#include "SetupWizardActivity.h"
 #include "SilentRestart.h"
 #include "StatusBarSettingsActivity.h"
 #include "TextSettingsActivity.h"
@@ -139,6 +140,7 @@ void SettingsActivity::rebuildSettings() {
   // Language leads so a user stuck in an unfamiliar language finds it first.
   addAction(SettingsSection::General, StrId::STR_LANGUAGE, SettingAction::Language);
   addAction(SettingsSection::General, StrId::STR_KEYBOARD_LAYOUTS, SettingAction::KeyboardLayouts);
+  addAction(SettingsSection::General, StrId::STR_SETUP_WIZARD, SettingAction::SetupWizard);
   addAction(SettingsSection::Reader, StrId::STR_TEXT_SETTINGS, SettingAction::TextSettings);
   addAction(SettingsSection::Reader, StrId::STR_MANAGE_FONTS, SettingAction::DownloadFonts);
   const bool canRemapFront = !BoardConfig::hasTouch() && BoardConfig::hasHorizontalKeys();
@@ -312,12 +314,27 @@ void SettingsActivity::activateIndex(const int index) {
 }
 
 void SettingsActivity::applyUiSettingChange(uint8_t CrossPointSettings::* valuePtr) {
-  // Theme changes take effect immediately, on this screen — reload the theme
-  // and re-derive the app's tokens so the very next repaint is in the new look.
-  if (valuePtr != &CrossPointSettings::uiTheme) {
+  if (valuePtr == &CrossPointSettings::fastUiRefresh) {
+    if (CrossPointSettings::fastUiRefreshSupported()) {
+      const bool fastUi = SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0;
+      display.setFastUiMode(fastUi);
+      renderer.setAdaptiveFastUi(fastUi);
+      renderer.suppressFastUiForNextRefresh();
+    }
+    return;
+  }
+  // Theme and Efficient Mode changes take effect immediately on this screen — reload
+  // the theme and re-derive the app's tokens so the very next repaint uses the new look.
+  if (valuePtr != &CrossPointSettings::uiTheme && valuePtr != &CrossPointSettings::efficientMode) {
     return;
   }
   UITheme::getInstance().reload();
+  if (CrossPointSettings::fastUiRefreshSupported()) {
+    const bool fastUi = SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0;
+    display.setFastUiMode(fastUi);
+    renderer.setAdaptiveFastUi(fastUi);
+  }
+  renderer.suppressFastUiForNextRefresh();
   // Re-derive the shared tokens for the new look; the gate stays closed until
   // the repaint that rebuilds the interaction table in the new layout.
   resetUi();
@@ -615,6 +632,22 @@ void SettingsActivity::toggleSelectedSetting() {
           startActivityForResult(std::move(activity), nullptr);
         } else {
           LOG_ERR("SETTINGS", "OOM: KeyboardLayoutsActivity");
+        }
+        break;
+      case SettingAction::SetupWizard:
+        if (auto activity = makeUniqueNoThrow<SetupWizardActivity>(renderer, mappedInput, /*firstBoot=*/false)) {
+          startActivityForResult(std::move(activity), [this](const ActivityResult&) {
+            UITheme::getInstance().reload();
+            if (CrossPointSettings::fastUiRefreshSupported()) {
+              const bool fastUi = SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0;
+              display.setFastUiMode(fastUi);
+              renderer.setAdaptiveFastUi(fastUi);
+            }
+            rebuildSettings();
+            resetUi();
+          });
+        } else {
+          LOG_ERR("SETTINGS", "OOM: SetupWizardActivity");
         }
         break;
       case SettingAction::About:

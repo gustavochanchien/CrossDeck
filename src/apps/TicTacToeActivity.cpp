@@ -8,6 +8,7 @@
 
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace apps {
 
@@ -209,10 +210,15 @@ void TicTacToeActivity::render(RenderLock&&) {
       const int cx = gx + c * cellSz;
       const int cy = gy + r * cellSz;
       const bool sel = (r == curY && c == curX && game.getStatus() == 0);
+      bool fg = true;
       if (sel) {
-        renderer.fillRoundedRect(cx + 6, cy + 6, cellSz - 12, cellSz - 12, 8, Color::Black);
+        if (efficientui::enabled()) {
+          renderer.drawRect(cx + 6, cy + 6, cellSz - 12, cellSz - 12, 4, true);
+        } else {
+          renderer.fillRoundedRect(cx + 6, cy + 6, cellSz - 12, cellSz - 12, 8, Color::Black);
+          fg = false;
+        }
       }
-      const bool fg = !sel;
       const uint8_t v = game.at(idx);
       const int pad = 26;
       if (v == 1) {

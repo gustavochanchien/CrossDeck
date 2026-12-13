@@ -9,6 +9,7 @@
 #include "QrExportActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace apps {
 namespace {
@@ -137,12 +138,8 @@ void TodoActivity::render(RenderLock&&) {
 
     for (int i = startIdx; i < rows && i < startIdx + maxVisible; ++i) {
       const bool sel = (i == selectedIdx);
-      if (sel) {
-        renderer.fillRoundedRect(safe.x + OUTER_X, y, contentW, rowH, CARD_RADIUS, Color::Black);
-      } else {
-        renderer.drawRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 1, CARD_RADIUS, true);
-      }
-      const bool fg = !sel;
+      const bool fg = efficientui::drawSelectableCard(renderer, safe.x + OUTER_X, y, contentW, rowH, CARD_RADIUS, sel,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/1);
 
       if (doneCount > 0 && i == static_cast<int>(list.items.size())) {
         char clr[48];

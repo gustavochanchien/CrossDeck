@@ -206,10 +206,11 @@ void CoverGridHomeUi::drawCurrent(UiScreen& screen, fui::Rect rect, const int co
   card.styles = theme.listRow;
   card.styles.selected.background = fui::Paint::dither(fui::Color::LightGray);
   // The grid thumbs' selection ring draws with this border: gray like Lyra's
-  // selection box, not solid black.
-  card.styles.selected.border = fui::Paint::dither(fui::Color::LightGray);
+  // selection box, or crisp thin black outline in Efficient Mode.
+  card.styles.selected.border =
+      SETTINGS.efficientMode != 0 ? fui::Paint::solid(fui::Color::Black) : fui::Paint::dither(fui::Color::LightGray);
   card.styles.selected.foreground = fui::Paint::solid(fui::Color::Black);
-  card.styles.selected.radius = theme.listRowRadius;
+  card.styles.selected.radius = SETTINGS.efficientMode != 0 ? 0 : theme.listRowRadius;
   card.styles.active = card.styles.selected;
   card.titleText = theme.bodyText;
   card.titleText.maxLines = renderer.getScreenWidth() > renderer.getScreenHeight() ? 1 : 2;
@@ -242,7 +243,8 @@ void CoverGridHomeUi::drawCurrent(UiScreen& screen, fui::Rect rect, const int co
     const int16_t barH = card.coverSize.height;
     screen.target().fill(
         fui::Rect{static_cast<int16_t>(rect.x - 5), static_cast<int16_t>(rect.y + (rect.height - barH) / 2), 3, barH},
-        fui::Paint::dither(fui::Color::LightGray));
+        SETTINGS.efficientMode != 0 ? fui::Paint::solid(fui::Color::Black)
+                                    : fui::Paint::dither(fui::Color::LightGray));
   }
 }
 
@@ -271,9 +273,9 @@ void CoverGridHomeUi::drawGrid(UiScreen& screen) {
   // was easy to miss behind a dark cover.
   grid.selectionIndicator = fui::CoverGridSelectionIndicator::CoverFrame;
   // Thick dithered ring sized for the small thumbs: 6px outside the cover,
-  // 2px over its edge.
-  grid.selectedCoverFrameGap = 6;
-  grid.selectedCoverFrameWidth = 8;
+  // 2px over its edge. Efficient Mode uses a crisp 3px solid outline instead.
+  grid.selectedCoverFrameGap = SETTINGS.efficientMode != 0 ? 4 : 6;
+  grid.selectedCoverFrameWidth = SETTINGS.efficientMode != 0 ? 3 : 8;
   grid.cellStyles = card.styles;
   grid.labelHeight = 0;
   grid.labelGap = 0;

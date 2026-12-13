@@ -29,6 +29,7 @@
 #include "fontIds.h"
 #include "network/WeatherSync.h"
 #include "util/BookProgress.h"
+#include "util/EfficientUi.h"
 #include "util/TodoStore.h"
 
 int HomeActivity::getMenuItemCount() const {
@@ -783,6 +784,7 @@ void HomeActivity::render(RenderLock&&) {
     if (!recentsLoaded && !recentsLoading && !recentBooks.empty()) {
       recentsLoading = true;
       loadRecentCovers(hubHomeUi->heroCoverHeight());
+      hubHomeUi->invalidateCoverCache();
       renderer.clearScreen();
     }
     HubHomeUi::State st;
@@ -802,8 +804,7 @@ void HomeActivity::render(RenderLock&&) {
                                                            tr(STR_DIR_UP), tr(STR_DIR_DOWN), tr(STR_DIR_LEFT),
                                                            tr(STR_DIR_RIGHT));
     GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
-    renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH
-                                                                   : HalDisplay::FAST_REFRESH);
+    renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
     firstRenderDone = true;
     return;
   }
@@ -840,8 +841,7 @@ void HomeActivity::render(RenderLock&&) {
         requestUpdate();
       }
     }
-    renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH
-                                                                   : HalDisplay::FAST_REFRESH);
+    renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
     firstRenderDone = true;
     return;
   }

@@ -9,6 +9,7 @@
 #include "AppStore.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace apps {
 namespace {
@@ -169,20 +170,16 @@ void AppManagerActivity::render(RenderLock&&) {
   int y = listTop;
   for (int row = startIdx; row < totalRows && row < startIdx + maxVisible; ++row) {
     const bool selected = (row == selectedIdx);
-    if (selected) {
-      renderer.fillRoundedRect(safe.x + OUTER_X, y, contentW, rowH, CARD_RADIUS, Color::Black);
-    } else {
-      renderer.drawRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 2, CARD_RADIUS, true);
-    }
+    const bool fg = efficientui::drawSelectableCard(renderer, safe.x + OUTER_X, y, contentW, rowH, CARD_RADIUS,
+                                                    selected, /*drawUnselectedBorder=*/true,
+                                                    /*unselectedBorderWidth=*/2);
 
     if (row == 0) {
-      renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, "Apps Drawer Layout", !selected,
-                        EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 36, "Switch between compact list & cards", !selected);
+      renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, "Apps Drawer Layout", fg, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 36, "Switch between compact list & cards", fg);
       const char* modeLbl = reg.isCompactDrawer() ? "LIST" : "GRID";
       const int mw = renderer.getTextWidth(SMALL_FONT_ID, modeLbl, EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + contentW - 14 - mw, y + 12, modeLbl, !selected,
-                        EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + contentW - 14 - mw, y + 12, modeLbl, fg, EpdFontFamily::BOLD);
       y += rowH + rowGap;
       continue;
     }
@@ -195,12 +192,12 @@ void AppManagerActivity::render(RenderLock&&) {
     std::string title = app->name;
     if (pinned) title = "* " + title;
     const std::string truncTitle = renderer.truncatedText(UI_10_FONT_ID, title.c_str(), contentW - 140, EpdFontFamily::BOLD);
-    renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, truncTitle.c_str(), !selected, EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, truncTitle.c_str(), fg, EpdFontFamily::BOLD);
 
     // Status pill on right
     const char* stateLabel = enabled ? "ON" : "HIDDEN";
     const int stW = renderer.getTextWidth(SMALL_FONT_ID, stateLabel, EpdFontFamily::BOLD);
-    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + contentW - 14 - stW, y + 12, stateLabel, !selected,
+    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + contentW - 14 - stW, y + 12, stateLabel, fg,
                       EpdFontFamily::BOLD);
 
     std::string meta = (app->source == AppSource::Wasm) ? "WASM" : "Native";
@@ -212,7 +209,7 @@ void AppManagerActivity::render(RenderLock&&) {
     }
     if (isWidget) meta += " · Widget";
     const std::string truncMeta = renderer.truncatedText(SMALL_FONT_ID, meta.c_str(), contentW - 28);
-    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 36, truncMeta.c_str(), !selected);
+    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 36, truncMeta.c_str(), fg);
 
     y += rowH + rowGap;
   }

@@ -7,6 +7,7 @@
 
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace apps {
 namespace {
@@ -228,12 +229,8 @@ void DailyQuotesActivity::renderSettingsView() {
   int y = listTop;
   for (int row = startRow; row < totalRows && row < startRow + maxVisible; ++row) {
     const bool sel = (row == selectedRow);
-    if (sel) {
-      renderer.fillRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 10, Color::Black);
-    } else {
-      renderer.drawRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 1, 10, true);
-    }
-    const bool fg = !sel;
+    const bool fg = efficientui::drawSelectableCard(renderer, safe.x + OUTER_X, y, contentW, rowH, 10, sel,
+                                                    /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/1);
 
     if (row == 0) {
       renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, "Rotate New Quote", fg, EpdFontFamily::BOLD);

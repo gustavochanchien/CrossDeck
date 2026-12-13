@@ -10,6 +10,7 @@
 #include "AppRegistry.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace apps {
 namespace {
@@ -183,12 +184,15 @@ const char* AppDrawerActivity::tabTitle(const int tab) {
   }
 }
 
-void AppDrawerActivity::reloadItems() {
-  auto& reg = AppRegistry::instance();
-  reg.reloadAll();
-  items = reg.visibleApps(tabCategoryFilter());
+void AppDrawerActivity::filterItems() {
+  items = AppRegistry::instance().visibleApps(tabCategoryFilter());
   const int totalSlots = static_cast<int>(items.size()) + 1;  // +1 for App Manager card
   if (selectedIdx >= totalSlots) selectedIdx = std::max(0, totalSlots - 1);
+}
+
+void AppDrawerActivity::reloadItems() {
+  AppRegistry::instance().reloadAll();
+  filterItems();
 }
 
 void AppDrawerActivity::onEnter() {
@@ -235,14 +239,22 @@ void AppDrawerActivity::loop() {
   if (mappedInput.wasPressed(navRight)) {
     activeTab = (activeTab + 1) % TAB_COUNT;
     selectedIdx = 0;
-    reloadItems();
+    if (efficientui::enabled()) {
+      filterItems();
+    } else {
+      reloadItems();
+    }
     requestUpdate();
     return;
   }
   if (mappedInput.wasPressed(navLeft)) {
     activeTab = (activeTab + TAB_COUNT - 1) % TAB_COUNT;
     selectedIdx = 0;
-    reloadItems();
+    if (efficientui::enabled()) {
+      filterItems();
+    } else {
+      reloadItems();
+    }
     requestUpdate();
     return;
   }
@@ -289,14 +301,10 @@ void AppDrawerActivity::render(RenderLock&&) {
   for (int t = 0; t < TAB_COUNT; ++t) {
     const int tx = safe.x + OUTER_X + t * (tabW + tabGap);
     const bool active = (t == activeTab);
-    if (active) {
-      renderer.fillRoundedRect(tx, tabY, tabW, tabH, 6, Color::Black);
-    } else {
-      renderer.drawRoundedRect(tx, tabY, tabW, tabH, 1, 6, true);
-    }
+    const bool tabFg = efficientui::drawSelectableTab(renderer, tx, tabY, tabW, tabH, 6, active);
     const char* lbl = tabTitle(t);
     const int lw = renderer.getTextWidth(SMALL_FONT_ID, lbl, active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
-    renderer.drawText(SMALL_FONT_ID, tx + std::max(2, (tabW - lw) / 2), tabY + 6, lbl, !active,
+    renderer.drawText(SMALL_FONT_ID, tx + std::max(2, (tabW - lw) / 2), tabY + 6, lbl, tabFg,
                       active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
   }
 
@@ -326,38 +334,35 @@ void AppDrawerActivity::render(RenderLock&&) {
       const bool selected = (slot == selectedIdx);
       const bool isManagerRow = (slot == static_cast<int>(items.size()));
 
-      if (selected) {
-        renderer.fillRoundedRect(cx, cy, contentW, ROW_H, 8, Color::Black);
-      } else {
-        renderer.fillRoundedRect(cx, cy, contentW, ROW_H, 8, Color::White);
-        renderer.drawRoundedRect(cx, cy, contentW, ROW_H, 1, 8, true);
-      }
+      const bool fg = efficientui::drawSelectableCard(renderer, cx, cy, contentW, ROW_H, 8, selected,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/1,
+                                                      /*fillUnselectedWhite=*/true);
 
       const int iconX = cx + 6;
       const int iconY = cy + (ROW_H - 36) / 2;
       const int textX = iconX + 44;
 
       if (isManagerRow) {
-        drawManagerGlyph(renderer, iconX, iconY, selected);
-        renderer.drawText(UI_10_FONT_ID, textX, cy + 13, "App Manager", !selected, EpdFontFamily::BOLD);
+        drawManagerGlyph(renderer, iconX, iconY, !fg);
+        renderer.drawText(UI_10_FONT_ID, textX, cy + 13, "App Manager", fg, EpdFontFamily::BOLD);
         const char* tag = "Layout & Manage";
         const int tw = renderer.getTextWidth(SMALL_FONT_ID, tag);
-        renderer.drawText(SMALL_FONT_ID, cx + contentW - 12 - tw, cy + 15, tag, !selected);
+        renderer.drawText(SMALL_FONT_ID, cx + contentW - 12 - tw, cy + 15, tag, fg);
       } else {
         const AppDescriptor* app = items[static_cast<size_t>(slot)];
-        drawAppBadgeIcon(renderer, app->icon, iconX, iconY, selected);
+        drawAppBadgeIcon(renderer, app->icon, iconX, iconY, !fg);
 
         std::string tag = (app->source == AppSource::Wasm) ? "WASM" : categoryLabel(app->category);
         if (reg.isPinned(app->id)) tag = "* " + tag;
         const int tagW = renderer.getTextWidth(SMALL_FONT_ID, tag.c_str());
-        renderer.drawText(SMALL_FONT_ID, cx + contentW - 12 - tagW, cy + 15, tag.c_str(), !selected);
+        renderer.drawText(SMALL_FONT_ID, cx + contentW - 12 - tagW, cy + 15, tag.c_str(), fg);
 
         const int availW = contentW - (textX - cx) - tagW - 22;
         const std::string titleStr =
             renderer.truncatedText(UI_10_FONT_ID, app->name.c_str(), std::max(60, availW), EpdFontFamily::BOLD);
-        renderer.drawText(UI_10_FONT_ID, textX, cy + 3, titleStr.c_str(), !selected, EpdFontFamily::BOLD);
+        renderer.drawText(UI_10_FONT_ID, textX, cy + 3, titleStr.c_str(), fg, EpdFontFamily::BOLD);
         const std::string sub = renderer.truncatedText(SMALL_FONT_ID, app->subtitle.c_str(), std::max(60, availW));
-        renderer.drawText(SMALL_FONT_ID, textX, cy + 22, sub.c_str(), !selected);
+        renderer.drawText(SMALL_FONT_ID, textX, cy + 22, sub.c_str(), fg);
       }
     }
 
@@ -396,12 +401,9 @@ void AppDrawerActivity::render(RenderLock&&) {
       const bool selected = (slot == selectedIdx);
       const bool isManagerCard = (slot == static_cast<int>(items.size()));
 
-      if (selected) {
-        renderer.fillRoundedRect(cx, cy, cardW, cardH, CARD_RADIUS, Color::Black);
-      } else {
-        renderer.fillRoundedRect(cx, cy, cardW, cardH, CARD_RADIUS, Color::White);
-        renderer.drawRoundedRect(cx, cy, cardW, cardH, 2, CARD_RADIUS, true);
-      }
+      const bool fg = efficientui::drawSelectableCard(renderer, cx, cy, cardW, cardH, CARD_RADIUS, selected,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2,
+                                                      /*fillUnselectedWhite=*/true);
 
       const int iconX = cx + 12;
       const int iconY = cy + 12;
@@ -409,22 +411,22 @@ void AppDrawerActivity::render(RenderLock&&) {
       const int textW = cardW - (textX - cx) - 10;
 
       if (isManagerCard) {
-        drawManagerGlyph(renderer, iconX, iconY, selected);
-        renderer.drawText(UI_10_FONT_ID, textX, cy + 14, "App Manager", !selected, EpdFontFamily::BOLD);
-        renderer.drawText(SMALL_FONT_ID, textX, cy + 40, "Show, pin & uninstall", !selected);
-        renderer.drawText(SMALL_FONT_ID, cx + 12, cy + cardH - 24, "Manage installed apps", !selected);
+        drawManagerGlyph(renderer, iconX, iconY, !fg);
+        renderer.drawText(UI_10_FONT_ID, textX, cy + 14, "App Manager", fg, EpdFontFamily::BOLD);
+        renderer.drawText(SMALL_FONT_ID, textX, cy + 40, "Show, pin & uninstall", fg);
+        renderer.drawText(SMALL_FONT_ID, cx + 12, cy + cardH - 24, "Manage installed apps", fg);
       } else {
         const AppDescriptor* app = items[static_cast<size_t>(slot)];
-        drawAppBadgeIcon(renderer, app->icon, iconX, iconY, selected);
+        drawAppBadgeIcon(renderer, app->icon, iconX, iconY, !fg);
         const std::string titleStr = renderer.truncatedText(UI_10_FONT_ID, app->name.c_str(), textW, EpdFontFamily::BOLD);
-        renderer.drawText(UI_10_FONT_ID, textX, cy + 14, titleStr.c_str(), !selected, EpdFontFamily::BOLD);
+        renderer.drawText(UI_10_FONT_ID, textX, cy + 14, titleStr.c_str(), fg, EpdFontFamily::BOLD);
 
         std::string badge = (app->source == AppSource::Wasm) ? "WASM" : categoryLabel(app->category);
         if (reg.isPinned(app->id)) badge = "* " + badge;
-        renderer.drawText(SMALL_FONT_ID, textX, cy + 40, badge.c_str(), !selected);
+        renderer.drawText(SMALL_FONT_ID, textX, cy + 40, badge.c_str(), fg);
 
         const std::string sub = renderer.truncatedText(SMALL_FONT_ID, app->subtitle.c_str(), cardW - 24);
-        renderer.drawText(SMALL_FONT_ID, cx + 12, cy + cardH - 24, sub.c_str(), !selected);
+        renderer.drawText(SMALL_FONT_ID, cx + 12, cy + cardH - 24, sub.c_str(), fg);
       }
     }
   }
