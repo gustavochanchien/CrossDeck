@@ -93,7 +93,11 @@ void ActivityManager::renderTaskLoop() {
     // wedges past the 30 s timeout trips TWDT and reboots to the crash screen (BOOT-06).
     const uint32_t notified = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
     resetTaskWatchdogIfSubscribed();
-    if (notified == 0) continue;
+    if (notified == 0) {
+      // No render requested: the idle timeout, or requestDisplayMaintenance()'s nudge.
+      runRequestedDisplayMaintenance();
+      continue;
+    }
     // Acquire the lock before reading currentActivity to avoid a TOCTOU race
     // where the main task deletes the activity between the null-check and render().
     RenderLock lock;
@@ -637,6 +641,30 @@ void ActivityManager::requestUpdateAndWait() {
 
   xTaskNotify(renderTaskHandle, 1, eIncrement);
   ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+}
+
+void ActivityManager::requestDisplayMaintenance() {
+  if (!renderTaskHandle) {
+    // No render task yet (before begin()): run it inline as before.
+    RenderLock lock(RenderLock::Mode::Try);
+    if (lock.ownsLock() && display.hasPendingMaintenance()) display.runMaintenance();
+    return;
+  }
+  displayMaintenanceRequested.store(true, std::memory_order_release);
+  // eNoAction wakes a waiting render task without counting as a render request,
+  // so its ulTaskNotifyTake() returns 0. A nudge sent while it is busy is lost,
+  // but the main loop asks again on every pass while maintenance is still pending.
+  xTaskNotify(renderTaskHandle, 0, eNoAction);
+}
+
+void ActivityManager::runRequestedDisplayMaintenance() {
+  if (!displayMaintenanceRequested.exchange(false, std::memory_order_acq_rel)) return;
+  RenderLock lock;
+  // Re-check under the lock: a paint since the request may have restarted the
+  // settle timer or already cleaned the panel.
+  if (!display.hasPendingMaintenance()) return;
+  HalPowerManager::Lock powerLock;  // Same as a render: no low-power mode mid-waveform
+  display.runMaintenance();
 }
 
 // RenderLock

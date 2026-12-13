@@ -590,7 +590,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t fastUiRefresh = 0;
   static bool fastUiRefreshSupported() { return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3; }
   // Opt-in Efficient Mode: low-ink outline/triangle UI indicators, cached Hub/app metadata,
-  // zero-dither chrome, and Turbo UI waveform on supported boards for faster response and less ghosting.
+  // and zero-dither chrome. It does not engage the X3 Turbo UI waveform; only fastUiRefresh does
+  // (efficientui::fastUiLutEnabled()).
   uint8_t efficientMode = 0;
   // Keyboard input style (Standard / 4-Key Huffman / D-Pad QWERTY) on non-touch boards.
   uint8_t keyboardStyle = KEYBOARD_STANDARD;

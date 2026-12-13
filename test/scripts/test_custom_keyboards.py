@@ -65,7 +65,7 @@ def main() -> None:
         "void KeyboardEntryActivity::handleHuffmanFrontPress(",
     )
     assert "huffDepth > 0" in cleanup_fn, "Idle cleanup must never fire mid-letter in Huffman"
-    # efficientui::fastUiLutEnabled() covers Fast UI Refresh and Efficient Mode (src/util/EfficientUi.h).
+    # efficientui::fastUiLutEnabled() is true only for Fast UI Refresh on X3 (src/util/EfficientUi.h).
     assert "fastUiRefresh" in cleanup_fn or "fastUiLutEnabled" in cleanup_fn, \
         "Idle cleanup should defer to X3 Fast UI maintenance when active"
 

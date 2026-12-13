@@ -267,7 +267,7 @@ void SetupWizardActivity::activateIndex(const int index) {
         madeChanges = true;
         UITheme::getInstance().reload();
         if (CrossPointSettings::fastUiRefreshSupported()) {
-          const bool fastUi = SETTINGS.fastUiRefresh != 0 || SETTINGS.efficientMode != 0;
+          const bool fastUi = efficientui::fastUiLutEnabled();
           display.setFastUiMode(fastUi);
           renderer.setAdaptiveFastUi(fastUi);
         }

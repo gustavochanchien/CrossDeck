@@ -780,7 +780,7 @@ STR_SETUP_KB_DESC_HUFFMAN: "Fast 2-3 tap typing on buttons 1-4, low e-ink ghosti
 STR_SETUP_KB_DESC_DPAD: "2D row/column QWERTY with direct Backspace & OK"
 STR_SETUP_MODE_STANDARD: "Standard Mode"
 STR_SETUP_RECOMMENDED: "Recommended"
-STR_SETUP_MODE_DESC_EFFICIENT: "Hollow outlines, fast Turbo refresh & ~90% less e-ink moved per tap"
+STR_SETUP_MODE_DESC_EFFICIENT: "Hollow outlines & ~90% less e-ink moved per tap"
 STR_SETUP_MODE_DESC_STANDARD: "Full filled highlights, rounded cards & classic theme styling"
 STR_SETUP_SKIP: "Skip"
 STR_SETUP_NEXT: "Next"
