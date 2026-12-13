@@ -693,50 +693,66 @@ bool Section::commitBuildFile(const uint8_t version, const uint32_t bytesConsume
     return false;
   };
 
-  const uint32_t lutOffset = file.position();
   for (const auto& entry : build_->lut) {
     if (entry.fileOffset == 0) {
       LOG_ERR("SCT", "Failed to write LUT due to invalid page positions");
       return failCommit();
     }
-    serialization::writePod(file, entry.fileOffset);
   }
 
-  // Write anchor-to-page map for fragment navigation (e.g. footnote targets). For a
-  // partial, skip anchors that landed on the incomplete trailing page the suspend drops.
-  const uint32_t anchorMapOffset = file.position();
-  const auto& anchors = build_->parser->getAnchors();
-  uint16_t anchorCount = 0;
-  for (const auto& [anchor, page] : anchors) {
-    if (!asPartial || page < builtPageCount_) anchorCount++;
-  }
-  serialization::writePod(file, anchorCount);
-  for (const auto& [anchor, page] : anchors) {
-    if (asPartial && page >= builtPageCount_) continue;
-    serialization::writeString(file, anchor);
-    serialization::writePod(file, page);
-  }
+  uint32_t lutOffset = 0;
+  uint32_t anchorMapOffset = 0;
+  uint32_t paragraphLutOffset = 0;
+  uint32_t liLutFileOffset = 0;
+  uint32_t visibleLutFileOffset = 0;
+  {
+    serialization::BufferedFileWriter w(file, 2048);
+    lutOffset = static_cast<uint32_t>(w.position());
+    for (const auto& entry : build_->lut) {
+      serialization::writePod(w, entry.fileOffset);
+    }
 
-  const uint32_t paragraphLutOffset = file.position();
-  serialization::writePod(file, static_cast<uint16_t>(build_->lut.size()));
-  for (const auto& entry : build_->lut) {
-    serialization::writePod(file, entry.paragraphIndex);
-  }
+    // Write anchor-to-page map for fragment navigation (e.g. footnote targets). For a
+    // partial, skip anchors that landed on the incomplete trailing page the suspend drops.
+    anchorMapOffset = static_cast<uint32_t>(w.position());
+    const auto& anchors = build_->parser->getAnchors();
+    uint16_t anchorCount = 0;
+    for (const auto& [anchor, page] : anchors) {
+      if (!asPartial || page < builtPageCount_) anchorCount++;
+    }
+    serialization::writePod(w, anchorCount);
+    for (const auto& [anchor, page] : anchors) {
+      if (asPartial && page >= builtPageCount_) continue;
+      serialization::writeString(w, anchor);
+      serialization::writePod(w, page);
+    }
 
-  const uint32_t liLutFileOffset = static_cast<uint32_t>(file.position());
-  for (const auto& entry : build_->lut) {
-    serialization::writePod(file, entry.listItemIndex);
-  }
+    paragraphLutOffset = static_cast<uint32_t>(w.position());
+    serialization::writePod(w, static_cast<uint16_t>(build_->lut.size()));
+    for (const auto& entry : build_->lut) {
+      serialization::writePod(w, entry.paragraphIndex);
+    }
 
-  const uint32_t visibleLutFileOffset = static_cast<uint32_t>(file.position());
-  for (const auto& entry : build_->lut) {
-    serialization::writePod(file, entry.visibleTextOffset);
-  }
+    liLutFileOffset = static_cast<uint32_t>(w.position());
+    for (const auto& entry : build_->lut) {
+      serialization::writePod(w, entry.listItemIndex);
+    }
 
-  if (asPartial) {
-    // Watermark trailer, located on load immediately after the visible-offset LUT.
-    serialization::writePod(file, bytesConsumed);
-    serialization::writePod(file, totalBytes);
+    visibleLutFileOffset = static_cast<uint32_t>(w.position());
+    for (const auto& entry : build_->lut) {
+      serialization::writePod(w, entry.visibleTextOffset);
+    }
+
+    if (asPartial) {
+      // Watermark trailer, located on load immediately after the visible-offset LUT.
+      serialization::writePod(w, bytesConsumed);
+      serialization::writePod(w, totalBytes);
+    }
+
+    if (!w.flush()) {
+      LOG_ERR("SCT", "Failed to flush section LUTs");
+      return failCommit();
+    }
   }
 
   // Patch header with the built page count and section offsets...
@@ -901,19 +917,19 @@ std::unique_ptr<Page> Section::loadPageAt(const int page) const {
     return nullptr;
   }
 
+  // Read the trailing five header table offsets in one I/O so both lutOffset (slot 0)
+  // and visibleLutOffset (slot 4) are retrieved without reopening the section file.
   f.seek(HEADER_SIZE - sizeof(uint32_t) * 5);
-  uint32_t lutOffset;
-  serialization::readPod(f, lutOffset);
+  uint32_t headerOffsets[5] = {};
+  if (f.read(headerOffsets, sizeof(headerOffsets)) != static_cast<int>(sizeof(headerOffsets))) {
+    return nullptr;
+  }
+  const uint32_t lutOffset = headerOffsets[0];
+  const uint32_t visibleLutOffset = headerOffsets[4];
   f.seek(lutOffset + sizeof(uint32_t) * page);
-  uint32_t pagePos;
+  uint32_t pagePos = 0;
   serialization::readPod(f, pagePos);
 
-  // Read this page's visible-codepoint start offset from the visible-offset LUT (last header slot)
-  // in the same open handle, so the reader can persist progress without reopening the section file
-  // on every page turn (see Page::visibleTextOffset). A malformed/old file leaves it at 0.
-  f.seek(HEADER_SIZE - sizeof(uint32_t));
-  uint32_t visibleLutOffset;
-  serialization::readPod(f, visibleLutOffset);
   uint32_t visibleTextOffset = 0;
   const uint32_t visibleEntry = visibleLutOffset + sizeof(uint32_t) * page;
   if (visibleLutOffset >= HEADER_SIZE && visibleEntry + sizeof(uint32_t) <= f.size()) {

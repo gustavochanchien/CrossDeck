@@ -94,6 +94,14 @@ class CrossPointHttpServer final : public WebServer {
  public:
   explicit CrossPointHttpServer(uint16_t port) : WebServer(port) {}
 
+  bool hasActiveClient() { return _currentClient.connected() || _currentStatus != HC_NONE; }
+  void clearHandledWrite() { handledWrite = false; }
+  bool takeHandledWrite() {
+    const bool w = handledWrite;
+    handledWrite = false;
+    return w;
+  }
+
   void releaseRequestArguments() {
     if (_currentArgs) {
       delete[] _currentArgs;
@@ -121,7 +129,9 @@ class CrossPointHttpServer final : public WebServer {
   }
 
  private:
+  bool handledWrite = false;
   size_t checkedWrite(const size_t wanted, const size_t sent) {
+    if (sent > 0) handledWrite = true;
     if (sent < wanted && _currentClient.connected()) {
       LOG_ERR("WEB", "Client stalled after %u of %u bytes, closing it", static_cast<unsigned>(sent),
               static_cast<unsigned>(wanted));
@@ -710,39 +720,59 @@ void CrossPointWebServer::stop() {
   LOG_DBG("WEB", "[MEM] Free heap final: %d bytes", ESP.getFreeHeap());
 }
 
-void CrossPointWebServer::handleClient() {
+bool CrossPointWebServer::handleClient() {
   static unsigned long lastDebugPrint = 0;
 
   // Check running flag FIRST before accessing server
   if (!running) {
-    return;
+    return false;
   }
 
   // Double-check server pointer is valid
   if (!server) {
     LOG_DBG("WEB", "WARNING: handleClient called with null server!");
-    return;
+    return false;
   }
 
+  const unsigned long now = millis();
   // Print debug every 10 seconds to confirm handleClient is being called
-  if (millis() - lastDebugPrint > 10000) {
+  if (now - lastDebugPrint > 10000) {
     LOG_DBG("WEB", "handleClient active, server running on port %d", port);
-    lastDebugPrint = millis();
+    lastDebugPrint = now;
   }
 
+  auto* httpServer = static_cast<CrossPointHttpServer*>(server.get());
+  httpServer->clearHandledWrite();
+  bool hadActivity = httpServer->hasActiveClient();
   server->handleClient();
+  hadActivity = hadActivity || httpServer->takeHandledWrite() || httpServer->hasActiveClient();
   // WebServer otherwise keeps the last request's argument strings allocated
   // until another request arrives. They are no longer observable once its
   // handler returns, so release them now instead of retaining a JSON body.
   releaseRequestArguments(server.get());
 
-  // Handle WebSocket events
+  // Handle WebSocket events; only check 120 s idle timeouts once per second.
   if (wsServer) {
+    const uint8_t wsBefore = wsServer->connectedClients(false);
     wsServer->loop();
-    closeIdleWsClients(*wsServer);
+    const uint8_t wsAfter = wsServer->connectedClients(false);
+    if (wsBefore > 0 || wsAfter > 0 || wsUploadInProgress) {
+      hadActivity = true;
+    }
+    if (now - lastWsIdleCheckMs >= 1000) {
+      lastWsIdleCheckMs = now;
+      closeIdleWsClients(*wsServer);
+    }
   }
 
-  answerDiscovery();
+  if (now - lastDiscoveryPollMs >= 50) {
+    lastDiscoveryPollMs = now;
+    if (answerDiscovery()) {
+      hadActivity = true;
+    }
+  }
+
+  return hadActivity;
 }
 
 // Discovery uses a plain socket: NetworkUDP keeps a 1,460-byte send buffer
@@ -770,23 +800,24 @@ void CrossPointWebServer::closeDiscoverySocket() {
 }
 
 // Answers a "hello" broadcast with the device name and WebSocket port.
-void CrossPointWebServer::answerDiscovery() const {
-  if (discoverySocket < 0) return;
+bool CrossPointWebServer::answerDiscovery() const {
+  if (discoverySocket < 0) return false;
   char buffer[16];
   sockaddr_in from = {};
   socklen_t fromLen = sizeof(from);
   const int len =
       recvfrom(discoverySocket, buffer, sizeof(buffer) - 1, 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
-  if (len <= 0) return;
+  if (len <= 0) return false;
   buffer[len] = '\0';
-  if (strcmp(buffer, "hello") != 0) return;
+  if (strcmp(buffer, "hello") != 0) return false;
   const char* hostname = WiFi.getHostname();
   char message[96];
   const int messageLen = snprintf(message, sizeof(message), "crosspoint (on %s);%u",
                                   hostname && hostname[0] ? hostname : "crosspoint", static_cast<unsigned>(wsPort));
-  if (messageLen <= 0) return;
+  if (messageLen <= 0) return false;
   sendto(discoverySocket, message, std::min(static_cast<size_t>(messageLen), sizeof(message) - 1), 0,
          reinterpret_cast<sockaddr*>(&from), fromLen);
+  return true;
 }
 
 CrossPointWebServer::WsUploadStatus CrossPointWebServer::getWsUploadStatus() const {
@@ -1810,14 +1841,15 @@ void CrossPointWebServer::handleSettingsPage() const {
 }
 
 void CrossPointWebServer::handleGetSettings() const {
-  // Pass the SD font registry so the fontFamily setting's enumStringValues
-  // includes SD-resident families — otherwise the web API only exposes the
-  // three built-in fonts.
-  std::vector<DictionaryEntry> dictionaries;
-  DictionaryRegistry::discover(dictionaries);
   // ?keys=a,b returns only those settings, so a plugin need not read the whole list.
   const String keys = server->arg("keys");
   const auto wants = [&keys](const char* key) { return key && (keys.isEmpty() || listContainsKey(keys, key)); };
+
+  // Only scan SD /dictionaries when a dictionary setting can appear in the reply.
+  std::vector<DictionaryEntry> dictionaries;
+  if (settingsNeedDictionaries(wants)) {
+    DictionaryRegistry::discover(dictionaries);
+  }
 
   server->setContentLength(CONTENT_LENGTH_UNKNOWN);
   server->send(200, "application/json", "");
@@ -1830,7 +1862,7 @@ void CrossPointWebServer::handleGetSettings() const {
   // One entry at a time: building the whole list first can exhaust the heap
   // right after a plugin relay.
   forEachSetting(&sdFontSystem.registry(), &dictionaries, wants, [&](const SettingInfo& s) {
-    if (s.webHidden) return;
+    if (s.webHidden || !server->client().connected()) return;
 
     doc.clear();
     doc["key"] = s.key;
@@ -1922,63 +1954,88 @@ void CrossPointWebServer::handlePostSettings() {
     return;
   }
 
-  const String body = server->arg("plain");
-  if (body.length() > 16384) {
-    server->send(413, "text/plain", "Payload too large");
-    return;
-  }
   JsonDocument doc;
-  const DeserializationError err = deserializeJson(doc, body);
+  DeserializationError err;
+  {
+    // Scoped so the body copy is freed as soon as it is parsed; doc owns its
+    // parsed copies of every string.
+    const String body = server->arg("plain");
+    if (body.length() > 16384) {
+      server->send(413, "text/plain", "Payload too large");
+      return;
+    }
+    err = deserializeJson(doc, body);
+  }
+  // Release the raw request body immediately.
+  releaseRequestArguments(server.get());
   if (err) {
     server->send(400, "text/plain", String("Invalid JSON: ") + err.c_str());
     return;
   }
 
-  std::vector<DictionaryEntry> dictionaries;
-  DictionaryRegistry::discover(dictionaries);
   const auto wants = [&doc](const char* key) { return key && !doc[key].isNull(); };
 
-  // Checked before any setting changes: the copy into a fixed buffer would silently cut a
-  // long value, or one with an embedded NUL.
-  bool validationFailed = false;
-  forEachSetting(&sdFontSystem.registry(), &dictionaries, wants, [&](const SettingInfo& s) {
-    if (validationFailed || !s.key || s.webHidden || s.type != SettingType::STRING || s.stringSetter ||
-        s.stringMaxLen == 0) {
+  // Pass 1: validate fixed-buffer string values before mutating any setting;
+  // copying an oversize value or embedded NUL would silently truncate the field.
+  String validationError;
+  auto validateBase = [&](SettingInfo& s) {
+    if (!validationError.isEmpty() || isHiddenOnDevice(s) || !wants(s.key) || s.webHidden ||
+        s.type != SettingType::STRING || s.stringSetter || s.stringMaxLen == 0) {
       return;
     }
     if (!doc[s.key].is<const char*>()) return;
     const std::string val = doc[s.key].as<std::string>();
     if (val.size() >= s.stringMaxLen || val.find('\0') != std::string::npos) {
-      server->send(400, "text/plain",
-                   String(I18N.get(s.nameId)) + ": at most " + String(s.stringMaxLen - 1) + " bytes, no NUL");
-      validationFailed = true;
+      validationError = String(I18N.get(s.nameId)) + ": at most " + String(s.stringMaxLen - 1) + " bytes, no NUL";
     }
-  });
-  if (validationFailed) return;
+  };
+  forEachBaseSetting(validateBase);
+  if (!validationError.isEmpty()) {
+    server->send(400, "text/plain", validationError);
+    return;
+  }
+
+  // Only scan SD /dictionaries when the POST touches a dictionary setting.
+  std::vector<DictionaryEntry> dictionaries;
+  if (settingsNeedDictionaries(wants)) {
+    DictionaryRegistry::discover(dictionaries);
+  }
+
+  // Capture fontSize options before fontFamily mutates SETTINGS.sdFontFamilyName,
+  // because the web form's fontSize index refers to the pre-POST family's size list.
+  const bool hasPrePostFontSize = wants("fontFamily") && wants("fontSize");
+  SettingInfo prePostFontSize{};
+  if (hasPrePostFontSize) {
+    prePostFontSize = buildFontSizeSetting(&sdFontSystem.registry());
+  }
 
   int applied = 0;
+  bool settingsModified = false;
   forEachSetting(&sdFontSystem.registry(), &dictionaries, wants, [&](const SettingInfo& s) {
     if (!s.key || s.webHidden) return;
-    if (!doc[s.key].is<JsonVariant>()) return;
 
     switch (s.type) {
       case SettingType::TOGGLE: {
         const int val = doc[s.key].as<int>() ? 1 : 0;
         if (s.valuePtr) {
           SETTINGS.*(s.valuePtr) = val;
+          settingsModified = true;
         }
         applied++;
         break;
       }
       case SettingType::ENUM: {
+        const SettingInfo& target = (hasPrePostFontSize && strcmp(s.key, "fontSize") == 0) ? prePostFontSize : s;
         const int val = doc[s.key].as<int>();
-        const int maxVal = s.enumStringValues.empty() ? static_cast<int>(s.enumLabels().size())
-                                                      : static_cast<int>(s.enumStringValues.size());
+        const int maxVal = target.enumStringValues.empty() ? static_cast<int>(target.enumLabels().size())
+                                                           : static_cast<int>(target.enumStringValues.size());
         if (val >= 0 && val < maxVal) {
-          if (s.valuePtr) {
-            SETTINGS.*(s.valuePtr) = static_cast<uint8_t>(val);
-          } else if (s.valueSetter) {
-            s.valueSetter(static_cast<uint8_t>(val));
+          if (target.valuePtr) {
+            SETTINGS.*(target.valuePtr) = static_cast<uint8_t>(val);
+            settingsModified = true;
+          } else if (target.valueSetter) {
+            target.valueSetter(static_cast<uint8_t>(val));
+            if (target.category != StrId::STR_KOREADER_SYNC) settingsModified = true;
           }
           applied++;
         }
@@ -1989,6 +2046,7 @@ void CrossPointWebServer::handlePostSettings() {
         if (val >= s.valueRange.min && val <= s.valueRange.max) {
           if (s.valuePtr) {
             SETTINGS.*(s.valuePtr) = static_cast<uint8_t>(val);
+            settingsModified = true;
           }
           applied++;
         }
@@ -1998,10 +2056,12 @@ void CrossPointWebServer::handlePostSettings() {
         const std::string val = doc[s.key].as<std::string>();
         if (s.stringSetter) {
           s.stringSetter(val);
+          if (s.category != StrId::STR_KOREADER_SYNC) settingsModified = true;
         } else if (s.stringMaxLen > 0) {
           char* ptr = reinterpret_cast<char*>(&SETTINGS) + s.stringOffset;
           strncpy(ptr, val.c_str(), s.stringMaxLen - 1);
           ptr[s.stringMaxLen - 1] = '\0';
+          settingsModified = true;
         }
         applied++;
         break;
@@ -2011,7 +2071,14 @@ void CrossPointWebServer::handlePostSettings() {
     }
   });
 
-  SETTINGS.saveToFile();
+  // Free parsed JSON and dictionary list before saveToFile() allocates its serializer.
+  doc.clear();
+  dictionaries.clear();
+  dictionaries.shrink_to_fit();
+
+  if (settingsModified) {
+    SETTINGS.saveToFile();
+  }
 
   LOG_DBG("WEB", "Applied %d setting(s)", applied);
   server->send(200, "text/plain", String("Applied ") + String(applied) + " setting(s)");

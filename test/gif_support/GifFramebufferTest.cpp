@@ -66,11 +66,11 @@ TEST_F(GifFramebufferTest, ScalesClippedTransparentSubframeAndPreservesCacheOnSc
 
 TEST_F(GifFramebufferTest, CacheWriteFailureKeepsCompletedRowsAndDropsCache) {
   FileTest::files["image.gif"] = makeGif();
-  // Fail after the header and three row writes, leaving a partial pixel batch.
-  FileTest::writesUntilFailure = 5;
+  // Fail on the first band flush (after the 4-byte header write) once row 16 arrives.
+  FileTest::writesUntilFailure = 1;
   GifToFramebufferConverter gif;
   ASSERT_FALSE(gif.decodeToFramebuffer("image.gif", renderer, config));
-  EXPECT_EQ(frame, expectedFrame([&](int x, int y) { return dither(canvasGray(x, y), x, y); }, 4));
+  EXPECT_EQ(frame, expectedFrame([&](int x, int y) { return dither(canvasGray(x, y), x, y); }, 16));
   EXPECT_FALSE(FileTest::files.contains(config.cachePath));
 }
 }  // namespace

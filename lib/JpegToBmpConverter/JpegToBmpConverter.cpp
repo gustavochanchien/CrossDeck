@@ -1,5 +1,6 @@
 #include "JpegToBmpConverter.h"
 
+#include <Arduino.h>
 #include <HalDisplay.h>
 #include <HalStorage.h>
 #include <JPEGDEC.h>
@@ -24,22 +25,21 @@ constexpr uint32_t FP_ONE = 1UL << 16;
 // Static file pointer for JPEGDEC open callback.
 // Safe in single-threaded embedded context; never accessed concurrently.
 static HalFile* s_jpegFile = nullptr;
-static uint8_t s_jpegIoSinceYield = 0;
+static uint32_t s_lastYieldMs = 0;
 
-static void yieldToIdle() { vTaskDelay(1); }
-
-static void yieldDuringJpegIo() {
-  if (++s_jpegIoSinceYield < 4) return;
-  s_jpegIoSinceYield = 0;
-  yieldToIdle();
+static void yieldIfDue() {
+  const uint32_t now = millis();
+  if (now - s_lastYieldMs < 250) return;
+  s_lastYieldMs = now;
+  vTaskDelay(1);
 }
 
 void* bmpJpegOpen(const char* /*filename*/, int32_t* size) {
   if (!s_jpegFile || !*s_jpegFile) return nullptr;
-  s_jpegIoSinceYield = 0;
+  s_lastYieldMs = millis();
   s_jpegFile->seek(0);
   *size = static_cast<int32_t>(s_jpegFile->size());
-  yieldDuringJpegIo();
+  yieldIfDue();
   return s_jpegFile;
 }
 
@@ -53,7 +53,7 @@ int32_t bmpJpegRead(JPEGFILE* pFile, uint8_t* pBuf, int32_t len) {
   int32_t n = f->read(pBuf, len);
   if (n < 0) n = 0;
   pFile->iPos += n;
-  yieldDuringJpegIo();
+  yieldIfDue();
   return n;
 }
 
@@ -61,7 +61,7 @@ int32_t bmpJpegSeek(JPEGFILE* pFile, int32_t pos) {
   auto* f = reinterpret_cast<HalFile*>(pFile->fHandle);
   if (!f || !f->seek(pos)) return -1;
   pFile->iPos = pos;
-  yieldDuringJpegIo();
+  yieldIfDue();
   return pos;
 }
 
@@ -90,17 +90,12 @@ struct BmpConvertCtx {
   uint8_t* smoothCurrRow;
   uint8_t* smoothOutRow;
 
-  uint8_t blocksSinceYield;
   bool error;
   bool (*shouldCancel)(void*);
   void* cancelCtx;
 };
 
-static void yieldDuringDecodeBlock(BmpConvertCtx* ctx) {
-  if (++ctx->blocksSinceYield < 16) return;
-  ctx->blocksSinceYield = 0;
-  yieldToIdle();
-}
+static void yieldDuringDecodeBlock(BmpConvertCtx* /*ctx*/) { yieldIfDue(); }
 
 static void writeOutputRow(BmpConvertCtx* ctx, const uint8_t* srcRow, const int outY) {
   if (!ctx->output.writeRow(srcRow, outY)) ctx->error = true;
@@ -349,7 +344,6 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
   ctx.smoothScaleY_fp = interpolationStep(ctx.srcHeight, outHeight);
   ctx.smoothNextOutY = 0;
   ctx.smoothPrevY = -1;
-  ctx.blocksSinceYield = 0;
   ctx.error = false;
   ctx.shouldCancel = shouldCancel;
   ctx.cancelCtx = cancelCtx;
@@ -397,6 +391,9 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
 
   if (rc == 1 && ctx.smoothUpscale && !ctx.error) {
     finishSmoothUpscale(&ctx);
+  }
+  if (rc == 1 && !ctx.error && !ctx.output.flush()) {
+    ctx.error = true;
   }
 
   if (rc != 1 || ctx.error) {
