@@ -788,6 +788,13 @@ void setup() {
 #endif
 
   HalSystem::begin();
+  // Raise the task watchdog to its 30 s budget before setupDisplayAndFonts()
+  // starts the render task, which subscribes itself immediately. Otherwise
+  // setup()'s first render (a silent restart into the reader waits for it in
+  // requestUpdateAndWait()) runs under the 5 s sdkconfig default: a book's
+  // first page with a cover to decode takes about that long on the X3 and
+  // panicked with TASK_WDT. The main loop still subscribes at the end of setup().
+  configureTaskWatchdog(30000);
   // checkPanic() clears the watchdog capture marker after a successful SD
   // dump, so retain the boot classification for the later activity route.
   const bool rebootedFromPanic = HalSystem::isRebootFromPanic();
@@ -1111,9 +1118,9 @@ void setup() {
 
   mappedInputManager.beginPowerInput(!isSilentReboot || suppressRestartPower, mappedInputManager.isPowerHeld());
   allowSleepAt = millis() + (isSilentReboot ? 0 : 2000);
-  // Subscribe the main loop to a 30 s task watchdog so a genuinely wedged loop
-  // reboots to the crash screen instead of hanging indefinitely (BOOT-06).
-  configureTaskWatchdog(30000);
+  // Subscribe the main loop to the 30 s task watchdog (configured at the top of
+  // setup()) so a genuinely wedged loop reboots to the crash screen instead of
+  // hanging indefinitely (BOOT-06).
   subscribeCurrentTaskToWatchdog();
 }
 

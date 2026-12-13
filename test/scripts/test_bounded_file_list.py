@@ -2,6 +2,7 @@
 """Host ASan/UBSan tests for BoundedFileList.h and image-viewer / watchdog invariants (#13)."""
 
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -89,6 +90,19 @@ def main() -> None:
     act_cpp = (ROOT / "src/activities/ActivityManager.cpp").read_text(encoding="utf-8")
     assert "configureTaskWatchdog(" in main_cpp and "subscribeCurrentTaskToWatchdog();" in main_cpp
     assert "subscribeCurrentTaskToWatchdog();" in act_cpp and "pdMS_TO_TICKS(5000)" in act_cpp
+
+    # The render task subscribes as soon as setupDisplayAndFonts() creates it, and
+    # setup() can wait on its first render (silent restart into the reader). The
+    # 30 s budget must be configured before that, or the first render runs under
+    # the 5 s sdkconfig default (X3 TASK_WDT opening an EPUB with a cover image).
+    setup_start = main_cpp.index("\nvoid setup() {")
+    setup_body = re.sub(r"//[^\n]*", "", main_cpp[setup_start : main_cpp.index("\n}\n", setup_start)])
+    configure_at = setup_body.find("configureTaskWatchdog(30000);")
+    assert configure_at != -1, "setup() must configure the 30 s task watchdog"
+    for later in ("setupDisplayAndFonts(", "requestUpdateAndWait();", "subscribeCurrentTaskToWatchdog();"):
+        assert later in setup_body, later
+        assert configure_at < setup_body.index(later), f"configureTaskWatchdog must precede {later} in setup()"
+    assert "activityManager.begin();" in main_cpp[: setup_start], "render task must start from setupDisplayAndFonts()"
 
     print("ALL bounded file list, image viewer, and watchdog tests PASSED.")
 
