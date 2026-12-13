@@ -183,6 +183,11 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                                "readerMenuStyle", StrId::STR_CAT_READER));
   emit(SettingInfo::Toggle(StrId::STR_SAVE_VOCABULARY_LOOKUPS, &CrossPointSettings::vocabularyHistoryEnabled,
                            "vocabularyHistoryEnabled", StrId::STR_CAT_READER));
+  // Labels follow readingstats::GOAL_MINUTES.
+  emit(SettingInfo::Enum(StrId::STR_READING_GOAL, &CrossPointSettings::readingGoal,
+                         {StrId::STR_STATE_OFF, StrId::STR_GOAL_10_MIN, StrId::STR_GOAL_20_MIN, StrId::STR_GOAL_30_MIN,
+                          StrId::STR_GOAL_45_MIN, StrId::STR_GOAL_60_MIN},
+                         "readingGoal", StrId::STR_CAT_READER));
   // --- Controls ---
 #if FREEINK_CAP_HAPTIC
   emit(SettingInfo::StaticEnum(StrId::STR_VIBRATION, &CrossPointSettings::vibration, VIBRATION_VALUES, "vibration",
