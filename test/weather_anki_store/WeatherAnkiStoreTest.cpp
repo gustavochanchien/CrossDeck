@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "network/StatusJson.h"
 #include "util/AnkiStore.h"
 #include "util/BeginnerHanziBitmaps.h"
 #include "util/DailySnippetStore.h"
@@ -515,6 +516,64 @@ TEST_F(WeatherAnkiStoreTest, QrWalletAndTodoSyncMerge) {
   EXPECT_NE(qrText.find("[!] Ship Phase 2"), std::string::npos);
   EXPECT_EQ(qrText.find("Buy milk"), std::string::npos);
   EXPECT_EQ(todo::clearCompleted(), 1u);
+}
+
+TEST_F(WeatherAnkiStoreTest, StatusJsonCopiesScopedWeatherAndParsesBackCleanly) {
+  JsonDocument statusDoc;
+  statusDoc["version"] = "2.1.0";
+  statusDoc["ip"] = "192.168.4.1";
+  statusDoc["mode"] = "AP";
+  {
+    const anki::Summary summary = {2, 10, 3, 4, 1, 20, 5, "Beginner Chinese"};
+    statusjson::appendAnki(statusDoc, summary);
+
+    weather::ResolvedWeather rw;
+    std::snprintf(rw.location, sizeof(rw.location), "%s", "Boston, MA");
+    rw.freshness = weather::Freshness::LiveToday;
+    const weather::ResolvedWeather constRw = rw;
+    statusjson::appendWeather(statusDoc, constRw);
+  }
+  // Overwrite stack memory before serializing to expose any dangling pointers.
+  volatile char stackClobber[256];
+  std::memset(const_cast<char*>(stackClobber), '\x01', sizeof(stackClobber));
+  (void)stackClobber[0];
+
+  std::string serialized;
+  serializeJson(statusDoc, serialized);
+
+  JsonDocument parsed;
+  ASSERT_EQ(deserializeJson(parsed, serialized), DeserializationError::Ok) << "Corrupt /api/status JSON: " << serialized;
+  EXPECT_STREQ(parsed["weatherLocation"] | "", "Boston, MA");
+  EXPECT_EQ(parsed["weatherFreshness"] | 0, static_cast<int>(weather::Freshness::LiveToday));
+  EXPECT_EQ(parsed["ankiDecks"] | 0, 2);
+  EXPECT_EQ(parsed["ankiStreak"] | 0, 5);
+}
+
+TEST_F(WeatherAnkiStoreTest, WeatherToJsonCopiesScopedConstWeatherData) {
+  JsonDocument weatherDoc;
+  {
+    weather::WeatherData data;
+    std::snprintf(data.location, sizeof(data.location), "%s", "Tokyo");
+    std::snprintf(data.fetchedDay, sizeof(data.fetchedDay), "%s", "2026-12-13");
+    data.dayCount = 1;
+    std::snprintf(data.days[0].date, sizeof(data.days[0].date), "%s", "2026-12-13");
+    data.days[0].tempHi = 54;
+    data.days[0].tempLo = 41;
+    const weather::WeatherData constData = data;
+    weather::toJson(constData, weatherDoc);
+  }
+  volatile char stackClobber[256];
+  std::memset(const_cast<char*>(stackClobber), '\x02', sizeof(stackClobber));
+  (void)stackClobber[0];
+
+  std::string serialized;
+  serializeJson(weatherDoc, serialized);
+
+  JsonDocument parsed;
+  ASSERT_EQ(deserializeJson(parsed, serialized), DeserializationError::Ok) << "Corrupt weather JSON: " << serialized;
+  EXPECT_STREQ(parsed["location"] | "", "Tokyo");
+  EXPECT_STREQ(parsed["fetchedDay"] | "", "2026-12-13");
+  EXPECT_STREQ(parsed["days"][0]["d"] | "", "2026-12-13");
 }
 
 }  // namespace

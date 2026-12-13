@@ -48,6 +48,7 @@
 #include "ProtectedPaths.h"
 #include "SdCardFontSystem.h"
 #include "SettingsList.h"
+#include "StatusJson.h"
 #include "WebDAVHandler.h"
 #include "WebServerSecurity.h"
 #include "WifiCredentialStore.h"
@@ -970,7 +971,7 @@ void CrossPointWebServer::handleStatus() const {
     if (wc_Sha256Hash(input, sizeof(secret) + plugin.length(), hash) == 0) {
       char hex[65];
       for (size_t i = 0; i < sizeof(hash); i++) snprintf(hex + 2 * i, 3, "%02x", hash[i]);
-      doc["deviceId"] = hex;
+      doc["deviceId"] = std::string_view(hex);
     }
   }
 #if FREEINK_DEVICE_X4 || FREEINK_DEVICE_X3
@@ -995,7 +996,7 @@ void CrossPointWebServer::handleStatus() const {
 #endif
 
   if (valid) {
-    doc["serial"] = snBuf;
+    doc["serial"] = std::string_view(snBuf);
   } else {
     doc["serial"] = "Not found";
   }
@@ -1017,20 +1018,8 @@ void CrossPointWebServer::handleStatus() const {
       doc["sdUsedBytes"] = sdUsedVal;
     }
   }
-  {
-    const anki::Summary as = anki::loadSummary();
-    doc["ankiDecks"] = as.deckCount;
-    doc["ankiDue"] = as.totalDue;
-    doc["ankiNew"] = as.totalNew;
-    doc["ankiDoneToday"] = as.doneToday;
-    doc["ankiDailyGoal"] = as.dailyGoal;
-    doc["ankiStreak"] = as.streakDays;
-  }
-  {
-    const weather::ResolvedWeather rw = weather::resolveNow();
-    doc["weatherLocation"] = rw.location;
-    doc["weatherFreshness"] = static_cast<uint8_t>(rw.freshness);
-  }
+  statusjson::appendAnki(doc, anki::loadSummary());
+  statusjson::appendWeather(doc, weather::resolveNow());
 
   String response;
   serializeJson(doc, response);

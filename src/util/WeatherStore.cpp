@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <string_view>
 
 #include "CrossPointSettings.h"
 
@@ -380,13 +381,15 @@ bool parseIpGeoJson(const char* json, const size_t len, WeatherData& inOut, int3
 }
 
 void toJson(const WeatherData& data, JsonDocument& doc) {
-  doc["location"] = data.location;
+  // Use std::string_view so ArduinoJson 7 copies char arrays out of `const WeatherData&`
+  // instead of storing zero-copy pointers that dangle if `data` leaves scope first.
+  doc["location"] = std::string_view(data.location);
   if (data.hasCoords) {
     doc["lat"] = data.lat;
     doc["lon"] = data.lon;
   }
   doc["unit"] = data.useCelsius ? "C" : "F";
-  doc["fetchedDay"] = data.fetchedDay;
+  doc["fetchedDay"] = std::string_view(data.fetchedDay);
   doc["fetchedEpoch"] = data.fetchedEpoch;
   if (data.hasCurrent) {
     doc["currentTemp"] = data.currentTemp;
@@ -398,7 +401,7 @@ void toJson(const WeatherData& data, JsonDocument& doc) {
   JsonArray arr = doc["days"].to<JsonArray>();
   for (uint8_t i = 0; i < data.dayCount && i < MAX_FORECAST_DAYS; ++i) {
     JsonObject o = arr.add<JsonObject>();
-    o["d"] = data.days[i].date;
+    o["d"] = std::string_view(data.days[i].date);
     o["c"] = data.days[i].code;
     o["hi"] = data.days[i].tempHi;
     o["lo"] = data.days[i].tempLo;
