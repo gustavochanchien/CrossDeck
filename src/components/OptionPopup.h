@@ -223,8 +223,20 @@ class OptionPopup {
     const int16_t innerPadding = static_cast<int16_t>(metrics.optionPopupInnerPadding);
     props.padding = fui::Insets{innerPadding, innerPadding, innerPadding, innerPadding};
     props.gap = static_cast<int16_t>(metrics.optionPopupItemSpacing);
-    // Rounded invert-fill themes use a black pill, not the default gray focus cursor.
-    if (theme.listSelectionStyle == fui::SelectionStyle::InvertFill && theme.listRowRadius > 0) {
+    if (SETTINGS.efficientMode != 0) {
+      // Low-ink option picker: white interior + crisp 3px black focus outline (no fill inversion).
+      props.buttonStyles = fui::defaultButtonStyles();
+      props.buttonStyles.normal.background = fui::Paint::solid(fui::Color::White);
+      props.buttonStyles.normal.foreground = fui::Paint::solid(fui::Color::Black);
+      props.buttonStyles.normal.border = fui::Paint::solid(fui::Color::Black);
+      props.buttonStyles.normal.borderWidth = 1;
+      props.buttonStyles.focused = props.buttonStyles.normal;
+      props.buttonStyles.focused.borderWidth = 3;
+      props.buttonStyles.selected = props.buttonStyles.focused;
+      props.buttonStyles.active = props.buttonStyles.focused;
+      fui::setStyleRadius(props.buttonStyles, 0);
+    } else if (theme.listSelectionStyle == fui::SelectionStyle::InvertFill && theme.listRowRadius > 0) {
+      // Rounded invert-fill themes use a black pill, not the default gray focus cursor.
       props.buttonStyles = fui::defaultButtonStyles();
       props.buttonStyles.focused = props.buttonStyles.selected;
       fui::setStyleRadius(props.buttonStyles, theme.listRowRadius);
@@ -233,7 +245,7 @@ class OptionPopup {
     props.styles = fui::defaultPopupStyles();
     props.styles.normal.border = fui::Paint::solid(fui::Color::Black);
     props.styles.normal.borderWidth = static_cast<uint8_t>(metrics.popupFrameThickness);
-    props.styles.normal.radius = static_cast<uint8_t>(metrics.popupCornerRadius);
+    props.styles.normal.radius = SETTINGS.efficientMode != 0 ? 0 : static_cast<uint8_t>(metrics.popupCornerRadius);
     props.styles.selected = props.styles.normal;
     props.styles.focused = props.styles.normal;
     props.styles.active = props.styles.normal;
@@ -282,8 +294,13 @@ class OptionPopup {
       const int16_t barX = fui::clampI16(dialogRect.right() - props.padding.right / 2 - barWidth / 2);
       const int thumbHeight = std::max<int>(barWidth, trackHeight * visibleCount / count);
       const int thumbY = trackY + (trackHeight - thumbHeight) * firstOption / (count - visibleCount);
-      target.fill({barX, fui::clampI16(trackY), barWidth, fui::clampI16(trackHeight)},
-                  fui::Paint::dither(fui::Color::LightGray));
+      if (SETTINGS.efficientMode != 0) {
+        target.stroke({barX, fui::clampI16(trackY), barWidth, fui::clampI16(trackHeight)},
+                      fui::Paint::solid(fui::Color::Black), 1);
+      } else {
+        target.fill({barX, fui::clampI16(trackY), barWidth, fui::clampI16(trackHeight)},
+                    fui::Paint::dither(fui::Color::LightGray));
+      }
       target.fill({barX, fui::clampI16(thumbY), barWidth, fui::clampI16(thumbHeight)},
                   fui::Paint::solid(fui::Color::Black));
     }

@@ -8,6 +8,7 @@
 
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace apps {
 namespace {
@@ -438,12 +439,17 @@ void BattleshipActivity::render(RenderLock&&) {
       const int cx = gx + c * cell;
       const int cy = gy + r * cell;
       const bool sel = (r == curY && c == curX && winner < 0);
+      bool fg = true;
       if (sel) {
-        renderer.fillRect(cx + 1, cy + 1, cell - 2, cell - 2, true);
+        if (efficientui::enabled()) {
+          renderer.drawRect(cx, cy, cell, cell, 4, true);
+        } else {
+          renderer.fillRect(cx + 1, cy + 1, cell - 2, cell - 2, true);
+          fg = false;
+        }
       } else {
         renderer.drawRect(cx, cy, cell, cell, true);
       }
-      const bool fg = !sel;
       const auto st = radar.shots[r * battleship::SIZE + c];
       if (st == battleship::CellShot::Hit) {
         renderer.fillRoundedRect(cx + 8, cy + 8, cell - 16, cell - 16, 4, fg ? Color::Black : Color::White);

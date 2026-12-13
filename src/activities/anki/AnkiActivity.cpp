@@ -15,6 +15,7 @@
 
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace {
 constexpr int OUTER_X = 34;
@@ -440,12 +441,9 @@ void AnkiActivity::renderDeckList() {
     for (int i = startIdx; i < static_cast<int>(decks.size()) && (i - startIdx) < maxVisible; ++i) {
       const auto& d = decks[i];
       const bool sel = (i == selectedDeck);
-      renderer.fillRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 10, sel ? Color::Black : Color::White);
-      if (!sel) {
-        renderer.drawRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 1, 10, true);
-      }
-
-      const bool textFg = !sel;
+      const bool textFg = efficientui::drawSelectableCard(renderer, safe.x + OUTER_X, y, contentW, rowH, 10, sel,
+                                                          /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/1,
+                                                          /*fillUnselectedWhite=*/true);
       const std::string title = renderer.truncatedText(UI_12_FONT_ID, d.name.c_str(), contentW - 150, EpdFontFamily::BOLD);
       renderer.drawText(UI_12_FONT_ID, safe.x + OUTER_X + 14, y + 10, title.c_str(), textFg, EpdFontFamily::BOLD);
 
@@ -508,8 +506,8 @@ void AnkiActivity::renderStudyCard() {
   const int cardH = std::max(160, cardBottom - cardTop);
   const Rect cardRect{safe.x + OUTER_X, cardTop, contentW, cardH};
 
-  renderer.fillRoundedRect(cardRect.x, cardRect.y, cardRect.width, cardRect.height, CARD_RADIUS, Color::White);
-  renderer.drawRoundedRect(cardRect.x, cardRect.y, cardRect.width, cardRect.height, 2, CARD_RADIUS, true);
+  efficientui::drawStaticCard(renderer, cardRect.x, cardRect.y, cardRect.width, cardRect.height, CARD_RADIUS, 2,
+                              /*fillWhite=*/true);
 
   const anki::Card& card = queue[currentIndex];
   const bool isCloze = (card.front.find("{{c") != std::string::npos);

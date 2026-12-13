@@ -172,14 +172,18 @@ void RoundedRaffTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int butt
     const int rowWidth = std::min(
         menuMaxWidth, renderer.getTextWidth(kTitleFontId, truncatedLabel.c_str(), EpdFontFamily::BOLD) + kRowPaddingX);
     const bool isSelected = selectedIndex == i;
-    renderer.fillRoundedRect(rowX, rowY, rowWidth, rowHeight, kMenuRadius, isSelected ? Color::Black : Color::White);
+    const bool invertPill = isSelected && SETTINGS.efficientMode == 0;
+    if (SETTINGS.efficientMode != 0) {
+      if (isSelected) {
+        renderer.drawRect(rowX, rowY, rowWidth, rowHeight, 3, true);
+        renderer.fillRect(rowX + 3, rowY + 3, 5, rowHeight - 6, true);
+      }
+    } else {
+      renderer.fillRoundedRect(rowX, rowY, rowWidth, rowHeight, kMenuRadius, isSelected ? Color::Black : Color::White);
+    }
     const int textY = rowY + (rowHeight - textLineHeight) / 2;
     const int textX = rowX + kInteractiveInsetX;
-    if (selectedIndex == i) {
-      renderer.drawText(kTitleFontId, textX, textY, truncatedLabel.c_str(), false, EpdFontFamily::BOLD);
-    } else {
-      renderer.drawText(kTitleFontId, textX, textY, truncatedLabel.c_str(), true, EpdFontFamily::BOLD);
-    }
+    renderer.drawText(kTitleFontId, textX, textY, truncatedLabel.c_str(), !invertPill, EpdFontFamily::BOLD);
   }
 
   drawScrollBar(renderer, rect, buttonCount, pageStartIndex, pageItems);

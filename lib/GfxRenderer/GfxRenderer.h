@@ -45,6 +45,15 @@ class GfxRenderer {
     LandscapeCounterClockwise  // 800x480 logical coordinates, native panel orientation
   };
 
+  struct FrameBench {
+    uint32_t frameSeq = 0;
+    uint32_t drawUs = 0;
+    uint32_t epdUs = 0;
+    HalDisplay::RefreshMode refreshMode = HalDisplay::FAST_REFRESH;
+    uint16_t changedTiles = 0;
+    bool usedUltra = false;
+  };
+
  private:
   static constexpr size_t BW_BUFFER_CHUNK_SIZE = 8000;  // 8KB chunks to allow for non-contiguous memory
 
@@ -80,8 +89,21 @@ class GfxRenderer {
   // Display entry points are const but must consume the flag.
   mutable bool promotedRefreshPending_ = false;
   mutable HalDisplay::RefreshMode promotedRefresh_ = HalDisplay::FAST_REFRESH;
+  // Adaptive Turbo UI LUT gating (X3 UC8253): keeps 6-frame _ultra (~85 ms) for
+  // small in-screen cursor moves while automatically dropping to the clean
+  // 19-frame _fast waveform (~260 ms, zero lingering 1.2 s ghost) on menu/screen
+  // transitions, tab switches, page flips, and popup open/close.
+  static constexpr uint8_t ADAPTIVE_TILE_GRID = 16;
+  static constexpr uint16_t ADAPTIVE_TILE_COUNT = ADAPTIVE_TILE_GRID * ADAPTIVE_TILE_GRID;
+  static constexpr uint16_t ADAPTIVE_ULTRA_MAX_TILES = 64;  // 25% of screen area
+  mutable bool adaptiveFastUi_ = false;
+  mutable bool suppressFastUiNext_ = false;
+  mutable bool prevTileHashesValid_ = false;
+  mutable std::array<uint16_t, ADAPTIVE_TILE_COUNT> prevTileHashes_{};
+  mutable FrameBench lastFrameBench_{};
   // Swap in (and clear) the promoted mode, if one is pending.
   HalDisplay::RefreshMode applyPromotedRefresh(HalDisplay::RefreshMode refreshMode) const;
+  uint16_t measureChangedTiles() const;
 
   // Tiled grayscale strip target. When active, drawPixel()/clearScreen()
   // operate on a caller-owned scratch holding one horizontal band of physical
@@ -239,6 +261,8 @@ class GfxRenderer {
   // Fading fix control
   void setFadingFix(const bool enabled) { fadingFix = enabled; }
 
+  const FrameBench& lastFrameBench() const { return lastFrameBench_; }
+
   // Screen ops
   int getScreenWidth() const;
   int getScreenHeight() const;
@@ -250,6 +274,15 @@ class GfxRenderer {
     displayBuffer(refreshMode);
   }
   void setFastUiMode(bool enabled) const { display.setFastUiMode(enabled); }
+  void setAdaptiveFastUi(bool enabled) const {
+    adaptiveFastUi_ = enabled;
+    if (!enabled) prevTileHashesValid_ = false;
+  }
+  // One-shot: run the next FAST_REFRESH with the full 19-frame _fast waveform
+  // instead of the 6-frame _ultra UI LUT so full screen transitions clear cleanly
+  // without waiting for the 1.2 s idle settle pass.
+  void suppressFastUiForNextRefresh() const { suppressFastUiNext_ = true; }
+  void invalidateAdaptiveTiles() const { prevTileHashesValid_ = false; }
   // One-shot: the next displayBuffer(), displayBufferAsync(), or
   // displayGrayscaleBase() call uses `mode`
   // instead of what its caller asked for, then the override clears itself.

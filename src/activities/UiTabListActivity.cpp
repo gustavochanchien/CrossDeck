@@ -180,7 +180,18 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
   fui::StyleSet tabStyles;
   tabStyles.explicitlySet = true;
   tabStyles.normal.foreground = fui::Paint::solid(fui::Color::Black);
-  if (tabsFocused) {
+  if (SETTINGS.efficientMode != 0) {
+    // Low-ink tab strip: no full-width dither wash or solid inverted tab fill.
+    // Focused active tab gets a crisp 3px hollow outline; unfocused keeps a 2px underline.
+    tabStyles.selected.background = fui::Paint::none();
+    tabStyles.selected.foreground = fui::Paint::solid(fui::Color::Black);
+    if (tabsFocused) {
+      tabStyles.selected.border = fui::Paint::solid(fui::Color::Black);
+      tabStyles.selected.borderWidth = 3;
+    } else {
+      tabProps.selectedUnderline = 2;
+    }
+  } else if (tabsFocused) {
     tabStyles.selected.background = fui::Paint::solid(fui::Color::Black);
     tabStyles.selected.foreground = fui::Paint::solid(fui::Color::White);
     tabStyles.selected.radius = screen.theme().listRowRadius;
@@ -207,9 +218,9 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
   const fui::Rect tabRect{static_cast<int16_t>(contentTabRect.x - safeRect.x), contentTabRect.y,
                           static_cast<int16_t>(contentTabRect.width + frameRect.width - safeRect.width),
                           contentTabRect.height};
-  // Focused band wash is the Lyra treatment; legacy RoundedRaff keeps the
-  // band plain in both states.
-  if (tabsFocused && !metrics.tabPillFullSlot) {
+  // Focused band wash is the Lyra treatment; legacy RoundedRaff and Efficient Mode keep
+  // the band clean white in both states (avoids flipping ~23,000 dithered pixels on focus).
+  if (tabsFocused && !metrics.tabPillFullSlot && SETTINGS.efficientMode == 0) {
     screen.target().fill(tabRect, fui::Paint::dither(fui::Color::LightGray));
   }
   // Leave space on both sides of the tab labels and selection highlights.

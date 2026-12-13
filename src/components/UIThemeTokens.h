@@ -2,6 +2,8 @@
 #include <BoardConfig.h>
 #include <FreeInkUIGfxRenderer.h>
 
+#include <algorithm>
+
 #include "UITheme.h"
 
 // Merges the active UITheme's shape (row gaps, radii, insets, selection
@@ -43,5 +45,18 @@ inline freeink::ui::ThemeTokens uiThemeTokens(const freeink::ui::GfxRendererTarg
   tokens.sheetRadius = static_cast<uint8_t>(metrics.sheetRadius);
   tokens.capsuleRadius = static_cast<uint8_t>(metrics.capsuleRadius);
   tokens.bodyText.bold = metrics.listTitleBold;
+
+  if (SETTINGS.efficientMode != 0) {
+    // Low-ink e-ink list navigation: a crisp 12x18 triangle cursor (~108 px)
+    // instead of a full-width black invert or dithered gray pill (~8,800-35,000 px),
+    // plus square corners to skip rounded-arc scan loops.
+    tokens.listSelectionStyle = fui::SelectionStyle::Triangle;
+    tokens.listInset = std::min<int16_t>(tokens.listInset, 12);
+    tokens.listSidePadding = std::max<int16_t>(tokens.listSidePadding, 18);
+    tokens.listRowRadius = 0;
+    tokens.controlRadius = 0;
+    tokens.sheetRadius = 0;
+    tokens.capsuleRadius = 0;
+  }
   return tokens;
 }

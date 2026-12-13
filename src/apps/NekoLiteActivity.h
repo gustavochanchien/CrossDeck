@@ -140,6 +140,7 @@ class NekoLiteActivity final : public Activity {
   int chapterOffset = 0;
   int chapterTotal = 0;
   std::vector<neko::MangaChapter> chapterList;
+  std::vector<uint8_t> chapterDownloadedCache;
   neko::MangaChapter selectedChapter;
 
   // Wi-Fi streaming reader state (one decoded high-res page BMP on SD at a time)
@@ -207,6 +208,7 @@ class NekoLiteActivity final : public Activity {
   void toggleSavedSeries(const std::string& id, const std::string& title);
   void refreshSdFreeSpace();
   void scanDownloadedSeries(bool refreshFreeSpace = false);
+  void rebuildChapterDownloadedCache();
   void scanChaptersForSeries(const std::string& seriesDir);
   int deleteReadChaptersInSeries(const std::string& seriesDir);
   void markAllChaptersInSeries(const std::string& seriesDir, bool read);

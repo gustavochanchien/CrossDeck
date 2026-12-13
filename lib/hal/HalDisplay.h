@@ -87,6 +87,7 @@ class HalDisplay {
   void controllerIdle();
   // Opt-in Turbo UI LUT and deferred idle ghost-scrub maintenance (X3 UC8253).
   void setFastUiMode(bool enabled);
+  bool isFastUiMode() const { return fastUiMode_; }
   bool hasPendingMaintenance() const;
   void runMaintenance();
 
@@ -134,6 +135,7 @@ class HalDisplay {
 
  private:
   EInkDisplay einkDisplay;
+  bool fastUiMode_ = false;
 };
 
 extern HalDisplay display;

@@ -107,6 +107,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(SettingInfo::StaticEnum(StrId::STR_REFRESH_FREQ, &CrossPointSettings::refreshFrequency, REFRESH_FREQ_VALUES,
                                "refreshFrequency", StrId::STR_CAT_DISPLAY));
   emit(buildHomeThemeSetting());
+  emit(SettingInfo::Toggle(StrId::STR_EFFICIENT_MODE, &CrossPointSettings::efficientMode, "efficientMode",
+                           StrId::STR_CAT_DISPLAY));
   if (!BoardConfig::hasTouch()) {
     auto fadingFix = SettingInfo::Toggle(StrId::STR_SUNLIGHT_FADING_FIX, &CrossPointSettings::fadingFix, "fadingFix",
                                          StrId::STR_CAT_DISPLAY);
