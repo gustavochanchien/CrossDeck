@@ -1282,6 +1282,8 @@ bool fetchJsonWithRetry(freeink::SecureHttpClient& http, const std::string& url,
         },
         [&]() { return shouldCancel && shouldCancel(); });
     lastStatus = status > 0 ? status : 0;
+    // A 2xx whose body was cut short is a dropped connection, not an HTTP error.
+    if (status >= 200 && status < 300 && !http.responseComplete()) lastStatus = 0;
 
     if (http.aborted() || (shouldCancel && shouldCancel())) {
       http.end();
@@ -1464,6 +1466,8 @@ bool PageSession::downloadToFile(const std::string& url, const std::string& dest
     }
 
     lastStatus = status > 0 ? status : 0;
+    // A 2xx whose body was cut short is a dropped connection, not an HTTP error.
+    if (status >= 200 && status < 300 && !impl_->http.responseComplete()) lastStatus = 0;
     if (status >= 200 && status < 300 && impl_->http.responseComplete() && downloaded > 0) {
       impl_->connectedOrigin = origin;
       impl_->totalBytes += downloaded;

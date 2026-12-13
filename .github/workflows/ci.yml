@@ -59,6 +59,7 @@ jobs:
           python3 test/scripts/test_webdav_move_safety.py
           python3 test/scripts/test_image_edge_cases.py
           python3 test/scripts/test_free_books.py
+          python3 test/scripts/test_free_books_download.py
           python3 test/scripts/test_deck_home_file_transfer.py
           python3 test/scripts/test_weather_opt_in.py
           # I18nKeys.h is generated (gitignored); the firmware build normally creates it.
@@ -73,6 +74,7 @@ jobs:
           python3 test/scripts/test_webp_decoder.py
           python3 test/scripts/test_progressive_jpeg_decoder.py
           python3 test/scripts/test_neko_lite.py
+          python3 test/scripts/test_neko_lite_download.py
           python3 test/scripts/test_usb_serial_transfer.py
 
       - name: Run Companion PWA & Web Flasher tests
