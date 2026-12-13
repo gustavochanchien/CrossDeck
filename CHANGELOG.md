@@ -6,6 +6,11 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 
 ## [CrossDeck v0.1.0] — Initial Distro Release (based on CrossInk v2.0.0)
 
+### Changed — Home Screen
+- **Apps in every theme:** Classic, Lyra, Lyra Extended, RoundedRaff and Cover Grid now have an **Apps** entry on Home (after Library) that opens the App Drawer, so Anki, Reading Stats, games and WASM apps are reachable without switching to the CrossDeck home. Leaving the App Drawer returns to that entry.
+- **The CrossDeck home theme is now called "Deck"** in `Settings > Display > UI Theme` (it was "Hub").
+- **Home menus fit the screen:** when a theme's menu has more entries than fit above the button hints (for example Apps plus Plugins or OPDS), its rows shrink to fit instead of running into the hints.
+
 ### Fixed — Firmware Updates
 - **Check for Updates now follows CrossDeck releases:** The over-the-air updater still pointed at upstream CrossPoint Reader's releases, so once upstream published a higher version number, a CrossDeck device would have been offered (and installed) stock CrossPoint firmware. It now checks `gustavochanchien/CrossDeck` and matches the `crossdeck-<board>-v<version>.bin` assets the release workflow publishes. Version tags with a leading `v` (such as `v2.2.0`) are now compared correctly too.
 - **Broken updates roll back on their own:** A newly installed firmware stays on probation until it mounts the SD card, draws its first screen, and runs the main loop. If it crashes or restarts before then, the device returns to the previous firmware.

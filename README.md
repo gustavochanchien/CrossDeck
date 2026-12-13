@@ -51,7 +51,7 @@
 - **Sync & Peripherals:** OPDS catalogs, KOReader progress sync, Calibre Wireless, WebDAV, and Bluetooth LE page-turner support.
 
 ### 🧭 Personal Hub & Daily Dashboard
-- **Hub Home Screen:** Clean 6-button navigation, compact app launcher, and **1-tap Hotspot** for instant wireless companion pairing.
+- **Deck Home Screen:** Clean 6-button navigation, compact app launcher, and **1-tap Hotspot** for instant wireless companion pairing.
 - **14-Day Offline Weather:** Cached Open-Meteo forecasts including **AQI, UV Index, and Pollen**, with automatic IP geolocation + timezone fallback on home Wi-Fi or instant handoff from the Companion PWA.
 - **Daily Dashboard Sleep Screen:** Wake-ready standby screen combining weather, Anki/to-do glance info, and daily quotes/vocabulary pulled from `/quotes` on your SD card (with automatic midnight RTC timer refresh).
 

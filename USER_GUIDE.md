@@ -257,10 +257,13 @@ Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **L
 
 - **UI Theme**: Set which UI theme to use:
   
+  - "Deck" (default) - The CrossDeck home: Continue Reading, a weather and Anki strip, and tiles for Library, Apps, Hotspot, Files, Anki and Settings
   - "Classic" - The original Crosspoint theme
   - "Lyra" - The new theme for Crosspoint featuring rounded elements and menu icons
   - "Lyra Extended" - Lyra, but displays 3 books instead of 1 on the **[Home Screen](#31-home-screen)**
   - "RoundedRaff" - A rounded theme with additional visual styling
+
+  Every theme's Home has an **Apps** entry that opens the App Drawer (Anki, Reading Stats, games, tools and installed WASM apps).
 
 - **UI Font**: Choose the font used for menus, library titles, and other interface text. See [Menu Fonts](docs/sd-card-fonts.md#menu-fonts) for supported files and sizes.
 
