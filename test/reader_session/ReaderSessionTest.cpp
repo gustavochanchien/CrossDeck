@@ -134,4 +134,17 @@ TEST(ReaderSession, MonotonicElapsedHandlesMillisWrap) {
   EXPECT_EQ(session.durationSeconds(), 5u);
 }
 
+TEST(ReaderSession, CountsOnlyPagesWhoseDwellCounted) {
+  ReaderSession session;
+  anchor(session, 1000, 100, 1000);
+  turnAndRender(session, true, true, 6000, 105, 1100);   // read
+  turnAndRender(session, true, true, 7000, 106, 1200);   // flipped past
+  turnAndRender(session, false, true, 20000, 119, 1100);  // back
+  turnAndRender(session, true, true, 30000, 129, 1200);  // read
+  EXPECT_EQ(session.pagesRead(), 2u);
+
+  session.reset();
+  EXPECT_EQ(session.pagesRead(), 0u);
+}
+
 }  // namespace

@@ -111,6 +111,19 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Add update.bin alias for stock microSD recovery
+        working-directory: release-assets
+        env:
+          VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Stock USB-locked X3/X4 units install update.bin from the microSD
+          # card. Publish a byte-identical copy of the X3/X4 image under that
+          # name (issue #31). The OTA updater ignores it: it matches
+          # crossdeck-x3-x4-v<version>.bin.
+          cp "crossdeck-x3-x4-v${VERSION}.bin" update.bin
+          cmp "crossdeck-x3-x4-v${VERSION}.bin" update.bin
+
       - name: Generate SHA-256 checksums
         working-directory: release-assets
         run: sha256sum *.bin > SHA256SUMS.txt

@@ -606,6 +606,9 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   char dictionaryName[128] = "";
   // Save successful dictionary lookups to vocabulary history (default off).
   uint8_t vocabularyHistoryEnabled = 0;
+  // Daily reading goal on the Reading Stats screen: index into
+  // readingstats::GOAL_MINUTES (Off, 10, 20, 30, 45, 60 minutes).
+  uint8_t readingGoal = 0;
   // Master switch for all SD-card plugin discovery/execution. New installs keep
   // this disabled; settings migration enables it when pre-existing plugin files
   // are found so a firmware update never silently disables an existing setup.

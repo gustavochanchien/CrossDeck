@@ -18,6 +18,8 @@ class ReaderSession {
   uint32_t durationSeconds() const { return duration; }
   uint16_t startProgressBp() const { return startProgress; }
   uint16_t endProgressBp() const { return endProgress; }
+  // Pages whose dwell counted: each one was on screen long enough to be read.
+  uint16_t pagesRead() const { return pages; }
 
  private:
   static uint16_t clampProgress(int progressBp);
@@ -29,6 +31,7 @@ class ReaderSession {
   uint16_t anchorProgress = 0;
   uint16_t startProgress = 0;
   uint16_t endProgress = 0;
+  uint16_t pages = 0;
   bool anchorChip = false;
   bool startChip = false;
   bool hasAnchor = false;

@@ -104,9 +104,8 @@ struct PixelCache {
     }
     cachePathStr = cachePath;
 
-    uint16_t w16 = (uint16_t)w;
-    uint16_t h16 = (uint16_t)h;
-    if (file.write(&w16, 2) != 2 || file.write(&h16, 2) != 2) {
+    const uint16_t hdr[2] = {static_cast<uint16_t>(w), static_cast<uint16_t>(h)};
+    if (file.write(hdr, sizeof(hdr)) != sizeof(hdr)) {
       LOG_ERR("IMG", "Failed to write cache header: %s", cachePath.c_str());
       abort();
       return false;
@@ -117,6 +116,15 @@ struct PixelCache {
     return true;
   }
 
+  // Keep accumulating inside the active band while [rowStart, rowEnd) fits,
+  // avoiding per-row SD writes and full-band memsets on scanline decoders (PNG/GIF).
+  bool ensureRange(int rowStart, int rowEnd) {
+    if (!ok) return false;
+    if (rowStart < bandStart) return true;
+    if (rowEnd <= bandStart + bandRows) return true;
+    return advanceTo(rowStart);
+  }
+
   // Flush every output row below newTopRow (they are final in raster order) and
   // reposition the band to start at newTopRow. Returns false if a write failed,
   // in which case the caller must stop caching for the rest of the decode.
@@ -125,10 +133,18 @@ struct PixelCache {
     if (newTopRow <= bandStart) return true;
     if (newTopRow > height) newTopRow = height;
 
-    for (int r = bandStart; r < newTopRow; ++r) {
-      const int idx = r - bandStart;
-      const uint8_t* rowPtr = (idx < bandRows) ? (buffer + (size_t)idx * bytesPerRow) : zeroRow;
-      if (file.write(rowPtr, (size_t)bytesPerRow) != (size_t)bytesPerRow) {
+    const int bufferedEnd = (newTopRow < bandStart + bandRows) ? newTopRow : (bandStart + bandRows);
+    const int bufferedCount = bufferedEnd - bandStart;
+    if (bufferedCount > 0) {
+      const size_t bytes = static_cast<size_t>(bufferedCount) * static_cast<size_t>(bytesPerRow);
+      if (file.write(buffer, bytes) != bytes) {
+        LOG_ERR("IMG", "Cache write error at row %d", bandStart);
+        ok = false;
+        return false;
+      }
+    }
+    for (int r = bufferedEnd; r < newTopRow; ++r) {
+      if (file.write(zeroRow, static_cast<size_t>(bytesPerRow)) != static_cast<size_t>(bytesPerRow)) {
         LOG_ERR("IMG", "Cache write error at row %d", r);
         ok = false;
         return false;
@@ -136,7 +152,7 @@ struct PixelCache {
     }
     flushedRows = newTopRow;
     bandStart = newTopRow;
-    memset(buffer, 0, (size_t)bandRows * bytesPerRow);  // fresh band (gaps stay black)
+    memset(buffer, 0, static_cast<size_t>(bandRows) * static_cast<size_t>(bytesPerRow));
     return true;
   }
 
@@ -147,14 +163,29 @@ struct PixelCache {
       abort();
       return false;
     }
-    for (int r = flushedRows; r < height; ++r) {
-      const int idx = r - bandStart;
-      const uint8_t* rowPtr = (idx >= 0 && idx < bandRows) ? (buffer + (size_t)idx * bytesPerRow) : zeroRow;
-      if (file.write(rowPtr, (size_t)bytesPerRow) != (size_t)bytesPerRow) {
-        LOG_ERR("IMG", "Cache write error at row %d", r);
-        abort();
-        return false;
+    if (flushedRows < height) {
+      const int startIdx = flushedRows - bandStart;
+      if (startIdx >= 0 && startIdx < bandRows) {
+        const int bufferedEnd = (height < bandStart + bandRows) ? height : (bandStart + bandRows);
+        const int bufferedCount = bufferedEnd - flushedRows;
+        if (bufferedCount > 0) {
+          const size_t bytes = static_cast<size_t>(bufferedCount) * static_cast<size_t>(bytesPerRow);
+          if (file.write(buffer + static_cast<size_t>(startIdx) * static_cast<size_t>(bytesPerRow), bytes) != bytes) {
+            LOG_ERR("IMG", "Cache write error at row %d", flushedRows);
+            abort();
+            return false;
+          }
+          flushedRows = bufferedEnd;
+        }
       }
+      for (int r = flushedRows; r < height; ++r) {
+        if (file.write(zeroRow, static_cast<size_t>(bytesPerRow)) != static_cast<size_t>(bytesPerRow)) {
+          LOG_ERR("IMG", "Cache write error at row %d", r);
+          abort();
+          return false;
+        }
+      }
+      flushedRows = height;
     }
     if (!file.close()) {
       LOG_ERR("IMG", "Failed to close cache: %s", cachePathStr.c_str());

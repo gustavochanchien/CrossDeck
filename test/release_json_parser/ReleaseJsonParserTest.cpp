@@ -650,3 +650,74 @@ TEST(ReleaseJsonParser, ChunkedRealisticEveryBoundary) {
     EXPECT_EQ(p.getFirmwareSize(), 9999u) << "split=" << split;
   }
 }
+
+// GitHub publishes "digest": "sha256:<hex>" per asset; only the matched
+// asset's digest may be reported.
+TEST(ReleaseJsonParser, DigestOfMatchedAssetOnly) {
+  const char* json = R"({
+      "tag_name": "v2.2.0",
+      "assets": [{
+        "name": "crossdeck-x4c-v2.2.0.bin",
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "size": 10,
+        "browser_download_url": "https://example.com/x4c.bin"
+      }, {
+        "name": "crossdeck-x3-x4-v2.2.0.bin",
+        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "size": 20,
+        "browser_download_url": "https://example.com/x3x4.bin"
+      }, {
+        "name": "update.bin",
+        "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+        "size": 20,
+        "browser_download_url": "https://example.com/update.bin"
+      }]
+    })";
+
+  ReleaseJsonParser p;
+  p.setFirmwareAssetName("crossdeck-x3-x4-v2.2.0.bin");
+  feedChunked(p, json, 7);
+
+  ASSERT_TRUE(p.foundFirmware());
+  EXPECT_STREQ(p.getFirmwareUrl(), "https://example.com/x3x4.bin");
+  EXPECT_STREQ(p.getFirmwareDigest(), "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+}
+
+TEST(ReleaseJsonParser, MissingOrNullDigestIsEmpty) {
+  const char* json = R"({
+      "tag_name": "v2.2.0",
+      "assets": [{
+        "name": "other.bin",
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "browser_download_url": "https://example.com/other.bin"
+      }, {
+        "name": "firmware.bin",
+        "digest": null,
+        "size": 20,
+        "browser_download_url": "https://example.com/fw.bin"
+      }]
+    })";
+
+  ReleaseJsonParser p;
+  p.feed(json, strlen(json));
+
+  ASSERT_TRUE(p.foundFirmware());
+  EXPECT_STREQ(p.getFirmwareDigest(), "");
+}
+
+TEST(ReleaseJsonParser, OversizedDigestIsDroppedNotTruncated) {
+  const char* json = R"({
+      "tag_name": "v2.2.0",
+      "assets": [{
+        "name": "firmware.bin",
+        "digest": "sha512:00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+        "browser_download_url": "https://example.com/fw.bin"
+      }]
+    })";
+
+  ReleaseJsonParser p;
+  p.feed(json, strlen(json));
+
+  ASSERT_TRUE(p.foundFirmware());
+  EXPECT_STREQ(p.getFirmwareDigest(), "");
+}

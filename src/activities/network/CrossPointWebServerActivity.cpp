@@ -334,6 +334,7 @@ void CrossPointWebServerActivity::startWebServer() {
 
   if (webServer->isRunning()) {
     state = WebServerActivityState::SERVER_RUNNING;
+    lastServerActivityMs = millis();
     LOG_DBG("WEBACT", "Web server started successfully");
     lastWifiBars = isApMode ? 0 : barsForRssi(WiFi.RSSI(), 0);
 
@@ -420,21 +421,30 @@ void CrossPointWebServerActivity::loop() {
       // Reset watchdog BEFORE processing - HTTP header parsing can be slow
       resetTaskWatchdogIfSubscribed();
 
-      // Process HTTP requests in tight loop for maximum throughput
-      // More iterations = more data processed per main loop cycle
+      // Process HTTP requests in tight loop while active; yield briefly when idle.
+      unsigned long lastInputPollMs = millis();
       constexpr int MAX_ITERATIONS = 500;
       for (int i = 0; i < MAX_ITERATIONS && webServer->isRunning(); i++) {
-        webServer->handleClient();
+        const bool hadActivity = webServer->handleClient();
         if (leaveRequested) {
           onGoHome();
           return;
+        }
+        const unsigned long now = millis();
+        if (hadActivity) {
+          lastServerActivityMs = now;
+        } else if (now - lastServerActivityMs >= 200) {
+          // Idle: yield briefly so the FreeRTOS idle task can sleep.
+          delay(3);
+          break;
         }
         // Reset watchdog every 32 iterations
         if ((i & 0x1F) == 0x1F) {
           resetTaskWatchdogIfSubscribed();
         }
-        // Yield and check for exit button every 64 iterations
-        if ((i & 0x3F) == 0x3F) {
+        // Poll exit input at ~66 Hz during active traffic.
+        if (now - lastInputPollMs >= 15) {
+          lastInputPollMs = now;
           yield();
           // Pump input inside this blocking loop so exit events remain responsive.
           mappedInput.update(true);

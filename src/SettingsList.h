@@ -407,6 +407,14 @@ inline void buildFontOptions(SettingInfo& s, const SdCardFontRegistry* registry)
   }
 }
 
+// Returns true when any requested key depends on SD /dictionaries discovery
+// (either the dictionary selector itself or vocabularyHistoryEnabled, which is
+// hidden when no dictionaries are installed).
+template <typename Wants>
+inline bool settingsNeedDictionaries(Wants wants) {
+  return wants(DICTIONARY_SETTING_KEY) || wants("vocabularyHistoryEnabled");
+}
+
 // Visits the settings shown on this device in list order, one at a time, for
 // callers that need not hold the whole list in memory. Entries whose key
 // wants(key) rejects are skipped before their options are built; wants gets

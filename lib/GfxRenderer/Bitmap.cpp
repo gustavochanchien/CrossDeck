@@ -329,7 +329,6 @@ BmpReaderError Bitmap::readNextRow(uint8_t* data, uint8_t* rowBuffer) const {
       break;
     }
     case 2: {
-#if CROSSPOINT_ACCELERATED_IMAGES
       if (nativePalette && !atkinsonDitherer && !fsDitherer) {
         bool identity = true;
         for (int i = 0; i < 4; ++i) {
@@ -342,6 +341,7 @@ BmpReaderError Bitmap::readNextRow(uint8_t* data, uint8_t* rowBuffer) const {
           break;
         }
       }
+#if CROSSPOINT_ACCELERATED_IMAGES
       packDecodedRow();
 #else
       for (int x = 0; x < width; x++) {
@@ -352,7 +352,6 @@ BmpReaderError Bitmap::readNextRow(uint8_t* data, uint8_t* rowBuffer) const {
       break;
     }
     case 1: {
-#if CROSSPOINT_ACCELERATED_IMAGES
       if (nativePalette && !atkinsonDitherer && !fsDitherer) {
         // Spread four source bits into the low bit of four 2bpp lanes.
         static constexpr uint8_t SPREAD[16] = {0, 1, 4, 5, 16, 17, 20, 21, 64, 65, 68, 69, 80, 81, 84, 85};
@@ -367,6 +366,7 @@ BmpReaderError Bitmap::readNextRow(uint8_t* data, uint8_t* rowBuffer) const {
         if (width & 3) data[(width - 1) / 4] &= static_cast<uint8_t>(0xffu << (8 - (width & 3) * 2));
         break;
       }
+#if CROSSPOINT_ACCELERATED_IMAGES
       packDecodedRow();
 #else
       for (int x = 0; x < width; x++) {

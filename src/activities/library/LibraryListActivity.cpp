@@ -32,6 +32,7 @@
 #include "util/BookCacheUtils.h"
 #include "util/BookProgress.h"
 #include "util/LibrarySeriesHelper.h"
+#include "util/HoldGestures.h"
 
 namespace fui = freeink::ui;
 
@@ -44,7 +45,7 @@ int bottomCornerClearance() {
   return board.bottomCornerRadius != 0 ? board.bottomCornerRadius : board.cornerRadius;
 }
 
-constexpr unsigned long LONG_PRESS_MS = 1000;
+constexpr unsigned long LONG_PRESS_MS = hold_gestures::LONG_MS;
 
 constexpr int RECENT_TAB = 0;
 constexpr int TITLE_TAB = 1;

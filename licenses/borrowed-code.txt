@@ -392,6 +392,20 @@ FITNESS FOR A PARTICULAR PURPOSE.  THE SOFTWARE PROVIDED HEREUNDER IS
 ON AN "AS IS" BASIS, AND THE COPYRIGHT HOLDER HAS NO OBLIGATION TO
 PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
 
+
+=================================================================
+InkPointX (field diagnostics and X3 display-driver fixes)
+Source: https://github.com/yokki-vans/InkPointX
+        https://github.com/yokki-vans/community-sdk (branch inkpointx-v2.2)
+=================================================================
+
+CrossDeck adapts src/util/BootDiag, the EpdTrace per-refresh trace idea and
+the X3 UC8279/UC8253 driver fixes (with @mr-f0xx's hardware traces) to its
+own storage, HAL and FreeInk SDK APIs.
+
+=======
+InkPointX (reading stats)
+=======
 ========================================================================
 InkPointX (library and sleep utilities)
 Source: https://github.com/yokki-vans/InkPointX
