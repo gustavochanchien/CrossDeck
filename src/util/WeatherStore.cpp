@@ -410,6 +410,8 @@ void toJson(const WeatherData& data, JsonDocument& doc) {
   }
 }
 
+bool hasCachedFileOnDisk() { return Storage.exists(WEATHER_FILE); }
+
 bool load(WeatherData& out) {
   out = WeatherData{};
   std::string raw;
@@ -518,6 +520,7 @@ ResolvedWeather resolveNow() {
 }
 
 bool shouldAutoFetchToday(const WeatherData& data) {
+  if (!SETTINGS.weatherEnabled) return false;
   if (!data.hasCoords || data.dayCount == 0) return true;
   char today[11] = {0};
   if (!currentLocalDateYmd(today)) {

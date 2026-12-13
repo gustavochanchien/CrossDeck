@@ -44,6 +44,7 @@ class HubHomeUi final {
     anki::Summary ankiSummary;
     uint16_t enabledAppCount = 1;
     uint16_t openTodoCount = 0;
+    bool weatherEnabled = false;
     weather::ResolvedWeather weather;
     uint64_t sdTotalBytes = 0;
     uint64_t sdUsedBytes = 0;

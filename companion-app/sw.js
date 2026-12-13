@@ -11,7 +11,7 @@ const PRECACHE_URLS = [
   '/manifest.json',
   '/apple-touch-icon.png',
   '/app/app.css?v=4',
-  '/app/app.js?v=6',
+  '/app/app.js?v=7',
   '/app/apps-tab.js',
   '/app/hub-tools.js',
   '/app/pwa-handoff.js',

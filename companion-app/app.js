@@ -612,7 +612,11 @@ async function refreshConnection() {
   if (hubTools) hubTools.onConnected();
     if (hadWeatherHandoff) {
       hadWeatherHandoff = false;
-      showBanner('Synced cached weather & clock from CrossDeck PWA!', 'success');
+      if (status.weatherEnabled === false) {
+        showBanner('Synced clock! Enable Weather in Settings → Connectivity to sync weather.', 'info');
+      } else {
+        showBanner('Synced cached weather & clock from CrossDeck PWA!', 'success');
+      }
     }
   } else {
     els.statusPill.className = 'status-pill offline';
@@ -1379,6 +1383,7 @@ function initUI() {
   syncHub = initSyncHub({
     showBanner,
     isConnected: () => Boolean(state.device && state.device.connected),
+    getDevice: () => state.device,
   });
   const appsTab = initAppsTab({
     showBanner,

@@ -177,6 +177,8 @@ bool tryDailyHomeWifiSync(const bool force) {
   (void)force;
   return false;
 #else
+  if (!SETTINGS.weatherEnabled) return false;
+
   static unsigned long lastAttemptMs = 0;
   static char lastAttemptDay[11] = {0};
 

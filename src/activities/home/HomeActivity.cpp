@@ -345,11 +345,12 @@ void HomeActivity::onEnter() {
     hubEnabledAppCount = static_cast<uint16_t>(apps::AppRegistry::instance().enabledCount());
     hubAnkiSummary = anki::loadSummary();
     hubOpenTodoCount = todo::loadSummary().openCount;
-    weather::WeatherData wd;
-    if (weather::load(wd)) {
-      hubWeather = weather::resolveForData(wd);
-    } else {
-      hubWeather = {};
+    hubWeather = {};
+    if (SETTINGS.weatherEnabled) {
+      weather::WeatherData wd;
+      if (weather::load(wd)) {
+        hubWeather = weather::resolveForData(wd);
+      }
     }
     hubSdTotalBytes = Storage.sdTotalBytes();
     hubSdUsedBytes = 0;  // Avoid 4.7s FAT32 full-card scan blocking Home boot; HubHomeUi shows "<N> GB SD" instantaneously.
@@ -438,7 +439,7 @@ void HomeActivity::loop() {
   if (hubHomeUi) {
     if (!hubWifiSyncTried && firstRenderDone) {
       hubWifiSyncTried = true;
-      if (weather::tryDailyHomeWifiSync(false)) {
+      if (SETTINGS.weatherEnabled && weather::tryDailyHomeWifiSync(false)) {
         weather::WeatherData wd;
         if (weather::load(wd)) {
           hubWeather = weather::resolveForData(wd);
@@ -796,6 +797,7 @@ void HomeActivity::render(RenderLock&&) {
     st.ankiSummary = hubAnkiSummary;
     st.enabledAppCount = hubEnabledAppCount;
     st.openTodoCount = hubOpenTodoCount;
+    st.weatherEnabled = SETTINGS.weatherEnabled != 0;
     st.weather = hubWeather;
     st.sdTotalBytes = hubSdTotalBytes;
     st.sdUsedBytes = hubSdUsedBytes;

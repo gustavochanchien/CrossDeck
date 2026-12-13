@@ -626,6 +626,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t pluginsEnabled = 0;
   // User hid the Plugin Hub install row; cleared when plugins are turned back on.
   uint8_t pluginHubPromptHidden = 0;
+  // Opt-in 14-day weather sync and display on Hub Home & Daily Dashboard sleep
+  // screen (0 = off, 1 = on). Clean installs start off; settings migration
+  // enables it when /.crossink/weather.json already exists on the SD card.
+  uint8_t weatherEnabled = 0;
   // Show hidden files/directories (starting with '.') in the file browser (0 = hidden, 1 = show)
   uint8_t showHiddenFiles = 0;
   // Show each file's extension at the end of its row in the file browser (0 = hide, 1 = show)

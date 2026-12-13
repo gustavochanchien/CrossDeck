@@ -171,8 +171,11 @@ async function fetchOpenMeteo14Day(lat, lon, location, unit = 'F') {
   };
 }
 
-export function initSyncHub({ showBanner, isConnected }) {
+export function initSyncHub({ showBanner, isConnected, getDevice }) {
   const $ = (id) => document.getElementById(id);
+  const WEATHER_DISABLED_SYNC_MSG = 'Synced clock! Enable Weather in Settings → Connectivity to sync weather.';
+  const WEATHER_DISABLED_DEVICE_MSG =
+    'Weather is disabled on device. Enable it in Settings → Connectivity → Weather.';
 
   let quickCards = loadQuickCards();
   let autoSyncedOnce = false;
@@ -203,11 +206,18 @@ export function initSyncHub({ showBanner, isConnected }) {
       });
     } catch (_) {}
 
+    const dev = typeof getDevice === 'function' ? getDevice() : null;
+    if (quiet && dev && dev.weatherEnabled === false) return;
+
     const cached = loadPhoneWeatherCache();
     if (cached && cached.days && cached.days.length) {
       try {
         const curRes = await fetch('/api/weather');
         const onDevice = curRes.ok ? await curRes.json() : {};
+        if (onDevice.enabled === false) {
+          if (!quiet) showBanner(WEATHER_DISABLED_SYNC_MSG, 'info');
+          return;
+        }
         const devEpoch = Number(onDevice.fetchedEpoch || 0);
         if (!devEpoch || Number(cached.fetchedEpoch || 0) > devEpoch) {
           const pushRes = await fetch('/api/weather', {
@@ -473,6 +483,13 @@ export function initSyncHub({ showBanner, isConnected }) {
     const box = $(boxId);
     if (!box) return;
     box.textContent = '';
+    if (w && w.enabled === false) {
+      const disabled = document.createElement('div');
+      disabled.className = 'muted-center';
+      disabled.textContent = WEATHER_DISABLED_DEVICE_MSG;
+      box.appendChild(disabled);
+      return;
+    }
     if (!w || !w.days || !w.days.length) {
       const empty = document.createElement('div');
       empty.className = 'muted-center';
@@ -632,8 +649,13 @@ export function initSyncHub({ showBanner, isConnected }) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(cached),
           });
-          if (!res.ok) throw new Error('Reader rejected weather payload');
-          showBanner(`Pushed 14-day weather (${cached.location}) & exact clock to X3!`, 'success');
+          if (res.status === 403) {
+            showBanner(WEATHER_DISABLED_SYNC_MSG, 'info');
+          } else if (!res.ok) {
+            throw new Error('Reader rejected weather payload');
+          } else {
+            showBanner(`Pushed 14-day weather (${cached.location}) & exact clock to X3!`, 'success');
+          }
         } else {
           showBanner('Synced exact clock to X3! Fetch a city forecast while online to push weather.', 'success');
         }

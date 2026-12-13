@@ -1281,111 +1281,116 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
   renderer.drawLine(mx, curY, mx + contentW, curY, fg);
   curY += 12;
 
-  // --- 2. Weather Card ---
-  const int weatherH = std::clamp((screenH * 22) / 100, 158, 184);
-  const Rect weatherRect{mx, curY, contentW, weatherH};
-  renderer.fillRoundedRect(weatherRect.x, weatherRect.y, weatherRect.width, weatherRect.height, 12, bgCol);
-  renderer.drawRoundedRect(weatherRect.x, weatherRect.y, weatherRect.width, weatherRect.height, 2, 12, fg);
+  const bool weatherEnabled = SETTINGS.weatherEnabled != 0;
 
-  const weather::ResolvedWeather w = weather::resolveNow();
-  const int wx = weatherRect.x + 14;
-  const int ww = weatherRect.width - 28;
-  int wy = weatherRect.y + 10;
+  // --- 2. Weather Card (opt-in via Settings -> Connectivity -> Weather) ---
+  if (weatherEnabled) {
+    const int weatherH = std::clamp((screenH * 22) / 100, 158, 184);
+    const Rect weatherRect{mx, curY, contentW, weatherH};
+    renderer.fillRoundedRect(weatherRect.x, weatherRect.y, weatherRect.width, weatherRect.height, 12, bgCol);
+    renderer.drawRoundedRect(weatherRect.x, weatherRect.y, weatherRect.width, weatherRect.height, 2, 12, fg);
 
-  if (w.freshness == weather::Freshness::LiveToday || w.freshness == weather::Freshness::CachedDay) {
-    char locHdr[48];
-    if (w.location[0] != '\0') {
-      std::snprintf(locHdr, sizeof(locHdr), "WEATHER  ·  %s", w.location);
+    const weather::ResolvedWeather w = weather::resolveNow();
+    const int wx = weatherRect.x + 14;
+    const int ww = weatherRect.width - 28;
+    int wy = weatherRect.y + 10;
+
+    if (w.freshness == weather::Freshness::LiveToday || w.freshness == weather::Freshness::CachedDay) {
+      char locHdr[48];
+      if (w.location[0] != '\0') {
+        std::snprintf(locHdr, sizeof(locHdr), "WEATHER  ·  %s", w.location);
+      } else {
+        std::snprintf(locHdr, sizeof(locHdr), "WEATHER");
+      }
+      const std::string clippedLoc = renderer.truncatedText(SMALL_FONT_ID, locHdr, ww - 110);
+      renderer.drawText(SMALL_FONT_ID, wx, wy, clippedLoc.c_str(), fg);
+
+      char freshTag[32];
+      if (w.freshness == weather::Freshness::LiveToday) {
+        std::snprintf(freshTag, sizeof(freshTag), "Today");
+      } else {
+        std::snprintf(freshTag, sizeof(freshTag), "%ud offline cache", static_cast<unsigned>(w.cacheAgeDays));
+      }
+      const int fw = renderer.getTextWidth(SMALL_FONT_ID, freshTag);
+      renderer.drawText(SMALL_FONT_ID, wx + ww - fw, wy, freshTag, fg);
+
+      const int midY = wy + smallH + 8;
+      const int iconS = 44;
+      weather::drawIcon(renderer, wx + 2, midY, iconS, w.code, false);
+
+      const char unitCh = w.useCelsius ? 'C' : 'F';
+      char tempMain[48];
+      std::snprintf(tempMain, sizeof(tempMain), "%d°%c  %s", static_cast<int>(w.displayTemp), unitCh,
+                    weather::codeLabel(w.code));
+      renderer.drawText(UI_12_FONT_ID, wx + iconS + 16, midY + 2, tempMain, fg, EpdFontFamily::BOLD);
+
+      char hiLoBuf[56];
+      std::snprintf(hiLoBuf, sizeof(hiLoBuf), "High %d°%c  ·  Low %d°%c  ·  Rain %u%%", static_cast<int>(w.tempHi),
+                    unitCh, static_cast<int>(w.tempLo), unitCh, static_cast<unsigned>(w.precipPct));
+      renderer.drawText(UI_10_FONT_ID, wx + iconS + 16, midY + ui12H + 4, hiLoBuf, fg);
+
+      std::string envLine;
+      char envPart[32];
+      if (w.aqi >= 0) {
+        std::snprintf(envPart, sizeof(envPart), "AQI %d %s", static_cast<int>(w.aqi), weather::aqiCategoryLabel(w.aqi));
+        envLine += envPart;
+      }
+      if (w.uvMax >= 0) {
+        if (!envLine.empty()) envLine += "  ·  ";
+        std::snprintf(envPart, sizeof(envPart), "UV %d %s", static_cast<int>(w.uvMax),
+                      weather::uvCategoryLabel(w.uvMax));
+        envLine += envPart;
+      }
+      if (w.pollenLevel > 0) {
+        if (!envLine.empty()) envLine += "  ·  ";
+        std::snprintf(envPart, sizeof(envPart), "Pollen %s", weather::pollenLevelLabel(w.pollenLevel));
+        envLine += envPart;
+      }
+      if (!envLine.empty()) {
+        const int envY = midY + ui12H + ui10H + 8;
+        const std::string clippedEnv = renderer.truncatedText(SMALL_FONT_ID, envLine.c_str(), ww - iconS - 16);
+        renderer.drawText(SMALL_FONT_ID, wx + iconS + 16, envY, clippedEnv.c_str(), fg);
+      }
+
+      if (w.outlookCount > 0) {
+        const int stripY = weatherRect.y + weatherRect.height - smallH - 18;
+        renderer.drawLine(wx, stripY - 6, wx + ww, stripY - 6, fg);
+        const int colW = ww / std::max<int>(1, w.outlookCount);
+        for (uint8_t i = 0; i < w.outlookCount; ++i) {
+          const auto& d = w.outlook[i];
+          const int colX = wx + i * colW;
+          if (i > 0) renderer.drawLine(colX - 4, stripY - 3, colX - 4, stripY + smallH + 3, fg);
+          char dayLine[40];
+          std::snprintf(dayLine, sizeof(dayLine), "%s %d/%d° %s", weather::shortWeekdayFromYmd(d.date),
+                        static_cast<int>(d.tempHi), static_cast<int>(d.tempLo), weather::shortCodeLabel(d.code));
+          const std::string clipped = renderer.truncatedText(SMALL_FONT_ID, dayLine, colW - 6);
+          renderer.drawText(SMALL_FONT_ID, colX + 2, stripY, clipped.c_str(), fg);
+        }
+      }
     } else {
-      std::snprintf(locHdr, sizeof(locHdr), "WEATHER");
-    }
-    const std::string clippedLoc = renderer.truncatedText(SMALL_FONT_ID, locHdr, ww - 110);
-    renderer.drawText(SMALL_FONT_ID, wx, wy, clippedLoc.c_str(), fg);
-
-    char freshTag[32];
-    if (w.freshness == weather::Freshness::LiveToday) {
-      std::snprintf(freshTag, sizeof(freshTag), "Today");
-    } else {
-      std::snprintf(freshTag, sizeof(freshTag), "%ud offline cache", static_cast<unsigned>(w.cacheAgeDays));
-    }
-    const int fw = renderer.getTextWidth(SMALL_FONT_ID, freshTag);
-    renderer.drawText(SMALL_FONT_ID, wx + ww - fw, wy, freshTag, fg);
-
-    const int midY = wy + smallH + 8;
-    const int iconS = 44;
-    weather::drawIcon(renderer, wx + 2, midY, iconS, w.code, false);
-
-    const char unitCh = w.useCelsius ? 'C' : 'F';
-    char tempMain[48];
-    std::snprintf(tempMain, sizeof(tempMain), "%d°%c  %s", static_cast<int>(w.displayTemp), unitCh,
-                  weather::codeLabel(w.code));
-    renderer.drawText(UI_12_FONT_ID, wx + iconS + 16, midY + 2, tempMain, fg, EpdFontFamily::BOLD);
-
-    char hiLoBuf[56];
-    std::snprintf(hiLoBuf, sizeof(hiLoBuf), "High %d°%c  ·  Low %d°%c  ·  Rain %u%%", static_cast<int>(w.tempHi),
-                  unitCh, static_cast<int>(w.tempLo), unitCh, static_cast<unsigned>(w.precipPct));
-    renderer.drawText(UI_10_FONT_ID, wx + iconS + 16, midY + ui12H + 4, hiLoBuf, fg);
-
-    std::string envLine;
-    char envPart[32];
-    if (w.aqi >= 0) {
-      std::snprintf(envPart, sizeof(envPart), "AQI %d %s", static_cast<int>(w.aqi), weather::aqiCategoryLabel(w.aqi));
-      envLine += envPart;
-    }
-    if (w.uvMax >= 0) {
-      if (!envLine.empty()) envLine += "  ·  ";
-      std::snprintf(envPart, sizeof(envPart), "UV %d %s", static_cast<int>(w.uvMax),
-                    weather::uvCategoryLabel(w.uvMax));
-      envLine += envPart;
-    }
-    if (w.pollenLevel > 0) {
-      if (!envLine.empty()) envLine += "  ·  ";
-      std::snprintf(envPart, sizeof(envPart), "Pollen %s", weather::pollenLevelLabel(w.pollenLevel));
-      envLine += envPart;
-    }
-    if (!envLine.empty()) {
-      const int envY = midY + ui12H + ui10H + 8;
-      const std::string clippedEnv = renderer.truncatedText(SMALL_FONT_ID, envLine.c_str(), ww - iconS - 16);
-      renderer.drawText(SMALL_FONT_ID, wx + iconS + 16, envY, clippedEnv.c_str(), fg);
-    }
-
-    if (w.outlookCount > 0) {
-      const int stripY = weatherRect.y + weatherRect.height - smallH - 18;
-      renderer.drawLine(wx, stripY - 6, wx + ww, stripY - 6, fg);
-      const int colW = ww / std::max<int>(1, w.outlookCount);
-      for (uint8_t i = 0; i < w.outlookCount; ++i) {
-        const auto& d = w.outlook[i];
-        const int colX = wx + i * colW;
-        if (i > 0) renderer.drawLine(colX - 4, stripY - 3, colX - 4, stripY + smallH + 3, fg);
-        char dayLine[40];
-        std::snprintf(dayLine, sizeof(dayLine), "%s %d/%d° %s", weather::shortWeekdayFromYmd(d.date),
-                      static_cast<int>(d.tempHi), static_cast<int>(d.tempLo), weather::shortCodeLabel(d.code));
-        const std::string clipped = renderer.truncatedText(SMALL_FONT_ID, dayLine, colW - 6);
-        renderer.drawText(SMALL_FONT_ID, colX + 2, stripY, clipped.c_str(), fg);
+      renderer.drawText(SMALL_FONT_ID, wx, wy, "WEATHER", fg);
+      const char* title =
+          (w.freshness == weather::Freshness::Expired) ? "14-day weather cache expired" : "Weather not synced yet";
+      const char* sub = "Connect to App or Wi-Fi to pull a 14-day forecast.";
+      const int tw = renderer.getTextWidth(UI_12_FONT_ID, title, EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, weatherRect.x + std::max(14, (weatherRect.width - tw) / 2),
+                        weatherRect.y + weatherRect.height / 2 - ui12H - 4, title, fg, EpdFontFamily::BOLD);
+      const auto subLines = renderer.wrappedText(UI_10_FONT_ID, sub, ww, 2);
+      int subY = weatherRect.y + weatherRect.height / 2 + 6;
+      for (const auto& ln : subLines) {
+        const int lw = renderer.getTextWidth(UI_10_FONT_ID, ln.c_str());
+        renderer.drawText(UI_10_FONT_ID, weatherRect.x + std::max(14, (weatherRect.width - lw) / 2), subY, ln.c_str(),
+                          fg);
+        subY += ui10H + 2;
       }
     }
-  } else {
-    renderer.drawText(SMALL_FONT_ID, wx, wy, "WEATHER", fg);
-    const char* title =
-        (w.freshness == weather::Freshness::Expired) ? "14-day weather cache expired" : "Weather not synced yet";
-    const char* sub = "Connect to App or Wi-Fi to pull a 14-day forecast.";
-    const int tw = renderer.getTextWidth(UI_12_FONT_ID, title, EpdFontFamily::BOLD);
-    renderer.drawText(UI_12_FONT_ID, weatherRect.x + std::max(14, (weatherRect.width - tw) / 2),
-                      weatherRect.y + weatherRect.height / 2 - ui12H - 4, title, fg, EpdFontFamily::BOLD);
-    const auto subLines = renderer.wrappedText(UI_10_FONT_ID, sub, ww, 2);
-    int subY = weatherRect.y + weatherRect.height / 2 + 6;
-    for (const auto& ln : subLines) {
-      const int lw = renderer.getTextWidth(UI_10_FONT_ID, ln.c_str());
-      renderer.drawText(UI_10_FONT_ID, weatherRect.x + std::max(14, (weatherRect.width - lw) / 2), subY, ln.c_str(),
-                        fg);
-      subY += ui10H + 2;
-    }
+
+    curY = weatherRect.y + weatherRect.height + 12;
   }
 
-  curY = weatherRect.y + weatherRect.height + 12;
-
   // --- 3. Currently Reading Card ---
-  const int bookH = std::clamp((screenH * 22) / 100, 152, 180);
+  const int bookH =
+      weatherEnabled ? std::clamp((screenH * 22) / 100, 152, 180) : std::clamp((screenH * 28) / 100, 134, 224);
   const Rect bookRect{mx, curY, contentW, bookH};
   renderer.fillRoundedRect(bookRect.x, bookRect.y, bookRect.width, bookRect.height, 12, bgCol);
   renderer.drawRoundedRect(bookRect.x, bookRect.y, bookRect.width, bookRect.height, 1, 12, fg);
@@ -1509,7 +1514,8 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
   curY = bookRect.y + bookRect.height + 12;
 
   // --- 4. Anki Progress Card ---
-  const int ankiH = std::clamp((screenH * 17) / 100, 118, 138);
+  const int ankiH =
+      weatherEnabled ? std::clamp((screenH * 17) / 100, 118, 138) : std::clamp((screenH * 20) / 100, 118, 160);
   const Rect ankiRect{mx, curY, contentW, ankiH};
   renderer.fillRoundedRect(ankiRect.x, ankiRect.y, ankiRect.width, ankiRect.height, 12, bgCol);
   renderer.drawRoundedRect(ankiRect.x, ankiRect.y, ankiRect.width, ankiRect.height, 1, 12, fg);

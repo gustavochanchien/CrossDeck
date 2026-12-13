@@ -4,6 +4,7 @@
 #include <FreeInkUIGfxRenderer.h>
 #include <FreeInkUIIcon.h>
 #include <GfxRenderer.h>
+#include <HalClock.h>
 #include <HalDisplay.h>
 #include <HalStorage.h>
 #include <I18n.h>
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <string>
 
 #include "components/AppsGlyph.h"
@@ -94,6 +96,29 @@ void formatGb(const uint64_t bytes, char* buf, const size_t len) {
     std::snprintf(buf, len, "%.0f MB", mb);
   }
 }
+
+bool formatActivityGlance(const HubHomeUi::State& state, char* buf, const size_t len) {
+  const unsigned ready = static_cast<unsigned>(state.ankiSummary.totalDue + state.ankiSummary.totalNew);
+  if (ready > 0 && state.openTodoCount > 0) {
+    std::snprintf(buf, len, tr(STR_HUB_GLANCE_CARDS_TASKS_FORMAT), ready, static_cast<unsigned>(state.openTodoCount));
+    return true;
+  }
+  if (ready > 0) {
+    std::snprintf(buf, len, tr(STR_HUB_GLANCE_ANKI_DUE_FORMAT), ready);
+    return true;
+  }
+  if (state.openTodoCount > 0) {
+    std::snprintf(buf, len, tr(STR_HUB_GLANCE_OPEN_TASKS_FORMAT), static_cast<unsigned>(state.openTodoCount));
+    return true;
+  }
+  if (state.ankiSummary.streakDays > 0) {
+    std::snprintf(buf, len, tr(STR_HUB_GLANCE_ANKI_STREAK_FORMAT),
+                  static_cast<unsigned>(state.ankiSummary.streakDays));
+    return true;
+  }
+  buf[0] = '\0';
+  return false;
+}
 }  // namespace
 
 HubHomeUi::TileAction HubHomeUi::tileActionAt(const int tileIndex) const {
@@ -163,64 +188,77 @@ void HubHomeUi::drawGlanceStrip(const State& state) {
 
   const int textH = renderer.getLineHeight(SMALL_FONT_ID);
   const int textY = glanceRect.y + (glanceRect.height - textH) / 2;
-
-  // Right side: live Anki due / To-Do glance
-  char rightBuf[48] = {0};
   const unsigned ready = static_cast<unsigned>(state.ankiSummary.totalDue + state.ankiSummary.totalNew);
-  if (ready > 0 && state.openTodoCount > 0) {
-    std::snprintf(rightBuf, sizeof(rightBuf), "%u cards · %u tasks", ready, static_cast<unsigned>(state.openTodoCount));
-  } else if (ready > 0) {
-    std::snprintf(rightBuf, sizeof(rightBuf), "%u Anki due", ready);
-  } else if (state.openTodoCount > 0) {
-    std::snprintf(rightBuf, sizeof(rightBuf), "%u open tasks", static_cast<unsigned>(state.openTodoCount));
-  } else if (state.ankiSummary.streakDays > 0) {
-    std::snprintf(rightBuf, sizeof(rightBuf), "%ud Anki streak", static_cast<unsigned>(state.ankiSummary.streakDays));
-  } else {
-    std::snprintf(rightBuf, sizeof(rightBuf), "CrossDeck");
-  }
 
-  const int rightW = renderer.getTextWidth(SMALL_FONT_ID, rightBuf);
-  renderer.drawText(SMALL_FONT_ID, glanceRect.x + glanceRect.width - 12 - rightW, textY, rightBuf, true);
+  char leftBuf[64] = {0};
+  char rightBuf[48] = {0};
+  int leftPad = 12;
+  int leftX = glanceRect.x + leftPad;
 
-  // Left side: weather icon + temp/condition (or connect prompt)
-  int leftX = glanceRect.x + 10;
-  const int maxLeftW = std::max(60, glanceRect.width - rightW - 34);
-  char weatherBuf[64] = {0};
-  const auto& w = state.weather;
-  if (w.freshness == weather::Freshness::LiveToday || w.freshness == weather::Freshness::CachedDay) {
-    const int iconS = 20;
-    weather::drawIcon(renderer, leftX, glanceRect.y + (glanceRect.height - iconS) / 2, iconS, w.code, false);
-    leftX += iconS + 6;
-    const char unitCh = w.useCelsius ? 'C' : 'F';
-    if (w.freshness == weather::Freshness::LiveToday) {
-      if (w.aqi >= 0 && w.uvMax >= 0) {
-        std::snprintf(weatherBuf, sizeof(weatherBuf), "%d°%c %s  AQI:%d UV:%d", static_cast<int>(w.displayTemp), unitCh,
-                      weather::shortCodeLabel(w.code), static_cast<int>(w.aqi), static_cast<int>(w.uvMax));
-      } else if (w.aqi >= 0) {
-        std::snprintf(weatherBuf, sizeof(weatherBuf), "%d°%c %s  AQI:%d", static_cast<int>(w.displayTemp), unitCh,
-                      weather::shortCodeLabel(w.code), static_cast<int>(w.aqi));
-      } else if (w.uvMax >= 0) {
-        std::snprintf(weatherBuf, sizeof(weatherBuf), "%d°%c %s  H:%d L:%d UV:%d", static_cast<int>(w.displayTemp),
-                      unitCh, weather::shortCodeLabel(w.code), static_cast<int>(w.tempHi), static_cast<int>(w.tempLo),
-                      static_cast<int>(w.uvMax));
-      } else {
-        std::snprintf(weatherBuf, sizeof(weatherBuf), "%d°%c %s  H:%d L:%d", static_cast<int>(w.displayTemp), unitCh,
-                      weather::codeLabel(w.code), static_cast<int>(w.tempHi), static_cast<int>(w.tempLo));
-      }
-    } else {
-      std::snprintf(weatherBuf, sizeof(weatherBuf), "%d/%d°%c %s (%ud)", static_cast<int>(w.tempHi),
-                    static_cast<int>(w.tempLo), unitCh, weather::codeLabel(w.code),
-                    static_cast<unsigned>(w.cacheAgeDays));
+  if (!state.weatherEnabled) {
+    struct tm localTm = {};
+    const bool hasDate = halClock.isAvailable() && halClock.localTime(localTm) && (localTm.tm_year + 1900) >= 2024 &&
+                         std::strftime(leftBuf, sizeof(leftBuf), "%a, %b %d", &localTm) > 0;
+    if (hasDate) {
+      formatActivityGlance(state, rightBuf, sizeof(rightBuf));
+    } else if (ready > 0 && state.openTodoCount > 0) {
+      std::snprintf(leftBuf, sizeof(leftBuf), tr(STR_HUB_GLANCE_ANKI_DUE_FORMAT), ready);
+      std::snprintf(rightBuf, sizeof(rightBuf), tr(STR_HUB_GLANCE_OPEN_TASKS_FORMAT),
+                    static_cast<unsigned>(state.openTodoCount));
+    } else if (!formatActivityGlance(state, leftBuf, sizeof(leftBuf))) {
+      std::snprintf(leftBuf, sizeof(leftBuf), "%s", tr(STR_HUB_PERSONAL_HUB));
     }
-  } else if (w.freshness == weather::Freshness::Expired) {
-    std::snprintf(weatherBuf, sizeof(weatherBuf), "Weather expired - Sync App/Wi-Fi");
   } else {
-    std::snprintf(weatherBuf, sizeof(weatherBuf), "Weather: Connect App or Wi-Fi");
+    if (!formatActivityGlance(state, rightBuf, sizeof(rightBuf))) {
+      std::snprintf(rightBuf, sizeof(rightBuf), "CrossDeck");
+    }
+
+    // Left side: weather icon + temp/condition (or connect prompt)
+    leftPad = 10;
+    leftX = glanceRect.x + leftPad;
+    const auto& w = state.weather;
+    if (w.freshness == weather::Freshness::LiveToday || w.freshness == weather::Freshness::CachedDay) {
+      const int iconS = 20;
+      weather::drawIcon(renderer, leftX, glanceRect.y + (glanceRect.height - iconS) / 2, iconS, w.code, false);
+      leftX += iconS + 6;
+      const char unitCh = w.useCelsius ? 'C' : 'F';
+      if (w.freshness == weather::Freshness::LiveToday) {
+        if (w.aqi >= 0 && w.uvMax >= 0) {
+          std::snprintf(leftBuf, sizeof(leftBuf), "%d°%c %s  AQI:%d UV:%d", static_cast<int>(w.displayTemp), unitCh,
+                        weather::shortCodeLabel(w.code), static_cast<int>(w.aqi), static_cast<int>(w.uvMax));
+        } else if (w.aqi >= 0) {
+          std::snprintf(leftBuf, sizeof(leftBuf), "%d°%c %s  AQI:%d", static_cast<int>(w.displayTemp), unitCh,
+                        weather::shortCodeLabel(w.code), static_cast<int>(w.aqi));
+        } else if (w.uvMax >= 0) {
+          std::snprintf(leftBuf, sizeof(leftBuf), "%d°%c %s  H:%d L:%d UV:%d", static_cast<int>(w.displayTemp), unitCh,
+                        weather::shortCodeLabel(w.code), static_cast<int>(w.tempHi), static_cast<int>(w.tempLo),
+                        static_cast<int>(w.uvMax));
+        } else {
+          std::snprintf(leftBuf, sizeof(leftBuf), "%d°%c %s  H:%d L:%d", static_cast<int>(w.displayTemp), unitCh,
+                        weather::codeLabel(w.code), static_cast<int>(w.tempHi), static_cast<int>(w.tempLo));
+        }
+      } else {
+        std::snprintf(leftBuf, sizeof(leftBuf), "%d/%d°%c %s (%ud)", static_cast<int>(w.tempHi),
+                      static_cast<int>(w.tempLo), unitCh, weather::codeLabel(w.code),
+                      static_cast<unsigned>(w.cacheAgeDays));
+      }
+    } else if (w.freshness == weather::Freshness::Expired) {
+      std::snprintf(leftBuf, sizeof(leftBuf), "Weather expired - Sync App/Wi-Fi");
+    } else {
+      std::snprintf(leftBuf, sizeof(leftBuf), "Weather: Connect App or Wi-Fi");
+    }
   }
 
-  const std::string clippedWeather =
-      renderer.truncatedText(SMALL_FONT_ID, weatherBuf, std::max(40, maxLeftW - (leftX - glanceRect.x - 10)));
-  renderer.drawText(SMALL_FONT_ID, leftX, textY, clippedWeather.c_str(), true);
+  int rightW = 0;
+  if (rightBuf[0] != '\0') {
+    rightW = renderer.getTextWidth(SMALL_FONT_ID, rightBuf);
+    renderer.drawText(SMALL_FONT_ID, glanceRect.x + glanceRect.width - 12 - rightW, textY, rightBuf, true);
+  }
+
+  const int maxLeftW = std::max(60, glanceRect.width - rightW - (rightW > 0 ? 34 : 24));
+  const int availLeftW = std::max(40, maxLeftW - (leftX - glanceRect.x - leftPad));
+  const std::string clippedLeft = renderer.truncatedText(SMALL_FONT_ID, leftBuf, availLeftW);
+  renderer.drawText(SMALL_FONT_ID, leftX, textY, clippedLeft.c_str(), true);
 }
 
 void HubHomeUi::drawHeroCard(const State& state, const bool selected) {
@@ -411,8 +449,8 @@ void HubHomeUi::drawHeroCard(const State& state, const bool selected) {
       renderer.drawText(SMALL_FONT_ID, textX + barW + 8, barY - (smallLineH - barH) / 2, pctBuf, true);
     }
   } else {
-    const auto hintLines =
-        renderer.wrappedText(UI_10_FONT_ID, "Open Files or File Transfer to send books, Anki decks & weather.", textW, 3);
+    const char* hint = state.weatherEnabled ? tr(STR_HUB_EMPTY_HINT_WEATHER) : tr(STR_HUB_EMPTY_HINT);
+    const auto hintLines = renderer.wrappedText(UI_10_FONT_ID, hint, textW, 3);
     for (const auto& line : hintLines) {
       if (curY + authorLineH > innerY + innerH) break;
       renderer.drawText(UI_10_FONT_ID, textX, curY, line.c_str(), true);

@@ -125,6 +125,7 @@ export async function fetchDeviceStatus(timeoutMs = 2500, signal = null) {
       screenWidth: Number(data.screenWidth) || defaultW,
       screenHeight: Number(data.screenHeight) || defaultH,
       wsPort: Number(data.wsPort) || (loc.port === '8080' ? 8081 : 81),
+      weatherEnabled: data.weatherEnabled !== false,
     };
   } catch (err) {
     if (abortedByUser || (signal && signal.aborted)) {

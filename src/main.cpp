@@ -933,8 +933,10 @@ void setup() {
     HalPowerManager::Lock powerLock;
     const bool isDashboard = SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP;
     if (isDashboard) {
-      // Pull fresh weather & NTP before display/font setup so C3 keeps max TLS heap.
-      weather::tryDailyHomeWifiSync(false);
+      if (SETTINGS.weatherEnabled) {
+        // Pull fresh weather & NTP before display/font setup so C3 keeps max TLS heap.
+        weather::tryDailyHomeWifiSync(false);
+      }
       trustedtime::note();
       setupDisplayAndFonts(false);
       {

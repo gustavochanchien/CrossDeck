@@ -255,6 +255,10 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(SettingInfo::Toggle(StrId::STR_PLUGIN_HUB, &CrossPointSettings::pluginHubPromptHidden, "pluginHubPromptHidden")
            .withWebHidden());
 
+  // --- Connectivity ---
+  emit(SettingInfo::Toggle(StrId::STR_WEATHER, &CrossPointSettings::weatherEnabled, "weatherEnabled",
+                           StrId::STR_SETTINGS_NETWORK));
+
   // --- System ---
   if (!BoardConfig::hasTouch()) {
     emit(SettingInfo::Enum(StrId::STR_KEYBOARD_STYLE, &CrossPointSettings::keyboardStyle,

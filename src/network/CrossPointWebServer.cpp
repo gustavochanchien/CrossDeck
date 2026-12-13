@@ -1062,7 +1062,16 @@ void CrossPointWebServer::handleStatus() const {
     }
   }
   statusjson::appendAnki(doc, anki::loadSummary());
-  statusjson::appendWeather(doc, weather::resolveNow());
+  {
+    const bool weatherOn = SETTINGS.weatherEnabled != 0;
+    doc["weatherEnabled"] = weatherOn;
+    if (weatherOn) {
+      statusjson::appendWeather(doc, weather::resolveNow());
+    } else {
+      doc["weatherLocation"] = "";
+      doc["weatherFreshness"] = 0;
+    }
+  }
 
   String response;
   serializeJson(doc, response);
@@ -4015,13 +4024,19 @@ void CrossPointWebServer::handleFontDelete() {
 }
 
 void CrossPointWebServer::handleGetWeather() const {
-  weather::WeatherData data;
   JsonDocument doc;
-  if (weather::load(data)) {
-    weather::toJson(data, doc);
-    const weather::ResolvedWeather rw = weather::resolveForData(data);
-    doc["freshness"] = static_cast<uint8_t>(rw.freshness);
-    doc["cacheAgeDays"] = rw.cacheAgeDays;
+  const bool enabled = SETTINGS.weatherEnabled != 0;
+  doc["enabled"] = enabled;
+  if (enabled) {
+    weather::WeatherData data;
+    if (weather::load(data)) {
+      weather::toJson(data, doc);
+      const weather::ResolvedWeather rw = weather::resolveForData(data);
+      doc["freshness"] = static_cast<uint8_t>(rw.freshness);
+      doc["cacheAgeDays"] = rw.cacheAgeDays;
+    } else {
+      doc["freshness"] = 0;
+    }
   } else {
     doc["freshness"] = 0;
   }
@@ -4031,6 +4046,10 @@ void CrossPointWebServer::handleGetWeather() const {
 }
 
 void CrossPointWebServer::handlePostWeather() {
+  if (!SETTINGS.weatherEnabled) {
+    server->send(403, "application/json", "{\"error\":\"Weather is disabled in Settings\"}");
+    return;
+  }
   const String body = server->arg("plain");
   if (body.isEmpty() || body.length() > 16384) {
     server->send(400, "application/json", "{\"error\":\"Invalid weather payload\"}");

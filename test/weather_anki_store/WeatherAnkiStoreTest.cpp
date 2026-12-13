@@ -25,6 +25,7 @@ class WeatherAnkiStoreTest : public testing::Test {
   void SetUp() override {
     fake_storage::clear();
     SETTINGS.clockUtcOffsetQ = 48;  // UTC+0
+    SETTINGS.weatherEnabled = 1;    // Existing weather tests exercise the opted-in path
     halClock.available = true;
     halClock.year = 2026;
     halClock.month = 12;
@@ -403,6 +404,29 @@ TEST_F(WeatherAnkiStoreTest, SeedsDefaultBeginnerChineseAndSyncsSdFlashcardsFold
   EXPECT_FALSE(anki::syncFlashcardsFolder());
   ASSERT_TRUE(anki::loadDecks(decks));
   EXPECT_EQ(decks.size(), 1u);
+}
+
+TEST_F(WeatherAnkiStoreTest, AutoFetchRespectsOptInSetting) {
+  EXPECT_FALSE(weather::hasCachedFileOnDisk());
+  weather::WeatherData empty;
+  SETTINGS.weatherEnabled = 0;
+  EXPECT_FALSE(weather::shouldAutoFetchToday(empty));
+
+  weather::WeatherData stale;
+  std::strcpy(stale.location, "Boston");
+  stale.lat = 42.36;
+  stale.lon = -71.06;
+  stale.hasCoords = true;
+  const std::string json = buildOpenMeteoPayload(7);
+  ASSERT_TRUE(weather::parseOpenMeteoJson(json.c_str(), json.size(), "2026-12-07", 1796655600, stale));
+  ASSERT_TRUE(weather::save(stale));
+  EXPECT_TRUE(weather::hasCachedFileOnDisk());
+  halClock.day = 12;  // Next calendar day
+  EXPECT_FALSE(weather::shouldAutoFetchToday(stale));
+
+  SETTINGS.weatherEnabled = 1;
+  EXPECT_TRUE(weather::shouldAutoFetchToday(empty));
+  EXPECT_TRUE(weather::shouldAutoFetchToday(stale));
 }
 
 TEST_F(WeatherAnkiStoreTest, ParsesWeatherAqiUvAndPollen) {
