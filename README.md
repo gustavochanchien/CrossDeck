@@ -2,10 +2,10 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/branding/crossdeck-banner-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="./assets/branding/crossdeck-banner-light.svg" />
-    <img alt="CrossDeck — Open-Source Pocket E-Ink OS for Xteink &amp; ESP32" src="./assets/branding/crossdeck-banner-light.svg" width="680" />
+    <img alt="CrossDeck OS for E-Inks" src="./assets/branding/crossdeck-banner-light.svg" width="680" />
   </picture>
 
-  <h1>CrossDeck — Open-Source Pocket E-Ink OS for Xteink &amp; ESP32</h1>
+  <h1>CrossDeck OS for E-Inks</h1>
 
   <p>
     <a href="https://gustavochanchien.github.io/CrossDeck/"><img src="https://img.shields.io/badge/Web%20Flasher-Install%20via%20USB-4E7A64.svg?style=flat-square" alt="CrossDeck Web Flasher" /></a>
