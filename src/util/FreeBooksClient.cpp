@@ -1933,6 +1933,11 @@ bool fetchJsonStream(const std::string& url, const char* opName, MakeSaxFn&& mak
       if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
         const std::string loc = http.getHeader("location");
         http.end();
+        if (hop == kMaxRedirects) {
+          // A redirect loop will not resolve on retry.
+          outError = "Too many redirects";
+          return false;
+        }
         std::string nextUrl;
         if (loc.empty() || !freeink::SecureHttpClient::resolveUrl(currentUrl, loc, nextUrl) ||
             !isSafeHttpsUrl(nextUrl)) {
@@ -1946,6 +1951,8 @@ bool fetchJsonStream(const std::string& url, const char* opName, MakeSaxFn&& mak
       const bool complete = http.responseComplete();
       http.end();
       lastStatus = status > 0 ? status : 0;
+      // A 2xx whose body was cut short is a dropped connection, not an HTTP error.
+      if (status >= 200 && status < 300 && !complete) lastStatus = 0;
       if (status >= 200 && status < 300 && complete && !sinkError && sax->ok()) {
         return true;
       }
@@ -2636,6 +2643,12 @@ bool downloadEpubToFile(const BookSummary& book, bool noImages, bool resumeAllow
       if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
         const std::string loc = http.getHeader("location");
         http.end();
+        if (hop == kMaxRedirects) {
+          // A redirect loop will not resolve on retry: fail now instead of re-running every attempt.
+          outError = "Too many redirects during EPUB download";
+          hardFatal = true;
+          break;
+        }
         std::string nextUrl;
         if (loc.empty() || !freeink::SecureHttpClient::resolveUrl(currentUrl, loc, nextUrl)) {
           outError = "Broken redirect during EPUB download";
@@ -2655,14 +2668,23 @@ bool downloadEpubToFile(const BookSummary& book, bool noImages, bool resumeAllow
       const bool complete = http.responseComplete();
       http.end();
       lastStatus = status > 0 ? status : 0;
+      // A 2xx whose body was cut short is a dropped connection, not an HTTP error.
+      if (status >= 200 && status < 300 && !complete) lastStatus = 0;
 
-      if (status == 416 && offset > 0 && !resetAfter416) {
+      if (status == 416 && offset > 0) {
         // Range past EOF: either already complete or file shrank on server.
         if (validateEpubFile(partPath)) {
           transferComplete = true;
           break;
         }
         removePartialDownload(destPath);
+        if (resetAfter416) {
+          // A fresh copy also ended where the server says the file ends, still without a valid
+          // ZIP directory: the server's file itself is incomplete, so retrying cannot help.
+          outError = "EPUB download incomplete (truncated ZIP) - try again";
+          hardFatal = true;
+          break;
+        }
         offset = 0;
         expectedTotal = 0;
         validator.clear();
