@@ -934,8 +934,7 @@ bool FreeBooksActivity::pollCancel(bool& cancelled) {
   mappedInput.update(true);
   const bool powerOrHome =
       mappedInput.powerSleepRequested() || mappedInput.powerSleepClick() || mappedInput.wasHomeGesture();
-  if (powerOrHome || mappedInput.wasPressed(MappedInputManager::Button::Back) ||
-      mappedInput.isPressed(MappedInputManager::Button::Back) ||
+  if (powerOrHome || mappedInput.isPressed(MappedInputManager::Button::Back) ||
       mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     cancelled = true;
     cancelByPowerOrHome = cancelByPowerOrHome || powerOrHome;

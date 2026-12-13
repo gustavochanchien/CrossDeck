@@ -363,10 +363,13 @@ async function run() {
     webServerCpp.includes('server->hasArg("finalize") ? (server->arg("finalize") == "1") : !append'),
     'handlePostAnkiDeck must honor explicit finalize=0 on chunk 0'
   );
+  const ankiStoreCpp = fs.readFileSync(path.join(repoRoot, 'src/util/AnkiStore.cpp'), 'utf8');
   assert.ok(
-    webServerCpp.includes('const std::string partPath = finalPath + ".part";') &&
-      webServerCpp.includes('Storage.replaceFile(partPath.c_str(), finalPath.c_str())'),
-    'handlePostAnkiDeck must stage multi-chunk uploads in .part and swap atomically on finalize'
+    webServerCpp.includes('anki::uploadDeckChunk(') &&
+      ankiStoreCpp.includes('deckFilePath(deckId) + ".part"') &&
+      ankiStoreCpp.includes('publishAtomicFile(partPath, finalPath)') &&
+      ankiStoreCpp.includes('Storage.replaceFile(tmpPath.c_str(), dstPath.c_str())'),
+    'handlePostAnkiDeck must stage multi-chunk uploads in .part via uploadDeckChunk and swap atomically on finalize'
   );
 
   console.log('ALL companion uploader & staged Anki upload tests PASSED.');

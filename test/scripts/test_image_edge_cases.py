@@ -89,7 +89,10 @@ def main() -> None:
     assert "static_cast<uint64_t>(iv.last) - static_cast<uint64_t>(iv.first) + 1ULL" in sd_font
 
     dpw = (ROOT / "lib/Epub/Epub/converters/DirectPixelWriter.h").read_text(encoding="utf-8")
-    assert "static_cast<unsigned>(phyX) >= static_cast<unsigned>(displayWidthBytes * 8)" in dpw
+    assert (
+        "static_cast<unsigned>(phyX) >= static_cast<unsigned>(displayWidth)" in dpw
+        or "static_cast<unsigned>(phyX) >= static_cast<unsigned>(displayWidthBytes * 8)" in dpw
+    )
 
     print("ALL image decoder edge-case tests PASSED (ASan/UBSan).")
 

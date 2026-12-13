@@ -168,6 +168,8 @@ inline std::string obfuscateToBase64(const std::string& plain) {
   return g_devicePrefix + plain;
 }
 
+inline bool isCurrentFormat(const char*) { return true; }
+
 inline std::string deobfuscateFromBase64(const std::string& encoded, size_t maxLen, bool* ok, bool* tooLong) {
   if (tooLong) *tooLong = false;
   if (encoded.empty()) {
