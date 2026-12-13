@@ -76,8 +76,8 @@ const freeink::Icon* iconForTileAction(const HubHomeUi::TileAction action) {
       return &icon_library_32;
     case HubHomeUi::TileAction::Files:
       return &icon_folder_32;
-    case HubHomeUi::TileAction::Hotspot:
-      return &icon_radio_tower_32;
+    case HubHomeUi::TileAction::FileTransfer:
+      return &icon_upload_32;
     default:
       return nullptr;
   }
@@ -103,7 +103,7 @@ HubHomeUi::TileAction HubHomeUi::tileActionAt(const int tileIndex) const {
     case 1:
       return TileAction::Apps;
     case 2:
-      return TileAction::Hotspot;
+      return TileAction::FileTransfer;
     case 3:
       return TileAction::Files;
     case 4:
@@ -412,7 +412,7 @@ void HubHomeUi::drawHeroCard(const State& state, const bool selected) {
     }
   } else {
     const auto hintLines =
-        renderer.wrappedText(UI_10_FONT_ID, "Open Files or tap Hotspot to send books, Anki decks & weather.", textW, 3);
+        renderer.wrappedText(UI_10_FONT_ID, "Open Files or File Transfer to send books, Anki decks & weather.", textW, 3);
     for (const auto& line : hintLines) {
       if (curY + authorLineH > innerY + innerH) break;
       renderer.drawText(UI_10_FONT_ID, textX, curY, line.c_str(), true);
@@ -502,7 +502,7 @@ void HubHomeUi::render(const State& state) {
   const std::array<TileSpec, TILE_COUNT> tiles = {{
       {tr(STR_LIBRARY), "Books", TileAction::Library},
       {tr(STR_APPS), appsSub, TileAction::Apps},
-      {tr(STR_HUB_HOTSPOT), "Sync & Weather", TileAction::Hotspot},
+      {tr(STR_FILE_TRANSFER), "Wi-Fi & Hotspot", TileAction::FileTransfer},
       {tr(STR_BROWSE_FILES), filesSub, TileAction::Files},
       {tr(STR_ANKI), ankiSub, TileAction::Anki},
       {tr(STR_SETTINGS_TITLE), "Device", TileAction::Settings},

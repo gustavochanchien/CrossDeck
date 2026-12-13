@@ -23,7 +23,7 @@ class HubHomeUi final {
   enum class TileAction : uint8_t {
     Library = 0,
     Apps = 1,
-    Hotspot = 2,
+    FileTransfer = 2,
     Files = 3,
     Anki = 4,
     Settings = 5,

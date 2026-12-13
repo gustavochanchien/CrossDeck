@@ -464,8 +464,8 @@ void HomeActivity::loop() {
         case HubHomeUi::TileAction::Apps:
           activityManager.goToAppDrawer();
           break;
-        case HubHomeUi::TileAction::Hotspot:
-          activityManager.goToHotspot();
+        case HubHomeUi::TileAction::FileTransfer:
+          onFileTransferOpen();
           break;
         case HubHomeUi::TileAction::Files:
           onFileBrowserOpen();
