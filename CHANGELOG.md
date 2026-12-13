@@ -22,6 +22,10 @@ All notable changes to **CrossDeck** are documented below. Upstream [CrossInk](h
 - **Boot diagnostics log:** Each boot appends one line to `/.crosspoint/diag.log` saying how the previous session ended: a normal sleep, a restart, or an unexpected shutdown (power loss, crash, or watchdog), along with the screen or WASM app that was open and the battery level.
 - **E-ink trace build (`device_qa`):** A QA-only firmware build logs one line per screen refresh (controller, mode, duration, and refresh-start timing) to serial and `/.crosspoint/epd.log`. Regular builds don't include it.
 
+### Changed — Consistent Button Behavior
+- **Apps respond when you let go:** Calculator, Chess, Battleship, Mastermind, Tic-Tac-Toe, To-Do, Daily Quotes, Magic 8-Ball, QR Wallet, QR Export and Interactive Fiction now act on button release, like the Home, Library, Settings and reader screens.
+- **No more "double presses" when opening or closing screens:** A button still held while a new screen opens is ignored when you release it. The press that opens an app or menu can no longer trigger an action on the new screen.
+
 ### Added — Personal Hub, App Platform & Companion PWA
 - **Reader Status Bar Presets & Compact Button Guides:** Accessible directly inside a book from the Reader Menu (`Status Bar`) and `Settings > Reader > Customise Status Bar` with live preview. Adds one-tap layout presets (**Standard**, **Button Guides**, **Clean** — battery, book %, and thin bottom progress bar, **Progress Bar**, and **Hide**) plus a **Button Guides** option (`Compact` single-row pill/aligned icons or `Bottom Row` directly above the 4 physical front buttons) that automatically follows your configured front-button mapping and orientation.
 - **CrossDeck Identity & Flat Chinese Junk Boat Icon:** New vector brand kit (`assets/branding/`), 120×120 1-bit monochrome boot/sleep splash (`Logo120.h`), light/dark web portal mark, and rounded PWA home screen icon.

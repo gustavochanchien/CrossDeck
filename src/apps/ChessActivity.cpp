@@ -125,8 +125,8 @@ void ChessActivity::loop() {
   }
 
   if (screen == Screen::ModePicker) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      finishAfterBackPress();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      finish();
       return;
     }
     if (mappedInput.wasPressed(navUp)) {
@@ -135,7 +135,7 @@ void ChessActivity::loop() {
     } else if (mappedInput.wasPressed(navDown)) {
       modeCursor = (modeCursor + 1) % 3;
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       playMode = static_cast<p2p::PlayMode>(modeCursor);
       if (playMode == p2p::PlayMode::EspNowP2p) {
         link.begin(p2p::GameId::Chess);
@@ -148,7 +148,7 @@ void ChessActivity::loop() {
       }
     }
   } else if (screen == Screen::P2pLobby) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       link.end();
       screen = Screen::ModePicker;
       dirty = true;
@@ -157,7 +157,7 @@ void ChessActivity::loop() {
     // Playing
     const bool ended = (cachedStatus == chess::Status::Checkmate || cachedStatus == chess::Status::Stalemate);
 
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       if (selectedSq >= 0) {
         selectedSq = -1;
         std::memset(legalDestMask, 0, sizeof(legalDestMask));
@@ -168,7 +168,7 @@ void ChessActivity::loop() {
         dirty = true;
       }
     } else if (ended) {
-      if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
         if (playMode == p2p::PlayMode::EspNowP2p) link.sendControl(p2p::MsgType::Rematch);
         startNewMatch();
       }
@@ -184,7 +184,7 @@ void ChessActivity::loop() {
     } else if (mappedInput.wasPressed(navRight)) {
       GridNav::stepRight(curX, curY, 8, 8);
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm) && isLocalTurn()) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) && isLocalTurn()) {
       const bool flip = (playMode == p2p::PlayMode::EspNowP2p && !localIsWhite);
       const int br = flip ? (7 - curY) : curY;
       const int bc = flip ? (7 - curX) : curX;
