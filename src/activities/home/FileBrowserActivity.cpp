@@ -28,6 +28,7 @@
 #include "util/BookCacheUtils.h"
 #include "util/BookPathUtils.h"
 #include "util/BookmarkUtil.h"
+#include "util/BoundedFileList.h"
 #include "util/SleepImageInstaller.h"
 
 namespace fui = freeink::ui;
@@ -177,6 +178,8 @@ FileBrowserActivity::FileBrowserActivity(GfxRenderer& renderer, MappedInputManag
 
 void FileBrowserActivity::loadFiles() {
   files.clear();
+  totalMatchingEntries = 0;
+  listingTruncated = false;
   prewarmedStart = -1;  // new folder contents: re-prewarm the visible window
 
   auto root = Storage.open(basepath.c_str());
@@ -192,39 +195,39 @@ void FileBrowserActivity::loadFiles() {
     return;
   }
 
-  // Size `files` once before the fill loop: doubling growth on a large folder
-  // holds the old and new string blocks live across the final realloc. The
-  // count-only pass reads no names, so filtered-out entries just over-reserve
-  // by a few slots.
-  size_t entryCount = 0;
-  for (auto file = root.openNextFile(); file; file = root.openNextFile()) ++entryCount;
-  root.rewindDirectory();
-  files.reserve(entryCount);
-
+  // Cap in-memory folder listing so huge folders never trigger an OOM abort on ESP32-C3 (ACT-05).
+  bounded_list::BoundedListCollector collector{bounded_list::MAX_BROWSER_ENTRIES, bounded_list::MAX_BROWSER_BYTES};
   for (auto file = root.openNextFile(); file; file = root.openNextFile()) {
+    fileNameBuffer[0] = '\0';
     file.getName(fileNameBuffer.get(), NAME_BUFFER_SIZE);
     const bool isDirectory = file.isDirectory();
-    if ((!SETTINGS.showHiddenFiles && fileNameBuffer[0] == '.') ||
+    if (fileNameBuffer[0] == '\0' || (!SETTINGS.showHiddenFiles && fileNameBuffer[0] == '.') ||
         strcmp(fileNameBuffer.get(), "System Volume Information") == 0) {
       continue;
     }
 
     if (isDirectory) {
-      files.emplace_back(std::string(fileNameBuffer.get()) + "/");
+      collector.tryPush(files, std::string(fileNameBuffer.get()) + "/");
     } else {
       std::string_view filename{fileNameBuffer.get()};
       if (mode == Mode::PickFirmware) {
         // Firmware picker: only show .bin files.
         if (FsHelpers::checkFileExtension(filename, ".bin")) {
-          files.emplace_back(filename);
+          collector.tryPush(files, std::string(filename));
         }
       } else if (FsHelpers::hasReflowableBookExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
                  FsHelpers::hasImageExtension(filename)) {
-        files.emplace_back(filename);
+        collector.tryPush(files, std::string(filename));
       }
     }
   }
   root.close();
+  totalMatchingEntries = collector.totalSeen;
+  listingTruncated = collector.truncated;
+  if (listingTruncated) {
+    LOG_INF("FileBrowser", "Folder %s truncated to %zu of %zu entries", basepath.c_str(), files.size(),
+            totalMatchingEntries);
+  }
   FsHelpers::sortFileList(files);
 }
 
@@ -921,6 +924,9 @@ void FileBrowserActivity::drawChrome() {
       (mode == Mode::PickFirmware)
           ? std::string(tr(STR_SELECT_FIRMWARE_FILE))
           : ((basepath == "/") ? std::string(tr(STR_SD_CARD)) : basepath.substr(basepath.rfind('/') + 1));
+  if (listingTruncated) {
+    folderName += " (" + std::to_string(files.size()) + "/" + std::to_string(totalMatchingEntries) + ")";
+  }
   // Header via GUI.drawHeader (already FreeInkUI-themed) for the battery
   // indicator; the rest of the screen renders through the app.
   GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, folderName.c_str());

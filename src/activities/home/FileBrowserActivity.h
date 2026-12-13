@@ -41,6 +41,8 @@ class FileBrowserActivity final : public UiListActivity {
   // Files state
   std::string basepath = "/";
   std::vector<std::string> files;
+  size_t totalMatchingEntries = 0;
+  bool listingTruncated = false;
   std::unique_ptr<char[]> fileNameBuffer;
   OptionPopup optionPopup;
 

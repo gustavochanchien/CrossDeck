@@ -656,6 +656,7 @@ static bool holdSleepWhileUsbPowered() {
 
 // Enter deep sleep mode
 void enterDeepSleep(bool fromTimeout = false) {
+  unsubscribeCurrentTaskFromWatchdog();
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
   // Waking from deep sleep goes back through the bootloader, which would roll
   // back an update still on probation.
@@ -1112,6 +1113,10 @@ void setup() {
 
   mappedInputManager.beginPowerInput(!isSilentReboot || suppressRestartPower, mappedInputManager.isPowerHeld());
   allowSleepAt = millis() + (isSilentReboot ? 0 : 2000);
+  // Subscribe the main loop to a 30 s task watchdog so a genuinely wedged loop
+  // reboots to the crash screen instead of hanging indefinitely (BOOT-06).
+  configureTaskWatchdog(30000);
+  subscribeCurrentTaskToWatchdog();
 }
 
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
@@ -1124,6 +1129,7 @@ static bool parseSerialNumber(const char* start, const char* end, long& value) {
 #endif
 
 void loop() {
+  resetTaskWatchdogIfSubscribed();
   static unsigned long maxLoopDuration = 0;
   const unsigned long loopStartTime = millis();
   static unsigned long lastMemPrint = 0;
@@ -1512,6 +1518,7 @@ void loop() {
       const uint32_t sliceMs = (idleElapsedMs >= HalPowerManager::IDLE_POWER_SAVING_MS + 2500) ? 25u : 10u;
       const unsigned long idleStart = millis();
       while (millis() - idleStart < waitMs) {
+        resetTaskWatchdogIfSubscribed();
         const unsigned long elapsed = millis() - idleStart;
         const unsigned long remaining = waitMs - elapsed;
         delay(remaining < sliceMs ? remaining : sliceMs);

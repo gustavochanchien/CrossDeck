@@ -1,5 +1,7 @@
 #include "ActivityManager.h"
 
+#include "util/TaskWatchdog.h"
+
 #include <BlePageTurner.h>
 #include <BoardConfig.h>
 #include <FontCacheManager.h>
@@ -84,8 +86,13 @@ void ActivityManager::renderTaskTrampoline(void* param) {
 }
 
 void ActivityManager::renderTaskLoop() {
+  subscribeCurrentTaskToWatchdog();
   while (true) {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    // Bounded wait keeps the task watchdog fed while idle; a render that genuinely
+    // wedges past the 30 s timeout trips TWDT and reboots to the crash screen (BOOT-06).
+    const uint32_t notified = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
+    resetTaskWatchdogIfSubscribed();
+    if (notified == 0) continue;
     // Acquire the lock before reading currentActivity to avoid a TOCTOU race
     // where the main task deletes the activity between the null-check and render().
     RenderLock lock;
@@ -99,6 +106,7 @@ void ActivityManager::renderTaskLoop() {
       char activityName[24];
       snprintf(activityName, sizeof(activityName), "%s", currentActivity->name.c_str());
       currentActivity->render(std::move(lock));
+      resetTaskWatchdogIfSubscribed();
       const auto& bench = renderer.lastFrameBench();
       if (bench.frameSeq != prevFrameSeq) {
         const char* modeStr = (bench.refreshMode == HalDisplay::FULL_REFRESH)   ? "FULL"
