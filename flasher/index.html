@@ -749,14 +749,36 @@
             <section id="sdPanel_system" class="pane hidden">
               <div class="pane-head">
                 <div>
-                  <h2>Portable SD Backup</h2>
-                  <p>Export settings, button layouts, WASM apps + KV data, to-dos, QR wallet, and Anki decks into one JSON file.</p>
+                  <h2>Portable SD Backup (v2)</h2>
+                  <p>Losslessly export settings, bookmarks, clippings, reading sessions, per-book progress, SD plugins, WASM apps + KV data, and Hub stores into one portable JSON archive (backward-compatible with v1).</p>
                 </div>
               </div>
-              <label class="check-row" style="margin-bottom: 14px;">
-                <input id="backupIncludeCreds" type="checkbox" />
-                <span>Include Wi-Fi, KOReader &amp; OPDS token files (off by default)</span>
-              </label>
+              <div style="display: grid; gap: 6px; margin-bottom: 14px;">
+                <label class="check-row">
+                  <input id="backupIncludeCore" type="checkbox" checked />
+                  <span>Core Settings, Favorites, Recents, Hub &amp; Anki Data</span>
+                </label>
+                <label class="check-row">
+                  <input id="backupIncludeHistory" type="checkbox" checked />
+                  <span>Bookmarks, Clippings &amp; Reading Sessions (<code>/.crosspoint/bookmarks</code>, <code>clippings</code>, <code>reading_sessions.jsonl</code>)</span>
+                </label>
+                <label class="check-row">
+                  <input id="backupIncludeProgress" type="checkbox" checked />
+                  <span>Per-Book Progress &amp; Sidecars (<code>progress.bin</code>, <code>*.meta.json</code>)</span>
+                </label>
+                <label class="check-row">
+                  <input id="backupIncludeWasm" type="checkbox" checked />
+                  <span>WASM Apps &amp; KV Data (<code>/.crossink/apps</code>)</span>
+                </label>
+                <label class="check-row">
+                  <input id="backupIncludePlugins" type="checkbox" checked />
+                  <span>CrossPoint SD Plugins (<code>/.crosspoint/plugins</code>, <code>/plugins</code>; auth tokens excluded unless credentials checked)</span>
+                </label>
+                <label class="check-row">
+                  <input id="backupIncludeCreds" type="checkbox" />
+                  <span>Include Wi-Fi, KOReader, OPDS, LCP &amp; plugin token credentials (off by default)</span>
+                </label>
+              </div>
               <div class="action-group">
                 <button id="exportBackupBtn" class="btn btn-primary" type="button">Export Backup (.json)</button>
                 <label class="btn" for="restoreBackupJsonInput">Restore Backup (.json)</label>

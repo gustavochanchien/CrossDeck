@@ -13,7 +13,10 @@ export const WASM_MAX_KV_BYTES = 4096;
 export const MAX_TODO_ITEMS = 64;
 export const MAX_QR_ITEMS = 40;
 export const MAX_QR_PAYLOAD_BYTES = 512;
-export const BACKUP_FORMAT = "crossdeck-sd-backup-v1";
+export const BACKUP_FORMAT_V1 = "crossdeck-sd-backup-v1";
+export const BACKUP_FORMAT_V2 = "crossdeck-sd-backup-v2";
+export const BACKUP_FORMAT = BACKUP_FORMAT_V2;
+export const SUPPORTED_BACKUP_FORMATS = new Set([BACKUP_FORMAT_V1, BACKUP_FORMAT_V2]);
 
 export class CorruptStoreError extends Error {
   constructor(path, reason) {
@@ -84,15 +87,23 @@ const CORE_JSON_BACKUP_PATHS = [
   "/.crosspoint/settings.json",
   "/.crosspoint/state.json",
   "/.crosspoint/recent.json",
+  "/.crosspoint/favorites.json",
   "/.crossink/apps.json",
+  "/.crossink/app_controls.json",
   "/.crossink/todos.json",
   "/.crossink/qr_wallet.json",
   "/.crossink/daily_quotes.json",
   "/.crossink/minesweeper_best.json",
   "/.crossink/weather.json",
+  "/.crossink/freebooks/starred.json",
   "/.crossink/anki/decks.json",
   "/.crossink/anki/stats.json",
   "/.crossink/anki/sd_imports.json",
+];
+
+const READING_HISTORY_EXACT_PATHS = [
+  "/.crosspoint/reading_sessions.jsonl",
+  "/.crosspoint/reading_sessions_sync.json",
 ];
 
 const CREDENTIAL_BACKUP_PATHS = [
@@ -100,14 +111,49 @@ const CREDENTIAL_BACKUP_PATHS = [
   "/.crosspoint/koreader.json",
   "/.crosspoint/opds.json",
   "/.crosspoint/opds_tokens.json",
+  "/.crosspoint/lcp_passphrases.json",
+  "/.crosspoint/lcp_device.json",
+  "/.crossink/freebooks/config.json",
 ];
 
-const ALLOWED_EXACT_BACKUP_PATHS = new Set([...CORE_JSON_BACKUP_PATHS, ...CREDENTIAL_BACKUP_PATHS]);
+const PLUGIN_ROOT_DIRS = ["/.crosspoint/plugins", "/plugins", "/.plugins"];
+const ALLOWED_EXACT_BACKUP_PATHS = new Set([
+  ...CORE_JSON_BACKUP_PATHS,
+  ...READING_HISTORY_EXACT_PATHS,
+  ...CREDENTIAL_BACKUP_PATHS,
+]);
+const CREDENTIAL_EXACT_SET = new Set(CREDENTIAL_BACKUP_PATHS);
+
+export function isPluginCredentialPath(path) {
+  const norm = normalizePath(path);
+  if (!/^\/(?:\.crosspoint\/plugins|plugins|\.plugins)\/.+/.test(norm)) return false;
+  const base = norm.split("/").pop() || "";
+  return /(?:token|secret|cred|password|key)/i.test(base) || /^auth\.json$/i.test(base);
+}
+
+export function classifyBackupFilePath(path) {
+  const norm = normalizePath(path);
+  if (CREDENTIAL_EXACT_SET.has(norm) || isPluginCredentialPath(norm)) return "credentials";
+  if (norm === "/.crosspoint/reading_sessions.jsonl" || norm === "/.crosspoint/reading_sessions_sync.json") {
+    return "readingSessions";
+  }
+  if (/^\/\.crosspoint\/bookmarks\/.+/.test(norm)) return "bookmarks";
+  if (/^\/\.crosspoint\/clippings\/.+/.test(norm)) return "clippings";
+  if (/^\/\.crosspoint\/(?:epub|xtc|txt|fb2)_[^/]+\/progress\.bin$/.test(norm)) return "progress";
+  if (/^\/(?:\.crosspoint\/plugins|plugins|\.plugins)\/.+/.test(norm)) return "plugins";
+  if (/^\/(?!\.crosspoint\/|\.crossink\/).+\.meta\.json$/i.test(norm)) return "sidecars";
+  if (ALLOWED_EXACT_BACKUP_PATHS.has(norm) || /^\/\.crossink\/anki\/[^/]+\.(?:json|jsonl)$/.test(norm)) {
+    return "core";
+  }
+  return null;
+}
 
 export function isAllowedBackupFilePath(path) {
-  const norm = normalizePath(path);
-  if (ALLOWED_EXACT_BACKUP_PATHS.has(norm)) return true;
-  return /^\/\.crossink\/anki\/[^/]+\.(?:json|jsonl)$/.test(norm);
+  return classifyBackupFilePath(path) !== null;
+}
+
+function isLikelyTextBackupPath(path) {
+  return /\.(?:json|jsonl|txt|lua|md|cfg|ini|toml|yaml|yml|xml|html|css|js|csv|tsv)$/i.test(path);
 }
 
 // --- Path & ID sanitization (matches C++ AppStore / TodoStore / QrWalletStore) ---
@@ -985,61 +1031,155 @@ export class CrossDeckSdStore {
     };
   }
 
-  // --- Portable SD Data Backup & Restore ---
+  // --- Portable SD Data Backup & Restore (v2, backward-compatible with v1) ---
 
-  async exportBackup({ includeCredentials = false } = {}) {
-    const files = {};
-    const paths = [...CORE_JSON_BACKUP_PATHS, ...(includeCredentials ? CREDENTIAL_BACKUP_PATHS : [])];
-    for (const p of paths) {
-      const text = await this.fs.readText(p);
+  async _walkFiles(dirPath, { maxDepth = 6, maxFiles = 1000, skipDirs = null, out = [] } = {}) {
+    if (maxDepth < 0 || out.length >= maxFiles) return out;
+    const entries = await this.fs.listDir(dirPath);
+    for (const e of entries) {
+      if (out.length >= maxFiles) break;
+      if (e.kind === "directory" || e.kind === "dir") {
+        if (skipDirs && skipDirs.has(e.path)) continue;
+        await this._walkFiles(e.path, { maxDepth: maxDepth - 1, maxFiles, skipDirs, out });
+      } else if (e.kind === "file") {
+        out.push(e);
+      }
+    }
+    return out;
+  }
+
+  async _addFileToBackup(files, path) {
+    const norm = normalizePath(path);
+    if (files[norm]) return;
+    if (isLikelyTextBackupPath(norm)) {
+      const text = await this.fs.readText(norm);
       if (text !== null) {
-        files[p] = { encoding: "utf8", data: text };
+        files[norm] = { encoding: "utf8", data: text };
+      }
+      return;
+    }
+    const bytes = await this.fs.readBytes(norm);
+    if (bytes !== null) {
+      files[norm] = { encoding: "base64", data: bytesToBase64(bytes) };
+    }
+  }
+
+  async exportBackup({
+    includeCore = true,
+    includeReadingHistory = true,
+    includeProgress = true,
+    includeWasmApps = true,
+    includePlugins = true,
+    includeCredentials = false,
+  } = {}) {
+    const files = {};
+
+    if (includeCore) {
+      for (const p of CORE_JSON_BACKUP_PATHS) {
+        await this._addFileToBackup(files, p);
+      }
+      const ankiEntries = await this.fs.listDir("/.crossink/anki");
+      for (const e of ankiEntries) {
+        if (e.kind === "file" && (e.name.endsWith(".jsonl") || e.name.endsWith(".json"))) {
+          await this._addFileToBackup(files, e.path);
+        }
       }
     }
 
-    // Include Anki deck JSONL & review log files under /.crossink/anki/
-    const ankiEntries = await this.fs.listDir("/.crossink/anki");
-    for (const e of ankiEntries) {
-      if (e.kind === "file" && (e.name.endsWith(".jsonl") || e.name.endsWith(".json")) && !files[e.path]) {
-        const text = await this.fs.readText(e.path);
-        if (text !== null) files[e.path] = { encoding: "utf8", data: text };
+    if (includeReadingHistory) {
+      for (const p of READING_HISTORY_EXACT_PATHS) {
+        await this._addFileToBackup(files, p);
+      }
+      for (const dir of ["/.crosspoint/bookmarks", "/.crosspoint/clippings"]) {
+        const entries = await this._walkFiles(dir, { maxDepth: 4, maxFiles: 500 });
+        for (const e of entries) {
+          if (e.name.endsWith(".tmp") || e.name.endsWith(".bak")) continue;
+          await this._addFileToBackup(files, e.path);
+        }
+      }
+    }
+
+    if (includeProgress) {
+      // Per-book progress.bin files under /.crosspoint/{epub,xtc,txt,fb2}_*
+      const cpEntries = await this.fs.listDir("/.crosspoint");
+      for (const e of cpEntries) {
+        if ((e.kind === "directory" || e.kind === "dir") && /^(?:epub|xtc|txt|fb2)_/.test(e.name)) {
+          await this._addFileToBackup(files, `${e.path}/progress.bin`);
+        }
+      }
+      // Per-book *.meta.json sidecars across user library folders
+      const skipDirs = new Set(["/.crosspoint", "/.crossink", "/plugins", "/.plugins", "/.Trashes", "/System Volume Information"]);
+      const userFiles = await this._walkFiles("/", { maxDepth: 5, maxFiles: 1500, skipDirs });
+      for (const e of userFiles) {
+        if (e.name.toLowerCase().endsWith(".meta.json")) {
+          await this._addFileToBackup(files, e.path);
+        }
+      }
+    }
+
+    if (includePlugins) {
+      for (const root of PLUGIN_ROOT_DIRS) {
+        const pluginFiles = await this._walkFiles(root, { maxDepth: 6, maxFiles: 500 });
+        for (const e of pluginFiles) {
+          if (e.name.endsWith(".tmp") || e.name.endsWith(".bak")) continue;
+          if (!includeCredentials && isPluginCredentialPath(e.path)) continue;
+          await this._addFileToBackup(files, e.path);
+        }
+      }
+    }
+
+    if (includeCredentials) {
+      for (const p of CREDENTIAL_BACKUP_PATHS) {
+        await this._addFileToBackup(files, p);
       }
     }
 
     // Include all installed WASM apps (app.json, .wasm binary, and data/* KV files)
-    const apps = await this.listWasmApps();
     const wasmAppsBackup = [];
-    for (const app of apps) {
-      const manifestText = await this.fs.readText(`${app.dirPath}/app.json`);
-      const wasmBytes = await this.fs.readBytes(app.wasmPath);
-      if (!manifestText || !wasmBytes) continue;
-      const kvList = await this.listAppKv(app.id, app.dirPath);
-      const kv = {};
-      for (const item of kvList) {
-        const bytes = await this.fs.readBytes(item.path);
-        if (bytes) kv[item.key] = bytesToBase64(bytes);
+    if (includeWasmApps) {
+      const apps = await this.listWasmApps();
+      for (const app of apps) {
+        const manifestText = await this.fs.readText(`${app.dirPath}/app.json`);
+        const wasmBytes = await this.fs.readBytes(app.wasmPath);
+        if (!manifestText || !wasmBytes) continue;
+        const kvList = await this.listAppKv(app.id, app.dirPath);
+        const kv = {};
+        for (const item of kvList) {
+          const bytes = await this.fs.readBytes(item.path);
+          if (bytes) kv[item.key] = bytesToBase64(bytes);
+        }
+        wasmAppsBackup.push({
+          id: app.id,
+          entry: app.entry,
+          manifestJson: manifestText,
+          wasmBase64: bytesToBase64(wasmBytes),
+          kv,
+        });
       }
-      wasmAppsBackup.push({
-        id: app.id,
-        entry: app.entry,
-        manifestJson: manifestText,
-        wasmBase64: bytesToBase64(wasmBytes),
-        kv,
-      });
     }
 
     return {
-      format: BACKUP_FORMAT,
+      format: BACKUP_FORMAT_V2,
       exportedAt: new Date().toISOString(),
       includeCredentials: Boolean(includeCredentials),
+      options: {
+        includeCore: Boolean(includeCore),
+        includeReadingHistory: Boolean(includeReadingHistory),
+        includeProgress: Boolean(includeProgress),
+        includeWasmApps: Boolean(includeWasmApps),
+        includePlugins: Boolean(includePlugins),
+        includeCredentials: Boolean(includeCredentials),
+      },
       files,
       wasmApps: wasmAppsBackup,
     };
   }
 
   inspectBackup(backupObj) {
-    if (!backupObj || typeof backupObj !== "object" || backupObj.format !== BACKUP_FORMAT) {
-      throw new Error("Unsupported backup file format (expected crossdeck-sd-backup-v1).");
+    if (!backupObj || typeof backupObj !== "object" || !SUPPORTED_BACKUP_FORMATS.has(backupObj.format)) {
+      throw new Error(
+        `Unsupported backup file format (expected ${BACKUP_FORMAT_V2} or ${BACKUP_FORMAT_V1}).`
+      );
     }
     if (backupObj.files !== undefined && (backupObj.files === null || typeof backupObj.files !== "object" || Array.isArray(backupObj.files))) {
       throw new Error("Invalid backup: files must be an object.");
@@ -1049,9 +1189,20 @@ export class CrossDeckSdStore {
     }
     const rawFiles = backupObj.files || {};
     const validatedFiles = [];
+    const categories = {
+      core: 0,
+      bookmarks: 0,
+      clippings: 0,
+      readingSessions: 0,
+      progress: 0,
+      sidecars: 0,
+      plugins: 0,
+      credentials: 0,
+    };
     for (const [rawPath, entry] of Object.entries(rawFiles)) {
       const norm = normalizePath(rawPath);
-      if (!isAllowedBackupFilePath(norm)) {
+      const category = classifyBackupFilePath(norm);
+      if (!category) {
         throw new Error(`Refusing to restore unsafe path "${rawPath}" (not in CrossDeck backup allow-list).`);
       }
       if (!entry || typeof entry !== "object") {
@@ -1065,7 +1216,8 @@ export class CrossDeckSdStore {
         throw new Error(`Invalid backup data for "${norm}" (expected string).`);
       }
       const decodedBytes = enc === "base64" ? base64ToBytes(entry.data) : null;
-      validatedFiles.push({ path: norm, encoding: enc, data: entry.data, bytes: decodedBytes });
+      validatedFiles.push({ path: norm, encoding: enc, data: entry.data, bytes: decodedBytes, category });
+      categories[category]++;
     }
 
     const apps = Array.isArray(backupObj.wasmApps) ? backupObj.wasmApps : [];
@@ -1116,11 +1268,13 @@ export class CrossDeckSdStore {
     }
 
     return {
+      format: backupObj.format,
       exportedAt: backupObj.exportedAt || "Unknown",
       fileCount: validatedFiles.length,
       wasmAppCount: validatedApps.length,
       kvCount,
-      includesCredentials: Boolean(backupObj.includeCredentials),
+      categories,
+      includesCredentials: Boolean(backupObj.includeCredentials) || categories.credentials > 0,
       filePaths: validatedFiles.map((f) => f.path),
       _validatedFiles: validatedFiles,
       _validatedApps: validatedApps,
@@ -1153,7 +1307,13 @@ export class CrossDeckSdStore {
       }
     }
 
-    return { restoredFiles, restoredApps, restoredKv };
+    return {
+      format: plan.format,
+      restoredFiles,
+      restoredApps,
+      restoredKv,
+      categories: plan.categories,
+    };
   }
 }
 
