@@ -1,0 +1,9 @@
+{
+  "openEpubPath": "/Books/Moby Dick.epub",
+  "sleepLcgCount": 4,
+  "sleepLcgState": 1234,
+  "readerActivityLoadCount": 0,
+  "lastSleepFromReader": true,
+  "showBootScreen": true,
+  "upstreamSyncCursor": "cp-cursor-99"
+}

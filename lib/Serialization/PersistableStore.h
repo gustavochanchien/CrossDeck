@@ -55,6 +55,16 @@ class PersistableStoreBase {
   // Serializes doc and writes it to path (ensures /.crosspoint exists). Logs on failure.
   static bool writeDocToFile(const char* path, const JsonDocument& doc);
 
+  // Preloads an existing JSON object from path (bounded to 16 KB) into doc so
+  // stores that opt into preserveUnknownKeys retain unrecognized keys written
+  // by upstream CrossPoint or other forks across save round-trips. Clears doc
+  // if the file is missing, unreadable, oversized, or not a JSON object.
+  static void preloadExistingObject(const char* path, JsonDocument& doc);
+
+  // Opt-in flag overridden to true by stores that share JSON files with
+  // upstream CrossPoint or forks (e.g. settings.json, state.json).
+  static constexpr bool preserveUnknownKeys = false;
+
   // Reads path (recovering a sibling .bak if needed) and distinguishes missing
   // (first boot) from read/parse failure so callers never overwrite corrupt data.
   static ReadDocStatus readDocFromFileDetailed(const char* path, JsonDocument& doc);
@@ -116,6 +126,9 @@ class PersistableStore : public PersistableStoreBase {
       return false;
     }
     JsonDocument doc;
+    if constexpr (T::preserveUnknownKeys) {
+      preloadExistingObject(T::getFilePath(), doc);
+    }
     static_cast<const T*>(this)->toJson(doc);
     return writeDocToFile(T::getFilePath(), doc);
   }

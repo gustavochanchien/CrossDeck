@@ -27,6 +27,7 @@ class FavoriteBooksStore : public PersistableStore<FavoriteBooksStore> {
 
   enum class ToggleResult : uint8_t { Added, Removed, Full, Failed };
 
+  static constexpr bool preserveUnknownKeys = true;
   static const char* getFilePath() { return "/.crosspoint/favorites.json"; }
   void toJson(JsonDocument& doc) const;
   bool fromJson(JsonVariantConst doc);

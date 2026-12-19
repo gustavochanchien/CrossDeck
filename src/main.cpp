@@ -73,6 +73,7 @@
 #include "util/ButtonNavigator.h"
 #include "util/IdleWaitPolicy.h"
 #include "util/MidnightSleepSchedule.h"
+#include "util/MigrationBackup.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenshotUtil.h"
 #include "util/SlideSwitch.h"
@@ -906,6 +907,10 @@ void setup() {
   // After checkPanic() so a crash dump lands first; before any setup-time sleep.
   BootDiag::begin();
 
+  // Snapshot any pre-existing upstream CrossPoint / CrossInk metadata under
+  // /.crosspoint/ before APP_STATE or SETTINGS loads and upgrades shared files.
+  migrationBackup::ensurePreMigrationBackup();
+
   APP_STATE.loadFromFile();
   const bool isSleepWake = wakeupReason == HalGPIO::WakeupReason::PowerButton;
   const bool isPersistedSleepWake = isSleepWake && !APP_STATE.showBootScreen;
@@ -1158,6 +1163,7 @@ void setup() {
 }
 
 void reloadPersistedStores(const bool reloadAppState) {
+  const auto migration = migrationBackup::ensurePreMigrationBackup();
   if (reloadAppState) {
     APP_STATE.loadFromFile();
   }
@@ -1170,6 +1176,10 @@ void reloadPersistedStores(const bool reloadAppState) {
     if (Storage.rename(CrossPointSettings::getFilePath(), kCorruptSettingsPath)) {
       LOG_ERR("MAIN", "Unreadable settings.json preserved at %s; using defaults for this session", kCorruptSettingsPath);
     }
+    SETTINGS.setupCompleted = 1;
+  } else if (!migration.hasExistingSettingsJson && migration.hasExistingCrossPointMetadata) {
+    // Existing CrossPoint/fork SD card with recents/state/stats but no settings.json:
+    // skip the first-boot wizard so the user lands directly on Home with their library.
     SETTINGS.setupCompleted = 1;
   }
   APP_CONTROLS.loadFromFile();
