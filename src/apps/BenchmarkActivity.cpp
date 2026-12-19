@@ -13,6 +13,7 @@
 #include <HalStorage.h>
 #include <HalTiltSensor.h>
 
+#include <Memory.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -28,7 +29,8 @@ constexpr int OUTER_X = 32;
 constexpr unsigned long IMU_POLL_MS = 180;
 constexpr const char* DIAG_SD_TMP_PATH = "/.crossink/_diag_bench.tmp";
 constexpr uint32_t DIAG_SD_CHUNK_BYTES = 256;
-constexpr uint32_t DIAG_SD_CHUNKS = 64;  // 16 KB total, <= 256 B stack buffer
+constexpr uint32_t DIAG_SD_LARGE_CHUNK_BYTES = 4096;
+constexpr uint32_t DIAG_SD_CHUNKS = 64;  // 256 KB w/ 4 KB heap buf, or 16 KB stack fallback
 constexpr uint8_t kFrontlightSteps[5] = {0, 25, 50, 75, 100};
 
 const char* controllerFallbackName(const BoardConfig::DisplayController c) {
@@ -613,27 +615,41 @@ void BenchmarkActivity::runFullDiagnostic() {
   report.displayStatus = (report.fastAvgMs > 0 && report.fullMs > 0) ? bench::CheckStatus::Pass : bench::CheckStatus::Fail;
   yield();
 
-  // Step 4/5: SD Card 16 KB integrity & throughput test (<= 256 B stack buffer, always cleaned up)
+  // Step 4/5: SD Card 256 KB integrity, throughput & worst-stall latency test (always cleaned up)
   {
-    showProgress("Step 4/5 · SD Card I/O", "Writing & verifying 16 KB pattern on SD...", 85, false);
+    auto heapBuf = makeUniqueNoThrow<uint8_t[]>(DIAG_SD_LARGE_CHUNK_BYTES);
+    uint8_t stackBuf[DIAG_SD_CHUNK_BYTES];
+    uint8_t* const buf = heapBuf ? heapBuf.get() : stackBuf;
+    const uint32_t chunkBytes = heapBuf ? DIAG_SD_LARGE_CHUNK_BYTES : DIAG_SD_CHUNK_BYTES;
+    const uint32_t totalBytes = chunkBytes * DIAG_SD_CHUNKS;
+    report.sdTestKb = totalBytes / 1024u;
+    report.sdMaxStallMs = 0;
+
+    showProgress("Step 4/5 · SD Card Health", "Testing write/read speed, stalls & CRC...", 85, false);
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 
-    uint8_t buf[DIAG_SD_CHUNK_BYTES];
     bool sdOk = Storage.ensureDirectoryExists("/.crossink");
     if (sdOk) {
       HalFile wf;
       if (Storage.openFileForWrite("BENCH", DIAG_SD_TMP_PATH, wf)) {
         const unsigned long tw0 = micros();
+        uint32_t maxChunkUs = 0;
         for (uint32_t c = 0; c < DIAG_SD_CHUNKS && sdOk; ++c) {
-          for (uint32_t i = 0; i < DIAG_SD_CHUNK_BYTES; ++i) {
-            buf[i] = bench::diagPatternByte(c * DIAG_SD_CHUNK_BYTES + i);
+          for (uint32_t i = 0; i < chunkBytes; ++i) {
+            buf[i] = bench::diagPatternByte(c * chunkBytes + i);
           }
-          if (wf.write(buf, DIAG_SD_CHUNK_BYTES) != DIAG_SD_CHUNK_BYTES) sdOk = false;
+          const unsigned long cw0 = micros();
+          if (wf.write(buf, chunkBytes) != chunkBytes) sdOk = false;
+          const uint32_t cwUs = static_cast<uint32_t>(micros() - cw0);
+          if (cwUs > maxChunkUs) maxChunkUs = cwUs;
         }
         wf.flush();
         wf.close();
         const uint32_t wUs = static_cast<uint32_t>(std::max<unsigned long>(1, micros() - tw0));
-        if (sdOk) report.sdWriteKbps = bench::throughputKbps(DIAG_SD_CHUNK_BYTES * DIAG_SD_CHUNKS, wUs);
+        if (sdOk) {
+          report.sdWriteKbps = bench::throughputKbps(totalBytes, wUs);
+          report.sdMaxStallMs = (maxChunkUs + 500u) / 1000u;
+        }
       } else {
         sdOk = false;
       }
@@ -644,12 +660,12 @@ void BenchmarkActivity::runFullDiagnostic() {
       if (Storage.openFileForRead("BENCH", DIAG_SD_TMP_PATH, rf)) {
         const unsigned long tr0 = micros();
         for (uint32_t c = 0; c < DIAG_SD_CHUNKS && sdOk; ++c) {
-          if (rf.read(buf, DIAG_SD_CHUNK_BYTES) != static_cast<int>(DIAG_SD_CHUNK_BYTES)) {
+          if (rf.read(buf, chunkBytes) != static_cast<int>(chunkBytes)) {
             sdOk = false;
             break;
           }
-          for (uint32_t i = 0; i < DIAG_SD_CHUNK_BYTES; ++i) {
-            if (buf[i] != bench::diagPatternByte(c * DIAG_SD_CHUNK_BYTES + i)) {
+          for (uint32_t i = 0; i < chunkBytes; ++i) {
+            if (buf[i] != bench::diagPatternByte(c * chunkBytes + i)) {
               sdOk = false;
               break;
             }
@@ -657,14 +673,14 @@ void BenchmarkActivity::runFullDiagnostic() {
         }
         rf.close();
         const uint32_t rUs = static_cast<uint32_t>(std::max<unsigned long>(1, micros() - tr0));
-        if (sdOk) report.sdReadKbps = bench::throughputKbps(DIAG_SD_CHUNK_BYTES * DIAG_SD_CHUNKS, rUs);
+        if (sdOk) report.sdReadKbps = bench::throughputKbps(totalBytes, rUs);
       } else {
         sdOk = false;
       }
     }
 
     Storage.remove(DIAG_SD_TMP_PATH);
-    report.sdStatus = sdOk ? bench::CheckStatus::Pass : bench::CheckStatus::Fail;
+    report.sdStatus = bench::DiagReport::evaluateSdCard(sdOk, report.sdWriteKbps, report.sdMaxStallMs);
   }
   yield();
 
@@ -886,11 +902,12 @@ void BenchmarkActivity::renderDiagTab(const int tab) {
                   static_cast<unsigned>(report.maxBlockKb), static_cast<unsigned>(report.heapFragPct));
     drawCheckRow("Heap", line, report.heapStatus);
 
-    if (report.sdStatus == bench::CheckStatus::Pass) {
-      std::snprintf(line, sizeof(line), "W %u KB/s · R %u KB/s (16KB OK)", static_cast<unsigned>(report.sdWriteKbps),
-                    static_cast<unsigned>(report.sdReadKbps));
+    if (report.sdStatus == bench::CheckStatus::Pass || report.sdStatus == bench::CheckStatus::Warn) {
+      std::snprintf(line, sizeof(line), "W %u · R %u KB/s · %ums (%s)", static_cast<unsigned>(report.sdWriteKbps),
+                    static_cast<unsigned>(report.sdReadKbps), static_cast<unsigned>(report.sdMaxStallMs),
+                    report.sdStatus == bench::CheckStatus::Pass ? "Healthy" : "Slow");
     } else {
-      std::snprintf(line, sizeof(line), "16 KB read/write test failed");
+      std::snprintf(line, sizeof(line), "SD write/verify error (%u KB)", static_cast<unsigned>(report.sdTestKb));
     }
     drawCheckRow("SD Card", line, report.sdStatus);
 

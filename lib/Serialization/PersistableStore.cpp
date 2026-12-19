@@ -7,6 +7,24 @@
 #include <cstring>
 #include <limits>
 
+bool PersistableStoreBase::parseJson(JsonDocument& doc, const char* data, const size_t len) {
+  doc.clear();
+  if (!data || len == 0) return false;
+  return deserializeJson(doc, data, len) == DeserializationError::Ok;
+}
+
+size_t PersistableStoreBase::measureJsonDoc(const JsonDocument& doc) { return measureJson(doc); }
+
+void PersistableStoreBase::stringifyJson(const JsonDocument& doc, std::string& out) {
+  out.clear();
+  serializeJson(doc, out);
+}
+
+void PersistableStoreBase::stringifyJson(const JsonDocument& doc, String& out) {
+  out = "";
+  serializeJson(doc, out);
+}
+
 bool PersistableStoreBase::writeDocToFile(const char* path, const JsonDocument& doc) {
   if (doc.overflowed()) {
     LOG_ERR("PERSIST", "JSON document overflowed writing %s", path);

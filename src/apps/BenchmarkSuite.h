@@ -143,6 +143,8 @@ struct DiagReport {
   // SD card integrity & I/O speed
   uint32_t sdWriteKbps = 0;
   uint32_t sdReadKbps = 0;
+  uint32_t sdMaxStallMs = 0;
+  uint32_t sdTestKb = 0;
 
   // Sensor & subsystem snapshots
   int32_t imuMagMilliG = 0;
@@ -171,6 +173,12 @@ struct DiagReport {
   static CheckStatus evaluatePower(const uint16_t batteryPct, const bool usbConnected) {
     if (usbConnected || batteryPct >= 15u) return CheckStatus::Pass;
     return CheckStatus::Warn;
+  }
+
+  static CheckStatus evaluateSdCard(const bool ioOk, const uint32_t writeKbps, const uint32_t maxStallMs) {
+    if (!ioOk) return CheckStatus::Fail;
+    if (maxStallMs >= 250u || writeKbps < 100u) return CheckStatus::Warn;
+    return CheckStatus::Pass;
   }
 
   int countByStatus(const CheckStatus target) const {

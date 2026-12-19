@@ -25,10 +25,12 @@ target_compile_definitions(wasm3_host_test PUBLIC
 add_executable(AppPlatformTest
   AppPlatformTest.cpp
   ${REPO_ROOT}/src/apps/AppStore.cpp
+  ${REPO_ROOT}/lib/Serialization/PersistableStore.cpp
 )
 target_include_directories(AppPlatformTest PRIVATE
   stubs
   ${REPO_ROOT}/src
+  ${REPO_ROOT}/lib/Serialization
 )
 target_compile_definitions(AppPlatformTest PRIVATE
   CROSSINK_REPO_ROOT="${REPO_ROOT}"
