@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
@@ -70,11 +71,50 @@ void ZMachineActivity::ensureGamesSeeded() {
   Storage.ensureDirectoryExists(kGamesDir);
 
   if (!Storage.exists(kSeedMarker) && !Storage.exists(kStarterPath)) {
+    const std::string tmpPath = std::string(kStarterPath) + ".tmp";
     HalFile f;
-    if (Storage.openFileForWrite("ZMachine", kStarterPath, f)) {
-      f.write(zmachine::STARTER_Z3_STORY, zmachine::STARTER_Z3_SIZE);
+    if (Storage.openFileForWrite("ZMachine", tmpPath, f)) {
+      const size_t written = f.write(zmachine::STARTER_Z3_STORY, zmachine::STARTER_Z3_SIZE);
       f.close();
-      Storage.writeFile(kSeedMarker, String("1"));
+      if (written == zmachine::STARTER_Z3_SIZE && Storage.replaceFile(tmpPath.c_str(), kStarterPath)) {
+        Storage.writeFile(kSeedMarker, String("1"));
+      } else {
+        Storage.remove(tmpPath.c_str());
+      }
+    }
+    return;
+  }
+
+  // Non-destructively refresh an unmodified legacy starter story ("CrossInk Z-Machine v3")
+  // to the current CrossDeck branding without touching user-modified .z3 files.
+  if (Storage.exists(kStarterPath)) {
+    static constexpr size_t kLegacyBrandOffset = 0x0541;
+    static constexpr uint8_t kLegacyBrandBytes[17] = {
+        0x8e, 0x4e, 0x00, 0x13, 0xe5, 0x70, 0x92, 0x19, 0x0d,
+        0x3a, 0x6a, 0x03, 0x65, 0x2c, 0xbf, 0x94, 0xe5,
+    };
+    bool isLegacyBundled = false;
+    HalFile existing;
+    if (Storage.openFileForRead("ZMachine", kStarterPath, existing)) {
+      if (existing.size() == zmachine::STARTER_Z3_SIZE && existing.seek(kLegacyBrandOffset)) {
+        uint8_t probe[sizeof(kLegacyBrandBytes)] = {};
+        if (existing.read(probe, sizeof(probe)) == static_cast<int>(sizeof(probe)) &&
+            std::memcmp(probe, kLegacyBrandBytes, sizeof(probe)) == 0) {
+          isLegacyBundled = true;
+        }
+      }
+      existing.close();
+    }
+    if (isLegacyBundled) {
+      const std::string tmpPath = std::string(kStarterPath) + ".tmp";
+      HalFile f;
+      if (Storage.openFileForWrite("ZMachine", tmpPath, f)) {
+        const size_t written = f.write(zmachine::STARTER_Z3_STORY, zmachine::STARTER_Z3_SIZE);
+        f.close();
+        if (written != zmachine::STARTER_Z3_SIZE || !Storage.replaceFile(tmpPath.c_str(), kStarterPath)) {
+          Storage.remove(tmpPath.c_str());
+        }
+      }
     }
   }
 }

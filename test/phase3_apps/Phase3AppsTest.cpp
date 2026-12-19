@@ -122,6 +122,8 @@ TEST(ZMachineTest, StarterDontPanicFullPlaythroughAndSaveRestore) {
   ASSERT_EQ(vm.stepUntilInput(), zmachine::RunState::WaitingLine) << vm.errorMessage();
   std::string out = vm.outputBuffer();
   EXPECT_NE(out.find("DON'T PANIC"), std::string::npos) << out;
+  EXPECT_NE(out.find("CrossDeck Z-Machine v3"), std::string::npos) << out;
+  EXPECT_EQ(out.find("CrossInk"), std::string::npos) << out;
   EXPECT_NE(out.find("pitch dark"), std::string::npos) << out;
   vm.clearOutputBuffer();
 

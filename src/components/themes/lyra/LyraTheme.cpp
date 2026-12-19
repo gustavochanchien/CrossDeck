@@ -118,7 +118,6 @@ void LyraTheme::drawButtonHints(GfxRenderer& renderer, const char* btn1, const c
 
   const int pageHeight = renderer.getScreenHeight();
   constexpr int buttonWidth = 80;
-  constexpr int smallButtonHeight = 15;
   constexpr int buttonHeight = LyraMetrics::values.buttonHintsHeight;
   constexpr int buttonY = LyraMetrics::values.buttonHintsHeight;  // Distance from bottom
   // Keyed to the portrait panel width: the 528-wide X3 gets more spacing than
@@ -130,22 +129,15 @@ void LyraTheme::drawButtonHints(GfxRenderer& renderer, const char* btn1, const c
   const bool grayscale = renderer.getRenderMode() != GfxRenderer::BW && !renderer.grayPlanesAreAbsolute();
 
   for (int i = 0; i < 4; i++) {
-    const int x = buttonPositions[i];
+    // Only draw a pill when the slot has an active label; empty slots stay clear.
     if (labels[i] != nullptr && labels[i][0] != '\0') {
-      // Draw the filled background and border for a FULL-sized button
+      const int x = buttonPositions[i];
       renderer.fillRoundedRect(x, pageHeight - buttonY, buttonWidth, buttonHeight, cornerRadius,
                                grayscale ? Color::Black : Color::White);
       if (grayscale) continue;
       renderer.drawRoundedRect(x, pageHeight - buttonY, buttonWidth, buttonHeight, 1, cornerRadius, true, true, false,
                                false, true);
       drawHintLabel(renderer, SMALL_FONT_ID, labels[i], x, buttonWidth, pageHeight - buttonY, buttonHeight);
-    } else {
-      // Draw the filled background and border for a SMALL-sized button
-      renderer.fillRoundedRect(x, pageHeight - smallButtonHeight, buttonWidth, smallButtonHeight, cornerRadius,
-                               grayscale ? Color::Black : Color::White);
-      if (grayscale) continue;
-      renderer.drawRoundedRect(x, pageHeight - smallButtonHeight, buttonWidth, smallButtonHeight, 1, cornerRadius, true,
-                               true, false, false, true);
     }
   }
 
@@ -158,71 +150,68 @@ void LyraTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
   }
 
   const int screenWidth = renderer.getScreenWidth();
+  int viTop = 0, viRight = 0, viBottom = 0, viLeft = 0;
+  renderer.getOrientedViewableTRBL(&viTop, &viRight, &viBottom, &viLeft);
   constexpr int buttonWidth = LyraMetrics::values.sideButtonHintsWidth;  // Width on screen (height when rotated)
   constexpr int buttonHeight = 78;                                       // Height on screen (width when rotated)
-  constexpr int buttonMargin = 0;
+
+  auto drawRotatedOrGlyphLabel = [&](const int boxX, const int boxY, const char* label) {
+    const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
+    const int rawWidth = renderer.getTextWidth(SMALL_FONT_ID, label);
+    if (label[1] == '\0' && rawWidth <= buttonWidth - 2) {
+      // Draw single-character directional glyphs ("<", ">", "^", "v") upright
+      // so left/right arrows point horizontally instead of rotating 90 deg.
+      const int tx = boxX + (buttonWidth - rawWidth) / 2;
+      const int ty = boxY + (buttonHeight - textHeight) / 2;
+      renderer.drawText(SMALL_FONT_ID, tx, ty, label);
+      return;
+    }
+    const std::string fitted = renderer.truncatedText(SMALL_FONT_ID, label, buttonHeight - 8);
+    const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, fitted.c_str());
+    const int textX = boxX + std::max(0, (buttonWidth - textHeight) / 2);
+    renderer.drawTextRotated90CW(SMALL_FONT_ID, textX, boxY + (buttonHeight + textWidth) / 2, fitted.c_str());
+  };
 
   if (gpio.hasEdgeSideButtons()) {
     // Edge-button layout (X3, X4 Pro): Up on left side, Down on right side, positioned higher
     constexpr int x3ButtonY = 155;
-    auto drawEdgeLabel = [&](const int boxX, const char* label) {
-      const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, label);
-      const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
-      if (label[1] == '\0' && textWidth <= buttonWidth - 2) {
-        // Draw single-character directional glyphs ("<", ">", "^", "v") upright
-        // so left/right arrows point horizontally instead of rotating 90 deg.
-        const int tx = boxX + (buttonWidth - textWidth) / 2;
-        const int ty = x3ButtonY + (buttonHeight - textHeight) / 2;
-        renderer.drawText(SMALL_FONT_ID, tx, ty, label);
-      } else {
-        renderer.drawTextRotated90CW(SMALL_FONT_ID, boxX, x3ButtonY + (buttonHeight + textWidth) / 2, label);
-      }
-    };
+    const int leftX = viLeft;
+    const int rightX = screenWidth - viRight - buttonWidth;
 
     if (topBtn != nullptr && topBtn[0] != '\0') {
-      renderer.fillRoundedRect(buttonMargin, x3ButtonY, buttonWidth, buttonHeight, cornerRadius, Color::White);
-      renderer.drawRoundedRect(buttonMargin, x3ButtonY, buttonWidth, buttonHeight, 1, cornerRadius, false, true, false,
-                               true, true);
-      drawEdgeLabel(buttonMargin, topBtn);
+      renderer.fillRoundedRect(leftX, x3ButtonY, buttonWidth, buttonHeight, cornerRadius, false, true, false, true,
+                               Color::White);
+      renderer.drawRoundedRect(leftX, x3ButtonY, buttonWidth, buttonHeight, 1, cornerRadius, false, true, false, true,
+                               true);
+      // Extend top/bottom strokes to the flush left edge (drawRoundedRect insets both ends by cornerRadius).
+      renderer.fillRect(leftX, x3ButtonY, cornerRadius, 1, true);
+      renderer.fillRect(leftX, x3ButtonY + buttonHeight - 1, cornerRadius, 1, true);
+      drawRotatedOrGlyphLabel(leftX, x3ButtonY, topBtn);
     }
 
     if (bottomBtn != nullptr && bottomBtn[0] != '\0') {
-      const int rightX = screenWidth - buttonWidth;
-      renderer.fillRoundedRect(rightX, x3ButtonY, buttonWidth, buttonHeight, cornerRadius, Color::White);
+      renderer.fillRoundedRect(rightX, x3ButtonY, buttonWidth, buttonHeight, cornerRadius, true, false, true, false,
+                               Color::White);
       renderer.drawRoundedRect(rightX, x3ButtonY, buttonWidth, buttonHeight, 1, cornerRadius, true, false, true, false,
                                true);
-      drawEdgeLabel(rightX, bottomBtn);
+      // Extend top/bottom strokes to the flush right edge.
+      renderer.fillRect(rightX + buttonWidth - cornerRadius, x3ButtonY, cornerRadius, 1, true);
+      renderer.fillRect(rightX + buttonWidth - cornerRadius, x3ButtonY + buttonHeight - 1, cornerRadius, 1, true);
+      drawRotatedOrGlyphLabel(rightX, x3ButtonY, bottomBtn);
     }
   } else {
     // X4 layout: Both buttons stacked on right side
     const char* labels[] = {topBtn, bottomBtn};
-    const int x = screenWidth - buttonWidth;
-
-    if (topBtn != nullptr && topBtn[0] != '\0') {
-      renderer.fillRoundedRect(x, topHintButtonY, buttonWidth, buttonHeight, cornerRadius, Color::White);
-      renderer.drawRoundedRect(x, topHintButtonY, buttonWidth, buttonHeight, 1, cornerRadius, true, false, true, false,
-                               true);
-    }
-
-    if (bottomBtn != nullptr && bottomBtn[0] != '\0') {
-      renderer.fillRoundedRect(x, topHintButtonY + buttonHeight + 5, buttonWidth, buttonHeight, cornerRadius,
-                               Color::White);
-      renderer.drawRoundedRect(x, topHintButtonY + buttonHeight + 5, buttonWidth, buttonHeight, 1, cornerRadius, true,
-                               false, true, false, true);
-    }
+    const int x = screenWidth - viRight - buttonWidth;
 
     for (int i = 0; i < 2; i++) {
       if (labels[i] != nullptr && labels[i][0] != '\0') {
         const int y = topHintButtonY + i * (buttonHeight + 5);
-        const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, labels[i]);
-        const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
-        if (labels[i][1] == '\0' && textWidth <= buttonWidth - 2) {
-          const int tx = x + (buttonWidth - textWidth) / 2;
-          const int ty = y + (buttonHeight - textHeight) / 2;
-          renderer.drawText(SMALL_FONT_ID, tx, ty, labels[i]);
-        } else {
-          renderer.drawTextRotated90CW(SMALL_FONT_ID, x, y + (buttonHeight + textWidth) / 2, labels[i]);
-        }
+        renderer.fillRoundedRect(x, y, buttonWidth, buttonHeight, cornerRadius, true, false, true, false, Color::White);
+        renderer.drawRoundedRect(x, y, buttonWidth, buttonHeight, 1, cornerRadius, true, false, true, false, true);
+        renderer.fillRect(x + buttonWidth - cornerRadius, y, cornerRadius, 1, true);
+        renderer.fillRect(x + buttonWidth - cornerRadius, y + buttonHeight - 1, cornerRadius, 1, true);
+        drawRotatedOrGlyphLabel(x, y, labels[i]);
       }
     }
   }
