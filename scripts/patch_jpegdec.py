@@ -25,17 +25,30 @@ import sys
 PATCH_DIR = os.path.join(env["PROJECT_DIR"], "scripts", "jpegdec_patches")  # noqa: F821
 
 
-def patch_jpegdec(env):
-    libdeps_dir = os.path.join(env["PROJECT_DIR"], ".pio", "libdeps")
-    if not os.path.isdir(libdeps_dir):
+def patch_jpegdec(env, require_found=False):
+    libdeps_dir = env.subst("$PROJECT_LIBDEPS_DIR")
+    pio_env = env.subst("$PIOENV")
+    jpeg_dir = os.path.join(libdeps_dir, pio_env, "JPEGDEC")
+    if not os.path.isdir(jpeg_dir):
+        if require_found:
+            sys.stderr.write(
+                "ERROR: JPEGDEC libdep directory not found at %s -- aborting build\n" % jpeg_dir
+            )
+            raise SystemExit(1)
         return
+    if not os.path.isdir(os.path.join(jpeg_dir, ".git")):
+        sys.stderr.write(
+            "ERROR: JPEGDEC at %s has no .git metadata -- cannot verify/apply safety patches\n"
+            % jpeg_dir
+        )
+        raise SystemExit(1)
     patches = _patch_files()
-    for env_dir in os.listdir(libdeps_dir):
-        jpeg_dir = os.path.join(libdeps_dir, env_dir, "JPEGDEC")
-        if not os.path.isdir(os.path.join(jpeg_dir, ".git")):
-            continue
-        for patch in patches:
-            _apply_one(jpeg_dir, patch)
+    for patch in patches:
+        _apply_one(jpeg_dir, patch)
+
+
+def _patch_jpegdec_before_link(source, target, env):
+    patch_jpegdec(env, require_found=True)
 
 
 def _patch_files():
@@ -89,4 +102,5 @@ def _git_apply_succeeds(jpeg_dir, patch_path, *, reverse):
     ).returncode == 0
 
 
-patch_jpegdec(env)  # noqa: F821
+patch_jpegdec(env, require_found=False)  # noqa: F821
+env.AddPreAction("$BUILD_DIR/${PROGNAME}.elf", _patch_jpegdec_before_link)  # noqa: F821

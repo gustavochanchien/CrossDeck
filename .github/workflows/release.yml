@@ -22,13 +22,21 @@ jobs:
       tag: ${{ steps.ver.outputs.tag }}
     steps:
       - id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            RAW="${{ inputs.version }}"
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            RAW="$INPUT_VERSION"
           else
             RAW="${GITHUB_REF_NAME}"
           fi
           VERSION="${RAW#v}"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][A-Za-z0-9.]+)?$'; then
+            echo "ERROR: invalid release version '$VERSION'" >&2
+            exit 1
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "tag=v$VERSION" >> "$GITHUB_OUTPUT"
 
@@ -90,16 +98,31 @@ jobs:
           sed -i "/^\[crosspoint\]$/,/^\[/s/^version = .*/version = $RELEASE_VERSION/" platformio.ini
 
       - name: Build CrossDeck (${{ matrix.env }})
+        env:
+          PIO_ENV: ${{ matrix.env }}
+          FIRMWARE_NAME: ${{ matrix.firmware }}
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
         run: |
           set -euo pipefail
-          pio run -e ${{ matrix.env }}
-          cp ".pio/build/${{ matrix.env }}/firmware.bin" "${{ matrix.firmware }}-v${{ needs.resolve-version.outputs.version }}.bin"
+          pio run -e "$PIO_ENV"
+          cp ".pio/build/${PIO_ENV}/firmware.bin" "${FIRMWARE_NAME}-v${RELEASE_VERSION}.bin"
+          if [ "$PIO_ENV" = "gh_release" ]; then
+            python3 scripts/build_release_license.py --env "$PIO_ENV" --output "LICENSE-NOTICES-v${RELEASE_VERSION}.txt"
+          fi
 
       - name: Upload firmware artifact
         uses: actions/upload-artifact@v6
         with:
           name: ${{ matrix.firmware }}
           path: ${{ matrix.firmware }}-v${{ needs.resolve-version.outputs.version }}.bin
+          if-no-files-found: error
+
+      - name: Upload license notices
+        if: matrix.env == 'gh_release'
+        uses: actions/upload-artifact@v6
+        with:
+          name: license-notices
+          path: LICENSE-NOTICES-v${{ needs.resolve-version.outputs.version }}.txt
           if-no-files-found: error
 
   publish:
@@ -131,8 +154,17 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.resolve-version.outputs.tag }}
         run: |
           gh release create "$TAG" release-assets/* \
             --title "CrossDeck $TAG" \
             --generate-notes
+
+  refresh-pages:
+    needs: [publish]
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/pages.yml

@@ -220,12 +220,17 @@ def main():
     original_ref = git_current_ref()
     print(f"[info] Will restore to '{original_ref}' when finished.", file=sys.stderr)
 
-    stash_needed = False
+    stash_created = False
+    stash_sha = None
     status = run(["git", "status", "--porcelain"]).stdout.strip()
     if status:
+        before_stash = run(["git", "rev-parse", "--verify", "--quiet", "refs/stash"], check=False).stdout.strip()
         print("[info] Stashing uncommitted changes...", file=sys.stderr)
-        run(["git", "stash", "push", "-m", "firmware_size_history auto-stash"])
-        stash_needed = True
+        run(["git", "stash", "push", "-u", "-m", "firmware_size_history auto-stash"])
+        after_stash = run(["git", "rev-parse", "--verify", "--quiet", "refs/stash"], check=False).stdout.strip()
+        if after_stash and after_stash != before_stash:
+            stash_created = True
+            stash_sha = after_stash
 
     print(f"[info] Building {desc}...", file=sys.stderr)
 
@@ -240,6 +245,7 @@ def main():
             print(f"\n[{label}] {short} {title}", file=sys.stderr)
 
             git_checkout(sha)
+            run(["git", "submodule", "update", "--init", "--recursive"], check=False)
 
             print(f"  Building (env: {args.env})...", file=sys.stderr)
             rc, output = build_firmware(args.env)
@@ -266,9 +272,14 @@ def main():
     finally:
         print(f"\n[info] Restoring '{original_ref}'...", file=sys.stderr)
         run(["git", "checkout", original_ref], check=False)
-        if stash_needed:
-            print("[info] Restoring stashed changes...", file=sys.stderr)
-            run(["git", "stash", "pop"], check=False)
+        run(["git", "submodule", "update", "--init", "--recursive"], check=False)
+        if stash_created and stash_sha:
+            current_top = run(["git", "rev-parse", "--verify", "--quiet", "refs/stash"], check=False).stdout.strip()
+            if current_top == stash_sha:
+                print("[info] Restoring stashed changes...", file=sys.stderr)
+                run(["git", "stash", "pop"], check=False)
+            else:
+                print(f"[warn] Stash stack changed; apply {stash_sha} manually.", file=sys.stderr)
 
     # Build result rows with deltas
     rows = []
