@@ -50,4 +50,8 @@ bool syncNow(uint32_t timeoutMs);
 // an expiry. Callers enforcing a date fail closed on 0.
 int64_t trustedNow();
 
+// Explicitly reset (or lower) the persisted floor during a user-initiated
+// clock/recovery action. Pass 0 to clear the persisted floor completely.
+void resetFloor(int64_t newFloor = 0);
+
 }  // namespace trustedtime

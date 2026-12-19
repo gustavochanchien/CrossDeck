@@ -9,22 +9,12 @@
 #include <cstdlib>
 #include <ctime>
 
+#include "TrustedTimePolicy.h"
+
 namespace trustedtime {
 
 namespace {
 
-// Below this the clock was obviously never set (2025-01-01 UTC).
-constexpr int64_t MIN_VALID_EPOCH = 1735689600LL;
-// Above this a value is a fault, not a date (2100-01-01 UTC). Every supported
-// RTC chip stops at 2099, so anything past this is a dead battery or a corrupt read --
-// and the floor never lowers again, so adopting one would lock every real clock
-// out from then on.
-constexpr int64_t MAX_VALID_EPOCH = 4102444800LL;
-// How far ahead of the persisted floor an RTC may read. A chip whose calendar is
-// a year past what we have already trusted is faulty rather than right, and the
-// days either side cover a long power-off: past this the clock stays on the
-// floor until SNTP answers.
-constexpr int64_t MAX_RTC_LEAD_SECS = 31536000LL;
 // NVS wear guard: only rewrite the floor when it moved by at least this much.
 constexpr int64_t MIN_ADVANCE_SECS = 60;
 
@@ -79,7 +69,7 @@ void configureSntp() {
 void init() {
   sntp_set_time_sync_notification_cb(&onTimeSynced);
   const int64_t floor = readFloor();
-  if (floor < MIN_VALID_EPOCH) return;
+  if (!isPlausibleEpoch(floor)) return;
   raiseFloor(floor);
   if (static_cast<int64_t>(time(nullptr)) < floor) {
     // Cold boot reset the clock; resume from the floor so time keeps moving
@@ -92,30 +82,33 @@ void init() {
 
 void note() {
   const int64_t now = static_cast<int64_t>(time(nullptr));
-  if (now < MIN_VALID_EPOCH) return;
+  const int64_t stored = readFloor();
+  if (!isAcceptableEpochForFloor(now, stored)) {
+    LOG_ERR("TIME", "Ignoring implausible clock reading %lld (floor %lld)", static_cast<long long>(now),
+            static_cast<long long>(stored));
+    return;
+  }
   raiseFloor(now);
-  if (now - readFloor() >= MIN_ADVANCE_SECS) writeFloor(now);
+  if (now - stored >= MIN_ADVANCE_SECS) writeFloor(now);
 }
 
 void adopt(const int64_t epoch) {
-  // Out of range: leave the clock and the floor exactly as they are.
-  if (epoch < MIN_VALID_EPOCH || epoch > MAX_VALID_EPOCH) return;
   // Compared against the persisted floor, not the in-RAM one: boot calls this
   // before init(), so the in-RAM floor is still empty and the persisted value is
   // the only record of a time this device has already lived through.
   const int64_t stored = readFloor();
-  if (stored >= MIN_VALID_EPOCH && epoch - stored > MAX_RTC_LEAD_SECS) return;
+  if (!isAcceptableEpochForFloor(epoch, stored)) return;
   // Deep sleep keeps the system clock, so a wake arrives with a live clock and
   // an empty floor while the RTC may be the older reading: whichever is newer
   // wins, and only inside the supported window.
   const int64_t now = static_cast<int64_t>(time(nullptr));
-  const bool nowPlausible = now >= MIN_VALID_EPOCH && now <= MAX_VALID_EPOCH;
+  const bool nowPlausible = isAcceptableEpochForFloor(now, stored);
   const int64_t candidate = nowPlausible && now > epoch ? now : epoch;
   if (candidate < raiseFloor(0)) return;  // never rewind below a time we already trust
   raiseFloor(candidate);
   timeval tv = {static_cast<time_t>(candidate), 0};
   settimeofday(&tv, nullptr);
-  if (candidate - readFloor() >= MIN_ADVANCE_SECS) writeFloor(candidate);
+  if (candidate - stored >= MIN_ADVANCE_SECS) writeFloor(candidate);
 }
 
 void startSync() {
@@ -137,9 +130,19 @@ bool syncNow(const uint32_t timeoutMs) {
 
 int64_t trustedNow() {
   const int64_t now = static_cast<int64_t>(time(nullptr));
+  const int64_t currentFloor = raiseFloor(0);
+  const int64_t candidate = isAcceptableEpochForFloor(now, currentFloor) ? now : 0;
   // Never earlier than a time already seen; 0 while neither is trustworthy.
-  const int64_t floor = raiseFloor(now >= MIN_VALID_EPOCH ? now : 0);
-  return floor >= MIN_VALID_EPOCH ? floor : 0;
+  const int64_t floor = raiseFloor(candidate);
+  return isPlausibleEpoch(floor) ? floor : 0;
+}
+
+void resetFloor(const int64_t newFloor) {
+  const int64_t sanitized = isPlausibleEpoch(newFloor) ? newFloor : 0;
+  portENTER_CRITICAL(&ramFloorLock);
+  ramFloor = sanitized;
+  portEXIT_CRITICAL(&ramFloorLock);
+  writeFloor(sanitized);
 }
 
 }  // namespace trustedtime
