@@ -3,6 +3,8 @@
 import assert from "node:assert/strict";
 import {
   BACKUP_FORMAT,
+  BACKUP_FORMAT_V1,
+  BACKUP_FORMAT_V2,
   BrowserFsAdapter,
   CorruptStoreError,
   CrossDeckSdStore,
@@ -288,4 +290,91 @@ console.log("PASS: Exact dirPath uninstall and non-NotFound error propagation");
   assert.equal(await targetFs.exists("/.crosspoint/settings.json"), false);
 }
 console.log("PASS: opds.json credential exclusion and pre-write restore validation");
+
+// 12. Issue #63: Lossless Backup v2 (bookmarks, clippings, reading_sessions.jsonl, progress.bin,
+//     *.meta.json sidecars, SD plugins w/ token exclusion, category toggles, and v1 compatibility)
+{
+  const v2Fs = new MemoryDirectoryAdapter("Lossless-V2-SD");
+  const v2Store = new CrossDeckSdStore(v2Fs);
+  await v2Store.writeJson("/.crosspoint/settings.json", { uiTheme: 5, fontSize: 16 });
+  await v2Store.writeJson("/.crosspoint/favorites.json", { books: [{ path: "/Books/Dune.epub", title: "Dune" }] });
+  await v2Fs.writeText("/.crosspoint/reading_sessions.jsonl", '{"doc":"0123456789abcdef0123456789abcdef","secs":600}\n');
+  await v2Fs.writeText("/.crosspoint/bookmarks/dune.json", '{"bookmarks":[12,45]}');
+  await v2Fs.writeText("/.crosspoint/clippings/dune.json", '{"clippings":[{"text":"Fear is the mind-killer"}]}');
+  const progressBytes = new Uint8Array([0x03, 0x00, 0x11, 0x00, 0x20, 0x00]);
+  await v2Fs.writeBytes("/.crosspoint/epub_12345/progress.bin", progressBytes);
+  await v2Fs.writeText("/Books/Dune.epub.meta.json", '{"kosync_doc_id":"0123456789abcdef0123456789abcdef"}');
+  await v2Fs.writeText("/.crosspoint/plugins/sync/plugin.lua", "return { name = 'sync' }");
+  await v2Fs.writeText("/.crosspoint/plugins/sync/auth_token.json", '{"token":"top-secret"}');
+  await v2Fs.writeText("/plugins/custom/config.json", '{"enabled":true}');
+  await v2Fs.writeText("/.crosspoint/lcp_passphrases.json", '{"entries":[]}');
+
+  const expNoCreds = await v2Store.exportBackup({ includeCredentials: false });
+  assert.equal(expNoCreds.format, BACKUP_FORMAT_V2);
+  assert.ok(expNoCreds.files["/.crosspoint/favorites.json"]);
+  assert.ok(expNoCreds.files["/.crosspoint/reading_sessions.jsonl"]);
+  assert.ok(expNoCreds.files["/.crosspoint/bookmarks/dune.json"]);
+  assert.ok(expNoCreds.files["/.crosspoint/clippings/dune.json"]);
+  assert.equal(expNoCreds.files["/.crosspoint/epub_12345/progress.bin"]?.encoding, "base64");
+  assert.ok(expNoCreds.files["/Books/Dune.epub.meta.json"]);
+  assert.ok(expNoCreds.files["/.crosspoint/plugins/sync/plugin.lua"]);
+  assert.ok(expNoCreds.files["/plugins/custom/config.json"]);
+  assert.equal(expNoCreds.files["/.crosspoint/plugins/sync/auth_token.json"], undefined);
+  assert.equal(expNoCreds.files["/.crosspoint/lcp_passphrases.json"], undefined);
+
+  const summary = v2Store.inspectBackup(expNoCreds);
+  assert.equal(summary.format, BACKUP_FORMAT_V2);
+  assert.equal(summary.categories.bookmarks, 1);
+  assert.equal(summary.categories.clippings, 1);
+  assert.equal(summary.categories.readingSessions, 1);
+  assert.equal(summary.categories.progress, 1);
+  assert.equal(summary.categories.sidecars, 1);
+  assert.equal(summary.categories.plugins, 2);
+  assert.equal(summary.categories.credentials, 0);
+
+  // Restore onto a fresh FAT32 SD card and verify lossless byte-for-byte round-trip
+  const freshV2Fs = new MemoryDirectoryAdapter("Fresh-V2-SD");
+  const freshV2Store = new CrossDeckSdStore(freshV2Fs);
+  const resV2 = await freshV2Store.restoreBackup(expNoCreds);
+  assert.equal(resV2.format, BACKUP_FORMAT_V2);
+  assert.deepEqual(await freshV2Fs.readBytes("/.crosspoint/epub_12345/progress.bin"), progressBytes);
+  assert.equal(await freshV2Fs.readText("/Books/Dune.epub.meta.json"), '{"kosync_doc_id":"0123456789abcdef0123456789abcdef"}');
+  assert.equal(await freshV2Fs.readText("/.crosspoint/plugins/sync/plugin.lua"), "return { name = 'sync' }");
+  assert.equal(await freshV2Fs.exists("/.crosspoint/plugins/sync/auth_token.json"), false);
+
+  // With includeCredentials: true, plugin token and lcp_passphrases are included
+  const expWithCreds = await v2Store.exportBackup({ includeCredentials: true });
+  assert.ok(expWithCreds.files["/.crosspoint/plugins/sync/auth_token.json"]);
+  assert.ok(expWithCreds.files["/.crosspoint/lcp_passphrases.json"]);
+  assert.equal(v2Store.inspectBackup(expWithCreds).categories.credentials, 2);
+
+  // Category toggles exclude disabled groups
+  const coreOnly = await v2Store.exportBackup({
+    includeCore: true,
+    includeReadingHistory: false,
+    includeProgress: false,
+    includeWasmApps: false,
+    includePlugins: false,
+    includeCredentials: false,
+  });
+  assert.equal(coreOnly.files["/.crosspoint/bookmarks/dune.json"], undefined);
+  assert.equal(coreOnly.files["/.crosspoint/plugins/sync/plugin.lua"], undefined);
+  assert.ok(coreOnly.files["/.crosspoint/settings.json"]);
+
+  // Legacy v1 archives remain 100% restorable
+  const v1Archive = {
+    format: BACKUP_FORMAT_V1,
+    exportedAt: "2026-12-01T00:00:00.000Z",
+    includeCredentials: false,
+    files: { "/.crosspoint/settings.json": { encoding: "utf8", data: '{"uiTheme":1}' } },
+    wasmApps: [],
+  };
+  const v1Fs = new MemoryDirectoryAdapter("V1-Target");
+  const v1Store = new CrossDeckSdStore(v1Fs);
+  const v1Res = await v1Store.restoreBackup(v1Archive);
+  assert.equal(v1Res.format, BACKUP_FORMAT_V1);
+  assert.equal(v1Res.restoredFiles, 1);
+  assert.equal((await v1Store.loadSettings()).data.uiTheme, 1);
+}
+console.log("PASS: Lossless Backup v2 export/restore, token exclusion, toggles, and v1 backward compatibility");
 console.log("ALL CrossDeck SD Manager tests PASSED.");
