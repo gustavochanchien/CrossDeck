@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <PersistableStore.h>
 
 #include <algorithm>
 #include <cctype>
@@ -110,27 +111,30 @@ bool AppUserConfig::movePinned(const std::string& id, const int delta) {
 
 bool parseWasmManifestJson(const std::string& jsonText, const std::string& folderId, WasmAppManifest& out) {
   JsonDocument doc;
-  if (deserializeJson(doc, jsonText) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+  if (!PersistableStoreBase::parseJson(doc, jsonText.c_str(), jsonText.size()) || !doc.is<JsonObject>()) {
     return false;
   }
 
-  const std::string rawId = doc["id"] | folderId;
+  const char* rawIdStr = doc["id"] | "";
+  const std::string rawId = rawIdStr[0] ? std::string(rawIdStr) : folderId;
   out.id = sanitizeAppId(rawId.empty() ? folderId : rawId);
-  out.name = doc["name"] | out.id;
+  const char* nameStr = doc["name"] | "";
+  out.name = nameStr[0] ? std::string(nameStr) : out.id;
   if (out.name.empty()) out.name = out.id;
   if (out.name.size() > 36) out.name.resize(36);
 
-  out.subtitle = doc["subtitle"] | (doc["description"] | std::string("WASM App"));
+  const char* subStr = doc["subtitle"] | (doc["description"] | "WASM App");
+  out.subtitle = subStr;
   if (out.subtitle.size() > 64) out.subtitle.resize(64);
 
-  out.author = doc["author"] | std::string("");
+  out.author = doc["author"] | "";
   if (out.author.size() > 36) out.author.resize(36);
 
-  out.version = doc["version"] | std::string("1.0");
+  out.version = doc["version"] | "1.0";
   if (out.version.size() > 16) out.version.resize(16);
 
-  out.category = parseCategory(doc["category"] | std::string("wasm"));
-  const std::string entry = doc["entry"] | std::string("app.wasm");
+  out.category = parseCategory(doc["category"] | "wasm");
+  const std::string entry = doc["entry"] | "app.wasm";
   if (!isSafeRelativeFile(entry)) return false;
   out.entry = entry;
   out.wasmPath = wasmAppDir(folderId.empty() ? out.id : sanitizeAppId(folderId)) + "/" + out.entry;
@@ -144,7 +148,7 @@ bool loadAppConfig(AppUserConfig& out) {
   if (!Storage.readFileToString("APPS", APPS_CONFIG_FILE, 8192, raw) || raw.empty()) return false;
 
   JsonDocument doc;
-  if (deserializeJson(doc, raw) != DeserializationError::Ok || !doc.is<JsonObject>()) return false;
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size()) || !doc.is<JsonObject>()) return false;
 
   if (doc["disabled"].is<JsonArrayConst>()) {
     for (JsonVariantConst v : doc["disabled"].as<JsonArrayConst>()) {
@@ -158,7 +162,7 @@ bool loadAppConfig(AppUserConfig& out) {
       if (s && s[0]) out.pinnedOrder.emplace_back(s);
     }
   }
-  out.activeWidgetId = doc["activeWidget"] | std::string("");
+  out.activeWidgetId = doc["activeWidget"] | "";
   out.compactDrawer = doc["compactDrawer"] | true;
   return true;
 }
@@ -174,7 +178,7 @@ bool saveAppConfig(const AppUserConfig& cfg) {
   doc["compactDrawer"] = cfg.compactDrawer;
 
   std::string json;
-  serializeJson(doc, json);
+  PersistableStoreBase::stringifyJson(doc, json);
   return Storage.writeFile(APPS_CONFIG_FILE, String(json.c_str()));
 }
 

@@ -52,6 +52,13 @@ class PersistableStoreBase {
   // instead of instantiating serializeJson/deserializeJson in their own TU —
   // that per-TU duplication is exactly what this class exists to prevent.
 
+  // Centralized JSON parse/serialize helpers so individual stores do not
+  // instantiate duplicate ArduinoJson parser/serializer templates per TU.
+  static bool parseJson(JsonDocument& doc, const char* data, size_t len);
+  static size_t measureJsonDoc(const JsonDocument& doc);
+  static void stringifyJson(const JsonDocument& doc, std::string& out);
+  static void stringifyJson(const JsonDocument& doc, String& out);
+
   // Serializes doc and writes it to path (ensures /.crosspoint exists). Logs on failure.
   static bool writeDocToFile(const char* path, const JsonDocument& doc);
 

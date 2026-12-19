@@ -3,12 +3,51 @@
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <I18n.h>
+#include <LibraryBuilder.h>
 #include <Logging.h>
 
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
+
+namespace {
+// Clears a single book cache directory while preserving its small progress.bin
+// so clearing book layout/cover caches never wipes the user's reading position.
+bool clearBookCachePreservingProgress(const char* dirPath) {
+  char progPath[160];
+  std::snprintf(progPath, sizeof(progPath), "%s/progress.bin", dirPath);
+  uint8_t savedProgress[16] = {};
+  size_t savedLen = 0;
+  HalFile pf;
+  if (Storage.openFileForRead("CLEAR_CACHE", progPath, pf)) {
+    const int n = pf.read(savedProgress, sizeof(savedProgress));
+    if (n > 0 && n <= static_cast<int>(sizeof(savedProgress))) {
+      savedLen = static_cast<size_t>(n);
+    }
+    pf.close();
+  }
+
+  if (!Storage.removeDir(dirPath)) {
+    return false;
+  }
+
+  if (savedLen > 0) {
+    Storage.mkdir(dirPath);
+    char tmpPath[168];
+    std::snprintf(tmpPath, sizeof(tmpPath), "%s.tmp", progPath);
+    HalFile out;
+    if (Storage.openFileForWrite("CLEAR_CACHE", tmpPath, out)) {
+      const size_t wrote = out.write(savedProgress, savedLen);
+      const bool closed = out.close();
+      if (wrote != savedLen || !closed || !Storage.replaceFile(tmpPath, progPath)) {
+        Storage.remove(tmpPath);
+      }
+    }
+  }
+  return true;
+}
+}  // namespace
 
 void ClearCacheActivity::onEnter() {
   Activity::onEnter();
@@ -103,14 +142,16 @@ void ClearCacheActivity::clearCache() {
     file.getName(name, sizeof(name));
     String itemName(name);
 
-    // Only delete directories matching known book cache names.
+    // Only clear regenerable book cache directories (epub_*, txt_*, xtc_*, fb2_*);
+    // never touch settings.json, wifi.json, bookmarks/, clippings/, reading_sessions.jsonl,
+    // plugins/, or /.crossink/. Preserve progress.bin inside each cache directory.
     if (file.isDirectory() && isBookCacheDirectoryName(itemName.c_str())) {
       String fullPath = "/.crosspoint/" + itemName;
       LOG_DBG("CLEAR_CACHE", "Removing cache: %s", fullPath.c_str());
 
       file.close();  // Close before attempting to delete
 
-      if (Storage.removeDir(fullPath.c_str())) {
+      if (clearBookCachePreservingProgress(fullPath.c_str())) {
         clearedCount++;
       } else {
         LOG_ERR("CLEAR_CACHE", "Failed to remove: %s", fullPath.c_str());
@@ -121,6 +162,7 @@ void ClearCacheActivity::clearCache() {
     }
   }
   root.close();
+  library::markLibraryIndexDirty();
 
   LOG_DBG("CLEAR_CACHE", "Cache cleared: %d removed, %d failed", clearedCount, failedCount);
 

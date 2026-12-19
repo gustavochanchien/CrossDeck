@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <PersistableStore.h>
 
 #include <cstring>
 
@@ -132,7 +133,7 @@ bool AppControlsStore::loadFromFile() {
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, raw) != DeserializationError::Ok) {
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size())) {
     LOG_ERR("CTRL", "Failed parsing app_controls.json");
     return false;
   }
@@ -185,7 +186,7 @@ bool AppControlsStore::saveToFile() const {
   }
 
   std::string out;
-  serializeJson(doc, out);
+  PersistableStoreBase::stringifyJson(doc, out);
 
   HalFile f;
   if (!Storage.openFileForWrite("CTRL", kTmpPath, f)) {

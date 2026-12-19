@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <HalStorage.h>
+#include <PersistableStore.h>
 
 #include <algorithm>
 #include <cctype>
@@ -81,16 +82,18 @@ bool loadItems(std::vector<QrItem>& out) {
     return false;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, raw.c_str(), raw.size()) != DeserializationError::Ok || !doc.is<JsonArray>()) {
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size()) || !doc.is<JsonArray>()) {
     return false;
   }
   for (JsonObjectConst o : doc.as<JsonArrayConst>()) {
     if (out.size() >= MAX_QR_ITEMS) break;
     QrItem item;
-    item.id = sanitizeQrId(o["id"] | (o["label"] | std::string("")));
-    item.label = o["label"] | item.id;
-    item.category = o["category"] | std::string("text");
-    item.payload = o["payload"] | std::string("");
+    const char* rawLabel = o["label"] | "";
+    const char* rawId = o["id"] | rawLabel;
+    item.id = sanitizeQrId(rawId);
+    item.label = rawLabel[0] ? std::string(rawLabel) : item.id;
+    item.category = o["category"] | "text";
+    item.payload = o["payload"] | "";
     item.pinned = o["pinned"] | false;
     if (item.label.size() > 40) item.label.resize(40);
     if (item.category.size() > 16) item.category.resize(16);
@@ -118,10 +121,10 @@ bool saveItems(const std::vector<QrItem>& items) {
     count++;
   }
   if (doc.overflowed()) return false;
-  const size_t expectedLen = measureJson(doc);
+  const size_t expectedLen = PersistableStoreBase::measureJsonDoc(doc);
   if (expectedLen == 0 || expectedLen > QR_WALLET_MAX_FILE_BYTES) return false;
   String encoded;
-  serializeJson(doc, encoded);
+  PersistableStoreBase::stringifyJson(doc, encoded);
   if (encoded.length() != expectedLen) return false;
   return Storage.writeFile(QR_WALLET_FILE, encoded);
 }

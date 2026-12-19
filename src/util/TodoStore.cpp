@@ -2,6 +2,7 @@
 
 #include <ArduinoJson.h>
 #include <HalStorage.h>
+#include <PersistableStore.h>
 
 #include <algorithm>
 #include <cctype>
@@ -72,7 +73,7 @@ bool loadList(TodoList& out) {
     return false;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, raw.c_str(), raw.size()) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size()) || !doc.is<JsonObject>()) {
     return false;
   }
   out.updatedAt = doc["updatedAt"] | 0LL;
@@ -80,8 +81,8 @@ bool loadList(TodoList& out) {
     for (JsonObjectConst o : doc["items"].as<JsonArrayConst>()) {
       if (out.items.size() >= MAX_TODO_ITEMS) break;
       TodoItem item;
-      item.id = sanitizeTodoId(o["id"] | std::string(""));
-      item.text = trimText(o["text"] | std::string(""));
+      item.id = sanitizeTodoId(o["id"] | "");
+      item.text = trimText(o["text"] | "");
       item.done = o["done"] | false;
       item.priority = static_cast<uint8_t>(std::clamp(o["priority"] | 0, 0, 1));
       item.updatedAt = o["updatedAt"] | out.updatedAt;
@@ -132,10 +133,10 @@ bool saveList(const TodoList& list) {
     }
   }
   if (doc.overflowed()) return false;
-  const size_t expectedLen = measureJson(doc);
+  const size_t expectedLen = PersistableStoreBase::measureJsonDoc(doc);
   if (expectedLen == 0 || expectedLen > kTodosMaxFileBytes) return false;
   String encoded;
-  serializeJson(doc, encoded);
+  PersistableStoreBase::stringifyJson(doc, encoded);
   if (encoded.length() != expectedLen) return false;
   return Storage.writeFile(TODOS_FILE, encoded);
 }

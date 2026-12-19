@@ -138,6 +138,13 @@ class HalStorage {
     return true;
   }
 
+  bool mkdir(const char* p) { return ensureDirectoryExists(p); }
+
+  String readFile(const char* p) {
+    auto it = fake_storage::files.find(fake_storage::norm(p ? p : ""));
+    return (it == fake_storage::files.end()) ? String() : String(it->second);
+  }
+
   bool exists(const char* p) {
     if (!p || !p[0]) return false;
     const std::string np = fake_storage::norm(p);

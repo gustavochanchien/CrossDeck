@@ -76,6 +76,7 @@
 #include "util/MigrationBackup.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenshotUtil.h"
+#include "util/SdSelfHeal.h"
 #include "util/SlideSwitch.h"
 #include "util/TaskWatchdog.h"
 #include "util/Timezones.h"
@@ -902,6 +903,7 @@ void setup() {
     return;
   }
   ota_health::noteStorageReady();
+  const auto sdHeal = sdselfheal::runBootSelfHeal();
 
   HalSystem::checkPanic();
   // After checkPanic() so a crash dump lands first; before any setup-time sleep.
@@ -1064,6 +1066,16 @@ void setup() {
   bool needsWakeRefresh = false;
 
   setupDisplayAndFonts(resume != BootResume::Splash);
+
+  if (!isMidnightRefresh && resume != BootResume::Silent) {
+    if (sdHeal.readOnlyOrWriteFailed) {
+      GUI.drawPopup(renderer, "SD card is read-only — settings cannot be saved");
+      delay(2200);
+    } else if (sdHeal.repairedCrossPoint || sdHeal.repairedCrossInk) {
+      GUI.drawPopup(renderer, "Repaired SD data folder");
+      delay(1400);
+    }
+  }
 
   switch (resume) {
     case BootResume::Silent:
