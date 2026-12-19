@@ -64,6 +64,9 @@ class BattleshipActivity final : public Activity {
   bool peerReady = false;
   bool p2pMyTurn = true;
   bool awaitingShotReply = false;
+  int lastShotX = -1;
+  int lastShotY = -1;
+  bool peerDisconnected = false;
   int p2pEnemyShipsLeft = battleship::NUM_SHIPS;
   int winner = -1;  // -1=none, 0=P1/You, 1=P2/Enemy
   std::string statusLog;

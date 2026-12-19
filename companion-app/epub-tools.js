@@ -37,13 +37,133 @@ export function ensureJSZip() {
   return jszipPromise;
 }
 
-function escapeXml(str) {
+export function escapeXml(str) {
   return String(str || '')
+    // Strip illegal XML 1.0 control chars (keeping TAB 0x09, LF 0x0A, CR 0x0D) and noncharacters.
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&apos;');
+}
+
+function normalizeArchivePath(p) {
+  const parts = [];
+  for (const seg of String(p || '').replace(/\\/g, '/').split('/')) {
+    if (!seg || seg === '.') continue;
+    if (seg === '..') {
+      if (parts.length > 0) parts.pop();
+    } else {
+      parts.push(seg);
+    }
+  }
+  return parts.join('/');
+}
+
+function safeDecodeUriPath(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function encodeRelativeUriPath(pathStr) {
+  return String(pathStr || '')
+    .split('/')
+    .map((seg) => (seg === '.' || seg === '..' ? seg : encodeURIComponent(seg)))
+    .join('/');
+}
+
+function computeRelativeArchivePath(fromDir, toPath) {
+  const fromParts = fromDir ? fromDir.split('/').filter(Boolean) : [];
+  const toParts = toPath ? toPath.split('/').filter(Boolean) : [];
+  let common = 0;
+  while (common < fromParts.length && common < toParts.length && fromParts[common] === toParts[common]) {
+    common++;
+  }
+  const ups = Array(fromParts.length - common).fill('..');
+  const rest = toParts.slice(common);
+  return [...ups, ...rest].join('/');
+}
+
+/**
+ * Rewrite href / src / xlink:href / CSS url() references inside an EPUB text
+ * file using exact resolved full archive paths so percent-encoded names,
+ * prefix collisions (1.png vs 11.png), and duplicate basenames in different
+ * folders are rewritten accurately.
+ */
+export function rewriteEpubResourceLinks(text, filePath, renamedPaths, ext = '') {
+  if (!text || !renamedPaths || renamedPaths.size === 0) return text;
+
+  const normalizedRenames = new Map();
+  for (const [oldP, newP] of renamedPaths.entries()) {
+    normalizedRenames.set(normalizeArchivePath(oldP), normalizeArchivePath(newP));
+  }
+
+  const normFile = normalizeArchivePath(filePath);
+  const slashIdx = normFile.lastIndexOf('/');
+  const fileDir = slashIdx >= 0 ? normFile.slice(0, slashIdx) : '';
+
+  const rewriteRef = (rawRef) => {
+    const trimmed = String(rawRef || '').trim();
+    if (!trimmed || trimmed.startsWith('#') || /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) {
+      return null;
+    }
+    const splitIdx = trimmed.search(/[?#]/);
+    const rawPath = splitIdx >= 0 ? trimmed.slice(0, splitIdx) : trimmed;
+    const suffix = splitIdx >= 0 ? trimmed.slice(splitIdx) : '';
+    if (!rawPath) return null;
+
+    const decodedPath = safeDecodeUriPath(rawPath);
+    const resolved = decodedPath.startsWith('/')
+      ? normalizeArchivePath(decodedPath)
+      : normalizeArchivePath(fileDir ? `${fileDir}/${decodedPath}` : decodedPath);
+
+    const newFull = normalizedRenames.get(resolved);
+    if (!newFull) return null;
+
+    const newRel = decodedPath.startsWith('/') ? `/${newFull}` : computeRelativeArchivePath(fileDir, newFull);
+    // Preserve percent-encoding when the original reference was encoded or the path has spaces/non-ASCII.
+    const needsEncode = /%[0-9a-f]{2}/i.test(rawPath) || /[^A-Za-z0-9._~/-]/.test(newRel);
+    const encodedRel = needsEncode
+      ? (newRel.startsWith('/') ? `/${encodeRelativeUriPath(newRel.slice(1))}` : encodeRelativeUriPath(newRel))
+      : newRel;
+    return `${encodedRel}${suffix}`;
+  };
+
+  let out = text.replace(
+    /(\b(?:href|src|xlink:href)\s*=\s*)(["'])([^"']+)\2/gi,
+    (match, prefix, quote, ref) => {
+      const next = rewriteRef(ref);
+      return next != null ? `${prefix}${quote}${next}${quote}` : match;
+    }
+  );
+
+  out = out.replace(
+    /(url\(\s*)(["']?)([^"')]+)\2(\s*\))/gi,
+    (match, prefix, quote, ref, suffix) => {
+      const next = rewriteRef(ref);
+      return next != null ? `${prefix}${quote}${next}${quote}${suffix}` : match;
+    }
+  );
+
+  if (ext === 'opf') {
+    const renamedTargets = new Set(normalizedRenames.values());
+    out = out.replace(/<item\b[^>]*>/gi, (tag) => {
+      const hrefMatch = tag.match(/\bhref\s*=\s*(["'])([^"']+)\1/i);
+      if (!hrefMatch) return tag;
+      const decodedHref = safeDecodeUriPath(hrefMatch[2].split(/[?#]/)[0]);
+      const resolved = decodedHref.startsWith('/')
+        ? normalizeArchivePath(decodedHref)
+        : normalizeArchivePath(fileDir ? `${fileDir}/${decodedHref}` : decodedHref);
+      if (!renamedTargets.has(resolved) || !resolved.toLowerCase().endsWith('.jpg')) return tag;
+      return tag.replace(/(\bmedia-type\s*=\s*)(["'])[^"']+\2/i, '$1$2image/jpeg$2');
+    });
+  }
+
+  return out;
 }
 
 function generateUuid() {
@@ -436,36 +556,13 @@ export async function optimizeEpubForReader(file, options = {}, onProgress = nul
   }
 
   // Rewrite references in XHTML/CSS/OPF/NCX if images were converted or fonts stripped
-  const renamePairs = [];
-  for (const [oldP, newP] of renamedPaths.entries()) {
-    const oldBase = oldP.split('/').pop();
-    const newBase = newP.split('/').pop();
-    if (oldBase && newBase && oldBase !== newBase) {
-      renamePairs.push([oldBase, newBase]);
-    }
-  }
   const removedFontBases = new Set(Array.from(removedPaths).map((p) => p.split('/').pop()));
 
   for (const { relPath, ext, zipObj } of textQueue) {
     let text = await zipObj.async('string');
 
-    if (renamePairs.length > 0) {
-      for (const [oldBase, newBase] of renamePairs) {
-        if (text.includes(oldBase)) {
-          text = text.split(oldBase).join(newBase);
-        }
-      }
-      if (ext === 'opf') {
-        // Fix media-type for items renamed to .jpg
-        text = text.replace(
-          /(<item\b[^>]*href="[^"]*\.jpg"[^>]*media-type=")([^"]+)(")/gi,
-          '$1image/jpeg$3'
-        );
-        text = text.replace(
-          /(<item\b[^>]*media-type=")([^"]+)("[^>]*href="[^"]*\.jpg")/gi,
-          '$1image/jpeg$3'
-        );
-      }
+    if (renamedPaths.size > 0) {
+      text = rewriteEpubResourceLinks(text, relPath, renamedPaths, ext);
     }
 
     if (stripFonts && removedFontBases.size > 0) {

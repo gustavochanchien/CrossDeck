@@ -2,6 +2,23 @@
 // Lets users manage installed native/WASM apps on the X3 and install new .wasm apps over Wi-Fi.
 
 export const MAX_WASM_BYTES = 65536;
+export const MAX_APP_ID_LEN = 36;
+export const MAX_APP_NAME_LEN = 36;
+export const MAX_APP_SUBTITLE_LEN = 64;
+export const MAX_APP_AUTHOR_LEN = 36;
+
+export function validateWasmBytes(bytes) {
+  if (!bytes || bytes.length < 8) {
+    return { ok: false, error: 'File is too small to be a valid .wasm module.' };
+  }
+  if (bytes.length > MAX_WASM_BYTES) {
+    return { ok: false, error: `WASM binary exceeds the ${Math.round(MAX_WASM_BYTES / 1024)} KB firmware limit.` };
+  }
+  if (bytes[0] !== 0x00 || bytes[1] !== 0x61 || bytes[2] !== 0x73 || bytes[3] !== 0x6d) {
+    return { ok: false, error: 'File is not a valid WebAssembly binary (missing \\0asm magic header).' };
+  }
+  return { ok: true, error: null };
+}
 
 export function sanitizeAppId(raw) {
   const s = String(raw || '').toLowerCase();
@@ -28,8 +45,7 @@ export function sanitizeAppId(raw) {
 }
 
 export function isValidWasmBytes(bytes) {
-  if (!bytes || bytes.length < 8 || bytes.length > MAX_WASM_BYTES) return false;
-  return bytes[0] === 0x00 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d;
+  return validateWasmBytes(bytes).ok;
 }
 
 export function bytesToBase64(bytes) {
@@ -46,17 +62,18 @@ export function bytesToBase64(bytes) {
 }
 
 export function buildInstallPayload({ id, name, subtitle, author, version, category, wasmBytes, manifest }) {
-  if (!isValidWasmBytes(wasmBytes)) {
-    throw new Error('Invalid .wasm binary (missing \\0asm magic header or exceeds 64 KB limit).');
+  const check = validateWasmBytes(wasmBytes);
+  if (!check.ok) {
+    throw new Error(check.error);
   }
   const cleanId = sanitizeAppId(id || (manifest && manifest.id) || name || 'app');
-  const cleanName = String(name || (manifest && manifest.name) || cleanId).trim().slice(0, 36) || cleanId;
+  const cleanName = String(name || (manifest && manifest.name) || cleanId).trim().slice(0, MAX_APP_NAME_LEN) || cleanId;
   const mergedManifest = {
     ...(manifest && typeof manifest === 'object' ? manifest : {}),
     id: cleanId,
     name: cleanName,
-    subtitle: String(subtitle || (manifest && manifest.subtitle) || 'WASM App').trim().slice(0, 64),
-    author: String(author || (manifest && manifest.author) || '').trim().slice(0, 36),
+    subtitle: String(subtitle || (manifest && manifest.subtitle) || 'WASM App').trim().slice(0, MAX_APP_SUBTITLE_LEN),
+    author: String(author || (manifest && manifest.author) || '').trim().slice(0, MAX_APP_AUTHOR_LEN),
     version: String(version || (manifest && manifest.version) || '1.0').trim().slice(0, 16),
     category: String(category || (manifest && manifest.category) || 'wasm').toLowerCase(),
     entry: 'app.wasm',
@@ -101,6 +118,18 @@ export function initAppsTab({ showBanner, isConnected }) {
   let selectedWasmBytes = null;
   let selectedWasmName = '';
   let loadedManifest = null;
+  let installedAppsById = new Map();
+
+  function clearInstallForm() {
+    selectedWasmBytes = null;
+    selectedWasmName = '';
+    loadedManifest = null;
+    if (els.wasmFileLabel) els.wasmFileLabel.textContent = '';
+    if (els.appIdInput) els.appIdInput.value = '';
+    if (els.appNameInput) els.appNameInput.value = '';
+    if (els.appSubtitleInput) els.appSubtitleInput.value = '';
+    if (els.appAuthorInput) els.appAuthorInput.value = '';
+  }
 
   function renderApps(payload) {
     if (!els.appsList) return;
@@ -108,6 +137,7 @@ export function initAppsTab({ showBanner, isConnected }) {
       els.runtimeBadge.textContent = payload.wasmEnabled ? 'WASM Ready' : 'Native Only';
     }
     const apps = Array.isArray(payload.apps) ? payload.apps : [];
+    installedAppsById = new Map(apps.map((a) => [a.id, { name: a.name, source: a.source }]));
     if (!apps.length) {
       els.appsList.innerHTML = '<div class="muted-center">No apps registered on device.</div>';
       return;
@@ -222,8 +252,9 @@ export function initAppsTab({ showBanner, isConnected }) {
       if (!file) return;
       try {
         const buf = new Uint8Array(await file.arrayBuffer());
-        if (!isValidWasmBytes(buf)) {
-          throw new Error('File must be a valid .wasm module (\\0asm header) under 64 KB.');
+        const check = validateWasmBytes(buf);
+        if (!check.ok) {
+          throw new Error(check.error);
         }
         selectedWasmBytes = buf;
         selectedWasmName = file.name;
@@ -231,14 +262,16 @@ export function initAppsTab({ showBanner, isConnected }) {
           els.wasmFileLabel.textContent = `${file.name} (${formatKb(buf.length)})`;
         }
         const stem = file.name.replace(/\.wasm$/i, '');
-        if (els.appIdInput && !els.appIdInput.value.trim()) {
-          els.appIdInput.value = sanitizeAppId(stem);
-        }
-        if (els.appNameInput && !els.appNameInput.value.trim()) {
-          els.appNameInput.value = stem
-            .replace(/[_-]+/g, ' ')
-            .replace(/\b\w/g, (m) => m.toUpperCase())
-            .slice(0, 36);
+        if (!loadedManifest) {
+          if (els.appIdInput) {
+            els.appIdInput.value = sanitizeAppId(stem);
+          }
+          if (els.appNameInput) {
+            els.appNameInput.value = stem
+              .replace(/[_-]+/g, ' ')
+              .replace(/\b\w/g, (m) => m.toUpperCase())
+              .slice(0, MAX_APP_NAME_LEN);
+          }
         }
       } catch (err) {
         selectedWasmBytes = null;
@@ -293,6 +326,16 @@ export function initAppsTab({ showBanner, isConnected }) {
           wasmBytes: selectedWasmBytes,
           manifest: loadedManifest,
         });
+        const existing = installedAppsById.get(payload.id);
+        if (existing) {
+          if (existing.source === 'native') {
+            showBanner(`Cannot overwrite built-in app "${existing.name}" (${payload.id}). Choose a different App ID.`, 'error');
+            return;
+          }
+          if (!window.confirm(`Replace already-installed app "${existing.name}" (${payload.id})?`)) {
+            return;
+          }
+        }
         els.installBtn.disabled = true;
         const res = await fetch('/api/apps/install', {
           method: 'POST',
@@ -307,9 +350,7 @@ export function initAppsTab({ showBanner, isConnected }) {
             : `Saved "${json.name}" to SD card (flash X3 WASM firmware to run it).`,
           'success'
         );
-        selectedWasmBytes = null;
-        loadedManifest = null;
-        if (els.wasmFileLabel) els.wasmFileLabel.textContent = '';
+        clearInstallForm();
         await refreshAppsView();
       } catch (err) {
         showBanner(err.message || 'Install failed', 'error');

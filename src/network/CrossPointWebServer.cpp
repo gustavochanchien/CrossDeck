@@ -4712,6 +4712,12 @@ void CrossPointWebServer::handleGetTodos() const {
     o["priority"] = item.priority;
     o["updatedAt"] = item.updatedAt;
   }
+  if (!list.deleted.empty()) {
+    JsonObject delObj = doc["deleted"].to<JsonObject>();
+    for (const auto& t : list.deleted) {
+      if (!t.id.empty() && t.deletedAt > 0) delObj[t.id] = t.deletedAt;
+    }
+  }
   String out;
   serializeJson(doc, out);
   server->send(200, "application/json", out);
@@ -4740,6 +4746,12 @@ void CrossPointWebServer::handlePostTodos() {
       item.priority = static_cast<uint8_t>(std::clamp(o["priority"] | 0, 0, 1));
       item.updatedAt = o["updatedAt"] | incoming.updatedAt;
       if (!item.text.empty()) incoming.items.push_back(std::move(item));
+    }
+    if (doc["deleted"].is<JsonObjectConst>()) {
+      for (JsonPairConst kv : doc["deleted"].as<JsonObjectConst>()) {
+        const int64_t delTs = kv.value().as<int64_t>();
+        if (delTs > 0) incoming.deleted.push_back({kv.key().c_str(), delTs});
+      }
     }
     const bool replaceAll = doc["replace"] | false;
     todo::syncList(incoming, replaceAll);

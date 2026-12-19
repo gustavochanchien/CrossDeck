@@ -28,7 +28,7 @@ std::string generate() {
 
 }  // namespace
 
-const char* id() {
+void ensureInitialized() {
   const std::string clean = hotspot_name::sanitizeId(SETTINGS.hotspotId);
   if (clean.empty()) {
     store(generate());
@@ -36,13 +36,14 @@ const char* id() {
   } else if (clean != SETTINGS.hotspotId) {
     store(clean);
   }
-  return SETTINGS.hotspotId;
 }
+
+const char* id() { return SETTINGS.hotspotId; }
 
 void setId(const std::string_view raw) {
   const std::string clean = hotspot_name::sanitizeId(raw);
   if (clean.empty()) {
-    id();  // keep (or create) the current id
+    ensureInitialized();  // keep (or create) the current id
     return;
   }
   store(clean);

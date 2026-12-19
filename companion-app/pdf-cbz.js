@@ -27,6 +27,50 @@ export async function ensurePdfJs() {
 }
 
 const IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'bmp', 'gif']);
+const MAX_CANVAS_PIXELS = 4800000; // ~19 MB RGBA ceiling for iOS Safari safety
+
+export function computeSafeCanvasDims(srcW, srcH, maxEdge = 2200, maxPixels = MAX_CANVAS_PIXELS) {
+  const w0 = Math.max(1, Number(srcW) || 1);
+  const h0 = Math.max(1, Number(srcH) || 1);
+  let scale = Math.min(1, maxEdge / Math.max(w0, h0));
+  if (w0 * scale * (h0 * scale) > maxPixels) {
+    scale = Math.min(scale, Math.sqrt(maxPixels / (w0 * h0)));
+  }
+  return {
+    w: Math.max(1, Math.round(w0 * scale)),
+    h: Math.max(1, Math.round(h0 * scale)),
+  };
+}
+
+/**
+ * Iterate over a range of pages, skipping pages that fail to decode instead of
+ * aborting the entire archive. Returns the list of skipped page labels.
+ */
+export async function processPagesResilient(fromIdx, toIdx, { getPageName, renderPage, onPage, signal }) {
+  const skipped = [];
+  let processed = 0;
+  for (let p = fromIdx; p <= toIdx; p++) {
+    if (signal && signal.aborted) {
+      throw new DOMException('Cancelled', 'AbortError');
+    }
+    const label = typeof getPageName === 'function' ? getPageName(p) : `page ${p + 1}`;
+    let pageResult;
+    try {
+      pageResult = await renderPage(p);
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw err;
+      console.warn(`Skipping unreadable page "${label}":`, err);
+      skipped.push(label);
+      continue;
+    }
+    await onPage(p, pageResult, label);
+    processed++;
+  }
+  if (processed === 0 && skipped.length > 0) {
+    throw new Error(`No readable pages could be decoded (failed: ${skipped.slice(0, 3).join(', ')}).`);
+  }
+  return { processed, skipped };
+}
 
 export function naturalCompare(a, b) {
   return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
@@ -52,6 +96,8 @@ export async function loadPdfDocument(file) {
   const data = new Uint8Array(await file.arrayBuffer());
   const loadingTask = pdfjs.getDocument({
     data,
+    cMapUrl: '/app/vendor/cmaps/',
+    cMapPacked: true,
     useSystemFonts: true,
     isEvalSupported: false,
   });
@@ -120,6 +166,10 @@ export async function loadPdfDocument(file) {
     pageCount: pdfDoc.numPages,
     outlineEntries,
 
+    getPageName(pageIndex) {
+      return `page ${pageIndex + 1}`;
+    },
+
     /**
      * Render a 0-based PDF page to an HTMLCanvasElement scaled cleanly for the
      * target display resolution (supersampled ~1.6x for crisp downscaling).
@@ -129,7 +179,11 @@ export async function loadPdfDocument(file) {
       const baseVp = page.getViewport({ scale: 1.0 });
       const longSide = Math.max(baseVp.width, baseVp.height, 1);
       // Supersample slightly for crisp fonts & clean auto-crop without blowing iOS canvas RAM
-      const scale = Math.max(0.75, Math.min(3.0, targetLongEdge / longSide));
+      let scale = Math.max(0.75, Math.min(3.0, targetLongEdge / longSide));
+      const area = baseVp.width * baseVp.height;
+      if (area * scale * scale > MAX_CANVAS_PIXELS) {
+        scale = Math.max(0.25, Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, area)));
+      }
       const vp = page.getViewport({ scale });
 
       const canvas = document.createElement('canvas');
@@ -186,6 +240,10 @@ export async function loadImageDocument(files) {
       author: '',
       pageCount: imageEntries.length,
       outlineEntries: [],
+      getPageName(pageIndex) {
+        const entry = imageEntries[pageIndex];
+        return entry ? entry.relPath : `page ${pageIndex + 1}`;
+      },
       async renderSourceCanvas(pageIndex) {
         const entry = imageEntries[pageIndex];
         const blob = await entry.zipObj.async('blob');
@@ -212,6 +270,10 @@ export async function loadImageDocument(files) {
     author: '',
     pageCount: sorted.length,
     outlineEntries: [],
+    getPageName(pageIndex) {
+      const f = sorted[pageIndex];
+      return f ? f.name : `image ${pageIndex + 1}`;
+    },
     async renderSourceCanvas(pageIndex) {
       return blobToCanvas(sorted[pageIndex]);
     },
@@ -225,13 +287,10 @@ function blobToCanvas(blob) {
     const img = new Image();
     img.onload = () => {
       URL.revokeObjectURL(url);
-      // Cap gigantic iPhone 12MP/48MP photos to ~2000px long edge to protect Safari memory
+      // Cap gigantic iPhone 12MP/48MP photos and extreme webtoon strips to protect Safari memory
       const srcW = img.naturalWidth || img.width;
       const srcH = img.naturalHeight || img.height;
-      const maxEdge = 2200;
-      const scale = Math.min(1, maxEdge / Math.max(srcW, srcH, 1));
-      const w = Math.max(1, Math.round(srcW * scale));
-      const h = Math.max(1, Math.round(srcH * scale));
+      const { w, h } = computeSafeCanvasDims(srcW, srcH, 2200, MAX_CANVAS_PIXELS);
       const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
@@ -276,53 +335,63 @@ export function slicePageToTargetCanvases(sourceCanvas, targetW, targetH, option
 
   // Step 1: Optional 2-page spread split (only triggers on wide landscape pages)
   let subCanvases = [sourceCanvas];
+  const createdSubs = [];
   if (spreadSplit !== 'off' && sourceCanvas.width > sourceCanvas.height * 1.15) {
     const mid = Math.floor(sourceCanvas.width / 2);
     const left = cropSubCanvas(sourceCanvas, { x: 0, y: 0, w: mid, h: sourceCanvas.height });
     const right = cropSubCanvas(sourceCanvas, { x: mid, y: 0, w: sourceCanvas.width - mid, h: sourceCanvas.height });
+    createdSubs.push(left, right);
     subCanvases = spreadSplit === 'rtl' ? [right, left] : [left, right];
   }
 
   // Step 2: Trim + Fit / Slice each sub-page onto exact targetW x targetH
   const results = [];
-  for (const sub of subCanvases) {
-    const bounds = autoTrim
-      ? detectContentBounds(sub, { whiteThreshold: trimThreshold })
-      : { x: 0, y: 0, w: sub.width, h: sub.height };
+  try {
+    for (const sub of subCanvases) {
+      const bounds = autoTrim
+        ? detectContentBounds(sub, { whiteThreshold: trimThreshold })
+        : { x: 0, y: 0, w: sub.width, h: sub.height };
 
-    if (layoutMode === 'landscape-2half') {
-      // Slice vertically into Top + Bottom overlapping halves, rotate 90deg CW
-      // so the full page width spans targetH (e.g. 792px on X3 -> 1.5x larger textbook print!)
-      const halfH = bounds.h * (0.5 + overlapRatio * 0.5);
-      const topRect = { x: bounds.x, y: bounds.y, w: bounds.w, h: Math.min(bounds.h, halfH) };
-      const botY = Math.max(bounds.y, bounds.y + bounds.h - halfH);
-      const botRect = { x: bounds.x, y: botY, w: bounds.w, h: Math.min(bounds.h, bounds.y + bounds.h - botY) };
+      if (layoutMode === 'landscape-2half') {
+        // Slice vertically into Top + Bottom overlapping halves, rotate 90deg CW
+        // so the full page width spans targetH (e.g. 792px on X3 -> 1.5x larger textbook print!)
+        const halfH = bounds.h * (0.5 + overlapRatio * 0.5);
+        const topRect = { x: bounds.x, y: bounds.y, w: bounds.w, h: Math.min(bounds.h, halfH) };
+        const botY = Math.max(bounds.y, bounds.y + bounds.h - halfH);
+        const botRect = { x: bounds.x, y: botY, w: bounds.w, h: Math.min(bounds.h, bounds.y + bounds.h - botY) };
 
-      results.push(
-        renderFittedCanvas(sub, targetW, targetH, {
-          crop: topRect,
-          fitMode: 'contain',
-          rotate: 90,
-          marginPx,
-        })
-      );
-      results.push(
-        renderFittedCanvas(sub, targetW, targetH, {
-          crop: botRect,
-          fitMode: 'contain',
-          rotate: 90,
-          marginPx,
-        })
-      );
-    } else {
-      results.push(
-        renderFittedCanvas(sub, targetW, targetH, {
-          crop: bounds,
-          fitMode: layoutMode === 'cover' ? 'cover' : 'contain',
-          rotate: 0,
-          marginPx,
-        })
-      );
+        results.push(
+          renderFittedCanvas(sub, targetW, targetH, {
+            crop: topRect,
+            fitMode: 'contain',
+            rotate: 90,
+            marginPx,
+          })
+        );
+        results.push(
+          renderFittedCanvas(sub, targetW, targetH, {
+            crop: botRect,
+            fitMode: 'contain',
+            rotate: 90,
+            marginPx,
+          })
+        );
+      } else {
+        results.push(
+          renderFittedCanvas(sub, targetW, targetH, {
+            crop: bounds,
+            fitMode: layoutMode === 'cover' ? 'cover' : 'contain',
+            rotate: 0,
+            marginPx,
+          })
+        );
+      }
+    }
+  } finally {
+    // Release temporary spread-split canvases promptly to avoid holding RAM on mobile.
+    for (const c of createdSubs) {
+      c.width = 0;
+      c.height = 0;
     }
   }
   return results;

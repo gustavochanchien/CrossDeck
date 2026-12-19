@@ -53,6 +53,7 @@ class TicTacToeActivity final : public Activity {
   int scoreO = 0;
   int scoreDraw = 0;
   bool scoreCounted = false;
+  const char* peerStatusNote = nullptr;
   bool dirty = true;
 };
 

@@ -86,7 +86,7 @@ int SetupWizardActivity::listCount() const {
     case Step::Language:
       return kLangCount;
     case Step::Controls:
-      return kControlPresetCount;
+      return kControlPresetCount + (hasCustomControls ? 1 : 0);
     case Step::Keyboard:
       return kKeyboardStyleCount;
     case Step::DisplayMode:
@@ -99,11 +99,29 @@ void SetupWizardActivity::onEnter() {
   UiListActivity::onEnter();
   step = Step::Language;
   madeChanges = false;
+  hasCustomControls = SETTINGS.frontButtonPresetIndex() >= kControlPresetCount;
   enterStep(Step::Language);
 }
 
+void SetupWizardActivity::onExit() {
+  if (firstBoot) {
+    SETTINGS.setupCompleted = 1;
+  }
+  if (firstBoot || madeChanges) {
+    SETTINGS.saveToFile();
+    madeChanges = false;
+  }
+  UiListActivity::onExit();
+}
+
 bool SetupWizardActivity::handleHomeGesture() {
-  if (!firstBoot) return false;
+  if (!firstBoot) {
+    if (madeChanges) {
+      SETTINGS.saveToFile();
+      madeChanges = false;
+    }
+    return false;
+  }
   finishWizard(/*saveSettings=*/true);
   return true;
 }
@@ -124,7 +142,8 @@ void SetupWizardActivity::enterStep(const Step nextStep) {
     }
     case Step::Controls: {
       const uint8_t preset = SETTINGS.frontButtonPresetIndex();
-      nav.selected = preset < kControlPresetCount ? static_cast<int>(preset) : 0;
+      hasCustomControls = (preset >= kControlPresetCount);
+      nav.selected = preset < kControlPresetCount ? static_cast<int>(preset) : static_cast<int>(kCustomControlRow);
       break;
     }
     case Step::Keyboard: {
@@ -171,6 +190,13 @@ void SetupWizardActivity::rebuildRowsForCurrentStep() {
         item.actionValue = static_cast<int16_t>(i);
         rowItems[i] = item;
       }
+      if (hasCustomControls) {
+        fui::ListItem item;
+        item.label = tr(STR_FRONT_LAYOUT_CUSTOM);
+        item.value = tr(STR_SELECTED);
+        item.actionValue = static_cast<int16_t>(kCustomControlRow);
+        rowItems[kCustomControlRow] = item;
+      }
       break;
     }
     case Step::Keyboard: {
@@ -212,6 +238,7 @@ void SetupWizardActivity::finishWizard(const bool saveSettings) {
   }
   if (firstBoot || saveSettings || madeChanges) {
     SETTINGS.saveToFile();
+    madeChanges = false;
   }
   renderer.suppressFastUiForNextRefresh();
   if (firstBoot) {
@@ -242,9 +269,12 @@ void SetupWizardActivity::activateIndex(const int index) {
     case Step::Controls: {
       {
         RenderLock lock(*this);
-        SETTINGS.applyFrontButtonPreset(static_cast<uint8_t>(index));
-        SETTINGS.crossdeckNavVersion = 2;
-        madeChanges = true;
+        if (!(hasCustomControls && index == kCustomControlRow)) {
+          SETTINGS.applyFrontButtonPreset(static_cast<uint8_t>(index));
+          SETTINGS.crossdeckNavVersion = 2;
+          hasCustomControls = false;
+          madeChanges = true;
+        }
         enterStep(Step::Keyboard);
       }
       requestUpdate();
@@ -370,11 +400,18 @@ void SetupWizardActivity::drawControlsPreview(const Rect& card) const {
                           SMALL_FONT_ID, SMALL_FONT_ID);
 
   const int selected = nav.selected;
-  const uint8_t preset = (selected >= 0 && selected < kControlPresetCount)
-                             ? static_cast<uint8_t>(selected)
-                             : CrossPointSettings::PRESET_LEFT_CONFIRM_BACK_RIGHT;
   uint8_t hwBack = 0, hwConfirm = 0, hwLeft = 0, hwRight = 0;
-  CrossPointSettings::frontButtonsForPreset(preset, hwBack, hwConfirm, hwLeft, hwRight);
+  if (hasCustomControls && selected == kCustomControlRow) {
+    hwBack = SETTINGS.frontButtonBack;
+    hwConfirm = SETTINGS.frontButtonConfirm;
+    hwLeft = SETTINGS.frontButtonLeft;
+    hwRight = SETTINGS.frontButtonRight;
+  } else {
+    const uint8_t preset = (selected >= 0 && selected < kControlPresetCount)
+                               ? static_cast<uint8_t>(selected)
+                               : CrossPointSettings::PRESET_LEFT_CONFIRM_BACK_RIGHT;
+    CrossPointSettings::frontButtonsForPreset(preset, hwBack, hwConfirm, hwLeft, hwRight);
+  }
 
   const auto roleForHw = [&](const uint8_t hw) -> const char* {
     if (hw == hwBack) return tr(STR_KB_BACK_SHORT);

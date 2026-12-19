@@ -23,6 +23,7 @@ enum class MsgType : uint8_t {
   Ack = 5,
   Resign = 6,
   Rematch = 7,
+  Ping = 8,
 };
 
 enum class LinkState : uint8_t {
@@ -30,6 +31,15 @@ enum class LinkState : uint8_t {
   Searching = 1,
   Connected = 2,
   Error = 3,
+};
+
+enum class LinkFailure : uint8_t {
+  None = 0,
+  InitFailed = 1,
+  HandshakeTimeout = 2,
+  DeliveryFailed = 3,
+  PeerLost = 4,
+  PeerResigned = 5,
 };
 
 static constexpr size_t PACKET_SIZE = 32;
@@ -62,14 +72,24 @@ class P2pLink {
   void end();
   void poll(uint32_t nowMs);
 
+  // When enabled, incoming Invites wait for explicit acceptPendingInvite() /
+  // declinePendingInvite() from the user before transitioning to Connected.
+  void setRequirePairingConfirm(bool require) { requirePairingConfirm = require; }
+  bool hasPendingInvite() const { return pendingInviteFromPeer; }
+  bool acceptPendingInvite();
+  void declinePendingInvite();
+
   bool sendMove(const uint8_t* payload, uint8_t len);
   bool sendControl(MsgType type, const uint8_t* payload = nullptr, uint8_t len = 0);
   bool popIncoming(Packet& out);
 
   LinkState state() const { return linkState; }
+  LinkFailure failure() const { return lastFailure; }
+  bool consumeStateChanged();
   bool isConnected() const { return linkState == LinkState::Connected; }
   bool isHost() const { return hostRole; }
-  bool hasPendingAck() const { return waitingAck; }
+  bool hasPendingAck() const { return txCount > 0; }
+  uint8_t pendingSendCount() const { return txCount; }
   void formatPeerShort(char* buf, size_t bufLen) const;
   void formatSelfShort(char* buf, size_t bufLen) const;
 
@@ -83,6 +103,7 @@ class P2pLink {
   };
 
   static constexpr size_t RX_RING_CAP = 8;
+  static constexpr size_t TX_QUEUE_CAP = 6;
 
   bool addEspNowPeer(const uint8_t mac[6]);
   bool sendRaw(const uint8_t mac[6], const Packet& pkt);
@@ -90,19 +111,37 @@ class P2pLink {
 
   GameId activeGame = GameId::None;
   LinkState linkState = LinkState::Idle;
+  LinkFailure lastFailure = LinkFailure::None;
+  bool stateChanged = false;
   bool hostRole = false;
+  bool requirePairingConfirm = false;
   uint8_t selfMac[6] = {0};
   uint8_t peerMac[6] = {0};
   bool peerRegistered = false;
+
+  // Host-side handshake retry state (prevents deadlock if Guest's Accept is lost)
+  bool invitePending = false;
+  uint16_t inviteSeq = 0;
+  uint32_t inviteSentMs = 0;
+  uint8_t inviteRetries = 0;
+
+  // Guest-side pending invite confirmation state
+  bool pendingInviteFromPeer = false;
+  uint16_t pendingInviteSeq = 0;
+  uint32_t pendingInviteMs = 0;
 
   uint16_t nextSeq = 1;
   uint16_t lastRxSeq = 0;
   bool hasLastRxSeq = false;
   uint32_t lastBeaconMs = 0;
+  uint32_t lastPeerRxMs = 0;
+  uint32_t lastPingMs = 0;
 
-  // Pending reliable move retry
-  bool waitingAck = false;
-  Packet pendingPkt{};
+  // Fixed-size reliable send queue (head=push, tail=in-flight awaiting Ack)
+  Packet txQueue[TX_QUEUE_CAP]{};
+  uint8_t txHead = 0;
+  uint8_t txTail = 0;
+  uint8_t txCount = 0;
   uint32_t pendingSentMs = 0;
   uint8_t pendingRetries = 0;
 

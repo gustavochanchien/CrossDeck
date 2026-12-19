@@ -11,6 +11,7 @@ import {
   extractPdfTextChapters,
   loadImageDocument,
   loadPdfDocument,
+  processPagesResilient,
   slicePageToTargetCanvases,
 } from './pdf-cbz.js';
 import {
@@ -26,7 +27,12 @@ import {
 } from './uploader.js';
 import { initSyncHub } from './sync-hub.js';
 import { initAppsTab } from './apps-tab.js';
-import { initHubTools } from './hub-tools.js';
+import {
+  TODO_STORAGE_KEY,
+  TODO_TOMBSTONES_KEY,
+  initHubTools,
+  mergeTodoState,
+} from './hub-tools.js';
 import {
   DEFAULT_HOTSPOT_SSID,
   DEFAULT_HOTSPOT_URL,
@@ -492,19 +498,55 @@ function readCachedWeather() {
   }
 }
 
-function consumeHotspotHandoff() {
-  if (typeof location === 'undefined' || !location.hash) return false;
-  const payload = decodeHandoffHash(location.hash);
-  if (!payload || !payload.weather || !Array.isArray(payload.weather.days) || !payload.weather.days.length) {
-    return false;
-  }
+function readCachedTodoState() {
   try {
-    localStorage.setItem(WEATHER_STORAGE_KEY, JSON.stringify(payload.weather));
-  } catch (_) {}
+    const rawItems = localStorage.getItem(TODO_STORAGE_KEY);
+    const rawDeleted = localStorage.getItem(TODO_TOMBSTONES_KEY);
+    const items = rawItems ? JSON.parse(rawItems) : [];
+    const deleted = rawDeleted ? JSON.parse(rawDeleted) : {};
+    return {
+      items: Array.isArray(items) ? items : [],
+      deleted: deleted && typeof deleted === 'object' && !Array.isArray(deleted) ? deleted : {},
+    };
+  } catch (_) {
+    return { items: [], deleted: {} };
+  }
+}
+
+let pendingHandoff = null;
+
+function consumeHotspotHandoff() {
+  if (typeof location === 'undefined' || !location.hash) return null;
+  const payload = decodeHandoffHash(location.hash);
+  if (!payload || (!payload.weather && !payload.todos)) {
+    return null;
+  }
   try {
     history.replaceState(null, '', location.pathname + location.search);
   } catch (_) {}
-  return true;
+  return payload;
+}
+
+function applyPendingHandoff() {
+  if (!pendingHandoff) return;
+  const payload = pendingHandoff;
+  pendingHandoff = null;
+  if (payload.weather) {
+    try {
+      localStorage.setItem(WEATHER_STORAGE_KEY, JSON.stringify(payload.weather));
+    } catch (_) {}
+  }
+  if (payload.todos) {
+    try {
+      const current = readCachedTodoState();
+      const merged = mergeTodoState(current, payload.todos);
+      localStorage.setItem(TODO_STORAGE_KEY, JSON.stringify(merged.items));
+      localStorage.setItem(TODO_TOMBSTONES_KEY, JSON.stringify(merged.deleted));
+    } catch (_) {}
+  }
+  if (syncHub) syncHub.onConnected();
+  if (hubTools) hubTools.onConnected();
+  showBanner('Pushed handoff data from CrossDeck PWA to reader!', 'success');
 }
 
 function registerOfflineServiceWorker() {
@@ -546,18 +588,29 @@ function saveOfflineNotice(extra = {}) {
 
 function updateHandoffLinks() {
   const weather = readCachedWeather();
+  const todoState = readCachedTodoState();
   const hasWeather = !!(weather && Array.isArray(weather.days) && weather.days.length);
+  const hasTodos = todoState.items.length > 0 || Object.keys(todoState.deleted).length > 0;
+  const hotspotHref = buildHandoffUrl(DEFAULT_HOTSPOT_URL, weather, todoState);
+  const localHref = buildHandoffUrl(DEFAULT_LOCAL_URL, weather, todoState);
   if (els.openHotspotBtn) {
-    els.openHotspotBtn.href = buildHandoffUrl(DEFAULT_HOTSPOT_URL, weather);
-    els.openHotspotBtn.textContent = hasWeather ? 'Open X3 Hotspot & Sync Weather' : 'Open X3 Hotspot';
+    els.openHotspotBtn.href = hotspotHref;
+    els.openHotspotBtn.textContent =
+      hasWeather && hasTodos
+        ? 'Open X3 Hotspot & Sync Data'
+        : hasWeather
+          ? 'Open X3 Hotspot & Sync Weather'
+          : hasTodos
+            ? 'Open X3 Hotspot & Sync To-Dos'
+            : 'Open X3 Hotspot';
     els.openHotspotBtn.classList.toggle('hidden', !IS_HTTPS_PWA);
   }
   if (els.openLocalBtn) {
-    els.openLocalBtn.href = buildHandoffUrl(DEFAULT_LOCAL_URL, weather);
+    els.openLocalBtn.href = localHref;
     els.openLocalBtn.classList.toggle('hidden', !IS_HTTPS_PWA);
   }
   if (els.portalLinkBtn && IS_HTTPS_PWA) {
-    els.portalLinkBtn.href = buildHandoffUrl(DEFAULT_HOTSPOT_URL, weather);
+    els.portalLinkBtn.href = hotspotHref;
     els.portalLinkBtn.textContent = 'Open X3';
   }
 }
@@ -577,7 +630,7 @@ function setOfflineBannerVisible(offline) {
   }
 }
 
-let hadWeatherHandoff = consumeHotspotHandoff();
+pendingHandoff = consumeHotspotHandoff();
 saveOfflineNotice();
 registerOfflineServiceWorker();
 
@@ -609,13 +662,30 @@ async function refreshConnection() {
     saveOfflineNotice({ device: status.device || '', mode: status.mode || '', ip: status.ip || '' });
     setOfflineBannerVisible(false);
     if (syncHub) syncHub.onConnected();
-  if (hubTools) hubTools.onConnected();
-    if (hadWeatherHandoff) {
-      hadWeatherHandoff = false;
+    if (hubTools) hubTools.onConnected();
+    if (pendingHandoff) {
+      const hasWeather = Boolean(pendingHandoff.weather);
+      const hasTodos = Boolean(pendingHandoff.todos);
       if (status.weatherEnabled === false) {
-        showBanner('Synced clock! Enable Weather in Settings → Connectivity to sync weather.', 'info');
+        if (hasTodos) {
+          showBanner('To-dos received from CrossDeck PWA — push to reader? (Weather is disabled in Settings.)', 'info', {
+            label: 'Push to Reader',
+            onClick: () => applyPendingHandoff(),
+          });
+        } else {
+          pendingHandoff = null;
+          showBanner('Synced clock! Enable Weather in Settings → Connectivity to sync weather.', 'info');
+        }
       } else {
-        showBanner('Synced cached weather & clock from CrossDeck PWA!', 'success');
+        const label = hasWeather && hasTodos
+          ? 'Weather & to-dos received from CrossDeck PWA — push to reader?'
+          : hasWeather
+            ? 'Weather received from CrossDeck PWA — push to reader?'
+            : 'To-dos received from CrossDeck PWA — push to reader?';
+        showBanner(label, 'info', {
+          label: 'Push to Reader',
+          onClick: () => applyPendingHandoff(),
+        });
       }
     }
   } else {
@@ -631,11 +701,32 @@ async function refreshConnection() {
 // ---------------------------------------------------------------------------
 // File Selection & Document Loading
 // ---------------------------------------------------------------------------
+function resetSendView() {
+  state.previewSeq++;
+  if (state.doc && state.doc.dispose) {
+    state.doc.dispose();
+  }
+  state.doc = null;
+  state.kind = null;
+  state.presetId = null;
+  state.previewSourceCache = null;
+  state.previewSlices = [];
+  state.previewPage = 0;
+  state.previewSliceIdx = 0;
+  els.pickerWrap.classList.remove('hidden');
+  els.selectedFileCard.classList.add('hidden');
+  els.presetCard.classList.add('hidden');
+  els.previewCard.classList.add('hidden');
+  els.imageTuningPanel.classList.add('hidden');
+  els.sendCard.classList.add('hidden');
+}
+
 async function handleFilesSelected(fileList) {
   const files = Array.from(fileList || []).filter(Boolean);
   if (files.length === 0) return;
 
   showBanner(null);
+  state.previewSeq++;
   if (state.doc && state.doc.dispose) {
     state.doc.dispose();
   }
@@ -676,9 +767,10 @@ async function handleFilesSelected(fileList) {
       state.doc = {
         kind: 'direct',
         file: first,
+        files: files.length > 1 ? files : null,
         title: stripExt(first.name),
         author: '',
-        pageCount: 1,
+        pageCount: files.length,
       };
       state.kind = 'direct';
     }
@@ -687,6 +779,7 @@ async function handleFilesSelected(fileList) {
     populateDocumentUI();
   } catch (err) {
     console.error(err);
+    resetSendView();
     showBanner(err.message || 'Could not open selected file', 'error');
   }
 }
@@ -700,8 +793,10 @@ function populateDocumentUI() {
   els.presetCard.classList.remove('hidden');
   els.sendCard.classList.remove('hidden');
 
-  const isMulti = doc.kind === 'images';
-  els.fileNameLabel.textContent = isMulti ? `${doc.pageCount} images selected` : doc.file.name;
+  const isMulti = Array.isArray(doc.files) && doc.files.length > 1;
+  els.fileNameLabel.textContent = isMulti
+    ? `${doc.files.length} ${doc.kind === 'images' ? 'images' : 'files'} selected`
+    : doc.file.name;
   const totalBytes = isMulti
     ? doc.files.reduce((sum, f) => sum + f.size, 0)
     : doc.file.size;
@@ -1014,14 +1109,21 @@ async function runWorkflow(sendToDevice) {
       wsPort = liveStatus.wsPort || wsPort;
     }
 
-    // Case 1: Direct passthrough
+    // Case 1: Direct passthrough (single or multi-file)
     if (preset.id === 'file-direct' || preset.id === 'epub-direct') {
-      setProgress(true, 'Reading file…', 5, state.doc.file.name);
-      const bytes = new Uint8Array(await state.doc.file.arrayBuffer());
-      outputs.push({
-        bytes,
-        filename: sanitizeFilename(els.outputFilenameInput.value || state.doc.file.name),
-      });
+      const directFiles = Array.isArray(state.doc.files) && state.doc.files.length > 1
+        ? state.doc.files
+        : [state.doc.file];
+      for (let i = 0; i < directFiles.length; i++) {
+        if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
+        const f = directFiles[i];
+        setProgress(true, `Reading file ${i + 1} / ${directFiles.length}…`, ((i + 0.5) / directFiles.length) * 100, f.name);
+        const bytes = new Uint8Array(await f.arrayBuffer());
+        const outName = directFiles.length === 1
+          ? sanitizeFilename(els.outputFilenameInput.value || f.name)
+          : sanitizeFilename(f.name);
+        outputs.push({ bytes, filename: outName });
+      }
     }
     // Case 2: EPUB Optimizer
     else if (preset.id === 'epub-optimize') {
@@ -1084,31 +1186,50 @@ async function runWorkflow(sendToDevice) {
     // Case 4: Sleep Screen BMP(s)
     else if (preset.isSleep) {
       const count = state.doc.pageCount;
-      for (let i = 0; i < count; i++) {
-        if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-        setProgress(true, `Converting sleep screen ${i + 1} / ${count}…`, ((i + 0.3) / count) * 100, `${targetW}×${targetH}`);
-        const srcCanvas = await state.doc.renderSourceCanvas(i, 1600);
-        const slices = slicePageToTargetCanvases(srcCanvas, targetW, targetH, {
-          autoTrim: state.settings.autoTrim,
-          spreadSplit: 'off',
-          layoutMode: state.settings.layoutMode,
-        });
-        const fitCanvas = slices[0];
-        const rgba = fitCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, targetW, targetH).data;
-        const gray = rgbaToGray(rgba, targetW, targetH);
-        const { grayOut } = processAndDither(gray, targetW, targetH, state.settings);
-        const bmpBytes = encodeGrayscaleBmp8(grayOut, targetW, targetH);
+      const { skipped } = await processPagesResilient(0, count - 1, {
+        signal,
+        getPageName: (i) =>
+          typeof state.doc.getPageName === 'function' ? state.doc.getPageName(i) : `image ${i + 1}`,
+        renderPage: async (i) => {
+          setProgress(true, `Converting sleep screen ${i + 1} / ${count}…`, ((i + 0.3) / count) * 100, `${targetW}×${targetH}`);
+          return state.doc.renderSourceCanvas(i, 1600);
+        },
+        onPage: async (i, srcCanvas) => {
+          const slices = slicePageToTargetCanvases(srcCanvas, targetW, targetH, {
+            autoTrim: state.settings.autoTrim,
+            spreadSplit: 'off',
+            layoutMode: state.settings.layoutMode,
+          });
+          try {
+            const fitCanvas = slices[0];
+            const rgba = fitCanvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, targetW, targetH).data;
+            const gray = rgbaToGray(rgba, targetW, targetH);
+            const { grayOut } = processAndDither(gray, targetW, targetH, state.settings);
+            const bmpBytes = encodeGrayscaleBmp8(grayOut, targetW, targetH);
 
-        let fname;
-        if (count === 1) {
-          fname = sanitizeFilename(els.outputFilenameInput.value || `${stripExt(state.doc.file.name)}.bmp`);
-        } else {
-          const orig = state.doc.files ? state.doc.files[i].name : `sleep_${i + 1}`;
-          fname = `${sanitizeFilename(stripExt(orig))}.bmp`;
-        }
-        if (!fname.toLowerCase().endsWith('.bmp')) fname += '.bmp';
-        outputs.push({ bytes: bmpBytes, filename: fname });
-        await new Promise((r) => setTimeout(r, 0));
+            let fname;
+            if (count === 1) {
+              fname = sanitizeFilename(els.outputFilenameInput.value || `${stripExt(state.doc.file.name)}.bmp`);
+            } else {
+              const orig = state.doc.files ? state.doc.files[i].name : `sleep_${i + 1}`;
+              fname = `${sanitizeFilename(stripExt(orig))}.bmp`;
+            }
+            if (!fname.toLowerCase().endsWith('.bmp')) fname += '.bmp';
+            outputs.push({ bytes: bmpBytes, filename: fname });
+          } finally {
+            for (const sl of slices) {
+              sl.width = 0;
+              sl.height = 0;
+            }
+            srcCanvas.width = 0;
+            srcCanvas.height = 0;
+          }
+          await new Promise((r) => setTimeout(r, 0));
+        },
+      });
+      if (skipped.length > 0 && outputs.length > 0) {
+        const previewList = skipped.slice(0, 3).join(', ') + (skipped.length > 3 ? ` (+${skipped.length - 3} more)` : '');
+        outputs[0].summary = `skipped ${skipped.length} unreadable: ${previewList}`;
       }
     }
     // Case 5: Visual PDF / CBZ / Image Bundle -> Native XTCH (2-bit) or XTC (1-bit)
@@ -1116,51 +1237,63 @@ async function runWorkflow(sendToDevice) {
       const fromIdx = Math.max(0, (Number(els.pageFromInput.value) || 1) - 1);
       const toIdx = Math.min(state.doc.pageCount - 1, Math.max(fromIdx, (Number(els.pageToInput.value) || state.doc.pageCount) - 1));
       const totalSrc = toIdx - fromIdx + 1;
+      if (totalSrc > 1500 && !window.confirm(`This conversion has ${totalSrc} pages and may use substantial memory. Continue?`)) {
+        throw new DOMException('Cancelled', 'AbortError');
+      }
       const bitDepth = state.settings.bitDepth === 1 ? 1 : 2;
       const longEdge = state.settings.layoutMode === 'landscape-2half' ? 1600 : 1200;
 
       const encodedPages = [];
       const srcToOutPage = new Map(); // 0-based srcPage -> first 0-based output page
 
-      for (let p = fromIdx; p <= toIdx; p++) {
-        if (signal.aborted) throw new DOMException('Cancelled', 'AbortError');
-        const idxInRange = p - fromIdx;
-        setProgress(
-          true,
-          `Converting page ${idxInRange + 1} / ${totalSrc}…`,
-          (idxInRange / totalSrc) * 100,
-          `${targetW}×${targetH} · ${bitDepth}-bit ${state.settings.dither}`
-        );
-
-        const srcCanvas = await state.doc.renderSourceCanvas(p, longEdge);
-        const slices = slicePageToTargetCanvases(srcCanvas, targetW, targetH, {
-          autoTrim: state.settings.autoTrim,
-          spreadSplit: state.settings.spreadSplit,
-          layoutMode: state.settings.layoutMode,
-        });
-
-        srcToOutPage.set(p, encodedPages.length);
-
-        for (const sl of slices) {
-          const rgba = sl.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, targetW, targetH).data;
-          const gray = rgbaToGray(rgba, targetW, targetH);
-          const { levels } = processAndDither(gray, targetW, targetH, {
-            ...state.settings,
-            bitDepth,
+      const { skipped } = await processPagesResilient(fromIdx, toIdx, {
+        signal,
+        getPageName: (p) =>
+          typeof state.doc.getPageName === 'function' ? state.doc.getPageName(p) : `page ${p + 1}`,
+        renderPage: async (p) => {
+          const idxInRange = p - fromIdx;
+          setProgress(
+            true,
+            `Converting page ${idxInRange + 1} / ${totalSrc}…`,
+            (idxInRange / totalSrc) * 100,
+            `${targetW}×${targetH} · ${bitDepth}-bit ${state.settings.dither}`
+          );
+          return state.doc.renderSourceCanvas(p, longEdge);
+        },
+        onPage: async (p, srcCanvas) => {
+          const slices = slicePageToTargetCanvases(srcCanvas, targetW, targetH, {
+            autoTrim: state.settings.autoTrim,
+            spreadSplit: state.settings.spreadSplit,
+            layoutMode: state.settings.layoutMode,
           });
-          const data = bitDepth === 1
-            ? encodeXtgPage(levels, targetW, targetH)
-            : encodeXthPage(levels, targetW, targetH);
-          encodedPages.push({ data, width: targetW, height: targetH });
-          // Release canvas backing store promptly on iOS Safari
-          sl.width = 1;
-          sl.height = 1;
-        }
-        srcCanvas.width = 1;
-        srcCanvas.height = 1;
-        // Yield every page so Safari never freezes or kills the tab
-        await new Promise((r) => setTimeout(r, 0));
-      }
+          srcToOutPage.set(p, encodedPages.length);
+          try {
+            for (const sl of slices) {
+              const rgba = sl.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, targetW, targetH).data;
+              const gray = rgbaToGray(rgba, targetW, targetH);
+              const { levels } = processAndDither(gray, targetW, targetH, {
+                ...state.settings,
+                bitDepth,
+              });
+              const data = bitDepth === 1
+                ? encodeXtgPage(levels, targetW, targetH)
+                : encodeXthPage(levels, targetW, targetH);
+              encodedPages.push({ data, width: targetW, height: targetH });
+              sl.width = 0;
+              sl.height = 0;
+            }
+          } finally {
+            for (const sl of slices) {
+              sl.width = 0;
+              sl.height = 0;
+            }
+            srcCanvas.width = 0;
+            srcCanvas.height = 0;
+          }
+          // Yield every page so Safari never freezes or kills the tab
+          await new Promise((r) => setTimeout(r, 0));
+        },
+      });
 
       // Map PDF outline chapters onto final output page indices!
       const mappedChapters = [];
@@ -1193,10 +1326,13 @@ async function runWorkflow(sendToDevice) {
       if (!outName.toLowerCase().endsWith(wantedExt)) {
         outName = `${stripExt(outName)}${wantedExt}`;
       }
+      const skipNote = skipped.length
+        ? ` · skipped ${skipped.length} unreadable (${skipped.slice(0, 3).join(', ')}${skipped.length > 3 ? '…' : ''})`
+        : '';
       outputs.push({
         bytes: xtcBytes,
         filename: outName,
-        summary: `${encodedPages.length} pages · ${formatBytes(xtcBytes.byteLength)}${mappedChapters.length ? ` · ${mappedChapters.length} chapters` : ''}`,
+        summary: `${encodedPages.length} pages · ${formatBytes(xtcBytes.byteLength)}${mappedChapters.length ? ` · ${mappedChapters.length} chapters` : ''}${skipNote}`,
       });
     }
 
@@ -1394,10 +1530,10 @@ function initUI() {
     isConnected: () => Boolean(state.device && state.device.connected),
     uploadFile: (bytes, name, folder) =>
       uploadToDevice({
-        data: bytes,
+        bytes,
         filename: sanitizeFilename(name),
         folder,
-        device: state.device,
+        wsPort: (state.device && state.device.wsPort) || 81,
       }),
   });
 
@@ -1410,8 +1546,12 @@ function initUI() {
       ['sync', els.tabSync, els.viewSync],
       ['device', els.tabDevice, els.viewDevice],
     ];
+    showBanner(null);
     for (const [key, btn, view] of map) {
-      if (btn) btn.classList.toggle('active', key === name);
+      if (btn) {
+        btn.classList.toggle('active', key === name);
+        btn.setAttribute('aria-selected', key === name ? 'true' : 'false');
+      }
       if (view) view.classList.toggle('hidden', key !== name);
     }
     if (name === 'device') loadDeviceFiles(state.devicePath);
@@ -1452,6 +1592,12 @@ function initUI() {
   els.dropzone.addEventListener('drop', (e) => {
     if (e.dataTransfer && e.dataTransfer.files) {
       handleFilesSelected(e.dataTransfer.files);
+    }
+  });
+  els.dropzone.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      els.fileInput.click();
     }
   });
 
@@ -1601,6 +1747,7 @@ function initUI() {
     els.portalLinkBtn.addEventListener('click', () => updateHandoffLinks());
   }
   window.addEventListener('crossink:weather-updated', () => updateHandoffLinks());
+  window.addEventListener('crossink:todos-updated', () => updateHandoffLinks());
   window.addEventListener('offline', () => setOfflineBannerVisible(true));
   window.addEventListener('online', () => refreshConnection());
   document.addEventListener('visibilitychange', () => {

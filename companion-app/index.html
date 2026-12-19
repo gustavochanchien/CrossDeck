@@ -33,20 +33,20 @@
   </header>
 
   <main class="container">
-    <nav class="tabs" aria-label="Views">
-      <button id="tabSend" class="tab-btn active" type="button">Send</button>
-      <button id="tabApps" class="tab-btn" type="button">Apps</button>
-      <button id="tabTools" class="tab-btn" type="button">Tools</button>
-      <button id="tabAnki" class="tab-btn" type="button">Anki</button>
-      <button id="tabSync" class="tab-btn" type="button">Weather</button>
-      <button id="tabDevice" class="tab-btn" type="button">Files</button>
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button id="tabSend" class="tab-btn active" type="button" role="tab" aria-selected="true">Send</button>
+      <button id="tabApps" class="tab-btn" type="button" role="tab" aria-selected="false">Apps</button>
+      <button id="tabTools" class="tab-btn" type="button" role="tab" aria-selected="false">Tools</button>
+      <button id="tabAnki" class="tab-btn" type="button" role="tab" aria-selected="false">Anki</button>
+      <button id="tabSync" class="tab-btn" type="button" role="tab" aria-selected="false">Weather</button>
+      <button id="tabDevice" class="tab-btn" type="button" role="tab" aria-selected="false">Files</button>
     </nav>
 
     <div id="offlineBanner" class="banner error offline-notice hidden" role="alert">
       <div class="offline-notice-copy">
         <strong>Device Offline</strong>
         <span id="offlineBannerMsg"></span>
-        <span id="offlineHotspotHint" class="offline-notice-sub">Wi-Fi Hotspot: <code>CrossPoint-Reader</code> (scan QR or enter on-screen WPA2 password)</span>
+        <span id="offlineHotspotHint" class="offline-notice-sub">Wi-Fi Hotspot: <code>CrossDeck-XXXX</code> (scan QR or enter on-screen WPA2 password)</span>
       </div>
       <div class="offline-notice-actions">
         <a id="openHotspotBtn" class="btn btn-sm btn-primary hidden" href="http://192.168.4.1/">Open X3 Hotspot</a>
@@ -61,7 +61,7 @@
     <section id="viewSend" class="view-section">
       <!-- File Picker -->
       <div id="pickerWrap">
-        <label id="dropzone" class="dropzone" for="fileInput">
+        <label id="dropzone" class="dropzone" for="fileInput" tabindex="0" role="button" aria-label="Pick Book, PDF, Manga, or Photo">
           <div class="dropzone-icon" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>

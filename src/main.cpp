@@ -61,6 +61,7 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/CrossPointWebServer.h"
+#include "network/HotspotIdentity.h"
 #include "network/OtaHealthGate.h"
 #include "util/BootDiag.h"
 #include "util/EfficientUi.h"
@@ -98,7 +99,25 @@ static unsigned long allowSleepAt = 0;
 
 RTC_NOINIT_ATTR MidnightSleepSchedule::WakeToken midnightWakeToken;
 
-static uint8_t activeUtcOffsetQ() {
+static uint8_t activeUtcOffsetQ(const time_t utcNow = 0) {
+  // Derive the live DST-aware offset from the system TZ rule when a valid epoch
+  // is available so midnight dashboard wakes land on 00:00 local time year-round.
+  if (utcNow >= static_cast<time_t>(MidnightSleepSchedule::kMinValidUtcEpoch)) {
+    struct tm loc = {};
+    if (localtime_r(&utcNow, &loc)) {
+      uint32_t localAsUtc = 0;
+      if (MidnightSleepSchedule::utcDateTimeToEpoch(
+              static_cast<uint16_t>(loc.tm_year + 1900), static_cast<uint8_t>(loc.tm_mon + 1),
+              static_cast<uint8_t>(loc.tm_mday), static_cast<uint8_t>(loc.tm_hour),
+              static_cast<uint8_t>(loc.tm_min), static_cast<uint8_t>(loc.tm_sec), localAsUtc)) {
+        const int64_t offsetSec = static_cast<int64_t>(localAsUtc) - static_cast<int64_t>(utcNow);
+        const int biased = 48 + static_cast<int>(offsetSec / 900);
+        if (biased >= 0 && biased <= 104) {
+          return static_cast<uint8_t>(biased);
+        }
+      }
+    }
+  }
   if (SETTINGS.clockTimezone != 255) {
     const size_t idx = timezones::activeIndex();
     if (idx < timezones::count()) {
@@ -124,7 +143,7 @@ static uint32_t armMidnightDashboardTimer(const bool isDashboardSleep) {
     midnightWakeToken.clear();
     return 0;
   }
-  const uint8_t offsetQ = activeUtcOffsetQ();
+  const uint8_t offsetQ = activeUtcOffsetQ(utcNow);
   const uint32_t nowU32 = static_cast<uint32_t>(utcNow);
   const uint32_t targetUtc = MidnightSleepSchedule::nextLocalMidnightTargetUtc(nowU32, offsetQ);
   const uint32_t waitSec = MidnightSleepSchedule::secondsUntilTarget(nowU32, targetUtc);
@@ -831,9 +850,8 @@ void setup() {
   const bool isDeepSleepReset = (esp_reset_reason() == ESP_RST_DEEPSLEEP);
   const bool isMidnightRefresh = isDeepSleepReset && (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) &&
                                  midnightWakeToken.isValid(true);
-  if (!isMidnightRefresh) {
-    midnightWakeToken.clear();
-  }
+  // Keep midnightWakeToken intact until we know this wake is accepted (a rejected
+  // power tap or USB-power sleep below preserves its remaining timer).
   // Sample the wake hold now — a click wake is released within milliseconds of
   // boot — but defer the sleep-or-boot decision until SETTINGS is loaded below:
   // click-to-wake is a setting, and an X4 battery power-off cuts all power, so
@@ -905,6 +923,7 @@ void setup() {
     SETTINGS.readerMenuStyle = CrossPointSettings::READER_MENU_TOOLBAR;
   }
   reloadPersistedStores(/*reloadAppState=*/false);
+  hotspot_identity::ensureInitialized();
   ButtonNavigator::setMappedInputManager(mappedInputManager);
   // Seed the system clock from the battery-backed RTC: on RTC boards it is the
   // only real clock across power-off, and time() is what plugin event
@@ -947,6 +966,20 @@ void setup() {
 
   bleturner::begin(pageturner::host, SETTINGS.ble);
 
+  const auto sleepPreservingMidnightTimer = [isDeepSleepReset]() {
+    time_t rtcNow = 0;
+    const bool haveRtc = halClock.isAvailable() && halClock.utcNow(rtcNow) &&
+                         rtcNow >= static_cast<time_t>(MidnightSleepSchedule::kMinValidUtcEpoch);
+    const uint32_t preservedSec = MidnightSleepSchedule::preserveTimerSeconds(
+        midnightWakeToken, isDeepSleepReset, haveRtc, haveRtc ? static_cast<uint32_t>(rtcNow) : 0u);
+    if (preservedSec == 0) {
+      midnightWakeToken.clear();
+    }
+    Storage.prepareForDeepSleep();
+    halTiltSensor.deepSleep();
+    powerManager.startDeepSleep(gpio, false, preservedSec);
+  };
+
   switch (wakeupReason) {
     case HalGPIO::WakeupReason::PowerButton:
       // With Short Power Button Press = Sleep, a single click wakes on any
@@ -955,13 +988,11 @@ void setup() {
       if (!wakeHoldVerified && SETTINGS.shortPwrBtn != CrossPointSettings::SHORT_PWRBTN::SLEEP &&
           !(FREEINK_DEVICE_PICCO && gpio.isUsbConnected())) {
         LOG_DBG("MAIN", "Power-button wake not held through verification, sleeping");
-        Storage.prepareForDeepSleep();
-        powerManager.startDeepSleep(gpio);
+        sleepPreservingMidnightTimer();
       }
       if (!eegoWakeHeld && SETTINGS.shortPwrBtn != CrossPointSettings::SHORT_PWRBTN::SLEEP) {
         LOG_DBG("MAIN", "Power-button wake released before %lu ms, sleeping", EEGO_WAKE_HOLD_MS);
-        Storage.prepareForDeepSleep();
-        powerManager.startDeepSleep(gpio);
+        sleepPreservingMidnightTimer();
       }
       break;
     case HalGPIO::WakeupReason::AfterUSBPower:
@@ -980,8 +1011,7 @@ void setup() {
       // loop (or sleep right after a flash).
       break;
 #else
-      Storage.prepareForDeepSleep();
-      powerManager.startDeepSleep(gpio);
+      sleepPreservingMidnightTimer();
       break;
 #endif
     case HalGPIO::WakeupReason::AfterFlash:
@@ -990,6 +1020,9 @@ void setup() {
     default:
       break;
   }
+
+  // Wake was accepted: clear any previous sleep's midnight wake token.
+  midnightWakeToken.clear();
 
   // Restore the light only after accepting the wake, so rejected wakes stay dark.
   // Brightness and warmth are always restored. A normal wake starts with the
@@ -1235,13 +1268,39 @@ void loop() {
   }
 
   // Handle incoming serial commands (skipped while binary USB-Serial transfer owns the port).
-  // nb: we use logSerial from logging to avoid deprecation warnings
+  // Non-blocking bounded line reader: never blocks loop() waiting for '\n' or grows unbounded heap.
   if (!HalSerial::isClaimed() && logSerial.available() > 0) {
-    String line = logSerial.readStringUntil('\n');
-    if (line.startsWith("CMD:")) {
-      String cmd = line.substring(4);
+    static char serialCmdBuf[96];
+    static size_t serialCmdLen = 0;
+    static bool serialCmdDrop = false;
+    bool lineReady = false;
+    while (logSerial.available() > 0) {
+      const int ch = logSerial.read();
+      if (ch < 0) break;
+      if (ch == '\n') {
+        if (!serialCmdDrop && serialCmdLen > 0) {
+          serialCmdBuf[serialCmdLen] = '\0';
+          lineReady = true;
+        }
+        serialCmdLen = 0;
+        serialCmdDrop = false;
+        if (lineReady) break;
+        continue;
+      }
+      if (ch == '\r') continue;
+      if (serialCmdDrop) continue;
+      if (serialCmdLen + 1 < sizeof(serialCmdBuf)) {
+        serialCmdBuf[serialCmdLen++] = static_cast<char>(ch);
+      } else {
+        serialCmdDrop = true;
+        serialCmdLen = 0;
+      }
+    }
+    if (lineReady && strncmp(serialCmdBuf, "CMD:", 4) == 0) {
+      String cmd(serialCmdBuf + 4);
       cmd.trim();
       if (cmd == "SCREENSHOT") {
+        RenderLock lock;
         const uint32_t bufferSize = display.getBufferSize();
         logSerial.printf("SCREENSHOT_START:%d\n", bufferSize);
         uint8_t* buf = display.getFrameBuffer();
@@ -1546,7 +1605,9 @@ void loop() {
       idleIn.idleElapsedMs = static_cast<uint32_t>(idleElapsedMs);
       idleIn.sleepTimeoutMs = static_cast<uint32_t>(sleepTimeoutMs);
       idleIn.minPollDelayMs = 10;
+      idleIn.earlyIdleWindowMs = HalPowerManager::IDLE_POWER_SAVING_MS + 2500;
       idleIn.hasPolledTouch = BoardConfig::hasTouch();
+      idleIn.hasPolledSensor = halTiltSensor.isAwake();
       const uint32_t waitMs = idlepolicy::computeIdleWaitMs(idleIn);
       // Adaptive ADC poll backoff: 10 ms early idle, 25 ms once settled idle.
       const uint32_t sliceMs = (idleElapsedMs >= HalPowerManager::IDLE_POWER_SAVING_MS + 2500) ? 25u : 10u;

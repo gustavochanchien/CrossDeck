@@ -103,9 +103,11 @@ void ActivityManager::renderTaskLoop() {
     RenderLock lock;
     if (currentActivity) {
       HalPowerManager::Lock powerLock;  // Ensure we don't go into low-power mode while rendering
-      // Night mode is a global output polarity applied to every activity.
-      // The sleep screen forces normal polarity itself (SleepActivity).
-      display.setInverted(SETTINGS.screenInverted != 0);
+      // Night mode is a global output polarity applied to every activity,
+      // except screens that manage polarity themselves (e.g. SleepActivity).
+      if (!currentActivity->managesDisplayPolarity()) {
+        display.setInverted(SETTINGS.screenInverted != 0);
+      }
       const uint32_t renderingVisit = screenVisit;
       const uint32_t prevFrameSeq = renderer.lastFrameBench().frameSeq;
       char activityName[24];
@@ -291,6 +293,12 @@ void ActivityManager::loop() {
       }
       ++screenVisit;
       pendingAction = PendingAction::None;
+      // Clear any stale render notification from the outgoing activity so
+      // renderTaskLoop cannot run render() on the new activity during onEnter().
+      requestedUpdate.store(false);
+      if (renderTaskHandle) {
+        ulTaskNotifyValueClear(renderTaskHandle, 0xFFFFFFFF);
+      }
       currentActivity = std::move(pendingActivity);
       mappedInput.setActiveControlScope(
           AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
@@ -335,10 +343,23 @@ void ActivityManager::replaceActivity(std::unique_ptr<Activity>&& newActivity) {
     pendingActivity = std::move(newActivity);
     pendingAction = PendingAction::Replace;
   } else {
-    // No current activity, safe to launch immediately
-    currentActivity = std::move(newActivity);
-    mappedInput.setActiveControlScope(
-        AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
+    // No current activity (e.g. Pop on empty stack -> goHome): apply the same
+    // transition guards as the pending-Replace path so held buttons (like CrashActivity Back)
+    // cannot leak into the new screen and stale render notifications cannot race onEnter().
+    {
+      RenderLock lock;
+      ++screenVisit;
+      requestedUpdate.store(false);
+      if (renderTaskHandle) {
+        ulTaskNotifyValueClear(renderTaskHandle, 0xFFFFFFFF);
+      }
+      currentActivity = std::move(newActivity);
+      mappedInput.setActiveControlScope(
+          AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
+      renderer.suppressFastUiForNextRefresh();
+      BootDiag::noteScreen(currentActivity ? currentActivity->name.c_str() : "");
+      mappedInput.quarantineHeldButtons();
+    }
     currentActivity->onEnter();
   }
 }

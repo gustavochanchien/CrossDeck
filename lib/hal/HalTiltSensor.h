@@ -54,6 +54,9 @@ class HalTiltSensor {
   // True if an IMU is present on this device
   bool isAvailable() const { return _available; }
 
+  // True while tilt page-turn or an interactive app is actively polling the IMU
+  bool isAwake() const { return _available && (_isAwake || _appActive); }
+
   // Poll the accelerometer and update tilt gesture state.
   void update(const uint8_t mode, const uint8_t orientation, const bool inReader);
 

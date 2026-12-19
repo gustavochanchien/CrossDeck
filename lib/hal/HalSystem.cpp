@@ -57,6 +57,11 @@ void IRAM_ATTR __wrap_panic_print_backtrace(const void* frame, int core) {
   for (size_t i = 0; i < MAX_PANIC_STACK_DEPTH; i++) {
     panicStack[i].sp = 0;
   }
+  // Hardware exceptions do not run __wrap_panic_abort: clear any leftover message
+  // from a previous panic so CrashActivity never displays a stale reason.
+  if (panicCaptureMarker != PANIC_CAPTURE_MAGIC) {
+    panicMessage[0] = '\0';
+  }
 
   // Stack window dump, mirroring components/esp_system/port/arch/*/panic_arch.c.
   // Hardware exceptions never reach __wrap_panic_abort, so on both
@@ -93,6 +98,12 @@ void IRAM_ATTR __wrap_panic_print_backtrace(const void* frame, int core) {
 }
 
 namespace HalSystem {
+
+namespace {
+// Copy of the dumped panic message kept in normal RAM for CrashActivity during
+// this boot after RTC_NOINIT panicMessage/marker are cleared.
+std::string lastDumpedPanicReason;
+}  // namespace
 
 bool getEegoUid(uint32_t& uid) {
 #if FREEINK_DEVICE_EEGO_A4
@@ -132,9 +143,11 @@ void checkPanic() {
       const size_t written = file.write(panicInfo.c_str(), panicInfo.size());
       file.close();
       if (written == panicInfo.size()) {
-        // Keep the crash data for CrashActivity, but mark it consumed so a
-        // later watchdog reset cannot be mistaken for this panic.
+        // Keep a RAM copy for CrashActivity during this boot, and clear RTC_NOINIT
+        // state so a later hardware exception or watchdog reset never inherits this panic.
+        lastDumpedPanicReason = panicMessage;
         panicCaptureMarker = 0;
+        panicMessage[0] = '\0';
         LOG_INF("SYS", "Dumped panic info to SD card");
       } else {
         LOG_ERR("SYS", "Failed to write complete crash report (%zu of %zu bytes)", written, panicInfo.size());
@@ -150,6 +163,11 @@ void clearPanic() {
   panicMessage[0] = '\0';
   for (size_t i = 0; i < MAX_PANIC_STACK_DEPTH; i++) {
     panicStack[i].sp = 0;
+  }
+  // Hardware exceptions do not run __wrap_panic_abort: clear any leftover message
+  // from a previous panic so CrashActivity never displays a stale reason.
+  if (panicCaptureMarker != PANIC_CAPTURE_MAGIC) {
+    panicMessage[0] = '\0';
   }
   clearLastLogs();
 }
@@ -181,7 +199,7 @@ static const char* resetReasonName(esp_reset_reason_t reason) {
 
 std::string getPanicInfo(bool full) {
   if (!full) {
-    return panicMessage;
+    return !lastDumpedPanicReason.empty() ? lastDumpedPanicReason : std::string(panicMessage);
   } else {
     std::string info;
 

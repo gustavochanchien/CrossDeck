@@ -24,6 +24,7 @@ class SetupWizardActivity final : public UiListActivity {
   explicit SetupWizardActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool firstBoot = true);
 
   void onEnter() override;
+  void onExit() override;
   bool handleHomeGesture() override;
 
  private:
@@ -31,9 +32,11 @@ class SetupWizardActivity final : public UiListActivity {
 
   static constexpr uint8_t kLangCount = sizeof(SORTED_LANGUAGE_INDICES) / sizeof(SORTED_LANGUAGE_INDICES[0]);
   static constexpr uint8_t kControlPresetCount = 5;
+  static constexpr uint8_t kCustomControlRow = kControlPresetCount;
+  static constexpr uint8_t kMaxControlRows = kControlPresetCount + 1;
   static constexpr uint8_t kKeyboardStyleCount = 3;
   static constexpr uint8_t kDisplayModeCount = 2;
-  static constexpr uint8_t kMaxRows = kLangCount > kControlPresetCount ? kLangCount : kControlPresetCount;
+  static constexpr uint8_t kMaxRows = kLangCount > kMaxControlRows ? kLangCount : kMaxControlRows;
 
   static bool hasButtonSteps();
   bool isLastStep() const;
@@ -55,5 +58,6 @@ class SetupWizardActivity final : public UiListActivity {
   const bool firstBoot;
   Step step = Step::Language;
   bool madeChanges = false;
+  bool hasCustomControls = false;
   freeink::ui::ListItem rowItems[kMaxRows]{};
 };

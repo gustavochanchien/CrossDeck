@@ -4,9 +4,11 @@
 #include <HttpHeader.h>
 #include <I18n.h>
 #include <Logging.h>
+#include <Memory.h>
 
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
+#include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 
@@ -142,18 +144,21 @@ void OpdsSettingsActivity::handleSelection() {
                                                                    editServer.username, 63, InputType::Text),
                            handler);
   } else if (nav.selected == 3) {
-    // Password
+    // Password (never pre-fill saved password; empty confirm keeps current password).
     auto handler = [this](const ActivityResult& result) {
       if (!result.isCancelled) {
         const auto& kb = std::get<KeyboardResult>(result.data);
-        editServer.password = kb.text;
-        saveServer();
+        if (!kb.text.empty()) {
+          editServer.password = kb.text;
+          saveServer();
+        }
         requestUpdate();
       }
     };
-    startActivityForResult(std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_PASSWORD),
-                                                                   editServer.password, 63, InputType::Text),
-                           handler);
+    if (auto kb = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_PASSWORD), "", 63,
+                                                           InputType::Password)) {
+      startActivityForResult(std::move(kb), handler);
+    }
   } else if (nav.selected == CUSTOM_HEADER_1_INDEX || nav.selected == CUSTOM_HEADER_2_INDEX) {
     // Custom Header 1 or 2 - single "Name: Value" line, parsed on save.
     const size_t slot = static_cast<size_t>(nav.selected == CUSTOM_HEADER_1_INDEX ? 0 : 1);
@@ -171,14 +176,23 @@ void OpdsSettingsActivity::handleSelection() {
         std::make_unique<KeyboardEntryActivity>(renderer, mappedInput, I18N.get(label), prefill, 160, InputType::Text),
         handler);
   } else if (nav.selected == BASE_ITEMS && !isNewServer) {
-    // Delete flow is only available for existing servers.
-    if (!OPDS_STORE.removeServer(static_cast<size_t>(serverIndex))) {
-      LOG_ERR("OPS", "Failed to remove OPDS server at index %d", serverIndex);
-      showSaveError = true;
-      requestUpdate();
-      return;
+    // Delete flow is only available for existing servers; require confirmation.
+    const std::string body = !editServer.name.empty() ? editServer.name : editServer.url;
+    if (auto confirm = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_SERVER), body)) {
+      startActivityForResult(std::move(confirm), [this](const ActivityResult& result) {
+        if (result.isCancelled) {
+          requestUpdate();
+          return;
+        }
+        if (!OPDS_STORE.removeServer(static_cast<size_t>(serverIndex))) {
+          LOG_ERR("OPS", "Failed to remove OPDS server at index %d", serverIndex);
+          showSaveError = true;
+          requestUpdate();
+          return;
+        }
+        finish();
+      });
     }
-    finish();
   }
 }
 

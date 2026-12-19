@@ -8,6 +8,7 @@ namespace todo {
 
 constexpr const char* TODOS_FILE = "/.crossink/todos.json";
 constexpr size_t MAX_TODO_ITEMS = 64;
+constexpr size_t MAX_TODO_TOMBSTONES = 128;
 
 struct TodoItem {
   std::string id;
@@ -17,9 +18,15 @@ struct TodoItem {
   int64_t updatedAt = 0;
 };
 
+struct TodoTombstone {
+  std::string id;
+  int64_t deletedAt = 0;
+};
+
 struct TodoList {
   int64_t updatedAt = 0;
   std::vector<TodoItem> items;
+  std::vector<TodoTombstone> deleted;
 };
 
 struct TodoSummary {
