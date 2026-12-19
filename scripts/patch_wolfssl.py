@@ -79,8 +79,12 @@ def ensure_wolfssl_settings(env, require_found=False) -> None:
     patch_user_settings(active_settings)
 
 
+def _ensure_wolfssl_before_link(source, target, env):
+    ensure_wolfssl_settings(env, require_found=True)
+
+
 ensure_wolfssl_settings(env, require_found=False)
-env.AddPreAction("$BUILD_DIR/${PROGNAME}.elf", lambda s, t, e: ensure_wolfssl_settings(e, require_found=True))
+env.AddPreAction("$BUILD_DIR/${PROGNAME}.elf", _ensure_wolfssl_before_link)
 
 
 # SecureClient::reserveFullRecord() grows the input buffer once per download
