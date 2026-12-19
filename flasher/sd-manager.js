@@ -1319,20 +1319,38 @@ function initEvents() {
     });
   }
 
-  // SD Backup & Restore
+  // SD Backup & Restore (v2 lossless, v1 backward-compatible)
+  function formatBackupSummary(info) {
+    const c = info.categories || {};
+    const parts = [];
+    if (c.core) parts.push(`${c.core} core/settings`);
+    if (c.bookmarks) parts.push(`${c.bookmarks} bookmarks`);
+    if (c.clippings) parts.push(`${c.clippings} clippings`);
+    if (c.readingSessions) parts.push(`${c.readingSessions} session logs`);
+    if (c.progress || c.sidecars) parts.push(`${(c.progress || 0) + (c.sidecars || 0)} progress/sidecars`);
+    if (c.plugins) parts.push(`${c.plugins} plugin files`);
+    if (c.credentials) parts.push(`${c.credentials} credential files`);
+    if (info.wasmAppCount) parts.push(`${info.wasmAppCount} WASM apps (${info.kvCount} KV)`);
+    return parts.length > 0 ? parts.join(", ") : `${info.fileCount} files`;
+  }
+
   $("exportBackupBtn")?.addEventListener("click", async () => {
     if (!state.store) return;
     try {
-      const includeCredentials = Boolean($("backupIncludeCreds")?.checked);
-      const backup = await state.store.exportBackup({ includeCredentials });
+      const options = {
+        includeCore: $("backupIncludeCore") ? Boolean($("backupIncludeCore").checked) : true,
+        includeReadingHistory: $("backupIncludeHistory") ? Boolean($("backupIncludeHistory").checked) : true,
+        includeProgress: $("backupIncludeProgress") ? Boolean($("backupIncludeProgress").checked) : true,
+        includeWasmApps: $("backupIncludeWasm") ? Boolean($("backupIncludeWasm").checked) : true,
+        includePlugins: $("backupIncludePlugins") ? Boolean($("backupIncludePlugins").checked) : true,
+        includeCredentials: Boolean($("backupIncludeCreds")?.checked),
+      };
+      const backup = await state.store.exportBackup(options);
       const info = state.store.inspectBackup(backup);
       const stamp = new Date().toISOString().slice(0, 10);
       const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
       downloadBlob(blob, `crossdeck-sd-backup-${stamp}.json`);
-      showSdBanner(
-        `Exported backup (${info.fileCount} files, ${info.wasmAppCount} WASM apps, ${info.kvCount} KV keys).`,
-        "ok"
-      );
+      showSdBanner(`Exported ${info.format}: ${formatBackupSummary(info)}.`, "ok");
     } catch (err) {
       showSdBanner(`Backup export failed: ${err?.message || err}`, "error");
     }
@@ -1346,10 +1364,15 @@ function initEvents() {
       const info = state.store.inspectBackup(parsed);
       state.pendingBackupObj = parsed;
       $("restorePreviewBox").classList.remove("hidden");
-      const pathPreview = info.filePaths.length > 0 ? ` Paths: ${info.filePaths.join(", ")}.` : "";
+      const previewPaths = info.filePaths.slice(0, 12);
+      const extraCount = info.filePaths.length - previewPaths.length;
+      const pathPreview =
+        previewPaths.length > 0
+          ? ` Paths: ${previewPaths.join(", ")}${extraCount > 0 ? ` (+${extraCount} more)` : ""}.`
+          : "";
       $("restorePreviewText").textContent =
-        `Backup from ${info.exportedAt}: ${info.fileCount} files, ${info.wasmAppCount} WASM apps, ${info.kvCount} KV keys` +
-        (info.includesCredentials ? " (includes Wi-Fi/account credentials)." : " (credentials excluded).") +
+        `Dry-run (${info.format}, ${info.exportedAt}): ${formatBackupSummary(info)}` +
+        (info.includesCredentials ? " (includes credentials)." : " (credentials excluded).") +
         pathPreview;
     } catch (err) {
       state.pendingBackupObj = null;
@@ -1365,7 +1388,7 @@ function initEvents() {
       state.pendingBackupObj = null;
       $("restorePreviewBox").classList.add("hidden");
       showSdBanner(
-        `Restored ${res.restoredFiles} files, ${res.restoredApps} WASM apps, and ${res.restoredKv} KV keys to SD.`,
+        `Restored ${res.restoredFiles} files, ${res.restoredApps} WASM apps, and ${res.restoredKv} KV keys (${res.format}).`,
         "ok"
       );
       await refreshAll();
