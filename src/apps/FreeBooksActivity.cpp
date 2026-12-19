@@ -39,7 +39,7 @@ constexpr const char* kStarredTmpPath = "/.crossink/freebooks/starred.json.tmp";
 constexpr const char* kStarredBakPath = "/.crossink/freebooks/starred.json.bak";
 constexpr const char* kBooksRootDir = "/Books/FreeBooks";
 
-constexpr int kOuterX = 28;
+constexpr int kOuterX = 34;
 constexpr int kHomeCardCount = 6;
 constexpr size_t kMaxStarredBooks = 48;
 constexpr size_t kMaxDownloadedScan = 256;

@@ -473,13 +473,6 @@ void AnkiActivity::renderDeckList() {
       const bool textFg = efficientui::drawSelectableCard(renderer, safe.x + OUTER_X, y, contentW, rowH, 10, sel,
                                                           /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/1,
                                                           /*fillUnselectedWhite=*/true);
-      const std::string title = renderer.truncatedText(UI_12_FONT_ID, d.name.c_str(), contentW - 150, EpdFontFamily::BOLD);
-      renderer.drawText(UI_12_FONT_ID, safe.x + OUTER_X + 14, y + 10, title.c_str(), textFg, EpdFontFamily::BOLD);
-
-      char sub[48];
-      snprintf(sub, sizeof(sub), "%u cards total", static_cast<unsigned>(d.total));
-      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 40, sub, textFg);
-
       char badge[40];
       if (d.due == 0 && d.newCount == 0) {
         snprintf(badge, sizeof(badge), "All caught up");
@@ -488,6 +481,15 @@ void AnkiActivity::renderDeckList() {
                  static_cast<unsigned>(d.newCount));
       }
       const int bw = renderer.getTextWidth(UI_10_FONT_ID, badge);
+      const int titleMaxW = std::max(40, contentW - 14 - 14 - 12 - bw);
+      const std::string title = renderer.truncatedText(UI_12_FONT_ID, d.name.c_str(), titleMaxW, EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, safe.x + OUTER_X + 14, y + 10, title.c_str(), textFg, EpdFontFamily::BOLD);
+
+      char sub[48];
+      snprintf(sub, sizeof(sub), "%u cards total", static_cast<unsigned>(d.total));
+      const std::string subTrunc = renderer.truncatedText(SMALL_FONT_ID, sub, titleMaxW);
+      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 40, subTrunc.c_str(), textFg);
+
       renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + contentW - 14 - bw, y + 22, badge, textFg);
       y += rowH + rowGap;
     }
@@ -510,15 +512,15 @@ void AnkiActivity::renderStudyCard() {
   const int headerY = safe.y + 8;
 
   // Header: deck name + remaining count
-  const std::string deckTitle =
-      renderer.truncatedText(UI_10_FONT_ID, activeDeck.name.c_str(), contentW - 140, EpdFontFamily::BOLD);
-  renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X, headerY, deckTitle.c_str(), true, EpdFontFamily::BOLD);
-
   const size_t remaining = (currentIndex < queue.size()) ? (queue.size() - currentIndex) : 0;
   char remBuf[36];
   snprintf(remBuf, sizeof(remBuf), "%u left  %u/%u", static_cast<unsigned>(remaining),
            static_cast<unsigned>(stats.doneToday), static_cast<unsigned>(stats.dailyGoal));
   const int rw = renderer.getTextWidth(SMALL_FONT_ID, remBuf);
+  const std::string deckTitle =
+      renderer.truncatedText(UI_10_FONT_ID, activeDeck.name.c_str(), std::max(40, contentW - rw - 12),
+                             EpdFontFamily::BOLD);
+  renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X, headerY, deckTitle.c_str(), true, EpdFontFamily::BOLD);
   renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + contentW - rw, headerY + 3, remBuf, true);
 
   // Progress bar
