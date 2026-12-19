@@ -69,8 +69,18 @@ def patch_user_settings(path: Path) -> None:
     print(f"Patched wolfSSL settings: {path.relative_to(PROJECT_DIR)}")
 
 
-for settings in PROJECT_DIR.glob(".pio/libdeps/*/Arduino-wolfSSL/src/user_settings.h"):
-    patch_user_settings(settings)
+def ensure_wolfssl_settings(env, require_found=False) -> None:
+    libdeps_dir = Path(env.subst("$PROJECT_LIBDEPS_DIR"))
+    active_settings = libdeps_dir / env.subst("$PIOENV") / "Arduino-wolfSSL/src/user_settings.h"
+    if not active_settings.is_file():
+        if require_found:
+            raise RuntimeError(f"Arduino-wolfSSL user_settings.h not found at {active_settings}")
+        return
+    patch_user_settings(active_settings)
+
+
+ensure_wolfssl_settings(env, require_found=False)
+env.AddPreAction("$BUILD_DIR/${PROGNAME}.elf", lambda s, t, e: ensure_wolfssl_settings(e, require_found=True))
 
 
 # SecureClient::reserveFullRecord() grows the input buffer once per download

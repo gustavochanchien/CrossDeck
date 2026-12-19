@@ -23,6 +23,15 @@ ALLOWED_INTERNAL_FLASH_FILES = {
     "lib/EpdFont/FlashBlobCache.cpp",
 }
 
+# System-only RTC memory users (boot diagnostics, radio sleep state, panic buffer,
+# midnight sleep wake token). Never store user/app data in RTC RAM.
+ALLOWED_RTC_FILES = {
+    "src/main.cpp",
+    "lib/BlePageTurner/src/SdkRadio.cpp",
+    "lib/Logging/Logging.cpp",
+    "lib/hal/HalSystem.cpp",
+}
+
 FORBIDDEN_FLASH_PATTERNS = [
     (re.compile(r"#\s*include\s*[<\"](Preferences|LittleFS|SPIFFS|EEPROM|nvs|nvs_flash)\.h[>\"]"), "flash/NVS header include"),
     (re.compile(r"\bPreferences\s+\w+"), "Arduino Preferences (NVS) instance"),
@@ -30,6 +39,8 @@ FORBIDDEN_FLASH_PATTERNS = [
     (re.compile(r"\b(LittleFS|SPIFFS|EEPROM)\s*\."), "internal flash filesystem/EEPROM call"),
     (re.compile(r"\bESP_PARTITION_SUBTYPE_DATA_(SPIFFS|NVS|FAT)\b"), "raw data partition access"),
 ]
+
+RTC_ATTR_RE = re.compile(r"\bRTC_(?:DATA|NOINIT)_ATTR\b")
 
 SOURCE_SUFFIXES = {".h", ".hpp", ".c", ".cc", ".cpp"}
 
@@ -51,12 +62,13 @@ def check_no_unauthorized_flash_storage() -> None:
             # Skip third-party vendored interpreter sources.
             if rel.startswith("lib/wasm3/") or rel.startswith("lib/miniz/"):
                 continue
-            if rel in ALLOWED_INTERNAL_FLASH_FILES:
-                continue
             code = strip_cpp_comments(path.read_text(encoding="utf-8", errors="ignore"))
-            for pattern, label in FORBIDDEN_FLASH_PATTERNS:
-                if pattern.search(code):
-                    violations.append(f"{rel}: forbidden {label}")
+            if rel not in ALLOWED_INTERNAL_FLASH_FILES:
+                for pattern, label in FORBIDDEN_FLASH_PATTERNS:
+                    if pattern.search(code):
+                        violations.append(f"{rel}: forbidden {label}")
+            if rel not in ALLOWED_RTC_FILES and RTC_ATTR_RE.search(code):
+                violations.append(f"{rel}: unauthorized RTC_DATA_ATTR/RTC_NOINIT_ATTR persistence")
     if violations:
         msg = (
             "Unauthorized internal-flash/NVS storage detected! Persistent user & app data "

@@ -48,6 +48,14 @@ jobs:
           python3 test/test_button_remap_release.py
           python3 test/test_side_button_orientation.py
           python3 test/test_patch_qrcode.py
+          python3 test/test_patch_animatedgif.py
+          python3 test/test_trusted_time.py
+          python3 test/test_release_license.py
+          python3 test/test_confirmation_translations.py
+          python3 test/test_translation_spacing.py
+          python3 test/test_dictionary_setting_name.py
+          python3 test/test_selection_buttons.py
+          python3 test/scripts/test_validate_i18n.py
 
       - name: Run security hardening audit (ASan/UBSan + static invariants)
         run: python3 test/scripts/test_security_hardening.py
