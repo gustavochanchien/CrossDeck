@@ -1216,7 +1216,8 @@ ProgressiveDecodeResult ProgressiveJpegDecoder::tryDecodeToBmpStream(
         }
       } else {
         HalfBlock* dst = halfChunks[ch].get();
-        memset(dst, 0, static_cast<size_t>(blocksInChunk) * sizeof(HalfBlock));
+        // HalfBlock has default member initializers, so GCC's -Wclass-memaccess rejects memset.
+        std::fill_n(dst, blocksInChunk, HalfBlock{});
         for (int i = 0; i < blocksInChunk; ++i) {
           dst[i].c[0] = dcRow[baseBx + i];
           if (dcRow[baseBx + i] != 0) dst[i].nzMask = 1ULL;
