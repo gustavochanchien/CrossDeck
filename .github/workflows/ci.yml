@@ -197,6 +197,7 @@ jobs:
         if: matrix.env == 'default'
         run: |
           python3 test/scripts/test_saved_data_recovery.py
+          python3 test/scripts/test_backwards_compat.py
           python3 test/scripts/test_qr_encoding_asan.py
 
       - name: Firmware size summary

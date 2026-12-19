@@ -95,6 +95,8 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
         char obfKey[OBF_KEY_BUF];
         snprintf(obfKey, sizeof(obfKey), "%s_obf", info.key);
         doc[obfKey] = obfuscation::obfuscateToBase64(strPtr);
+        // Remove any legacy plaintext key so preloaded JSON never retains it alongside <key>_obf.
+        doc.remove(info.key);
       } else {
         doc[info.key] = strPtr;
       }
@@ -118,13 +120,19 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   // SD card font family name — not in SettingsList, save manually
   if (sdFontFamilyName[0] != '\0') {
     doc["sdFontFamilyName"] = sdFontFamilyName;
+  } else {
+    doc.remove("sdFontFamilyName");
   }
   if (uiFontFamilyName[0] != '\0') {
     doc["uiFontFamilyName"] = uiFontFamilyName;
+  } else {
+    doc.remove("uiFontFamilyName");
   }
   // Dictionary folder name — uses dynamic getter/setter in SettingsList, save manually
   if (dictionaryName[0] != '\0') {
     doc["dictionaryName"] = dictionaryName;
+  } else {
+    doc.remove("dictionaryName");
   }
   // The displayed option list varies by board, so this setting uses a dynamic
   // display-index mapping and is skipped by the generic persistence loop.
@@ -143,6 +151,8 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   // unconfigured, so the default keeps following the UI language.
   if (keyboardLayouts != 0) {
     doc["keyboardLayouts"] = keyboardLayouts;
+  } else {
+    doc.remove("keyboardLayouts");
   }
 
   bleturner::writeJson(ble, doc);
@@ -307,6 +317,9 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   uint8_t storedFontSize = doc["fontSize"] | DEFAULT_FONT_POINT_SIZE;
   if (storedFontSize <= LEGACY_FONT_SIZE_MAX) {
     storedFontSize = 12 + storedFontSize * 2;  // 0,1,2,3 -> 12,14,16,18
+    needsResave = true;
+  } else if (storedFontSize < 8 || storedFontSize > 72) {
+    storedFontSize = DEFAULT_FONT_POINT_SIZE;
     needsResave = true;
   }
   fontPointSize = storedFontSize;

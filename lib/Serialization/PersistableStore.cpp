@@ -27,6 +27,22 @@ bool PersistableStoreBase::writeDocToFile(const char* path, const JsonDocument& 
   return true;
 }
 
+void PersistableStoreBase::preloadExistingObject(const char* path, JsonDocument& doc) {
+  doc.clear();
+  if (!path || path[0] == '\0' || !Storage.exists(path)) {
+    return;
+  }
+  constexpr size_t kMaxPreloadBytes = 16 * 1024;
+  String json = Storage.readFile(path);
+  if (json.isEmpty() || json.length() > kMaxPreloadBytes) {
+    return;
+  }
+  const auto error = deserializeJson(doc, json);
+  if (error || !doc.is<JsonObject>()) {
+    doc.clear();
+  }
+}
+
 PersistableStoreBase::ReadDocStatus PersistableStoreBase::readDocFromFileDetailed(const char* path,
                                                                                   JsonDocument& doc) {
   const std::string backupPath = std::string(path) + ".bak";

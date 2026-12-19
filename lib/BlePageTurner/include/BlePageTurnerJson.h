@@ -37,6 +37,8 @@ inline void writeJson(const Config& config, JsonDocument& doc) {
       for (uint8_t j = 0; j < config.remotes[i].count && j < kMaxBindings; j++)
         binds.add(config.remotes[i].bindings[j]);
     }
+  } else {
+    doc.remove("bleRemotes");
   }
 }
 
