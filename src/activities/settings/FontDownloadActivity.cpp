@@ -814,6 +814,7 @@ void FontDownloadActivity::onDeleteConfirmationResult(const ActivityResult& resu
   suspendFontsForMutation(str(family.name));
   if (fontInstaller_.deleteFamily(str(family.name)) != FontInstaller::Error::OK) {
     RenderLock lock(*this);
+    downloadingFamilyIndex_ = -1;
     state_ = ERROR;
     errorMessage_ = "Failed to delete font";
   } else {

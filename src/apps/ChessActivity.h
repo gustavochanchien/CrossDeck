@@ -61,6 +61,7 @@ class ChessActivity final : public Activity {
   int lastFrom = -1;
   int lastTo = -1;
   chess::Status cachedStatus = chess::Status::Playing;
+  bool peerDisconnected = false;
   std::string lastMoveText;
   bool dirty = true;
 };

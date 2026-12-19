@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "GridNav.h"
+#include "P2pGameGuards.h"
 
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -17,6 +18,7 @@ void TicTacToeActivity::startNewMatch(const bool resetScores) {
   curX = 1;
   curY = 1;
   scoreCounted = false;
+  peerStatusNote = nullptr;
   if (resetScores) {
     scoreX = scoreO = scoreDraw = 0;
   }
@@ -69,6 +71,7 @@ void TicTacToeActivity::loop() {
     } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       playMode = static_cast<p2p::PlayMode>(modeCursor);
       if (playMode == p2p::PlayMode::EspNowP2p) {
+        link.setRequirePairingConfirm(true);
         link.begin(p2p::GameId::TicTacToe);
         screen = Screen::P2pLobby;
       } else {
@@ -79,32 +82,56 @@ void TicTacToeActivity::loop() {
       dirty = true;
     }
   } else if (screen == Screen::P2pLobby) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    link.poll(static_cast<uint32_t>(millis()));
+    if (link.consumeStateChanged()) dirty = true;
+    if (link.hasPendingInvite()) {
+      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+        if (link.acceptPendingInvite()) {
+          localPlayer = link.isHost() ? 1 : 2;
+          startNewMatch(true);
+          screen = Screen::Playing;
+        }
+        dirty = true;
+      } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+        link.declinePendingInvite();
+        dirty = true;
+      }
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       link.end();
       screen = Screen::ModePicker;
       dirty = true;
-    } else {
-      link.poll(static_cast<uint32_t>(millis()));
-      if (link.isConnected()) {
-        localPlayer = link.isHost() ? 1 : 2;
-        startNewMatch(true);
-        screen = Screen::Playing;
-        dirty = true;
-      }
+    } else if (link.isConnected()) {
+      localPlayer = link.isHost() ? 1 : 2;
+      startNewMatch(true);
+      screen = Screen::Playing;
+      dirty = true;
     }
   } else {
     // Playing
     if (playMode == p2p::PlayMode::EspNowP2p) {
       link.poll(static_cast<uint32_t>(millis()));
+      if (link.state() == p2p::LinkState::Error && peerStatusNote == nullptr) {
+        peerStatusNote = (link.failure() == p2p::LinkFailure::DeliveryFailed)
+                             ? "Peer unreachable — press Menu"
+                             : "Connection lost — press Menu";
+        dirty = true;
+      }
       p2p::Packet pkt;
       while (link.popIncoming(pkt)) {
         const auto mt = static_cast<p2p::MsgType>(pkt.type);
-        if (mt == p2p::MsgType::Move && pkt.payloadLen >= 1 && game.getStatus() == 0 && !isLocalTurn()) {
-          game.play(pkt.payload[0]);
-          recordOutcomeIfEnded();
+        if (mt == p2p::MsgType::Move && pkt.payloadLen >= 1 &&
+            p2p::canAcceptTurnBasedMove(screen == Screen::Playing, game.getStatus() != 0, isLocalTurn())) {
+          if (pkt.payload[0] < 9 && game.play(pkt.payload[0])) {
+            recordOutcomeIfEnded();
+            dirty = true;
+          }
+        } else if (mt == p2p::MsgType::Resign) {
+          peerStatusNote = "Peer left the match — press Menu";
           dirty = true;
         } else if (mt == p2p::MsgType::Rematch) {
-          startNewMatch(false);
+          if (p2p::canAcceptRematch(game.getStatus() != 0) && peerStatusNote == nullptr) {
+            startNewMatch(false);
+          }
         }
       }
     }
@@ -126,7 +153,9 @@ void TicTacToeActivity::loop() {
       GridNav::stepRight(curX, curY, 3, 3);
       dirty = true;
     } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      if (game.getStatus() != 0) {
+      if (playMode == p2p::PlayMode::EspNowP2p && peerStatusNote != nullptr) {
+        // Peer disconnected/resigned; stay in view until Back returns to Menu.
+      } else if (game.getStatus() != 0) {
         if (playMode == p2p::PlayMode::EspNowP2p) {
           link.sendControl(p2p::MsgType::Rematch);
         }
@@ -247,7 +276,8 @@ void TicTacToeActivity::render(RenderLock&&) {
   // Status banner below board
   const int bannerY = gy + gridSz + 26;
   const char* msg = "";
-  if (game.getStatus() == 1) msg = "X Wins! Press Select for rematch";
+  if (peerStatusNote != nullptr) msg = peerStatusNote;
+  else if (game.getStatus() == 1) msg = "X Wins! Press Select for rematch";
   else if (game.getStatus() == 2) msg = "O Wins! Press Select for rematch";
   else if (game.getStatus() == 3) msg = "Draw! Press Select for rematch";
   else if (!isLocalTurn()) msg = "Waiting for peer's move...";

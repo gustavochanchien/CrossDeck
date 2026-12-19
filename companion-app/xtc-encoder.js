@@ -29,10 +29,18 @@ const XTH_BIT2 = [1, 1, 0, 0];
 
 const textEncoder = new TextEncoder();
 
-function writeUtf8Fixed(target, offset, maxBytes, str) {
-  if (!str) return;
-  const encoded = textEncoder.encode(str);
-  const copyLen = Math.min(encoded.length, maxBytes - 1);
+export function writeUtf8Fixed(target, offset, maxBytes, str) {
+  if (!str || maxBytes <= 0) return;
+  const encoded = textEncoder.encode(String(str));
+  const limit = maxBytes - 1;
+  let copyLen = Math.min(encoded.length, limit);
+  if (encoded.length > limit) {
+    // Back up to a valid UTF-8 codepoint boundary so multi-byte characters are
+    // never cut mid-sequence before the null terminator.
+    while (copyLen > 0 && (encoded[copyLen] & 0xc0) === 0x80) {
+      copyLen--;
+    }
+  }
   target.set(encoded.subarray(0, copyLen), offset);
   target[offset + copyLen] = 0;
 }

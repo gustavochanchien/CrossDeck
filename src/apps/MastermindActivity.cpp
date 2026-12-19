@@ -4,6 +4,8 @@
 
 #include <cstdio>
 
+#include "P2pGameGuards.h"
+
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/EfficientUi.h"
@@ -83,14 +85,20 @@ void MastermindActivity::loop() {
   // Poll P2P link whenever active
   if (playMode == p2p::PlayMode::EspNowP2p && screen != Screen::ModePicker) {
     link.poll(static_cast<uint32_t>(millis()));
+    if (link.consumeStateChanged()) dirty = true;
     if (screen == Screen::P2pLobby && link.isConnected()) {
       startRound();
+    } else if (screen != Screen::P2pLobby && link.state() == p2p::LinkState::Error && peerResult != 3) {
+      peerResult = 3;
+      dirty = true;
     } else if (link.isConnected()) {
       p2p::Packet pkt;
       while (link.popIncoming(pkt)) {
         const auto mt = static_cast<p2p::MsgType>(pkt.type);
         if (mt == p2p::MsgType::Move && pkt.payloadLen >= 1) {
           if (pkt.payload[0] == 1 && pkt.payloadLen >= 5) {
+            const bool inSecretPhase = (screen == Screen::SetSecret || screen == Screen::WaitPeerSecret);
+            if (!p2p::canAcceptMastermindSecret(inSecretPhase, gotPeerSecret)) continue;
             // Received opponent's secret code for us to crack!
             bool validCode = true;
             for (int i = 0; i < mastermind::CODE_LEN; ++i) {
@@ -110,12 +118,20 @@ void MastermindActivity::loop() {
             }
             dirty = true;
           } else if (pkt.payload[0] == 2 && pkt.payloadLen >= 3) {
+            if (screen != Screen::Playing) continue;
             peerGuesses = std::min<int>(pkt.payload[1], mastermind::MAX_GUESSES);
             peerResult = pkt.payload[2] <= 2 ? pkt.payload[2] : 0;
             dirty = true;
           }
+        } else if (mt == p2p::MsgType::Resign) {
+          peerResult = 3;
+          dirty = true;
         } else if (mt == p2p::MsgType::Rematch) {
-          startRound();
+          const bool localOver =
+              (screen == Screen::Playing && game.getStatus() != mastermind::Game::Status::Playing);
+          if (p2p::canAcceptRematch(localOver) && peerResult != 3) {
+            startRound();
+          }
         }
       }
     }
@@ -135,6 +151,7 @@ void MastermindActivity::loop() {
     } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       playMode = static_cast<p2p::PlayMode>(modeCursor);
       if (playMode == p2p::PlayMode::EspNowP2p) {
+        link.setRequirePairingConfirm(true);
         link.begin(p2p::GameId::Mastermind);
         screen = Screen::P2pLobby;
         dirty = true;
@@ -142,7 +159,21 @@ void MastermindActivity::loop() {
         startRound();
       }
     }
-  } else if (screen == Screen::P2pLobby || screen == Screen::WaitPeerSecret) {
+  } else if (screen == Screen::P2pLobby) {
+    if (link.hasPendingInvite()) {
+      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+        if (link.acceptPendingInvite()) startRound();
+        dirty = true;
+      } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+        link.declinePendingInvite();
+        dirty = true;
+      }
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      link.end();
+      screen = Screen::ModePicker;
+      dirty = true;
+    }
+  } else if (screen == Screen::WaitPeerSecret) {
     if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       link.end();
       screen = Screen::ModePicker;
@@ -309,7 +340,8 @@ void MastermindActivity::render(RenderLock&&) {
   // Playing screen
   char sub[48];
   if (playMode == p2p::PlayMode::EspNowP2p) {
-    if (peerResult == 1) std::snprintf(sub, sizeof(sub), "Peer solved in %d!", peerGuesses);
+    if (peerResult == 3) std::snprintf(sub, sizeof(sub), "Peer left / link lost");
+    else if (peerResult == 1) std::snprintf(sub, sizeof(sub), "Peer solved in %d!", peerGuesses);
     else if (peerResult == 2) std::snprintf(sub, sizeof(sub), "Peer ran out of tries");
     else std::snprintf(sub, sizeof(sub), "Peer: %d/%d", peerGuesses, mastermind::MAX_GUESSES);
   } else {

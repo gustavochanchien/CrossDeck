@@ -415,6 +415,7 @@ size_t KeyboardEntryActivity::utf8Next(const std::string& s, size_t pos) {
 void KeyboardEntryActivity::insertUtf8(const char* out) {
   if (!out || !*out) return;
   const size_t n = strlen(out);
+  RenderLock lock(*this);
   if (maxLength != 0 && text.length() + n > maxLength) return;
   if (cursorPos > text.length()) cursorPos = text.length();
   text.insert(cursorPos, out, n);
@@ -422,6 +423,7 @@ void KeyboardEntryActivity::insertUtf8(const char* out) {
 }
 
 bool KeyboardEntryActivity::backspaceUtf8() {
+  RenderLock lock(*this);
   if (text.empty() || cursorPos == 0) return false;
   const size_t prev = utf8Prev(text, cursorPos);
   text.erase(prev, cursorPos - prev);
@@ -477,6 +479,7 @@ bool KeyboardEntryActivity::activateValue(const int16_t value, const bool longPr
       return false;
     case fui::QWERTY_KEY_BACKSPACE:
       if (longPress) {
+        RenderLock lock(*this);
         text.clear();
         cursorPos = 0;
         return true;
@@ -510,6 +513,7 @@ bool KeyboardEntryActivity::clearAllOrAltOnSelected() {
   const fui::KeyboardKey* key = selectedKey();
   if (!key) return false;
   if (key->value == fui::QWERTY_KEY_BACKSPACE) {
+    RenderLock lock(*this);
     text.clear();
     cursorPos = 0;
     return true;
@@ -701,15 +705,18 @@ void KeyboardEntryActivity::loop() {
   size_t touchedCursorPos = 0;
   if (mappedInput.wasScreenTapped(tx, ty) && cursorPositionFromPoint(tx, ty, touchedCursorPos)) {
     haptic_feedback::touchAction();
-    cursorPos = std::min(touchedCursorPos, text.length());
-    // The masked text field maps taps per byte; snap back to a boundary so
-    // the cursor never lands inside a multi-byte character.
-    while (cursorPos > 0 && cursorPos < text.length() && (static_cast<uint8_t>(text[cursorPos]) & 0xC0) == 0x80) {
-      cursorPos--;
+    {
+      RenderLock lock(*this);
+      cursorPos = std::min(touchedCursorPos, text.length());
+      // The masked text field maps taps per byte; snap back to a boundary so
+      // the cursor never lands inside a multi-byte character.
+      while (cursorPos > 0 && cursorPos < text.length() && (static_cast<uint8_t>(text[cursorPos]) & 0xC0) == 0x80) {
+        cursorPos--;
+      }
+      cursorMode = false;
+      togglePos = false;
+      hintVisible = false;
     }
-    cursorMode = false;
-    togglePos = false;
-    hintVisible = false;
     touchRouter.reset();
     requestUpdate();
     return;
@@ -807,11 +814,17 @@ void KeyboardEntryActivity::loop() {
   if (mappedInput.wasReleased(navLeft)) {
     if (cursorMode) {
       if (togglePos) {
-        cursorPos = savedCursorPos;
-        togglePos = false;
+        {
+          RenderLock lock(*this);
+          cursorPos = savedCursorPos;
+          togglePos = false;
+        }
         requestUpdate();
       } else if (cursorPos > 0) {
-        cursorPos = utf8Prev(text, cursorPos);
+        {
+          RenderLock lock(*this);
+          cursorPos = utf8Prev(text, cursorPos);
+        }
         requestUpdate();
       }
     }
@@ -846,7 +859,10 @@ void KeyboardEntryActivity::loop() {
       rightLongHandled = false;
     }
     if (cursorMode && !togglePos && cursorPos < text.length()) {
-      cursorPos = utf8Next(text, cursorPos);
+      {
+        RenderLock lock(*this);
+        cursorPos = utf8Next(text, cursorPos);
+      }
       requestUpdate();
     }
     if (cursorMode) return;
@@ -1408,9 +1424,12 @@ void KeyboardEntryActivity::loopHuffman() {
     } else if (now - huffLDownMs >= ALT_MODE_HOLD_MS) {
       huffLLongHandled = true;
       huffLHeld = false;
-      text.clear();
-      cursorPos = 0;
-      huffDepth = 0;
+      {
+        RenderLock lock(*this);
+        text.clear();
+        cursorPos = 0;
+        huffDepth = 0;
+      }
       fastRefreshStreak = 0;
       cleanRefreshPending.store(true, std::memory_order_release);
       requestUpdate();
@@ -1882,8 +1901,11 @@ void KeyboardEntryActivity::loopDpadQwerty() {
       dpadF2Held = false;
       const fui::KeyboardKey* key = selectedKey();
       if (key && key->value == fui::QWERTY_KEY_BACKSPACE) {
-        text.clear();
-        cursorPos = 0;
+        {
+          RenderLock lock(*this);
+          text.clear();
+          cursorPos = 0;
+        }
         fastRefreshStreak = 0;
         cleanRefreshPending.store(true, std::memory_order_release);
         requestUpdate();

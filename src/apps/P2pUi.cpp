@@ -71,18 +71,43 @@ void drawP2pLobbyScreen(GfxRenderer& renderer, const MappedInputManager& mappedI
   renderer.drawRoundedRect(boxX, boxY, boxW, 170, 2, 10, true);
 
   if (link.state() == LinkState::Error) {
-    renderer.drawCenteredText(UI_12_FONT_ID, boxY + 34, "ESP-NOW Init Failed", true, EpdFontFamily::BOLD);
-    renderer.drawCenteredText(UI_10_FONT_ID, boxY + 78, "Try Solo or Pass & Play mode.");
+    const char* errTitle = "ESP-NOW Init Failed";
+    const char* errSub = "Try Solo or Pass & Play mode.";
+    if (link.failure() == LinkFailure::DeliveryFailed) {
+      errTitle = "Peer Unreachable";
+      errSub = "Packet delivery failed. Return to menu.";
+    } else if (link.failure() == LinkFailure::PeerLost) {
+      errTitle = "Connection Lost";
+      errSub = "Peer stopped responding.";
+    }
+    renderer.drawCenteredText(UI_12_FONT_ID, boxY + 34, errTitle, true, EpdFontFamily::BOLD);
+    renderer.drawCenteredText(UI_10_FONT_ID, boxY + 78, errSub);
+    const auto labels = mappedInput.mapLabels("Back", "", "", "");
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+  } else if (link.hasPendingInvite()) {
+    char peerId[16];
+    link.formatPeerShort(peerId, sizeof(peerId));
+    std::snprintf(line, sizeof(line), "Join Peer X3-%s?", peerId);
+    renderer.drawCenteredText(UI_12_FONT_ID, boxY + 26, line, true, EpdFontFamily::BOLD);
+    std::snprintf(line, sizeof(line), "Your Device ID: X3-%s  (Ch 1)", selfId);
+    renderer.drawCenteredText(UI_10_FONT_ID, boxY + 68, line);
+    renderer.drawCenteredText(SMALL_FONT_ID, boxY + 108, "Confirm the peer ID before pairing.");
+    const auto labels = mappedInput.mapLabels("Decline", "Pair", "", "");
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   } else {
     renderer.drawCenteredText(UI_12_FONT_ID, boxY + 26, "Searching for nearby X3...", true, EpdFontFamily::BOLD);
     std::snprintf(line, sizeof(line), "Your Device ID: X3-%s  (Ch 1)", selfId);
     renderer.drawCenteredText(UI_10_FONT_ID, boxY + 68, line);
-    renderer.drawCenteredText(SMALL_FONT_ID, boxY + 106, "Open this same game in ESP-NOW P2P");
-    renderer.drawCenteredText(SMALL_FONT_ID, boxY + 128, "on a second X3 — pairing is automatic.");
+    if (link.failure() == LinkFailure::HandshakeTimeout) {
+      renderer.drawCenteredText(SMALL_FONT_ID, boxY + 106, "Pairing timed out — still searching...");
+      renderer.drawCenteredText(SMALL_FONT_ID, boxY + 128, "Make sure the peer accepted on screen.");
+    } else {
+      renderer.drawCenteredText(SMALL_FONT_ID, boxY + 106, "Open this same game in ESP-NOW P2P");
+      renderer.drawCenteredText(SMALL_FONT_ID, boxY + 128, "on a second X3 to pair.");
+    }
+    const auto labels = mappedInput.mapLabels("Cancel", "", "", "");
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   }
-
-  const auto labels = mappedInput.mapLabels("Cancel", "", "", "");
-  GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
 }
 
 }  // namespace p2p

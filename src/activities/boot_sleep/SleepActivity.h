@@ -12,6 +12,7 @@ class SleepActivity final : public Activity {
       : Activity("Sleep", renderer, mappedInput), fromTimeout(fromTimeout) {}
   void onEnter() override;
   bool acceptsRemoteInput() const override { return false; }
+  bool managesDisplayPolarity() const override { return true; }
   static void renderMidnightDashboard(GfxRenderer& renderer);
 
  private:

@@ -6,9 +6,13 @@
 // The device's hotspot id, kept in SETTINGS.hotspotId (the SD settings file).
 namespace hotspot_identity {
 
-// The id, generated with the hardware RNG and saved on first use. A saved
-// value that is blank or has characters an SSID can't carry is cleaned (or
-// replaced) and saved again.
+// Ensures SETTINGS.hotspotId holds a valid sanitized id, generating and
+// persisting one if blank or invalid. Call from the main task after loading
+// settings (never from the render task).
+void ensureInitialized();
+
+// Read-only getter for the current hotspot id (safe to call from the render
+// task; never writes to SD). Call ensureInitialized() during boot/setup.
 const char* id();
 
 // Sets the id from user input, keeping only the allowed characters. Input

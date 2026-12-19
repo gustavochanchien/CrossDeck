@@ -164,7 +164,7 @@ class LibraryListActivity final : public UiTabListActivity {
   // Ring 0 is the strip; the selected BOOK is ring - 1, with the strip keeping
   // row 0 as the working selection exactly as the pre-ring code did.
   int selectedEntry() const;
-  bool tabsFocused() const { return !inSeriesFolder && ringPos() == 0; }
+  bool tabsFocused() const { return !degraded && !inSeriesFolder && ringPos() == 0; }
 
   // --- pinned recently-opened overlay ---------------------------------------
   int pinnedCount() const;

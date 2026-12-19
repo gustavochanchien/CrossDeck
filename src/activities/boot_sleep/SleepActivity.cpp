@@ -30,6 +30,7 @@
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "RecentBooksStore.h"
+#include "activities/RenderLock.h"
 #include "activities/reader/ReaderUtils.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -752,6 +753,7 @@ void releaseSdFontCachesForDecode(const GfxRenderer& renderer) {
 
 void SleepActivity::onEnter() {
   Activity::onEnter();
+  RenderLock lock;
 
   const bool renderQuickResume =
       SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||
@@ -852,8 +854,27 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
     bool ok = Storage.openFileForWrite("SLP", tmpPath, out) &&
               BmpToBmpConverter::bmpFileToBmpStream(file, out, crop, thresholds);
     if (out.isOpen()) ok = out.close() && ok;
-    ok = ok && Storage.rename(tmpPath.c_str(), cachePath.c_str());
-    if (!ok) Storage.remove(tmpPath.c_str());
+    ok = ok && Storage.replaceFile(tmpPath.c_str(), cachePath.c_str());
+    if (!ok) {
+      Storage.remove(tmpPath.c_str());
+    } else {
+      // Evict stale converted sleep images so source edits do not accumulate forever.
+      constexpr size_t MAX_CACHED_SLEEP_IMAGES = 8;
+      auto entries = Storage.listFiles("/.crosspoint", 64);
+      std::vector<std::string> staleSleep;
+      for (const auto& name : entries) {
+        const std::string s(name.c_str());
+        if (s.rfind("sleep_", 0) == 0 && s.size() > 10 && s.compare(s.size() - 4, 4, ".bmp") == 0) {
+          const std::string full = "/.crosspoint/" + s;
+          if (full != cachePath) staleSleep.push_back(full);
+        }
+      }
+      if (staleSleep.size() >= MAX_CACHED_SLEEP_IMAGES) {
+        for (const auto& oldPath : staleSleep) {
+          Storage.remove(oldPath.c_str());
+        }
+      }
+    }
   }
   HalFile cached;
   if (Storage.openFileForRead("SLP", cachePath, cached)) {

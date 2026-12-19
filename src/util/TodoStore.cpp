@@ -89,6 +89,14 @@ bool loadList(TodoList& out) {
       out.items.push_back(std::move(item));
     }
   }
+  if (doc["deleted"].is<JsonObjectConst>()) {
+    for (JsonPairConst kv : doc["deleted"].as<JsonObjectConst>()) {
+      if (out.deleted.size() >= MAX_TODO_TOMBSTONES) break;
+      const std::string id = sanitizeTodoId(kv.key().c_str());
+      const int64_t ts = kv.value().as<int64_t>();
+      if (ts > 0) out.deleted.push_back({id, ts});
+    }
+  }
   sortItems(out.items);
   return true;
 }
@@ -109,6 +117,19 @@ bool saveList(const TodoList& list) {
     if (item.priority > 0) o["priority"] = item.priority;
     o["updatedAt"] = item.updatedAt;
     count++;
+  }
+  if (!list.deleted.empty()) {
+    std::vector<TodoTombstone> sortedDel = list.deleted;
+    std::sort(sortedDel.begin(), sortedDel.end(),
+              [](const TodoTombstone& a, const TodoTombstone& b) { return a.deletedAt > b.deletedAt; });
+    JsonObject delObj = doc["deleted"].to<JsonObject>();
+    size_t delCount = 0;
+    for (const auto& t : sortedDel) {
+      if (delCount >= MAX_TODO_TOMBSTONES) break;
+      if (t.id.empty() || t.deletedAt <= 0) continue;
+      delObj[t.id] = t.deletedAt;
+      delCount++;
+    }
   }
   if (doc.overflowed()) return false;
   const size_t expectedLen = measureJson(doc);
@@ -140,7 +161,19 @@ bool syncList(const TodoList& incoming, const bool replaceAll, TodoList* outMerg
   const int64_t ts = std::max(nowEpoch(), incoming.updatedAt);
   result.updatedAt = ts;
 
+  TodoList local;
+  if (!loadListForMutation(local)) return false;
+
+  std::map<std::string, int64_t> deletedById;
+  for (const auto& t : local.deleted) {
+    if (t.deletedAt > 0) deletedById[sanitizeTodoId(t.id)] = std::max(deletedById[sanitizeTodoId(t.id)], t.deletedAt);
+  }
+  for (const auto& t : incoming.deleted) {
+    if (t.deletedAt > 0) deletedById[sanitizeTodoId(t.id)] = std::max(deletedById[sanitizeTodoId(t.id)], t.deletedAt);
+  }
+
   if (replaceAll) {
+    std::map<std::string, bool> incomingIds;
     for (const auto& rawItem : incoming.items) {
       if (result.items.size() >= MAX_TODO_ITEMS) break;
       TodoItem clean = rawItem;
@@ -148,11 +181,17 @@ bool syncList(const TodoList& incoming, const bool replaceAll, TodoList* outMerg
       if (clean.text.empty()) continue;
       clean.id = sanitizeTodoId(clean.id);
       if (clean.updatedAt <= 0) clean.updatedAt = ts;
+      const auto delIt = deletedById.find(clean.id);
+      if (delIt != deletedById.end() && delIt->second >= clean.updatedAt) continue;
+      incomingIds[clean.id] = true;
       result.items.push_back(std::move(clean));
     }
+    for (const auto& oldItem : local.items) {
+      if (incomingIds.find(oldItem.id) == incomingIds.end()) {
+        deletedById[oldItem.id] = std::max(deletedById[oldItem.id], ts);
+      }
+    }
   } else {
-    TodoList local;
-    if (!loadListForMutation(local)) return false;
     std::map<std::string, TodoItem> byId;
     std::vector<std::string> order;
     for (const auto& item : local.items) {
@@ -175,8 +214,15 @@ bool syncList(const TodoList& incoming, const bool replaceAll, TodoList* outMerg
     }
     for (const auto& id : order) {
       if (result.items.size() >= MAX_TODO_ITEMS) break;
-      result.items.push_back(std::move(byId[id]));
+      const auto& item = byId[id];
+      const auto delIt = deletedById.find(id);
+      if (delIt != deletedById.end() && delIt->second >= item.updatedAt) continue;
+      result.items.push_back(item);
     }
+  }
+
+  for (const auto& kv : deletedById) {
+    result.deleted.push_back({kv.first, kv.second});
   }
 
   sortItems(result.items);
@@ -260,19 +306,27 @@ bool deleteItem(const std::string& rawId) {
   list.items.erase(std::remove_if(list.items.begin(), list.items.end(), [&](const TodoItem& i) { return i.id == id; }),
                    list.items.end());
   if (list.items.size() == before) return false;
-  list.updatedAt = nowEpoch();
+  const int64_t ts = nowEpoch();
+  list.updatedAt = ts;
+  list.deleted.push_back({id, ts});
   return saveList(list);
 }
 
 uint16_t clearCompleted() {
   TodoList list;
   if (!loadList(list)) return 0;
-  const size_t before = list.items.size();
+  const int64_t ts = nowEpoch();
+  uint16_t removed = 0;
+  for (const auto& i : list.items) {
+    if (i.done) {
+      list.deleted.push_back({i.id, ts});
+      removed++;
+    }
+  }
   list.items.erase(std::remove_if(list.items.begin(), list.items.end(), [](const TodoItem& i) { return i.done; }),
                    list.items.end());
-  const uint16_t removed = static_cast<uint16_t>(before - list.items.size());
   if (removed > 0) {
-    list.updatedAt = nowEpoch();
+    list.updatedAt = ts;
     saveList(list);
   }
   return removed;

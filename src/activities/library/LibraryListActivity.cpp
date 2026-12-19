@@ -146,18 +146,9 @@ void LibraryListActivity::onEnter() {
   activeSeriesFolderPath.clear();
   activeSeriesName.clear();
 
-  // Recent is backed by the resident store. Prune missing files and non-book system/app files
-  // (e.g. crash_report.txt, /quotes/Quotes.txt) before opening the index so writes never overlap.
+  // Recent is backed by the resident store. Prune missing files only; never
+  // remove existing books in hidden folders that the user opened from File Browser.
   if (RECENT_BOOKS.pruneMissing()) RECENT_BOOKS.saveToFile();
-  {
-    std::vector<std::string> nonLibraryRecent;
-    for (const auto& b : RECENT_BOOKS.getBooks()) {
-      if (!library::isLibraryBookFile(b.path)) nonLibraryRecent.push_back(b.path);
-    }
-    for (const auto& p : nonLibraryRecent) {
-      RECENT_BOOKS.removeByPath(p);
-    }
-  }
 
   // One-time migration rebuild so existing indexes pick up Neko-Lite /Manga chapters
   // and drop excluded CrossDeck app folders (/quotes, /flashcards, /games).
@@ -189,6 +180,9 @@ void LibraryListActivity::onEnter() {
   FAVORITE_BOOKS.ensureLoaded();
   resolvePinned();
   buildSeriesFolders();
+  if (degraded && listCount() > 0) {
+    activeNav().reset(1);
+  }
 
   // Entered while Confirm was still held (typical when launched from the home
   // menu): ignore its release, or we would open whatever sits at row 0.
@@ -377,6 +371,20 @@ void LibraryListActivity::rebuildTopEntries() {
   // Step 2: Walk indexed books in current sort order, emitting each series once.
   const bool isTitleSort = sortOrder == library::SortOrder::TitleAsc || sortOrder == library::SortOrder::TitleDesc;
   const int total = static_cast<int>(index.bookCount());
+  std::vector<std::string> topFoldKeys;
+  if (isTitleSort) {
+    topFoldKeys.reserve(topEntries.size() + static_cast<size_t>(total));
+    for (const auto& te : topEntries) {
+      if (te.kind == TopEntry::Kind::SeriesFolder && te.ref < seriesFolders.size()) {
+        topFoldKeys.push_back(library::fold(seriesFolders[te.ref].seriesName));
+      } else if (te.kind == TopEntry::Kind::StoreBook) {
+        const RecentBook* b = storeBook(te.ref);
+        topFoldKeys.push_back(b ? library::fold(b->title) : std::string());
+      } else {
+        topFoldKeys.emplace_back();
+      }
+    }
+  }
   std::string author;
   for (int row = 0; row < total; row++) {
     if (!hasQuery && pinned > 0 &&
@@ -411,28 +419,15 @@ void LibraryListActivity::rebuildTopEntries() {
       if (!matched) continue;
     }
     topEntries.push_back({TopEntry::Kind::IndexBook, ordinal});
+    if (isTitleSort) {
+      topFoldKeys.emplace_back(record.fold, record.foldLen);
+    }
   }
 
-  // On Title tabs, insert series folders by their own folded series name so
-  // they land under the right alphabetical heading even when metadata is off
-  // (where raw chapter filenames start with "Ch_").
+  // On Title tabs, insert series folders by their own folded series name using the
+  // fold keys already captured in Step 2 (zero extra SD reads).
   if (isTitleSort) {
     const bool desc = sortOrder == library::SortOrder::TitleDesc;
-    auto foldedKeyFor = [this](const TopEntry& te) -> std::string {
-      if (te.kind == TopEntry::Kind::SeriesFolder && te.ref < seriesFolders.size()) {
-        return library::fold(seriesFolders[te.ref].seriesName);
-      }
-      if (te.kind == TopEntry::Kind::StoreBook) {
-        const RecentBook* b = storeBook(te.ref);
-        return b ? library::fold(b->title) : std::string();
-      }
-      library::ClixRecord rec{};
-      if (index.readRecord(te.ref, rec)) {
-        return std::string(rec.fold, rec.foldLen);
-      }
-      return {};
-    };
-
     for (size_t sIdx = 0; sIdx < seriesFolders.size(); sIdx++) {
       if (seriesEmitted[sIdx]) continue;
       const auto& s = seriesFolders[sIdx];
@@ -442,14 +437,15 @@ void LibraryListActivity::rebuildTopEntries() {
         const bool matchAuthor = !s.author.empty() && library::matchesQuery(library::fold(s.author), needle);
         if (!matchTitle && !matchAuthor) continue;
       }
-      auto pos = topEntries.begin();
-      while (pos != topEntries.end()) {
-        const std::string otherFold = foldedKeyFor(*pos);
-        const int cmp = sFold.compare(otherFold);
+      size_t insertIdx = 0;
+      while (insertIdx < topFoldKeys.size()) {
+        const int cmp = sFold.compare(topFoldKeys[insertIdx]);
         if (desc ? (cmp > 0) : (cmp < 0)) break;
-        ++pos;
+        ++insertIdx;
       }
-      topEntries.insert(pos, {TopEntry::Kind::SeriesFolder, static_cast<uint16_t>(sIdx)});
+      topEntries.insert(topEntries.begin() + static_cast<std::ptrdiff_t>(insertIdx),
+                        {TopEntry::Kind::SeriesFolder, static_cast<uint16_t>(sIdx)});
+      topFoldKeys.insert(topFoldKeys.begin() + static_cast<std::ptrdiff_t>(insertIdx), sFold);
     }
   }
 }
@@ -539,58 +535,73 @@ bool LibraryListActivity::reloadActiveSeriesFolder(const bool autoSelectContinue
 }
 
 void LibraryListActivity::openSeriesFolder(const uint16_t seriesIdx) {
-  if (seriesIdx >= seriesFolders.size()) return;
-  savedTopNav = activeNav();
-  activeSeriesFolderPath = seriesFolders[seriesIdx].folderPath;
-  activeSeriesName = seriesFolders[seriesIdx].seriesName;
-  inSeriesFolder = true;
-  groupsCollapsed = false;
-  if (!reloadActiveSeriesFolder(true)) {
-    closeSeriesFolder();
-    return;
+  {
+    RenderLock lock(*this);
+    if (seriesIdx >= seriesFolders.size()) return;
+    savedTopNav = activeNav();
+    activeSeriesFolderPath = seriesFolders[seriesIdx].folderPath;
+    activeSeriesName = seriesFolders[seriesIdx].seriesName;
+    inSeriesFolder = true;
+    groupsCollapsed = false;
+    if (!reloadActiveSeriesFolder(true)) {
+      inSeriesFolder = false;
+      seriesChapters.clear();
+      activeSeriesFolderPath.clear();
+      activeSeriesName.clear();
+      activeNav() = savedTopNav;
+      activeNav().followOnBuild = true;
+    }
   }
   requestUpdate();
 }
 
 void LibraryListActivity::closeSeriesFolder() {
-  if (!inSeriesFolder) return;
-  inSeriesFolder = false;
-  seriesChapters.clear();
-  activeSeriesFolderPath.clear();
-  activeSeriesName.clear();
-  activeNav() = savedTopNav;
-  activeNav().followOnBuild = true;
+  {
+    RenderLock lock(*this);
+    if (!inSeriesFolder) return;
+    inSeriesFolder = false;
+    seriesChapters.clear();
+    activeSeriesFolderPath.clear();
+    activeSeriesName.clear();
+    activeNav() = savedTopNav;
+    activeNav().followOnBuild = true;
+  }
   requestUpdate();
 }
 
 void LibraryListActivity::continueSeries(const uint16_t seriesIdx) {
-  if (seriesIdx >= seriesFolders.size() || !index.isOpen()) return;
-  const auto& s = seriesFolders[seriesIdx];
-  std::vector<SeriesChapterEntry> chapters;
-  const uint16_t totalBooks = index.bookCount();
-  std::string name;
-  for (uint16_t ordinal = 0; ordinal < totalBooks; ordinal++) {
-    library::ClixRecord record{};
-    if (!index.readRecord(ordinal, record) || record.folderId != s.folderId) continue;
-    if (!index.readName(record, name)) continue;
-    const std::string fullPath = library::joinLibraryPath(s.folderPath, name);
-    chapters.push_back({ordinal, name, readStore.isReadPath(fullPath)});
-  }
-  if (chapters.empty()) return;
-  std::sort(chapters.begin(), chapters.end(), [](const SeriesChapterEntry& a, const SeriesChapterEntry& b) {
-    return library::chapterNameNaturalLess(a.fileName, b.fileName);
-  });
-
-  std::vector<bool> readFlags(chapters.size(), false);
-  int activeIdx = -1;
-  for (size_t i = 0; i < chapters.size(); i++) {
-    readFlags[i] = chapters[i].markedRead;
-    if (!s.activeChapterPath.empty() && library::joinLibraryPath(s.folderPath, chapters[i].fileName) == s.activeChapterPath) {
-      activeIdx = static_cast<int>(i);
+  std::string targetPath;
+  {
+    RenderLock lock(*this);
+    if (seriesIdx >= seriesFolders.size() || !index.isOpen()) return;
+    const auto& s = seriesFolders[seriesIdx];
+    std::vector<SeriesChapterEntry> chapters;
+    const uint16_t totalBooks = index.bookCount();
+    std::string name;
+    for (uint16_t ordinal = 0; ordinal < totalBooks; ordinal++) {
+      library::ClixRecord record{};
+      if (!index.readRecord(ordinal, record) || record.folderId != s.folderId) continue;
+      if (!index.readName(record, name)) continue;
+      const std::string fullPath = library::joinLibraryPath(s.folderPath, name);
+      chapters.push_back({ordinal, name, readStore.isReadPath(fullPath)});
     }
+    if (chapters.empty()) return;
+    std::sort(chapters.begin(), chapters.end(), [](const SeriesChapterEntry& a, const SeriesChapterEntry& b) {
+      return library::chapterNameNaturalLess(a.fileName, b.fileName);
+    });
+
+    std::vector<bool> readFlags(chapters.size(), false);
+    int activeIdx = -1;
+    for (size_t i = 0; i < chapters.size(); i++) {
+      readFlags[i] = chapters[i].markedRead;
+      if (!s.activeChapterPath.empty() && library::joinLibraryPath(s.folderPath, chapters[i].fileName) == s.activeChapterPath) {
+        activeIdx = static_cast<int>(i);
+      }
+    }
+    const int targetIdx = library::pickContinueChapterIndex(readFlags, activeIdx, s.activeChapterProgress);
+    targetPath = library::joinLibraryPath(s.folderPath, chapters[static_cast<size_t>(targetIdx)].fileName);
   }
-  const int targetIdx = library::pickContinueChapterIndex(readFlags, activeIdx, s.activeChapterProgress);
-  openBookByPath(library::joinLibraryPath(s.folderPath, chapters[static_cast<size_t>(targetIdx)].fileName));
+  openBookByPath(targetPath);
 }
 
 void LibraryListActivity::swallowHeldReleases() {
@@ -748,170 +759,186 @@ void LibraryListActivity::onRowLongPress(const int entry) {
 }
 
 void LibraryListActivity::showSeriesFolderOptions(const uint16_t seriesIdx) {
-  if (seriesIdx >= seriesFolders.size()) return;
-  const auto& s = seriesFolders[seriesIdx];
-  const char* OPTIONS[] = {"Open Series", "Continue Reading", tr(STR_LIBRARY_REBUILD)};
-  app.clearTapFlash();
-  optionPopup.show(tr(STR_LIBRARY), s.seriesName.c_str(), OPTIONS, 3, 0, [this, seriesIdx](const int choice) {
-    swallowHeldReleases();
-    switch (choice) {
-      case 0:
-        openSeriesFolder(seriesIdx);
-        break;
-      case 1:
-        continueSeries(seriesIdx);
-        break;
-      case 2:
-        promptRebuildIndex();
-        break;
-      default:
-        break;
-    }
-  });
+  {
+    RenderLock lock(*this);
+    if (seriesIdx >= seriesFolders.size()) return;
+    const auto& s = seriesFolders[seriesIdx];
+    const char* OPTIONS[] = {"Open Series", "Continue Reading", tr(STR_LIBRARY_REBUILD)};
+    app.clearTapFlash();
+    optionPopup.show(tr(STR_LIBRARY), s.seriesName.c_str(), OPTIONS, 3, 0, [this, seriesIdx](const int choice) {
+      swallowHeldReleases();
+      switch (choice) {
+        case 0:
+          openSeriesFolder(seriesIdx);
+          break;
+        case 1:
+          continueSeries(seriesIdx);
+          break;
+        case 2:
+          promptRebuildIndex();
+          break;
+        default:
+          break;
+      }
+    });
+  }
   requestUpdate();
 }
 
 void LibraryListActivity::showSeriesChapterOptions(const int entry) {
-  if (!inSeriesFolder || entry < 0 || entry >= static_cast<int>(seriesChapters.size())) return;
-  const auto& ch = seriesChapters[static_cast<size_t>(entry)];
-  const std::string fullPath = library::joinLibraryPath(activeSeriesFolderPath, ch.fileName);
-  std::string bookTitle;
-  if (!startsWithChPrefix(ch.fileName) && index.isOpen()) {
-    library::ClixRecord rec{};
-    if (index.readRecord(ch.ordinal, rec)) index.readTitle(rec, bookTitle);
-  }
-  const std::string label = library::formatSeriesChapterLabel(ch.fileName, bookTitle, activeSeriesName);
-  const bool isRead = ch.markedRead;
-  const char* OPTIONS[] = {tr(STR_OPEN), isRead ? "Mark as Unread" : "Mark as Read", tr(STR_DELETE)};
-  app.clearTapFlash();
-  optionPopup.show(activeSeriesName.c_str(), label.c_str(), OPTIONS, 3, 0,
-                   [this, entry, fullPath, label, isRead](const int choice) {
-                     swallowHeldReleases();
-                     switch (choice) {
-                       case 0:
-                         openBookByPath(fullPath);
-                         break;
-                       case 1: {
-                         const bool nextRead = !isRead;
-                         if (readStore.setReadPath(fullPath, nextRead)) {
-                           readStore.save();
-                         }
-                         if (entry >= 0 && entry < static_cast<int>(seriesChapters.size())) {
-                           seriesChapters[static_cast<size_t>(entry)].markedRead = nextRead;
-                         }
-                         for (auto& s : seriesFolders) {
-                           if (s.folderPath == activeSeriesFolderPath) {
-                             if (nextRead && s.readCount < s.chapterCount) s.readCount++;
-                             if (!nextRead && s.readCount > 0) s.readCount--;
-                             if (s.activeChapterPath == fullPath) {
-                               s.activeChapterProgress = nextRead ? 100 : static_cast<int8_t>(cachedBookProgress(fullPath));
+  {
+    RenderLock lock(*this);
+    if (!inSeriesFolder || entry < 0 || entry >= static_cast<int>(seriesChapters.size())) return;
+    const auto& ch = seriesChapters[static_cast<size_t>(entry)];
+    const std::string fullPath = library::joinLibraryPath(activeSeriesFolderPath, ch.fileName);
+    std::string bookTitle;
+    if (!startsWithChPrefix(ch.fileName) && index.isOpen()) {
+      library::ClixRecord rec{};
+      if (index.readRecord(ch.ordinal, rec)) index.readTitle(rec, bookTitle);
+    }
+    const std::string label = library::formatSeriesChapterLabel(ch.fileName, bookTitle, activeSeriesName);
+    const bool isRead = ch.markedRead;
+    const char* OPTIONS[] = {tr(STR_OPEN), isRead ? "Mark as Unread" : "Mark as Read", tr(STR_DELETE)};
+    app.clearTapFlash();
+    optionPopup.show(activeSeriesName.c_str(), label.c_str(), OPTIONS, 3, 0,
+                     [this, entry, fullPath, label, isRead](const int choice) {
+                       swallowHeldReleases();
+                       switch (choice) {
+                         case 0:
+                           openBookByPath(fullPath);
+                           break;
+                         case 1: {
+                           {
+                             RenderLock innerLock(*this);
+                             const bool nextRead = !isRead;
+                             if (readStore.setReadPath(fullPath, nextRead)) {
+                               readStore.save();
                              }
-                             break;
+                             if (entry >= 0 && entry < static_cast<int>(seriesChapters.size())) {
+                               seriesChapters[static_cast<size_t>(entry)].markedRead = nextRead;
+                             }
+                             for (auto& s : seriesFolders) {
+                               if (s.folderPath == activeSeriesFolderPath) {
+                                 if (nextRead && s.readCount < s.chapterCount) s.readCount++;
+                                 if (!nextRead && s.readCount > 0) s.readCount--;
+                                 if (s.activeChapterPath == fullPath) {
+                                   s.activeChapterProgress =
+                                       nextRead ? 100 : static_cast<int8_t>(cachedBookProgress(fullPath));
+                                 }
+                                 break;
+                               }
+                             }
                            }
+                           requestUpdate();
+                           break;
                          }
-                         requestUpdate();
-                         break;
+                         case 2:
+                           promptDeleteBookByPath(fullPath, label);
+                           break;
+                         default:
+                           break;
                        }
-                       case 2:
-                         promptDeleteBookByPath(fullPath, label);
-                         break;
-                       default:
-                         break;
-                     }
-                   });
+                     });
+  }
   requestUpdate();
 }
 
 void LibraryListActivity::showRecentBookOptions(const int entry) {
-  if (entry < 0 || entry >= listCount()) return;
-
   uint16_t sIdx = 0;
-  if (isSeriesFolderEntry(entry, &sIdx)) {
+  bool openSeriesMenu = false;
+  {
+    RenderLock lock(*this);
+    if (entry < 0 || entry >= listCount()) return;
+
+    if (isSeriesFolderEntry(entry, &sIdx)) {
+      openSeriesMenu = true;
+    } else {
+      std::string path;
+      std::string title;
+      std::string author;
+      bool isStoreRow = false;
+      if (useGroupedTopView()) {
+        const auto& te = topEntries[static_cast<size_t>(entry)];
+        if (te.kind == TopEntry::Kind::StoreBook) {
+          isStoreRow = true;
+          const RecentBook* book = storeBook(te.ref);
+          if (!book) return;
+          path = book->path;
+          title = book->title;
+          author = book->author;
+        } else {
+          if (!index.isOpen()) return;
+          library::ClixRecord record{};
+          if (!index.readRecord(te.ref, record) || !index.readPath(record, path) || !rowTextFor(entry, title, author)) {
+            LOG_ERR("LIB", "cannot resolve Recent row %d", entry);
+            return;
+          }
+        }
+      } else {
+        isStoreRow = entry < pinnedCount();
+        if (isStoreRow) {
+          const RecentBook* book = storeBook(entry);
+          if (!book) return;
+          path = book->path;
+          title = book->title;
+          author = book->author;
+        } else {
+          if (!index.isOpen()) return;
+          const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
+          library::ClixRecord record{};
+          if (ordinal == 0xFFFF || !index.readRecord(ordinal, record) || !index.readPath(record, path) ||
+              !rowTextFor(entry, title, author)) {
+            LOG_ERR("LIB", "cannot resolve Recent row %d", entry);
+            return;
+          }
+        }
+      }
+
+      enum : uint8_t { OPT_OPEN, OPT_FAVORITE, OPT_REMOVE_RECENT, OPT_DELETE, OPT_REBUILD, OPT_COUNT };
+      std::array<uint8_t, OPT_COUNT> ids{};
+      const char* labels[OPT_COUNT] = {};
+      int optionCount = 0;
+      const auto add = [&](const uint8_t id, const char* label) {
+        ids[optionCount] = id;
+        labels[optionCount++] = label;
+      };
+      add(OPT_OPEN, tr(STR_OPEN));
+      add(OPT_FAVORITE, FAVORITE_BOOKS.contains(path) ? tr(STR_REMOVE_FAVORITE) : tr(STR_ADD_FAVORITE));
+      if (isStoreRow && !favoritesOnly()) add(OPT_REMOVE_RECENT, tr(STR_REMOVE_FROM_RECENTS));
+      add(OPT_DELETE, tr(STR_DELETE));
+      add(OPT_REBUILD, tr(STR_LIBRARY_REBUILD));
+
+      app.clearTapFlash();
+      optionPopup.show(tr(STR_LIBRARY), title.c_str(), labels, optionCount, 0,
+                       [this, path, title, author, ids, optionCount](const int choice) {
+                         swallowHeldReleases();
+                         if (choice < 0 || choice >= optionCount) return;
+                         switch (ids[choice]) {
+                           case OPT_OPEN:
+                             openBookByPath(path);
+                             break;
+                           case OPT_FAVORITE:
+                             toggleFavorite(path, title, author);
+                             break;
+                           case OPT_REMOVE_RECENT:
+                             promptRemoveRecentBook(path, title);
+                             break;
+                           case OPT_DELETE:
+                             promptDeleteBookByPath(path, title);
+                             break;
+                           case OPT_REBUILD:
+                             promptRebuildIndex();
+                             break;
+                           default:
+                             break;
+                         }
+                       });
+    }
+  }
+  if (openSeriesMenu) {
     showSeriesFolderOptions(sIdx);
     return;
   }
-
-  std::string path;
-  std::string title;
-  std::string author;
-  bool isStoreRow = false;
-  if (useGroupedTopView()) {
-    const auto& te = topEntries[static_cast<size_t>(entry)];
-    if (te.kind == TopEntry::Kind::StoreBook) {
-      isStoreRow = true;
-      const RecentBook* book = storeBook(te.ref);
-      if (!book) return;
-      path = book->path;
-      title = book->title;
-      author = book->author;
-    } else {
-      if (!index.isOpen()) return;
-      library::ClixRecord record{};
-      if (!index.readRecord(te.ref, record) || !index.readPath(record, path) || !rowTextFor(entry, title, author)) {
-        LOG_ERR("LIB", "cannot resolve Recent row %d", entry);
-        return;
-      }
-    }
-  } else {
-    isStoreRow = entry < pinnedCount();
-    if (isStoreRow) {
-      const RecentBook* book = storeBook(entry);
-      if (!book) return;
-      path = book->path;
-      title = book->title;
-      author = book->author;
-    } else {
-      if (!index.isOpen()) return;
-      const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
-      library::ClixRecord record{};
-      if (ordinal == 0xFFFF || !index.readRecord(ordinal, record) || !index.readPath(record, path) ||
-          !rowTextFor(entry, title, author)) {
-        LOG_ERR("LIB", "cannot resolve Recent row %d", entry);
-        return;
-      }
-    }
-  }
-
-  // Rows list only the actions that apply, so each maps back through its id.
-  enum : uint8_t { OPT_OPEN, OPT_FAVORITE, OPT_REMOVE_RECENT, OPT_DELETE, OPT_REBUILD, OPT_COUNT };
-  std::array<uint8_t, OPT_COUNT> ids{};
-  const char* labels[OPT_COUNT] = {};
-  int optionCount = 0;
-  const auto add = [&](const uint8_t id, const char* label) {
-    ids[optionCount] = id;
-    labels[optionCount++] = label;
-  };
-  add(OPT_OPEN, tr(STR_OPEN));
-  add(OPT_FAVORITE, FAVORITE_BOOKS.contains(path) ? tr(STR_REMOVE_FAVORITE) : tr(STR_ADD_FAVORITE));
-  if (isStoreRow && !favoritesOnly()) add(OPT_REMOVE_RECENT, tr(STR_REMOVE_FROM_RECENTS));
-  add(OPT_DELETE, tr(STR_DELETE));
-  add(OPT_REBUILD, tr(STR_LIBRARY_REBUILD));
-
-  app.clearTapFlash();
-  optionPopup.show(tr(STR_LIBRARY), title.c_str(), labels, optionCount, 0,
-                   [this, path, title, author, ids, optionCount](const int choice) {
-                     swallowHeldReleases();
-                     if (choice < 0 || choice >= optionCount) return;
-                     switch (ids[choice]) {
-                       case OPT_OPEN:
-                         openBookByPath(path);
-                         break;
-                       case OPT_FAVORITE:
-                         toggleFavorite(path, title, author);
-                         break;
-                       case OPT_REMOVE_RECENT:
-                         promptRemoveRecentBook(path, title);
-                         break;
-                       case OPT_DELETE:
-                         promptDeleteBookByPath(path, title);
-                         break;
-                       case OPT_REBUILD:
-                         promptRebuildIndex();
-                         break;
-                       default:
-                         break;
-                     }
-                   });
   requestUpdate();
 }
 
@@ -1123,44 +1150,50 @@ void LibraryListActivity::openSearch() {
   startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
     swallowHeldReleases();
     if (result.isCancelled) return;
-    query = std::get<KeyboardResult>(result.data).text;
-    applyFilter();
-    auto& nav = activeNav();
-    if (!query.empty() && filteredCount == 0 && !degraded) {
-      nav.selected = 0;
-    } else {
-      nav.selected = 1;
+    {
+      RenderLock lock(*this);
+      query = std::get<KeyboardResult>(result.data).text;
+      applyFilter();
+      auto& nav = activeNav();
+      if (!query.empty() && filteredCount == 0 && !degraded) {
+        nav.selected = 0;
+      } else {
+        nav.selected = 1;
+      }
+      nav.top = 0;
     }
-    nav.top = 0;
     requestUpdate();
   });
 }
 
 void LibraryListActivity::stepTab(const int direction) {
-  if (inSeriesFolder) return;
+  if (inSeriesFolder || degraded) return;
   const int next = (activeTab() + (direction > 0 ? 1 : TAB_SLOTS - 1)) % TAB_SLOTS;
   selectTab(next, false);
 }
 
 void LibraryListActivity::onTabAction(const int index) {
-  if (inSeriesFolder) return;
+  if (inSeriesFolder || degraded) return;
   app.clearTapFlash();
   selectTab(index, true);
 }
 
 void LibraryListActivity::selectTab(const int index, const bool toggleIfActive) {
+  {
+    RenderLock lock(*this);
 #if FREEINK_CAP_TOUCH
-  closeSwipeDelete();
+    closeSwipeDelete();
 #endif
-  if (inSeriesFolder || index < 0 || index >= TAB_SLOTS) return;
-  if (toggleIfActive && index == activeTab()) descendingTabs ^= static_cast<uint8_t>(1u << index);
-  sortOrder = orderForTab(index, descendingTabs);
-  activeTabIndex = index;
-  refreshOverlap();
-  applyFilter();
-  auto& nav = activeNav();
-  nav.selected = 0;
-  nav.top = 0;
+    if (inSeriesFolder || degraded || index < 0 || index >= TAB_SLOTS) return;
+    if (toggleIfActive && index == activeTab()) descendingTabs ^= static_cast<uint8_t>(1u << index);
+    sortOrder = orderForTab(index, descendingTabs);
+    activeTabIndex = index;
+    refreshOverlap();
+    applyFilter();
+    auto& nav = activeNav();
+    nav.selected = 0;
+    nav.top = 0;
+  }
   requestUpdate();
 }
 
@@ -1274,31 +1307,40 @@ int LibraryListActivity::groupForBook(const int bookEntry) const {
 }
 
 bool LibraryListActivity::collapseGroups(const int bookEntry) {
-  if (!groupable() || !buildGroupStarts()) return false;
-  expandedNav = activeNav();
-  groupsCollapsed = true;
-  auto& nav = activeNav();
-  nav.reset(groupForBook(bookEntry) + 1);
+  {
+    RenderLock lock(*this);
+    if (!groupable() || !buildGroupStarts()) return false;
+    expandedNav = activeNav();
+    groupsCollapsed = true;
+    auto& nav = activeNav();
+    nav.reset(groupForBook(bookEntry) + 1);
+  }
   requestUpdate();
   return true;
 }
 
 void LibraryListActivity::expandGroup(const int groupEntry) {
-  if (!groupsCollapsed || groupEntry < 0 || groupEntry >= groupCount) return;
-  const int bookEntry = groupStarts[groupEntry];
-  groupsCollapsed = false;
-  activeNav() = expandedNav;
-  auto& nav = activeNav();
-  nav.selected = bookEntry + 1;
-  nav.top = bookEntry;
-  nav.followOnBuild = true;
+  {
+    RenderLock lock(*this);
+    if (!groupsCollapsed || groupEntry < 0 || groupEntry >= groupCount) return;
+    const int bookEntry = groupStarts[groupEntry];
+    groupsCollapsed = false;
+    activeNav() = expandedNav;
+    auto& nav = activeNav();
+    nav.selected = bookEntry + 1;
+    nav.top = bookEntry;
+    nav.followOnBuild = true;
+  }
   requestUpdate();
 }
 
 void LibraryListActivity::restoreExpandedList() {
-  if (!groupsCollapsed) return;
-  groupsCollapsed = false;
-  activeNav() = expandedNav;
+  {
+    RenderLock lock(*this);
+    if (!groupsCollapsed) return;
+    groupsCollapsed = false;
+    activeNav() = expandedNav;
+  }
   requestUpdate();
 }
 
@@ -1355,10 +1397,14 @@ void LibraryListActivity::handleBackAction() {
   }
   auto& nav = activeNav();
   if (!query.empty()) {
-    query.clear();
-    applyFilter();
-    nav.selected = 0;
-    nav.top = 0;
+    {
+      RenderLock lock(*this);
+      query.clear();
+      applyFilter();
+      auto& nav = activeNav();
+      nav.selected = degraded && listCount() > 0 ? 1 : 0;
+      nav.top = 0;
+    }
     requestUpdate();
   } else if (groupsCollapsed) {
     restoreExpandedList();
