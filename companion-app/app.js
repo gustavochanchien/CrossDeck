@@ -6,7 +6,7 @@ import {
 } from './dither.js';
 import { buildXtcFile, encodeXtgPage, encodeXthPage, estimateXtcSize } from './xtc-encoder.js';
 import { encodeGrayscaleBmp8 } from './bmp-encoder.js';
-import { buildEpubFromChapters, optimizeEpubForReader } from './epub-tools.js';
+import { buildEpubFromChapters, buildKosyncSidecarJson, optimizeEpubForReader } from './epub-tools.js';
 import {
   extractPdfTextChapters,
   loadImageDocument,
@@ -373,6 +373,7 @@ const els = {
   epubOptionsCard: $('epubOptionsCard'),
   epubGrayscaleToggle: $('epubGrayscaleToggle'),
   epubStripFontsToggle: $('epubStripFontsToggle'),
+  epubPreserveKosyncToggle: $('epubPreserveKosyncToggle'),
   epubQualityRange: $('epubQualityRange'),
   epubQualityVal: $('epubQualityVal'),
 
@@ -1128,7 +1129,7 @@ async function runWorkflow(sendToDevice) {
     // Case 2: EPUB Optimizer
     else if (preset.id === 'epub-optimize') {
       setProgress(true, 'Optimizing EPUB…', 5, 'Scanning images and resources');
-      const { bytes, stats } = await optimizeEpubForReader(
+      const { bytes, stats, originalKosyncMd5 } = await optimizeEpubForReader(
         state.doc.file,
         {
           maxWidth: targetW,
@@ -1142,17 +1143,28 @@ async function runWorkflow(sendToDevice) {
           setProgress(true, 'Optimizing EPUB…', pct, p.detail);
         }
       );
+      const preserveKosync = els.epubPreserveKosyncToggle ? Boolean(els.epubPreserveKosyncToggle.checked) : true;
       const notes = [];
       if (stats.progressiveFixed > 0) notes.push(`${stats.progressiveFixed} progressive JPEG fixed`);
       if (stats.webpFixed > 0) notes.push(`${stats.webpFixed} WebP converted`);
       if (stats.imagesFixed > 0 && notes.length === 0) notes.push(`${stats.imagesFixed} images optimized`);
       if (stats.fontsStripped > 0) notes.push(`${stats.fontsStripped} fonts stripped`);
+      if (preserveKosync && originalKosyncMd5) notes.push('KoSync ID preserved');
+      const epubFilename = sanitizeFilename(els.outputFilenameInput.value || state.doc.file.name);
       const summary = `${formatBytes(stats.origBytes)} → ${formatBytes(stats.newBytes)}${notes.length ? ` (${notes.join(', ')})` : ''}`;
       outputs.push({
         bytes,
-        filename: sanitizeFilename(els.outputFilenameInput.value || state.doc.file.name),
+        filename: epubFilename,
         summary,
       });
+      if (preserveKosync && originalKosyncMd5) {
+        const sidecarJson = buildKosyncSidecarJson(originalKosyncMd5);
+        outputs.push({
+          bytes: new TextEncoder().encode(sidecarJson),
+          filename: `${epubFilename}.meta.json`,
+          summary: `KoSync sidecar (${originalKosyncMd5.slice(0, 8)}…)`,
+        });
+      }
     }
     // Case 3: PDF Text Reflow -> EPUB
     else if (preset.id === 'pdf-epub') {

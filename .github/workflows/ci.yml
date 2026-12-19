@@ -64,6 +64,7 @@ jobs:
         run: |
           python3 test/scripts/test_bounded_file_list.py
           python3 test/scripts/test_sd_self_heal.py
+          python3 test/scripts/test_kosync_sidecar.py
           python3 test/scripts/test_file_browser_safety.py
           python3 test/scripts/test_webdav_move_safety.py
           python3 test/scripts/test_image_edge_cases.py

@@ -427,6 +427,125 @@ function replaceBasenameExt(path, newExt) {
 }
 
 /**
+ * Pure-JS RFC 1321 MD5 (matches firmware MD5Builder byte-for-byte, works offline in browser & Node).
+ */
+function md5Bytes(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  const len = bytes.length;
+  const bitLen = len * 8;
+  const paddedLen = (((len + 8) >> 6) + 1) << 6;
+  const buf = new Uint8Array(paddedLen);
+  buf.set(bytes);
+  buf[len] = 0x80;
+  const dv = new DataView(buf.buffer);
+  dv.setUint32(paddedLen - 8, bitLen >>> 0, true);
+  dv.setUint32(paddedLen - 4, Math.floor(bitLen / 0x100000000) >>> 0, true);
+
+  const K = new Uint32Array(64);
+  for (let i = 0; i < 64; i++) {
+    K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) >>> 0;
+  }
+  const S = [
+    7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+    5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+    4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+    6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+  ];
+
+  let a0 = 0x67452301;
+  let b0 = 0xefcdab89;
+  let c0 = 0x98badcfe;
+  let d0 = 0x10325476;
+  const M = new Uint32Array(16);
+
+  for (let off = 0; off < paddedLen; off += 64) {
+    for (let j = 0; j < 16; j++) M[j] = dv.getUint32(off + j * 4, true);
+    let A = a0, B = b0, C = c0, D = d0;
+    for (let i = 0; i < 64; i++) {
+      let F, g;
+      if (i < 16) {
+        F = (B & C) | (~B & D);
+        g = i;
+      } else if (i < 32) {
+        F = (D & B) | (~D & C);
+        g = (5 * i + 1) & 15;
+      } else if (i < 48) {
+        F = B ^ C ^ D;
+        g = (3 * i + 5) & 15;
+      } else {
+        F = C ^ (B | ~D);
+        g = (7 * i) & 15;
+      }
+      const sum = (A + F + K[i] + M[g]) >>> 0;
+      A = D;
+      D = C;
+      C = B;
+      B = (B + ((sum << S[i]) | (sum >>> (32 - S[i])))) >>> 0;
+    }
+    a0 = (a0 + A) >>> 0;
+    b0 = (b0 + B) >>> 0;
+    c0 = (c0 + C) >>> 0;
+    d0 = (d0 + D) >>> 0;
+  }
+
+  const out = new Uint8Array(16);
+  const odv = new DataView(out.buffer);
+  odv.setUint32(0, a0, true);
+  odv.setUint32(4, b0, true);
+  odv.setUint32(8, c0, true);
+  odv.setUint32(12, d0, true);
+  return Array.from(out, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Compute KOReader's exact partial-MD5 document ID (matches lib/KOReaderSync/KOReaderDocumentId.cpp):
+ * 1024-byte samples at offsets 0 and 1024 * 4^i for i = 0..10 (12 offsets total).
+ */
+export function computeKosyncPartialMd5(fileBytes) {
+  const data = fileBytes instanceof Uint8Array ? fileBytes : new Uint8Array(fileBytes);
+  const CHUNK_SIZE = 1024;
+  const chunks = [];
+  let total = 0;
+  for (let i = -1; i < 11; i++) {
+    const offset = i < 0 ? 0 : CHUNK_SIZE * Math.pow(4, i);
+    if (offset >= data.length) continue;
+    const end = Math.min(data.length, offset + CHUNK_SIZE);
+    const slice = data.subarray(offset, end);
+    chunks.push(slice);
+    total += slice.length;
+  }
+  const combined = new Uint8Array(total);
+  let pos = 0;
+  for (const ch of chunks) {
+    combined.set(ch, pos);
+    pos += ch.length;
+  }
+  return md5Bytes(combined);
+}
+
+/**
+ * Build (or merge into an existing) <book>.meta.json sidecar with kosync_doc_id.
+ */
+export function buildKosyncSidecarJson(kosyncDocId, existingJsonText = null) {
+  if (!/^[0-9a-f]{32}$/.test(String(kosyncDocId || ''))) {
+    throw new Error('Invalid KoSync document ID (expected 32 lowercase hex chars).');
+  }
+  let base = {};
+  if (typeof existingJsonText === 'string' && existingJsonText.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(existingJsonText);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        base = { ...parsed };
+      }
+    } catch {
+      base = {};
+    }
+  }
+  base.kosync_doc_id = kosyncDocId;
+  return JSON.stringify(base, null, 2) + '\n';
+}
+
+/**
  * Optimize an existing EPUB for ESP32-C3 / CrossInk:
  *  - Converts progressive JPEGs (which fail in JPEGDEC) -> baseline JPEG
  *  - Converts unsupported WebP images -> baseline JPEG
@@ -444,6 +563,7 @@ export async function optimizeEpubForReader(file, options = {}, onProgress = nul
 
   const JSZip = await ensureJSZip();
   const origBuffer = await file.arrayBuffer();
+  const originalKosyncMd5 = computeKosyncPartialMd5(new Uint8Array(origBuffer));
   const inZip = await JSZip.loadAsync(origBuffer);
   const outZip = new JSZip();
 
@@ -583,6 +703,7 @@ export async function optimizeEpubForReader(file, options = {}, onProgress = nul
     mimeType: 'application/epub+zip',
   });
   stats.newBytes = outBytes.byteLength;
+  stats.originalKosyncMd5 = originalKosyncMd5;
 
-  return { bytes: outBytes, stats };
+  return { bytes: outBytes, stats, originalKosyncMd5 };
 }
