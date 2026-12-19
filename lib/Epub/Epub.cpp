@@ -1543,14 +1543,24 @@ int Epub::getSpineIndexForTextReference() const {
 // Calculate progress in book (returns 0.0-1.0)
 float Epub::calculateProgress(const int currentSpineIndex, const float currentSpineRead) const {
   const size_t bookSize = getBookSize();
-  if (bookSize == 0) {
+  if (bookSize == 0 || currentSpineIndex < 0) {
     return 0.0f;
   }
+  const int spineCount = getSpineItemsCount();
+  if (spineCount <= 0) {
+    return 0.0f;
+  }
+  if (currentSpineIndex >= spineCount) {
+    return 1.0f;
+  }
   const size_t prevChapterSize = (currentSpineIndex >= 1) ? getCumulativeSpineItemSize(currentSpineIndex - 1) : 0;
-  const size_t curChapterSize = getCumulativeSpineItemSize(currentSpineIndex) - prevChapterSize;
-  const float sectionProgSize = currentSpineRead * static_cast<float>(curChapterSize);
+  const size_t cumulativeSize = getCumulativeSpineItemSize(currentSpineIndex);
+  const size_t curChapterSize = (cumulativeSize > prevChapterSize) ? (cumulativeSize - prevChapterSize) : 0;
+  const float clampedRead = (currentSpineRead < 0.0f) ? 0.0f : (currentSpineRead > 1.0f ? 1.0f : currentSpineRead);
+  const float sectionProgSize = clampedRead * static_cast<float>(curChapterSize);
   const float totalProgress = static_cast<float>(prevChapterSize) + sectionProgSize;
-  return totalProgress / static_cast<float>(bookSize);
+  const float fraction = totalProgress / static_cast<float>(bookSize);
+  return (fraction < 0.0f) ? 0.0f : (fraction > 1.0f ? 1.0f : fraction);
 }
 
 int Epub::resolveHrefToSpineIndex(const std::string& href) const {

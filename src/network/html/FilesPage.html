@@ -1212,8 +1212,8 @@
 
 <script src="/js/plugin-host.js"></script>
 <script>
-  // get current path from query parameter
-  const currentPath = decodeURIComponent(new URLSearchParams(window.location.search).get('path') || '/');
+  // get current path from query parameter (URLSearchParams already decodes once)
+  const currentPath = new URLSearchParams(window.location.search).get('path') || '/';
 
   if (currentPath !== '/') {
     const leaf = currentPath.split('/').filter(Boolean).pop();
@@ -2558,8 +2558,10 @@
         window.location.reload();
       } else {
         const text = await res.text();
-        showWebAlert('Failed to delete: ' + text);
         closeDeleteModal();
+        await showWebAlert('Failed to delete: ' + text);
+        // Reload even on partial failure so items already deleted on the device disappear.
+        window.location.reload();
       }
     }).catch(() => {
       showWebAlert('Failed to delete - network error');
@@ -3872,7 +3874,9 @@ async function uploadFile() {
         }
       }
 
-      if (useWebSocket) {
+      const wsStartMsg = `START:${file.name}:${file.size}:${currentPath}`;
+      const wsStartTooLong = new TextEncoder().encode(wsStartMsg).length > 512;
+      if (useWebSocket && !wsStartTooLong) {
         await uploadFileWebSocket(file, onProgress, null, null);
       } else {
         await uploadFileHTTP(file, onProgress, null, null);
@@ -3889,13 +3893,19 @@ async function uploadFile() {
         logError(`Upload failed: ${error.message}`);
       }
 
-      if (useWebSocket && error.message === 'WebSocket connection failed') {
-        // Fall back to HTTP for all subsequent uploads
-        console.log('WebSocket failed, falling back to HTTP');
-        useWebSocket = false;
+      if (useWebSocket && (error.message === 'WebSocket connection failed' || error.message === 'Invalid control message')) {
+        // Only disable WS globally when the connection itself fails; a single oversize control message falls back per file.
+        if (error.message === 'WebSocket connection failed') {
+          console.log('WebSocket failed, falling back to HTTP');
+          useWebSocket = false;
+        } else {
+          console.log('WebSocket control message rejected, retrying this file via HTTP');
+        }
         // Retry this file with HTTP
         try {
           await uploadFileHTTP(file, onProgress, null, null);
+          progressFill.style.width = '100%';
+          progressText.textContent = `Upload complete: ${file.name}`;
           onComplete();
         } catch (httpError) {
           onError(httpError.message);

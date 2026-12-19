@@ -5,6 +5,7 @@
 #include <HiddenItems.h>
 #include <LibraryBuilder.h>
 #include <Logging.h>
+#include <Memory.h>
 #include <WiFi.h>
 
 #include "ClippingStore.h"
@@ -716,12 +717,16 @@ void WebDAVHandler::handleCopy(WebServer& s) {
     return;
   }
 
-  // Streaming copy with 4KB buffer on stack
-  uint8_t buf[4096];
+  // Heap-allocated 4 KB streaming buffer (keeps WebServer task stack small; falls back to 256 B on low heap).
+  constexpr size_t HEAP_COPY_BUF_SIZE = 4096;
+  auto heapBuf = makeUniqueNoThrow<uint8_t[]>(HEAP_COPY_BUF_SIZE);
+  uint8_t fallbackBuf[256];
+  uint8_t* const buf = heapBuf ? heapBuf.get() : fallbackBuf;
+  const size_t bufSize = heapBuf ? HEAP_COPY_BUF_SIZE : sizeof(fallbackBuf);
   bool copyOk = true;
   while (srcFile.available()) {
     resetTaskWatchdogIfSubscribed();
-    int bytesRead = srcFile.read(buf, sizeof(buf));
+    int bytesRead = srcFile.read(buf, bufSize);
     if (bytesRead <= 0) {
       copyOk = bytesRead == 0;
       break;

@@ -17,6 +17,7 @@
 #include "EpubReaderMenuActivity.h"
 #include "LinkNoteTitle.h"
 #include "ProgressMapper.h"
+#include "ProgressPersistence.h"
 #include "ReaderActivity.h"
 #include "ReaderToolbarUi.h"
 #include "components/OptionPopup.h"
@@ -139,9 +140,7 @@ class EpubReaderActivity final : public ReaderActivity {
   uint16_t buildViewportHeight = 0;
   bool partialRebuildStartFailed = false;
 
-  int lastSavedSpineIndex = -1;
-  int lastSavedPage = -1;
-  int lastSavedPageCount = -1;
+  readerprogress::ProgressDebouncer progressDebouncer;
   // Chapter title shown in the status bar, cached per spine item.
   mutable int statusTitleSpine = -1;
   mutable std::string statusTitle;
@@ -185,6 +184,7 @@ class EpubReaderActivity final : public ReaderActivity {
   bool pageTurnLocked(bool isForward);  // Caller holds RenderLock.
   void rememberCurrentContentOffset();
   bool saveProgress(int spineIndex, int currentPage, int pageCount);
+  void flushProgress();
   void jumpToPercent(int percent);
   void onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction action);
   int currentTocIndex() const;
@@ -248,10 +248,6 @@ class EpubReaderActivity final : public ReaderActivity {
   // to be noticed here rather than assumed away.
   uint8_t appliedOrientation = 0;
 
-  // Modal shown when a protected book refuses to open (loan expired /
-  // date unverified); OK exits, "Sync time" (when offered) verifies the
-  // clock over Wi-Fi and reopens the book.
-  OptionPopup loadFailurePopup;
   // Protection error captured by loadBook() for handleLoadFailure(); the
   // failed Epub itself does not outlive loadBook().
   std::string loadProtectionError;
@@ -275,6 +271,7 @@ class EpubReaderActivity final : public ReaderActivity {
   ~EpubReaderActivity() override;
 
   void loop() override;
+  void onExit() override;
   void prepareForSleep() override;
   void render(RenderLock&& lock) override;
 
@@ -282,7 +279,7 @@ class EpubReaderActivity final : public ReaderActivity {
   bool skipPages(int amount) override;
   bool remoteShortcut(bool readerMenu) override;
   bool isAtEndOfBook() const override;
-  void onReturnFromEndOfBook() override;
+  bool onReturnFromEndOfBook() override;
 
   bool skipLoopDelay() override;
 

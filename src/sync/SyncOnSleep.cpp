@@ -26,14 +26,14 @@ KOReaderProgress syncEngine::localProgress(const std::string& documentHash, cons
   KOReaderProgress progress;
   progress.document = documentHash;
   progress.progress = saved.xpath;
-  progress.percentage = saved.percentage;
+  const float clampedPct = (saved.percentage >= 0.0f) ? (saved.percentage > 1.0f ? 1.0f : saved.percentage) : 0.0f;
+  progress.percentage = clampedPct;
 
   // Rich position for server profiles that explicitly support the CrossPoint extension.
   // The HTTP client enforces the same boundary before serializing the extension.
   if (KOREADER_STORE.supportsRichProgress()) {
     KOReaderRichPosition pos;
-    const float pct = saved.percentage < 0.0f ? 0.0f : saved.percentage > 1.0f ? 1.0f : saved.percentage;
-    pos.pctQ = static_cast<uint32_t>(pct * 1000000.0f + 0.5f);
+    pos.pctQ = static_cast<uint32_t>(clampedPct * 1000000.0f + 0.5f);
     pos.spineIndex = static_cast<uint16_t>(position.spineIndex);
     pos.pageNumber = static_cast<uint16_t>(position.pageNumber);
     pos.totalPages = static_cast<uint16_t>(position.totalPages > 0 ? position.totalPages : 1);

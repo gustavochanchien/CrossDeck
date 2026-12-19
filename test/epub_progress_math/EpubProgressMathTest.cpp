@@ -90,4 +90,17 @@ TEST(EpubProgressMath, AlmostFinishedBookRoundsUpToAWholeSecond) {
   EXPECT_EQ(EpubProgressMath::estimateSecondsLeft(300, 9999, 9999), 1u);
 }
 
+TEST(EpubProgressMath, GoToPercentMatchesHeaderVisiblePagePercent) {
+  // Single-chapter 10-page book on page 1 (index 0): header and Go-to-% both count the visible page as read (10%),
+  // rather than the 0% page-start offset.
+  const float visibleFraction = bookFraction(0, 10000, 10000, EpubProgressMath::visibleChapterFraction(0, 10));
+  const bool finalPage = EpubProgressMath::isFinalPage(0, 1, 0, 10);
+  EXPECT_EQ(EpubProgressMath::displayPercent(visibleFraction, finalPage), 10);
+}
+
+TEST(EpubProgressMath, EndOfBookPastLastSpineClampsToOneHundred) {
+  EXPECT_EQ(EpubProgressMath::displayPercent(1.0f, true), 100);
+  EXPECT_EQ(EpubProgressMath::displayPercent(1.0f, false), 99);
+}
+
 }  // namespace

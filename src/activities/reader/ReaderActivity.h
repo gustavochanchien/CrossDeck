@@ -8,6 +8,7 @@
 #include "EndOfBookOptions.h"
 #include "ReaderSession.h"
 #include "activities/Activity.h"
+#include "components/OptionPopup.h"
 
 class ReaderActivity : public Activity {
   friend class ActivityManager;  // turns pages for a Bluetooth remote (ActivityManager::remoteTurn)
@@ -19,6 +20,8 @@ class ReaderActivity : public Activity {
 
   std::unique_ptr<EndOfBookOptions> endOfBookOptions;
   std::atomic<bool> endOfBookOptionsReady{false};
+  OptionPopup loadFailurePopup;
+  bool loadFailed = false;
   ReaderSession readerSession;
   std::atomic<bool> pageRendered{false};
   bool bookRemembered = false;
@@ -30,8 +33,10 @@ class ReaderActivity : public Activity {
 
   virtual bool loadBook() = 0;
   // Called when loadBook() failed. Return true to keep the activity alive
-  // (e.g. showing a dialog); false finishes it (the default).
+  // (e.g. showing a dialog); false shows a generic "Cannot open file" dialog.
   virtual bool handleLoadFailure() { return false; }
+  void showLoadFailureMessage(const char* message);
+  bool handleLoadFailureLoop();
   virtual std::string getBookTitle() const = 0;
   virtual std::string getBookAuthor() const { return ""; }
   virtual std::string getBookThumbBmpPath() const { return ""; }
@@ -56,7 +61,8 @@ class ReaderActivity : public Activity {
   // A Bluetooth remote asks for the reader menu (true) or a new clipping (false).
   virtual bool remoteShortcut(bool /*readerMenu*/) { return false; }
   virtual bool isAtEndOfBook() const = 0;
-  virtual void onReturnFromEndOfBook() {}
+  // Returns true when there is a real page to return to; false leaves the reader.
+  virtual bool onReturnFromEndOfBook() { return false; }
 
   virtual void renderBook() = 0;
   virtual void applyInitialOrientation();

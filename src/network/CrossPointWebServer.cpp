@@ -20,6 +20,8 @@
 #include <ResumableFetch.h>
 #include <SecureHttpClient.h>
 #include <TlsTrust.h>
+#include <TrustedTime.h>
+#include <TrustedTimePolicy.h>
 #include <Utf8.h>
 #include <Util.h>
 #include <VectorFontSupport.h>
@@ -514,7 +516,7 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   LOG_DBG("WEB", "Network mode: %s", apMode ? "AP" : "STA");
 
   LOG_DBG("WEB", "Creating web server on port %d...", port);
-  server.reset(new CrossPointHttpServer(port));
+  server.reset(new (std::nothrow) CrossPointHttpServer(port));
 
   // Disable WiFi sleep to improve responsiveness and prevent 'unreachable' errors.
   // This is critical for reliable web server operation on ESP32.
@@ -564,9 +566,13 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
     return next();
   });
 
-  // Setup routes
+  // Setup routes (ownership transfers to WebServer::addHandler)
   LOG_DBG("WEB", "Setting up routes...");
-  server->addHandler(new RouteHandler(*this));  // Deleted with the WebServer (stop() resets it)
+  if (auto* routeHandler = new (std::nothrow) RouteHandler(*this)) {
+    server->addHandler(routeHandler);
+  } else {
+    LOG_ERR("WEB", "OOM: RouteHandler");
+  }
   server->onNotFound([this] { handleNotFound(); });
   LOG_DBG("WEB", "[MEM] Free heap after route setup: %d bytes", ESP.getFreeHeap());
 
@@ -576,22 +582,33 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
                                     "Lock-Token",     "Timeout",     "If-None-Match",  "Host",
                                     "Origin",         "Referer",     "Sec-Fetch-Site", "Sec-Fetch-Mode"};
   server->collectHeaders(collectedHeaders, sizeof(collectedHeaders) / sizeof(collectedHeaders[0]));
-  server->addHandler(new CompanionAppRequestHandler(*this));
-  server->addHandler(
-      new WebDAVHandler(apMode));  // Note: WebDAVHandler will be deleted by WebServer when server is stopped
+  if (auto* companionHandler = new (std::nothrow) CompanionAppRequestHandler(*this)) {
+    server->addHandler(companionHandler);
+  } else {
+    LOG_ERR("WEB", "OOM: CompanionAppRequestHandler");
+  }
+  if (auto* davHandler = new (std::nothrow) WebDAVHandler(apMode)) {
+    server->addHandler(davHandler);
+  } else {
+    LOG_ERR("WEB", "OOM: WebDAVHandler");
+  }
   LOG_DBG("WEB", "WebDAV handler initialized");
 
   server->begin();
 
   // Start WebSocket server for fast binary uploads
   LOG_DBG("WEB", "Starting WebSocket server on port %d...", wsPort);
-  wsServer.reset(new WebSocketsServer(wsPort));
+  wsServer.reset(new (std::nothrow) WebSocketsServer(wsPort));
   std::fill(std::begin(wsLastActivity), std::end(wsLastActivity), 0);
-  wsInstance = const_cast<CrossPointWebServer*>(this);
-  configureWebSocketSecurity();
-  wsServer->begin();
-  wsServer->onEvent(wsEventCallback);
-  LOG_DBG("WEB", "WebSocket server started");
+  if (wsServer) {
+    wsInstance = const_cast<CrossPointWebServer*>(this);
+    configureWebSocketSecurity();
+    wsServer->begin();
+    wsServer->onEvent(wsEventCallback);
+    LOG_DBG("WEB", "WebSocket server started");
+  } else {
+    LOG_ERR("WEB", "OOM: WebSocketsServer (falling back to HTTP uploads)");
+  }
 
   openDiscoverySocket();
   LOG_DBG("WEB", "Discovery UDP %s on port %d", discoverySocket >= 0 ? "enabled" : "failed", LOCAL_UDP_PORT);
@@ -2122,7 +2139,20 @@ void CrossPointWebServer::handlePostSettings() {
     prePostFontSize = buildFontSizeSetting(&sdFontSystem.registry());
   }
 
+  int requested = 0;
+  if (doc.is<JsonObjectConst>()) {
+    for (JsonPairConst kv : doc.as<JsonObjectConst>()) {
+      if (!kv.value().isNull()) requested++;
+    }
+  }
+
   int applied = 0;
+  String rejectedKeys;
+  auto noteRejected = [&rejectedKeys](const char* key) {
+    if (!key) return;
+    if (!rejectedKeys.isEmpty()) rejectedKeys += ", ";
+    rejectedKeys += key;
+  };
   bool settingsModified = false;
   forEachSetting(&sdFontSystem.registry(), &dictionaries, wants, [&](const SettingInfo& s) {
     if (!s.key || s.webHidden) return;
@@ -2151,6 +2181,8 @@ void CrossPointWebServer::handlePostSettings() {
             if (target.category != StrId::STR_KOREADER_SYNC) settingsModified = true;
           }
           applied++;
+        } else {
+          noteRejected(s.key);
         }
         break;
       }
@@ -2162,10 +2194,16 @@ void CrossPointWebServer::handlePostSettings() {
             settingsModified = true;
           }
           applied++;
+        } else {
+          noteRejected(s.key);
         }
         break;
       }
       case SettingType::STRING: {
+        if (!doc[s.key].is<const char*>()) {
+          noteRejected(s.key);
+          break;
+        }
         const std::string val = doc[s.key].as<std::string>();
         if (s.stringSetter) {
           s.stringSetter(val);
@@ -2180,6 +2218,7 @@ void CrossPointWebServer::handlePostSettings() {
         break;
       }
       default:
+        noteRejected(s.key);
         break;
     }
   });
@@ -2191,6 +2230,15 @@ void CrossPointWebServer::handlePostSettings() {
 
   if (settingsModified) {
     SETTINGS.saveToFile();
+  }
+
+  if (!rejectedKeys.isEmpty() || (requested > 0 && applied < requested)) {
+    const String msg = !rejectedKeys.isEmpty()
+                           ? (String("Rejected invalid setting value(s): ") + rejectedKeys)
+                           : (String("Only ") + String(applied) + " of " + String(requested) + " setting(s) applied");
+    LOG_ERR("WEB", "%s", msg.c_str());
+    server->send(400, "text/plain", msg);
+    return;
   }
 
   LOG_DBG("WEB", "Applied %d setting(s)", applied);
@@ -2266,10 +2314,23 @@ void CrossPointWebServer::handlePostOpdsServer() {
   opdsServer.url = doc["url"] | std::string("");
   opdsServer.username = doc["username"] | std::string("");
 
+  constexpr size_t MAX_OPDS_NAME_LEN = 64;
+  constexpr size_t MAX_OPDS_URL_LEN = 220;
+  constexpr size_t MAX_OPDS_USER_LEN = 64;
+  constexpr size_t MAX_OPDS_PASS_LEN = 128;
+  constexpr size_t MAX_OPDS_HEADER_NAME_LEN = 48;
+  constexpr size_t MAX_OPDS_HEADER_VAL_LEN = 256;
+
   // The password field is optional in the JSON payload. When absent (vs. present but empty),
   // we preserve the existing password — the web UI omits it when the user hasn't changed it.
   bool hasPasswordField = doc["password"].is<const char*>() || doc["password"].is<std::string>();
   std::string password = doc["password"] | std::string("");
+
+  if (opdsServer.name.size() > MAX_OPDS_NAME_LEN || opdsServer.url.size() > MAX_OPDS_URL_LEN ||
+      opdsServer.username.size() > MAX_OPDS_USER_LEN || password.size() > MAX_OPDS_PASS_LEN) {
+    server->send(400, "text/plain", "OPDS field too long");
+    return;
+  }
 
   // Custom headers: the "headers" array is optional and, when present, is expected to have
   // one entry per slot. Each entry's "value" key is optional the same way "password" is above
@@ -2285,6 +2346,10 @@ void CrossPointWebServer::handlePostOpdsServer() {
       headerNames[i] = h["name"] | std::string("");
       headerValueProvided[i] = h["value"].is<const char*>() || h["value"].is<std::string>();
       headerValues[i] = h["value"] | std::string("");
+      if (headerNames[i].size() > MAX_OPDS_HEADER_NAME_LEN || headerValues[i].size() > MAX_OPDS_HEADER_VAL_LEN) {
+        server->send(400, "text/plain", "OPDS header field too long");
+        return;
+      }
       i++;
     }
   }
@@ -2382,6 +2447,7 @@ void CrossPointWebServer::handleGetWifiNetworks() const {
   char output[320];
   constexpr size_t outputSize = sizeof(output);
   JsonDocument doc;
+  bool seenFirst = false;
 
   for (size_t i = 0; i < credentials.size(); i++) {
     doc.clear();
@@ -2394,7 +2460,8 @@ void CrossPointWebServer::handleGetWifiNetworks() const {
     const size_t written = serializeJson(doc, output, outputSize);
     if (written >= outputSize) continue;
 
-    if (i > 0) server->sendContent(",");
+    if (seenFirst) server->sendContent(",");
+    seenFirst = true;
     server->sendContent(output);
     yield();                          // Yield to allow WiFi and other tasks to process during a slow send
     resetTaskWatchdogIfSubscribed();  // Reset watchdog: each sendContent() is a blocking network write
@@ -2428,11 +2495,21 @@ void CrossPointWebServer::handlePostWifiNetwork() {
     server->send(400, "text/plain", "SSID is required");
     return;
   }
+  constexpr size_t MAX_WIFI_SSID_LEN = 32;
+  if (ssid.size() > MAX_WIFI_SSID_LEN) {
+    server->send(400, "text/plain", "SSID too long (max 32 bytes)");
+    return;
+  }
 
   // The password field is optional in the JSON payload. When absent (vs. present but empty),
   // preserve the existing password for updates. Empty passwords are valid for open networks.
   bool hasPasswordField = doc["password"].is<const char*>() || doc["password"].is<std::string>();
   std::string password = doc["password"] | std::string("");
+  constexpr size_t MAX_WIFI_PASSWORD_LEN = 64;
+  if (password.size() > MAX_WIFI_PASSWORD_LEN) {
+    server->send(400, "text/plain", "Password too long (max 64 bytes)");
+    return;
+  }
 
   if (doc["index"].is<int>()) {
     int idx = doc["index"].as<int>();
@@ -4095,14 +4172,23 @@ void CrossPointWebServer::handlePostTime() {
     return;
   }
   const int64_t epoch = doc["epoch"] | 0LL;
+  const int64_t currentFloor = trustedtime::trustedNow();
+  const bool epochPlausible = trustedtime::isAcceptableEpochForFloor(epoch, currentFloor);
   bool timeOk = false;
 #ifndef SIMULATOR
-  if (epoch >= 1704067200LL) {
+  if (epochPlausible) {
     timeOk = halClock.setUtcEpoch(static_cast<time_t>(epoch));
+    if (timeOk) {
+      trustedtime::note();
+    }
   }
 #else
-  timeOk = (epoch >= 1704067200LL);
+  timeOk = epochPlausible;
 #endif
+  if (!epochPlausible) {
+    LOG_ERR("WEB", "Rejected implausible /api/time epoch %lld (floor %lld)", static_cast<long long>(epoch),
+            static_cast<long long>(currentFloor));
+  }
   if (!doc["utcOffsetMin"].isNull()) {
     const int offsetMin = doc["utcOffsetMin"].as<int>();
     const int q = std::clamp(48 + offsetMin / 15, 0, 104);

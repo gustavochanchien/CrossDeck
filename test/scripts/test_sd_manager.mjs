@@ -3,8 +3,11 @@
 import assert from "node:assert/strict";
 import {
   BACKUP_FORMAT,
+  BrowserFsAdapter,
+  CorruptStoreError,
   CrossDeckSdStore,
   FRONT_BUTTON_PRESETS,
+  MAX_QR_ITEMS,
   MemoryDirectoryAdapter,
   WASM_MAX_BYTES,
   WASM_MAX_KV_BYTES,
@@ -171,4 +174,118 @@ assert.equal(demoSummary.openTodos, 2);
 assert.equal(demoSummary.qrCount, 2);
 assert.equal(demoSummary.ankiDeckCount, 1);
 console.log("PASS: Interactive Demo SD store initialization");
+
+// 8. Audit #78: Corrupt JSON protection (refuse overwrite, preserve raw file, allow opt-in backup)
+{
+  const corruptFs = new MemoryDirectoryAdapter("Corrupt-SD");
+  const corruptStore = new CrossDeckSdStore(corruptFs);
+  await corruptFs.writeText("/.crossink/todos.json", "{ broken json");
+  await corruptFs.writeText("/.crosspoint/settings.json", "{ broken settings");
+
+  const loadedTodos = await corruptStore.loadTodos();
+  assert.equal(loadedTodos.corrupt, true);
+  assert.equal(loadedTodos.items.length, 0);
+  await assert.rejects(() => corruptStore.saveTodos([{ id: "t1", text: "New task", done: false }]), CorruptStoreError);
+  assert.equal(await corruptFs.readText("/.crossink/todos.json"), "{ broken json");
+
+  const loadedSettings2 = await corruptStore.loadSettings();
+  assert.equal(loadedSettings2.corrupt, true);
+  await assert.rejects(() => corruptStore.saveSettings({ uiTheme: 1 }), CorruptStoreError);
+  assert.equal(await corruptFs.readText("/.crosspoint/settings.json"), "{ broken settings");
+
+  // Explicit forceBackupAndReplace preserves .bak copy before writing
+  await corruptStore.saveTodos([{ id: "t1", text: "Recovered", done: false }], { forceBackupAndReplace: true });
+  assert.equal(await corruptFs.readText("/.crossink/todos.json.bak"), "{ broken json");
+  assert.equal((await corruptStore.loadTodos()).items.length, 1);
+}
+console.log("PASS: Corrupt JSON files refuse overwrite and support .bak recovery");
+
+// 9. Audit #78: QR wallet 40-item firmware parity & no silent truncation
+{
+  assert.equal(MAX_QR_ITEMS, 40);
+  const qrFs = new MemoryDirectoryAdapter("QR-SD");
+  const qrStore = new CrossDeckSdStore(qrFs);
+  const fortyItems = Array.from({ length: 40 }, (_, i) => ({
+    id: `qr_${i}`,
+    label: `Pass ${i}`,
+    category: "text",
+    payload: `payload-${i}`,
+    pinned: i === 0,
+  }));
+  await qrStore.saveQrWallet(fortyItems);
+  const loaded40 = await qrStore.loadQrWallet();
+  assert.equal(loaded40.length, 40);
+
+  // Editing an item at 40 keeps all 40
+  loaded40[39].pinned = true;
+  await qrStore.saveQrWallet(loaded40);
+  assert.equal((await qrStore.loadQrWallet()).length, 40);
+
+  // Attempting to add a 41st item rejects instead of silently truncating
+  await assert.rejects(
+    () => qrStore.saveQrWallet([...loaded40, { id: "qr_40", label: "Overflow", category: "text", payload: "x" }]),
+    /40 items/
+  );
+  assert.equal((await qrStore.loadQrWallet()).length, 40);
+}
+console.log("PASS: QR wallet supports 40 items and rejects overflow without truncation");
+
+// 10. Audit #78: Exact dirPath app uninstall & BrowserFsAdapter non-NotFound error propagation
+{
+  const appFs = new MemoryDirectoryAdapter("Apps-SD");
+  const appStore = new CrossDeckSdStore(appFs);
+  await appFs.ensureDir("/.crossink/apps/My App!");
+  await appFs.writeBytes("/.crossink/apps/My App!/app.wasm", validWasm);
+  await appFs.writeText("/.crossink/apps/My App!/app.json", JSON.stringify({ name: "My App" }));
+  await appFs.ensureDir("/.crossink/apps/my_app");
+  await appFs.writeBytes("/.crossink/apps/my_app/app.wasm", validWasm);
+  await appFs.writeText("/.crossink/apps/my_app/app.json", JSON.stringify({ name: "Sanitized Sibling" }));
+
+  const removed = await appStore.uninstallWasmApp("/.crossink/apps/My App!");
+  assert.equal(removed, true);
+  assert.equal(await appFs.exists("/.crossink/apps/My App!"), false);
+  assert.equal(await appFs.exists("/.crossink/apps/my_app"), true);
+
+  const permErr = Object.assign(new Error("Permission revoked"), { name: "NotAllowedError" });
+  const fakeRoot = {
+    name: "Ejected",
+    async getDirectoryHandle() {
+      throw permErr;
+    },
+  };
+  const browserAdapter = new BrowserFsAdapter(fakeRoot);
+  await assert.rejects(() => browserAdapter.readBytes("/.crosspoint/settings.json"), /Permission revoked/);
+}
+console.log("PASS: Exact dirPath uninstall and non-NotFound error propagation");
+
+// 11. Audit #78: opds.json excluded from no-credentials backup & atomic pre-write restore validation
+{
+  const bFs = new MemoryDirectoryAdapter("Backup-SD");
+  const bStore = new CrossDeckSdStore(bFs);
+  await bStore.writeJson("/.crosspoint/settings.json", { uiTheme: 5 });
+  await bStore.writeJson("/.crosspoint/opds.json", { servers: [{ url: "https://opds.example", password: "secret" }] });
+
+  const noCreds = await bStore.exportBackup({ includeCredentials: false });
+  assert.equal(noCreds.files["/.crosspoint/opds.json"], undefined);
+  const withCreds = await bStore.exportBackup({ includeCredentials: true });
+  assert.ok(withCreds.files["/.crosspoint/opds.json"]);
+
+  // Restore with one valid file and one disallowed path must reject BEFORE writing the first file
+  const targetFs = new MemoryDirectoryAdapter("Restore-Target");
+  const targetStore = new CrossDeckSdStore(targetFs);
+  await assert.rejects(
+    () =>
+      targetStore.restoreBackup({
+        format: BACKUP_FORMAT,
+        files: {
+          "/.crosspoint/settings.json": { encoding: "utf8", data: '{"uiTheme":2}' },
+          "/.crosspoint/unlisted_arbitrary.bin": { encoding: "utf8", data: "nope" },
+        },
+        wasmApps: [],
+      }),
+    /unsafe path/
+  );
+  assert.equal(await targetFs.exists("/.crosspoint/settings.json"), false);
+}
+console.log("PASS: opds.json credential exclusion and pre-write restore validation");
 console.log("ALL CrossDeck SD Manager tests PASSED.");

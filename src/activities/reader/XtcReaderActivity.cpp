@@ -265,7 +265,11 @@ void XtcReaderActivity::renderBook() {
 
   renderPage();
   dwell.pageShown(millis());
-  saveProgress();
+  const uint32_t total = xtc->getPageCount();
+  const uint32_t clampedPage = (total > 0 && currentPage >= total) ? total - 1 : currentPage;
+  if (progressDebouncer.shouldSave(0, static_cast<int>(clampedPage), 0, millis())) {
+    saveProgress();
+  }
   markMangaReadIfFinished(false);
 }
 
@@ -939,42 +943,71 @@ bool XtcReaderActivity::skipPages(int amount) {
 
 bool XtcReaderActivity::isAtEndOfBook() const { return xtc && currentPage >= xtc->getPageCount(); }
 
-void XtcReaderActivity::onReturnFromEndOfBook() {
+bool XtcReaderActivity::onReturnFromEndOfBook() {
   RenderLock lock(*this);
   endReachedZoomed = false;  // back on the last page at 1x
   // The end screen's time is not reading; the last page starts a fresh dwell.
   dwell.leavePage(millis(), false);
   if (xtc && xtc->getPageCount() > 0) {
     currentPage = xtc->getPageCount() - 1;
-  } else {
-    currentPage = 0;
+    return true;
   }
+  currentPage = 0;
+  return false;
 }
 
-void XtcReaderActivity::saveProgress() const {
-  if (!xtc) return;
+void XtcReaderActivity::onExit() {
+  flushProgress();
+  ReaderActivity::onExit();
+}
+
+void XtcReaderActivity::prepareForSleep() {
+  flushProgress();
+  ReaderActivity::prepareForSleep();
+}
+
+bool XtcReaderActivity::saveProgress() {
+  if (!xtc) return false;
+  const uint32_t total = xtc->getPageCount();
+  const uint32_t pageToSave = (total > 0 && currentPage >= total) ? total - 1 : currentPage;
   uint8_t data[4];
-  data[0] = currentPage & 0xFF;
-  data[1] = (currentPage >> 8) & 0xFF;
-  data[2] = (currentPage >> 16) & 0xFF;
-  data[3] = (currentPage >> 24) & 0xFF;
+  data[0] = pageToSave & 0xFF;
+  data[1] = (pageToSave >> 8) & 0xFF;
+  data[2] = (pageToSave >> 16) & 0xFF;
+  data[3] = (pageToSave >> 24) & 0xFF;
   if (!ProgressFile::writeAtomic(xtc->getCachePath(), data, sizeof(data))) {
-    LOG_ERR("XTC", "Failed to save progress: page %lu", currentPage);
+    LOG_ERR("XTC", "Failed to save progress: page %lu", static_cast<unsigned long>(pageToSave));
+    return false;
+  }
+  progressDebouncer.markSaved(0, static_cast<int>(pageToSave), 0, millis());
+  return true;
+}
+
+void XtcReaderActivity::flushProgress() {
+  if (!xtc) return;
+  const uint32_t total = xtc->getPageCount();
+  const uint32_t pageToSave = (total > 0 && currentPage >= total) ? total - 1 : currentPage;
+  if (progressDebouncer.isDirty() ||
+      (pageRendered.load(std::memory_order_acquire) &&
+       progressDebouncer.needsFlush(0, static_cast<int>(pageToSave), 0))) {
+    saveProgress();
   }
 }
 
 void XtcReaderActivity::loadProgress() {
   if (!xtc) return;
-  HalFile f;
-  if (Storage.openFileForRead("XTC", xtc->getCachePath() + "/progress.bin", f)) {
-    uint8_t data[4];
-    if (f.read(data, 4) == 4) {
-      currentPage = data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24);
-      if (currentPage >= xtc->getPageCount() && xtc->getPageCount() > 0) {
-        currentPage = xtc->getPageCount() - 1;
-      }
-      LOG_DBG("XTC", "Loaded progress: page %lu/%lu", currentPage + 1, xtc->getPageCount());
+  uint8_t data[4];
+  const int dataSize = ProgressFile::readWithRecovery(
+      "XTC", xtc->getCachePath(), data, sizeof(data), [](size_t len) { return len == 4; });
+  if (dataSize == 4) {
+    currentPage = data[0] | (data[1] << 8) | (data[2] << 16) | (data[3] << 24);
+    if (currentPage >= xtc->getPageCount() && xtc->getPageCount() > 0) {
+      currentPage = xtc->getPageCount() - 1;
     }
+    progressDebouncer.seedSaved(0, static_cast<int>(currentPage), 0, millis());
+    LOG_DBG("XTC", "Loaded progress: page %lu/%lu", currentPage + 1, xtc->getPageCount());
+  } else {
+    progressDebouncer.reset();
   }
 }
 

@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 
+#include "ProgressPersistence.h"
 #include "ReaderActivity.h"
 #include "util/ChapterEndStats.h"
 #include "util/MangaZoom.h"
@@ -17,6 +18,7 @@ class XtcReaderActivity final : public ReaderActivity {
   // exits zoom there, so remember it for the chapter-end screen's Continue button.
   bool endReachedZoomed = false;
   bool markedMangaRead = false;
+  readerprogress::ProgressDebouncer progressDebouncer;
 
   // End-of-chapter summary for a chapter in a /Manga/<series>/ folder (mangaChapter).
   // dwell is shared between pageTurn() (main task) and render (render task); both hold
@@ -45,7 +47,8 @@ class XtcReaderActivity final : public ReaderActivity {
   void openChapterSelection();
   void renderStatusBarOverlay(GfxRenderer& renderer, StatusBarOverlayPosition position, uint32_t pageIndex) const;
   StatusBarInfo getStatusBarInfo(uint32_t pageIndex) const;
-  void saveProgress() const;
+  bool saveProgress();
+  void flushProgress();
   void loadProgress();
   void markMangaReadIfFinished(bool reachedEndOfBook = false);
 
@@ -68,10 +71,13 @@ class XtcReaderActivity final : public ReaderActivity {
       : ReaderActivity("XtcReader", renderer, mappedInput, std::move(bookPath), allowFastInitialRefresh) {}
   ~XtcReaderActivity() override = default;
 
+  void onExit() override;
+  void prepareForSleep() override;
+
   bool pageTurn(bool isForward) override;
   bool skipPages(int amount) override;
   bool isAtEndOfBook() const override;
-  void onReturnFromEndOfBook() override;
+  bool onReturnFromEndOfBook() override;
 
   ScreenshotInfo getScreenshotInfo() const override;
 };
