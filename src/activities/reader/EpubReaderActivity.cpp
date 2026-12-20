@@ -928,7 +928,34 @@ void EpubReaderActivity::loop() {
 
   int selectionX = 0;
   int selectionY = 0;
-  if (!atEndOfBook && SETTINGS.touchReaderControls && mappedInput.wasScreenLongPress(selectionX, selectionY)) {
+  bool launchTouchSelection = false;
+  if (!atEndOfBook && SETTINGS.touchReaderControls && mappedInput.hasTouch()) {
+    const int sw = renderer.getScreenWidth();
+    const int sh = renderer.getScreenHeight();
+    if (SETTINGS.touchWordSelection == CrossPointSettings::TOUCH_WORD_STANDARD) {
+      touchWordGuard.reset();
+      if (mappedInput.wasScreenLongPress(selectionX, selectionY) &&
+          touchword::allowStandardLongPress(SETTINGS.touchWordSelection, selectionX, selectionY, sw, sh,
+                                            SETTINGS.touchPalmMargin)) {
+        launchTouchSelection = true;
+      }
+    } else if (SETTINGS.touchWordSelection == CrossPointSettings::TOUCH_WORD_LONG_PRESS) {
+      int heldX = 0;
+      int heldY = 0;
+      const bool isHeld = mappedInput.isScreenTouchHeld(heldX, heldY);
+      if (touchWordGuard.update(isHeld, heldX, heldY, millis(), sw, sh, SETTINGS.touchPalmMargin, selectionX,
+                                selectionY)) {
+        gpio.suppressTouchContact();
+        launchTouchSelection = true;
+      }
+    } else {
+      touchWordGuard.reset();
+    }
+  } else {
+    touchWordGuard.reset();
+  }
+  if (launchTouchSelection) {
+    touchWordGuard.reset();
     automaticPageTurnActive = false;
     pendingManualTurn = 0;
     startClipSelection(selectionX, selectionY);

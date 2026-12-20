@@ -72,6 +72,10 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
 #endif
   static constexpr StrId PAGE_GESTURE_VALUES[] = {StrId::STR_TAP_AND_SWIPE, StrId::STR_TAP_ONLY, StrId::STR_SWIPE_ONLY,
                                                   StrId::STR_INVERTED_TAP, StrId::STR_DISABLED};
+  static constexpr StrId TOUCH_WORD_SELECTION_VALUES[] = {StrId::STR_STATE_OFF, StrId::STR_TOUCH_WORD_LONG_PRESS,
+                                                          StrId::STR_TOUCH_WORD_STANDARD};
+  static constexpr StrId TOUCH_PALM_MARGIN_VALUES[] = {StrId::STR_STATE_OFF, StrId::STR_PALM_MARGIN_12PX,
+                                                       StrId::STR_PALM_MARGIN_24PX};
   static constexpr StrId SHOW_READER_MENU_VALUES[] = {StrId::STR_STATE_OFF, StrId::STR_STATE_TAP,
                                                       StrId::STR_STATE_SWIPE_UP};
   static constexpr StrId LONG_PRESS_VALUES[] = {StrId::STR_LONG_PRESS_BEHAVIOR_OFF, StrId::STR_LONG_PRESS_BEHAVIOR_SKIP,
@@ -217,6 +221,10 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   if (BoardConfig::hasTouch()) {
     emit(SettingInfo::Toggle(StrId::STR_TOUCH_READER_CONTROLS, &CrossPointSettings::touchReaderControls,
                              "touchReaderControls", StrId::STR_CAT_CONTROLS));
+    emit(SettingInfo::StaticEnum(StrId::STR_TOUCH_WORD_SELECTION, &CrossPointSettings::touchWordSelection,
+                                 TOUCH_WORD_SELECTION_VALUES, "touchWordSelection", StrId::STR_CAT_CONTROLS));
+    emit(SettingInfo::StaticEnum(StrId::STR_TOUCH_PALM_MARGIN, &CrossPointSettings::touchPalmMargin,
+                                 TOUCH_PALM_MARGIN_VALUES, "touchPalmMargin", StrId::STR_CAT_CONTROLS));
     emit(SettingInfo::StaticEnum(StrId::STR_NEXT_PAGE_GESTURE, &CrossPointSettings::pageTurnGesture,
                                  PAGE_GESTURE_VALUES, "pageTurnGesture", StrId::STR_CAT_CONTROLS));
     emit(SettingInfo::StaticEnum(StrId::STR_PREV_PAGE_GESTURE, &CrossPointSettings::previousPageGesture,

@@ -20,6 +20,7 @@
 #include "ProgressPersistence.h"
 #include "ReaderActivity.h"
 #include "ReaderToolbarUi.h"
+#include "TouchWordGuard.h"
 #include "components/OptionPopup.h"
 
 class EpubReaderActivity final : public ReaderActivity {
@@ -141,6 +142,7 @@ class EpubReaderActivity final : public ReaderActivity {
   bool partialRebuildStartFailed = false;
 
   readerprogress::ProgressDebouncer progressDebouncer;
+  touchword::DeliberateHoldGuard touchWordGuard;
   // Chapter title shown in the status bar, cached per spine item.
   mutable int statusTitleSpine = -1;
   mutable std::string statusTitle;

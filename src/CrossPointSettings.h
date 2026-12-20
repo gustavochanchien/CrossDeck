@@ -286,6 +286,20 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
 
   enum TOUCH_READER_CONTROLS { TOUCH_READER_OFF = 0, TOUCH_READER_ON = 1, TOUCH_READER_CONTROLS_COUNT };
 
+  enum TOUCH_WORD_SELECTION {
+    TOUCH_WORD_OFF = 0,
+    TOUCH_WORD_LONG_PRESS = 1,
+    TOUCH_WORD_STANDARD = 2,
+    TOUCH_WORD_SELECTION_COUNT
+  };
+
+  enum TOUCH_PALM_MARGIN {
+    PALM_MARGIN_OFF = 0,
+    PALM_MARGIN_NARROW = 1,  // 12 px
+    PALM_MARGIN_WIDE = 2,    // 24 px
+    TOUCH_PALM_MARGIN_COUNT
+  };
+
   // Per-direction reader page-turn gestures. INVERTED_TAP is tap-only; either
   // direction set to it swaps both directions' shared tap zones (see
   // ReaderUtils::detectTouchPageTurn).
@@ -652,6 +666,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t tiltPageTurn = TILT_OFF;
   // Master reader-touch toggle on boards with a touch controller.
   uint8_t touchReaderControls = TOUCH_READER_ON;
+  // Direct touch word-selection / clippings guard (TOUCH_WORD_SELECTION).
+  uint8_t touchWordSelection = TOUCH_WORD_STANDARD;
+  // Outer bezel palm-rejection margin for touch word selection (TOUCH_PALM_MARGIN).
+  uint8_t touchPalmMargin = PALM_MARGIN_OFF;
   // Which gestures turn the page in each direction (PAGE_TURN_GESTURE).
   uint8_t pageTurnGesture = SWIPE_ONLY;
   uint8_t previousPageGesture = SWIPE_ONLY;
