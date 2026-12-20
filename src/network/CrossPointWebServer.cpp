@@ -17,6 +17,7 @@
 #include <Logging.h>
 #include <MD5Builder.h>
 #include <Memory.h>
+#include <PersistableStore.h>
 #include <ResumableFetch.h>
 #include <SecureHttpClient.h>
 #include <TlsTrust.h>
@@ -1113,7 +1114,7 @@ void CrossPointWebServer::handleStatus() const {
   }
 
   String response;
-  serializeJson(doc, response);
+  PersistableStoreBase::stringifyJson(doc, response);
   server->send(200, "application/json", response);
 }
 
@@ -1226,7 +1227,7 @@ void CrossPointWebServer::handleFileListData() const {
     }
     if (seenFirst) reply.write(',');
     seenFirst = true;
-    serializeJson(doc, reply);
+    PersistableStoreBase::stringifyJsonToPrint(doc, reply);
   });
   reply.write("]");
   reply.end();
@@ -1873,14 +1874,14 @@ void CrossPointWebServer::handleDelete() const {
   // Parse paths
   String pathsArg;
   JsonDocument doc;
-  DeserializationError error = DeserializationError(DeserializationError::Code::Ok);
+  bool parseOk = true;
   if (hasPathsArg) {
     pathsArg = server->arg("paths");
     if (pathsArg.length() > 16384) {
       server->send(413, "text/plain", "Payload too large");
       return;
     }
-    error = deserializeJson(doc, pathsArg);
+    parseOk = PersistableStoreBase::parseJson(doc, pathsArg.c_str(), pathsArg.length());
   } else {
     pathsArg = server->arg("path");
     if (pathsArg.length() > 1024) {
@@ -1889,7 +1890,7 @@ void CrossPointWebServer::handleDelete() const {
     }
     doc.add(pathsArg);
   }
-  if (error) {
+  if (!parseOk) {
     server->send(400, "text/plain", "Invalid paths format");
     return;
   }
@@ -2090,7 +2091,7 @@ void CrossPointWebServer::handleGetSettings() const {
     }
     if (seenFirst) reply.write(',');
     seenFirst = true;
-    serializeJson(doc, reply);
+    PersistableStoreBase::stringifyJsonToPrint(doc, reply);
     yield();                          // Yield to allow WiFi and other tasks to process during a slow send
     resetTaskWatchdogIfSubscribed();  // Reset watchdog: writing a full chunk blocks on the network
   });
@@ -2107,7 +2108,7 @@ void CrossPointWebServer::handlePostSettings() {
   }
 
   JsonDocument doc;
-  DeserializationError err;
+  bool parseOk = false;
   {
     // Scoped so the body copy is freed as soon as it is parsed; doc owns its
     // parsed copies of every string.
@@ -2116,12 +2117,12 @@ void CrossPointWebServer::handlePostSettings() {
       server->send(413, "text/plain", "Payload too large");
       return;
     }
-    err = deserializeJson(doc, body);
+    parseOk = PersistableStoreBase::parseJson(doc, body.c_str(), body.length());
   }
   // Release the raw request body immediately.
   releaseRequestArguments(server.get());
-  if (err) {
-    server->send(400, "text/plain", String("Invalid JSON: ") + err.c_str());
+  if (!parseOk) {
+    server->send(400, "text/plain", "Invalid JSON");
     return;
   }
 
@@ -2298,7 +2299,7 @@ void CrossPointWebServer::handleGetOpdsServers() const {
       h["hasValue"] = !header.value.empty();
     }
 
-    const size_t written = serializeJson(doc, output, outputSize);
+    const size_t written = PersistableStoreBase::stringifyJsonToBuf(doc.as<JsonVariantConst>(), output, outputSize);
     if (written >= outputSize) continue;
 
     if (seenFirst) server->sendContent(",");
@@ -2325,9 +2326,8 @@ void CrossPointWebServer::handlePostOpdsServer() {
     return;
   }
   JsonDocument doc;
-  const DeserializationError err = deserializeJson(doc, body);
-  if (err) {
-    server->send(400, "text/plain", String("Invalid JSON: ") + err.c_str());
+  if (!PersistableStoreBase::parseJson(doc, body.c_str(), body.length())) {
+    server->send(400, "text/plain", "Invalid JSON");
     return;
   }
 
@@ -2434,9 +2434,8 @@ void CrossPointWebServer::handleDeleteOpdsServer() {
 
   const String body = server->arg("plain");
   JsonDocument doc;
-  const DeserializationError err = deserializeJson(doc, body);
-  if (err) {
-    server->send(400, "text/plain", String("Invalid JSON: ") + err.c_str());
+  if (!PersistableStoreBase::parseJson(doc, body.c_str(), body.length())) {
+    server->send(400, "text/plain", "Invalid JSON");
     return;
   }
 
@@ -2479,7 +2478,7 @@ void CrossPointWebServer::handleGetWifiNetworks() const {
     doc["hasPassword"] = credentials[i].hasPassword;
     doc["isLastConnected"] = credentials[i].isLastConnected;
 
-    const size_t written = serializeJson(doc, output, outputSize);
+    const size_t written = PersistableStoreBase::stringifyJsonToBuf(doc.as<JsonVariantConst>(), output, outputSize);
     if (written >= outputSize) continue;
 
     if (seenFirst) server->sendContent(",");
@@ -2506,9 +2505,8 @@ void CrossPointWebServer::handlePostWifiNetwork() {
     return;
   }
   JsonDocument doc;
-  const DeserializationError err = deserializeJson(doc, body);
-  if (err) {
-    server->send(400, "text/plain", String("Invalid JSON: ") + err.c_str());
+  if (!PersistableStoreBase::parseJson(doc, body.c_str(), body.length())) {
+    server->send(400, "text/plain", "Invalid JSON");
     return;
   }
 
@@ -2583,9 +2581,8 @@ void CrossPointWebServer::handleDeleteWifiNetwork() {
 
   const String body = server->arg("plain");
   JsonDocument doc;
-  const DeserializationError err = deserializeJson(doc, body);
-  if (err) {
-    server->send(400, "text/plain", String("Invalid JSON: ") + err.c_str());
+  if (!PersistableStoreBase::parseJson(doc, body.c_str(), body.length())) {
+    server->send(400, "text/plain", "Invalid JSON");
     return;
   }
 
@@ -2651,7 +2648,7 @@ bool CrossPointWebServer::readJsonBody(JsonDocument& out) const {
     server->send(413, "application/json", "{\"error\":\"payload too large\"}");
     return false;
   }
-  if (deserializeJson(out, plain) != DeserializationError::Ok) {
+  if (!PersistableStoreBase::parseJson(out, plain.c_str(), plain.length())) {
     server->send(400, "application/json", "{\"error\":\"bad json\"}");
     return false;
   }
@@ -2665,7 +2662,7 @@ void CrossPointWebServer::sendJson(const JsonDocument& doc) const {
     server->send(503, "application/json", "{\"error\":\"out of memory\"}");
     return;
   }
-  serializeJson(doc, out);
+  PersistableStoreBase::stringifyJson(doc, out);
   server->send(200, "application/json", out);
 }
 
@@ -2695,7 +2692,7 @@ void CrossPointWebServer::handlePluginList() const {
       const size_t maxBytes = strcmp(filename, "manifest.json") == 0 ? 64 * 1024 : 8192;
       if (!Storage.readFileToString("WEB", e.dir + "/" + filename, maxBytes, raw)) return;
       JsonDocument metadata;
-      if (deserializeJson(metadata, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return;
+      if (!PersistableStoreBase::parseJsonFiltered(metadata, raw.c_str(), raw.size(), filter)) return;
       for (const char* field : {"title", "version", "author", "mount"}) {
         if (metadata[field].is<const char*>()) obj[field] = metadata[field].as<String>();
       }
@@ -2814,7 +2811,7 @@ void CrossPointWebServer::handleRelay() {
             pair.add(h.first);
             pair.add(h.second);
           }
-          serializeJson(headersDoc, headersJson);
+          PersistableStoreBase::stringifyJson(headersDoc, headersJson);
         }
         server->sendHeader("X-Relay-Status", String(upstreamStatus));
         server->sendHeader("X-Relay-Headers", headersJson);
@@ -3318,7 +3315,7 @@ void CrossPointWebServer::handleFetch() {
   resp["complete"] = complete;
   if (totalExpected > 0) resp["total"] = totalExpected;
   String out;
-  serializeJson(resp, out);
+  PersistableStoreBase::stringifyJson(resp, out);
   const bool browserConnected = server->client().connected();
   LOG_INF("WEB", "Fetch %s: %u bytes in %lu ms, browser %s: %s",
           midSegment ? "segment done"
@@ -3510,7 +3507,7 @@ void CrossPointWebServer::handlePluginJobSubmit() {
   job->updatedAt = millis();
   snprintf(job->plugin, sizeof(job->plugin), "%s", plugin.c_str());
   snprintf(job->action, sizeof(job->action), "%s", action.c_str());
-  if (!req["args"].isNull()) serializeJson(req["args"], job->args, sizeof(job->args));
+  if (!req["args"].isNull()) PersistableStoreBase::stringifyJsonToBuf(req["args"], job->args, sizeof(job->args));
   LOG_INF("WEB", "Plugin job %u queued: %s/%s", (unsigned)job->id, job->plugin, job->action);
   char msg[48];
   snprintf(msg, sizeof(msg), "{\"id\":%u}", (unsigned)job->id);
@@ -3568,7 +3565,7 @@ void CrossPointWebServer::handlePluginJobComplete() {
       if (measureJson(req["result"]) >= sizeof(job.result)) {
         strcpy(job.result, "{\"error\":\"result too large\"}");
       } else {
-        serializeJson(req["result"], job.result, sizeof(job.result));
+        PersistableStoreBase::stringifyJsonToBuf(req["result"], job.result, sizeof(job.result));
       }
     }
     LOG_INF("WEB", "Plugin job %u %s", (unsigned)id, job.state == JOB_DONE ? "done" : "failed");
@@ -3951,7 +3948,7 @@ void CrossPointWebServer::handleFontList() const {
       return;
     }
     if (&family != &families.front()) reply.write(',');
-    serializeJson(doc, reply);
+    PersistableStoreBase::stringifyJsonToPrint(doc, reply);
     yield();
     resetTaskWatchdogIfSubscribed();  // writing a full chunk blocks on the network
   }
@@ -4146,9 +4143,7 @@ void CrossPointWebServer::handleFontUpload() {
 void CrossPointWebServer::handleFontDelete() {
   String body = server->arg("plain");
   JsonDocument doc;
-  DeserializationError err = deserializeJson(doc, body);
-
-  if (err || !doc["family"].is<const char*>()) {
+  if (!PersistableStoreBase::parseJson(doc, body.c_str(), body.length()) || !doc["family"].is<const char*>()) {
     server->send(400, "application/json", "{\"error\":\"Invalid request\"}");
     return;
   }
@@ -4185,7 +4180,7 @@ void CrossPointWebServer::handleGetWeather() const {
     doc["freshness"] = 0;
   }
   String response;
-  serializeJson(doc, response);
+  PersistableStoreBase::stringifyJson(doc, response);
   server->send(200, "application/json", response);
 }
 
@@ -4200,7 +4195,7 @@ void CrossPointWebServer::handlePostWeather() {
     return;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, body)) {
+  if (!PersistableStoreBase::parseJson(doc, body.c_str(), body.length())) {
     server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
     return;
   }
@@ -4223,7 +4218,7 @@ void CrossPointWebServer::handlePostWeather() {
   resp["days"] = data.dayCount;
   resp["location"] = data.location;
   String out;
-  serializeJson(resp, out);
+  PersistableStoreBase::stringifyJson(resp, out);
   server->send(200, "application/json", out);
 }
 
@@ -4234,7 +4229,7 @@ void CrossPointWebServer::handlePostTime() {
     return;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, body)) {
+  if (!PersistableStoreBase::parseJson(doc, body.c_str(), body.length())) {
     server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
     return;
   }
@@ -4267,7 +4262,7 @@ void CrossPointWebServer::handlePostTime() {
   JsonDocument resp;
   resp["ok"] = timeOk;
   String out;
-  serializeJson(resp, out);
+  PersistableStoreBase::stringifyJson(resp, out);
   server->send(timeOk ? 200 : 400, "application/json", out);
 }
 
@@ -4298,7 +4293,7 @@ void CrossPointWebServer::handleGetAnkiDecks() const {
     o["newCount"] = d.newCount;
   }
   String out;
-  serializeJson(doc, out);
+  PersistableStoreBase::stringifyJson(doc, out);
   server->send(200, "application/json", out);
 }
 
@@ -4351,7 +4346,7 @@ void CrossPointWebServer::handlePostAnkiDeck() {
     }
   }
   String out;
-  serializeJson(resp, out);
+  PersistableStoreBase::stringifyJson(resp, out);
   server->send(200, "application/json", out);
 }
 
@@ -4396,7 +4391,7 @@ void CrossPointWebServer::handlePostAnkiStats() {
     return;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, body)) {
+  if (!PersistableStoreBase::parseJson(doc, body.c_str(), body.length())) {
     server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
     return;
   }
@@ -4441,7 +4436,7 @@ void CrossPointWebServer::handleGetApps() const {
   }
 
   String out;
-  serializeJson(doc, out);
+  PersistableStoreBase::stringifyJson(doc, out);
   server->send(200, "application/json", out);
 }
 
@@ -4453,7 +4448,7 @@ void CrossPointWebServer::handlePostAppInstall() {
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+  if (!PersistableStoreBase::parseJson(doc, body.c_str(), body.length()) || !doc.is<JsonObject>()) {
     server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
     return;
   }
@@ -4518,7 +4513,7 @@ void CrossPointWebServer::handlePostAppInstall() {
   if (manifestDoc["entry"].isNull()) manifestDoc["entry"] = "app.wasm";
 
   std::string manifestJson;
-  serializeJson(manifestDoc, manifestJson);
+  PersistableStoreBase::stringifyJson(manifestDoc, manifestJson);
   if (manifestJson.size() > 4096) {
     server->send(413, "application/json", "{\"error\":\"Manifest exceeds 4 KB limit\"}");
     return;
@@ -4545,7 +4540,7 @@ void CrossPointWebServer::handlePostAppInstall() {
 #endif
 
   String out;
-  serializeJson(resp, out);
+  PersistableStoreBase::stringifyJson(resp, out);
   server->send(200, "application/json", out);
 }
 
@@ -4574,7 +4569,7 @@ void CrossPointWebServer::handlePostAppConfig() {
     return;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+  if (!PersistableStoreBase::parseJson(doc, body.c_str(), body.length()) || !doc.is<JsonObject>()) {
     server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
     return;
   }
@@ -4641,7 +4636,7 @@ void CrossPointWebServer::handleGetQuotes() const {
     o["enabled"] = f.enabled;
   }
   String out;
-  serializeJson(doc, out);
+  PersistableStoreBase::stringifyJson(doc, out);
   server->send(200, "application/json", out);
 }
 
@@ -4652,7 +4647,7 @@ void CrossPointWebServer::handlePostQuotesConfig() {
     return;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+  if (!PersistableStoreBase::parseJson(doc, body.c_str(), body.length()) || !doc.is<JsonObject>()) {
     server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
     return;
   }
@@ -4700,7 +4695,7 @@ void CrossPointWebServer::handleGetQrWallet() const {
     o["pinned"] = item.pinned;
   }
   String out;
-  serializeJson(doc, out);
+  PersistableStoreBase::stringifyJson(doc, out);
   server->send(200, "application/json", out);
 }
 
@@ -4715,7 +4710,7 @@ void CrossPointWebServer::handlePostQrWallet() {
     return;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+  if (!PersistableStoreBase::parseJson(doc, body.c_str(), body.length()) || !doc.is<JsonObject>()) {
     server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
     return;
   }
@@ -4751,7 +4746,7 @@ void CrossPointWebServer::handlePostQrWallet() {
   resp["category"] = saved.category;
   resp["payload"] = websec::redactQrPayload(saved.payload);
   String out;
-  serializeJson(resp, out);
+  PersistableStoreBase::stringifyJson(resp, out);
   server->send(200, "application/json", out);
 }
 
@@ -4786,7 +4781,7 @@ void CrossPointWebServer::handleGetTodos() const {
     }
   }
   String out;
-  serializeJson(doc, out);
+  PersistableStoreBase::stringifyJson(doc, out);
   server->send(200, "application/json", out);
 }
 
@@ -4797,7 +4792,7 @@ void CrossPointWebServer::handlePostTodos() {
     return;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, body) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+  if (!PersistableStoreBase::parseJson(doc, body.c_str(), body.length()) || !doc.is<JsonObject>()) {
     server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
     return;
   }

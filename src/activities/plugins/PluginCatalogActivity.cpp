@@ -11,6 +11,7 @@
 #include <Logging.h>
 #include <MD5Builder.h>
 #include <Memory.h>
+#include <PersistableStore.h>
 #include <SecureHttpClient.h>
 #include <WiFi.h>
 #include <XmlListParser.h>
@@ -210,7 +211,7 @@ std::string httpFailureDetail(const int status, const String& body) {
   filter["error"] = true;
   filter["message"] = true;
   JsonDocument doc;
-  if (deserializeJson(doc, body, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return detail;
+  if (!PersistableStoreBase::parseJsonFiltered(doc, body.c_str(), body.length(), filter)) return detail;
   const char* reason = doc["error"] | "";
   if (*reason == '\0') reason = doc["message"] | "";
   // Room for one short sentence on the error screen. Copy only that much (the
@@ -261,7 +262,7 @@ void readPluginMetadata(const std::string& path, PluginRef& ref, const bool clas
     filter["events"] = true;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return;
+  if (!PersistableStoreBase::parseJsonFiltered(doc, raw.c_str(), raw.size(), filter)) return;
   if (doc["title"].is<const char*>()) ref.title = doc["title"].as<const char*>();
   if (doc["description"].is<const char*>()) ref.description = doc["description"].as<const char*>();
   if (ref.pickerValue.empty()) {
@@ -289,7 +290,7 @@ bool catalogItemHasUpdate(const std::string& id, const std::string& version) {
   filter["version"] = true;
   JsonDocument doc;
   std::string installed;
-  if (deserializeJson(doc, raw, DeserializationOption::Filter(filter)) == DeserializationError::Ok)
+  if (PersistableStoreBase::parseJsonFiltered(doc, raw.c_str(), raw.size(), filter))
     installed = doc["version"] | "";
   return PluginLocations::isNewerVersion(version, installed);
 }
@@ -331,7 +332,7 @@ bool PluginCatalogActivity::loadManifest() {
   std::string raw;
   if (!Storage.readFileToString("PCAT", manifestPath, MAX_MANIFEST_SIZE, raw)) return false;
   JsonDocument doc;
-  if (deserializeJson(doc, raw) != DeserializationError::Ok) return false;
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size())) return false;
 
   const std::string pluginDir = manifestPath.substr(0, manifestPath.rfind('/'));
   manifest.tokenFile = pluginhttp::inPluginDir(pluginDir, doc["token"]["file"] | "");
@@ -465,7 +466,7 @@ bool PluginCatalogActivity::loadBrowseListIndex(int& status) {
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, response) != DeserializationError::Ok) {
+  if (!PersistableStoreBase::parseJson(doc, response.c_str(), response.length())) {
     LOG_ERR("PCAT", "browse list index parse failed: %s", url.c_str());
     return false;
   }
@@ -1208,7 +1209,7 @@ void PluginCatalogActivity::computeInstallStatus() {
     }
     JsonDocument doc;
     std::string installed;
-    if (deserializeJson(doc, raw, DeserializationOption::Filter(filter)) == DeserializationError::Ok) {
+    if (PersistableStoreBase::parseJsonFiltered(doc, raw.c_str(), raw.size(), filter)) {
       installed = doc["version"] | "";
     }
     item.status =
@@ -1222,7 +1223,7 @@ void PluginCatalogActivity::beginAuth() {
   String response;
   const int status = apiRequest(substitutedRequest(manifest.authReq), response);
   JsonDocument doc;
-  if (status < 200 || status >= 300 || deserializeJson(doc, response) != DeserializationError::Ok) {
+  if (status < 200 || status >= 300 || !PersistableStoreBase::parseJson(doc, response.c_str(), response.length())) {
     fail(StrId::STR_PLUGIN_AUTH_FAILED);
     return;
   }
@@ -1261,7 +1262,7 @@ void PluginCatalogActivity::pollAuth() {
   if (status < 0) return;  // transient transport failure: keep polling
 
   JsonDocument doc;
-  if (deserializeJson(doc, response) == DeserializationError::Ok) {
+  if (PersistableStoreBase::parseJson(doc, response.c_str(), response.length())) {
     const JsonVariantConst root = doc.as<JsonVariantConst>();
     const std::string newToken = variantToString(resolvePath(root, manifest.authTokenPath));
     if (!newToken.empty()) {
@@ -1437,7 +1438,7 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBook(const Item& it
       return HttpDownloader::HTTP_ERROR;
     }
     JsonDocument doc;
-    if (deserializeJson(doc, response) != DeserializationError::Ok) {
+    if (!PersistableStoreBase::parseJson(doc, response.c_str(), response.length())) {
       return HttpDownloader::HTTP_ERROR;
     }
     fileUrl = variantToString(resolvePath(doc.as<JsonVariantConst>(), manifest.dlUrlPath));

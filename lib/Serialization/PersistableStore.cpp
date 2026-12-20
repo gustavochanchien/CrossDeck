@@ -13,6 +13,13 @@ bool PersistableStoreBase::parseJson(JsonDocument& doc, const char* data, const 
   return deserializeJson(doc, data, len) == DeserializationError::Ok;
 }
 
+bool PersistableStoreBase::parseJsonFiltered(JsonDocument& doc, const char* data, const size_t len,
+                                             const JsonDocument& filter) {
+  doc.clear();
+  if (!data || len == 0) return false;
+  return deserializeJson(doc, data, len, DeserializationOption::Filter(filter)) == DeserializationError::Ok;
+}
+
 size_t PersistableStoreBase::measureJsonDoc(const JsonDocument& doc) { return measureJson(doc); }
 
 void PersistableStoreBase::stringifyJson(const JsonDocument& doc, std::string& out) {
@@ -24,6 +31,16 @@ void PersistableStoreBase::stringifyJson(const JsonDocument& doc, String& out) {
   out = "";
   serializeJson(doc, out);
 }
+
+size_t PersistableStoreBase::stringifyJsonToBuf(JsonVariantConst val, char* out, const size_t size) {
+  return serializeJson(val, out, size);
+}
+
+#if defined(ESP_PLATFORM)
+size_t PersistableStoreBase::stringifyJsonToPrint(const JsonDocument& doc, Print& out) {
+  return serializeJson(doc, out);
+}
+#endif
 
 bool PersistableStoreBase::writeDocToFile(const char* path, const JsonDocument& doc) {
   if (doc.overflowed()) {

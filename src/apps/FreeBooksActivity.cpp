@@ -9,6 +9,7 @@
 #include <LibraryBuilder.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <PersistableStore.h>
 #include <WiFi.h>
 
 #include <algorithm>
@@ -392,7 +393,7 @@ void FreeBooksActivity::loadConfig() {
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, raw) != DeserializationError::Ok) return;
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size())) return;
   if (const char* src = doc["source"].as<const char*>()) {
     activeSource = freebooks::parseSourceKey(src);
   }
@@ -412,7 +413,7 @@ void FreeBooksActivity::saveConfig() const {
   }
 
   std::string out;
-  serializeJson(doc, out);
+  PersistableStoreBase::stringifyJson(doc, out);
 
   HalFile f;
   if (!Storage.openFileForWrite("FREEBOOKS", kConfigTmpPath, f)) {
@@ -443,7 +444,7 @@ void FreeBooksActivity::loadStarredBooks() {
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, raw) != DeserializationError::Ok) return;
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size())) return;
   JsonArrayConst arr = doc["books"].as<JsonArrayConst>();
   if (arr.isNull()) return;
 
@@ -494,7 +495,7 @@ void FreeBooksActivity::saveStarredBooks() const {
   }
 
   std::string out;
-  serializeJson(doc, out);
+  PersistableStoreBase::stringifyJson(doc, out);
 
   HalFile f;
   if (!Storage.openFileForWrite("FREEBOOKS", kStarredTmpPath, f)) {
