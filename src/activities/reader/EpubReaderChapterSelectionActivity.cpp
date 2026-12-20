@@ -37,10 +37,23 @@ void EpubReaderChapterSelectionActivity::onEnter() {
     return;
   }
 
-  // Start with the current chapter at the top of the viewport; the first
-  // screen build pulls the viewport to it (ListNav follow-on-build) and
-  // materializes the row window there (refreshTocWindow in buildScreen).
-  nav.selected = currentTocIndex;
+  // Initialize collapsible tree (zero-overhead flat pass-through for single-level TOCs)
+  // and focus the visible row for currentTocIndex with its ancestor chain expanded.
+  const int initialVisible = tocTree.init(
+      epub->getTocItemsCount(), [this](const int i) { return epub->getTocItem(i).level; }, currentTocIndex);
+  invalidateTocWindow();
+  nav.selected = initialVisible;
+}
+
+void EpubReaderChapterSelectionActivity::onExit() {
+  UiListActivity::onExit();
+  tocTree.clear();
+  invalidateTocWindow();
+}
+
+void EpubReaderChapterSelectionActivity::invalidateTocWindow() {
+  windowStart = -1;
+  windowCount = 0;
 }
 
 // Materialize the ListItem/label window starting at `start` (clamped). TOC
@@ -57,12 +70,14 @@ void EpubReaderChapterSelectionActivity::refreshTocWindow(const int start) {
 
   windowCount = total - clamped < TOC_WINDOW ? total - clamped : TOC_WINDOW;
   for (int i = 0; i < windowCount; i++) {
-    const auto tocItem = epub->getTocItem(clamped + i);
+    const int visIdx = clamped + i;
+    const int rawIdx = tocTree.rawIndex(visIdx);
+    const auto tocItem = epub->getTocItem(rawIdx >= 0 ? rawIdx : visIdx);
     std::string indent(tocItem.level > 0 ? (tocItem.level - 1) * 2 : 0, ' ');
-    windowLabels[i] = indent + tocItem.title;
+    windowLabels[i] = indent + tocTree.indicatorFor(rawIdx) + tocItem.title;
     fui::ListItem item;
     item.label = windowLabels[i].c_str();
-    item.actionValue = static_cast<int16_t>(clamped + i);
+    item.actionValue = static_cast<int16_t>(visIdx);
     windowItems[i] = item;
   }
   windowStart = clamped;
@@ -84,19 +99,41 @@ void EpubReaderChapterSelectionActivity::activateIndex(const int index) {
   if (index < 0 || index >= listCount()) {
     return;
   }
-  // The activated row leaves this screen (finish); a lingering flash would gray
-  // an unrelated element on the next render.
-  app.clearTapFlash();
-  nav.selected = index;
-  const auto tocItem = epub->getTocItem(index);
+  const int rawIdx = tocTree.rawIndex(index);
+  if (rawIdx < 0) return;
+
+  const auto tocItem = epub->getTocItem(rawIdx);
   if (tocItem.spineIndex == -1) {
+    // Container-only parent: toggle expand/collapse instead of cancelling out of TOC.
+    if (tocTree.toggle(rawIdx)) {
+      nav.selected = tocTree.visibleIndexOf(rawIdx);
+      invalidateTocWindow();
+      requestUpdate();
+      return;
+    }
+    app.clearTapFlash();
+    nav.selected = index;
     ActivityResult result;
     result.isCancelled = true;
     setResult(std::move(result));
     finish();
   } else {
+    // The activated row leaves this screen (finish); a lingering flash would gray
+    // an unrelated element on the next render.
+    app.clearTapFlash();
+    nav.selected = index;
     setResult(ChapterResult{tocItem.spineIndex, tocItem.anchor});
     finish();
+  }
+}
+
+void EpubReaderChapterSelectionActivity::onRowLongPress(const int index) {
+  if (!tocTree.isNested() || index < 0 || index >= listCount()) return;
+  const int rawIdx = tocTree.rawIndex(index);
+  if (tocTree.toggle(rawIdx)) {
+    nav.selected = tocTree.visibleIndexOf(rawIdx);
+    invalidateTocWindow();
+    requestUpdate();
   }
 }
 
@@ -111,6 +148,32 @@ bool EpubReaderChapterSelectionActivity::handleButtons() {
 
   if (!epub) {
     return true;
+  }
+
+  if (tocTree.isNested() && listCount() > 0) {
+    const int rawIdx = tocTree.rawIndex(nav.selected);
+    if (mappedInput.wasPressed(MappedInputManager::Button::Right)) {
+      if (tocTree.expand(rawIdx)) {
+        nav.selected = tocTree.visibleIndexOf(rawIdx);
+        invalidateTocWindow();
+        requestUpdate();
+      }
+      return true;
+    }
+    if (mappedInput.wasPressed(MappedInputManager::Button::Left)) {
+      if (tocTree.collapse(rawIdx)) {
+        nav.selected = tocTree.visibleIndexOf(rawIdx);
+        invalidateTocWindow();
+        requestUpdate();
+      } else {
+        const int parentRaw = tocTree.parentOf(rawIdx);
+        if (parentRaw >= 0) {
+          nav.selected = tocTree.visibleIndexOf(parentRaw);
+          requestUpdate();
+        }
+      }
+      return true;
+    }
   }
 
   if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
@@ -142,7 +205,7 @@ void EpubReaderChapterSelectionActivity::buildScreen(UiScreen& screen) {
   fui::ListProps props;
   props.count = static_cast<uint16_t>(listCount());
   props.action = ACTION_ROW;
-  props.inputMask = fui::InputTouch;  // physical buttons stay in loop()
+  props.inputMask = tocTree.isNested() ? (fui::InputTouch | fui::InputLongPress) : fui::InputTouch;
   syncListViewport(screen, props);
   // Materialize the row window for the final viewport (syncListViewport just
   // applied follow/clamping to nav.top) and hand list() the window with its

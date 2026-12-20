@@ -69,6 +69,7 @@ jobs:
           python3 test/scripts/test_touch_word_guard.py
           python3 test/scripts/test_file_browser_sort.py
           python3 test/scripts/test_separate_margins.py
+          python3 test/scripts/test_collapsible_toc.py
           python3 test/scripts/test_file_browser_safety.py
           python3 test/scripts/test_webdav_move_safety.py
           python3 test/scripts/test_image_edge_cases.py
