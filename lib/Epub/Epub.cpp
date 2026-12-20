@@ -24,6 +24,7 @@
 #include <string_view>
 #include <vector>
 
+#include "Epub/FootnotePreviewExtractor.h"
 #include "Epub/parsers/ContainerParser.h"
 #include "Epub/parsers/ContentOpfParser.h"
 #include "Epub/parsers/TocNavParser.h"
@@ -1589,4 +1590,61 @@ int Epub::resolveHrefToSpineIndex(const std::string& href) const {
       filenameMatch = i;
   }
   return filenameMatch;
+}
+
+bool Epub::extractFootnotePreview(const std::string& href, const int currentSpineIndex, std::string& outText,
+                                  bool& outTruncated, const size_t maxBytes) const {
+  outText.clear();
+  outTruncated = false;
+  if (href.empty() || Txt::isTxtOrMd(filepath)) return false;
+
+  const size_t hashPos = href.find('#');
+  const std::string rawTarget = hashPos != std::string::npos ? href.substr(0, hashPos) : href;
+  const std::string anchor =
+      (hashPos != std::string::npos && hashPos + 1 < href.size()) ? FsHelpers::decodeUriEscapes(href.substr(hashPos + 1))
+                                                                  : std::string();
+
+  std::string itemHref;
+  if (rawTarget.empty()) {
+    if (currentSpineIndex < 0 || currentSpineIndex >= getSpineItemsCount()) return false;
+    itemHref = getSpineItem(currentSpineIndex).href;
+  } else {
+    const int targetSpine = resolveHrefToSpineIndex(href);
+    if (targetSpine >= 0) {
+      itemHref = getSpineItem(targetSpine).href;
+    } else {
+      std::string decoded = FsHelpers::decodeUriEscapes(rawTarget);
+      if (currentSpineIndex >= 0 && currentSpineIndex < getSpineItemsCount()) {
+        const std::string curHref = getSpineItem(currentSpineIndex).href;
+        const size_t slash = curHref.find_last_of('/');
+        if (slash != std::string::npos && !decoded.empty() && decoded[0] != '/') {
+          decoded = curHref.substr(0, slash + 1) + decoded;
+        }
+      }
+      itemHref = FsHelpers::normalisePath(decoded);
+    }
+  }
+  if (itemHref.empty()) return false;
+
+  class FootnotePreviewPrint final : public Print {
+   public:
+    FootnotePreviewExtractor extractor;
+    FootnotePreviewPrint(std::string targetAnchor, const size_t cap) : extractor(std::move(targetAnchor), cap) {}
+    size_t write(const uint8_t b) override { return extractor.feed(&b, 1) ? 1 : 0; }
+    size_t write(const uint8_t* buffer, const size_t size) override {
+      if (!buffer || size == 0) return 0;
+      return extractor.feed(buffer, size) ? size : 0;
+    }
+  };
+
+  auto sink = makeUniqueNoThrow<FootnotePreviewPrint>(anchor, maxBytes);
+  if (!sink) return false;
+
+  readItemContentsToStream(itemHref, *sink, 512, /*allowEarlyStop=*/true);
+  sink->extractor.finish();
+  if (!sink->extractor.found() || sink->extractor.text().empty()) return false;
+
+  outText = sink->extractor.text();
+  outTruncated = sink->extractor.isTruncated();
+  return true;
 }
