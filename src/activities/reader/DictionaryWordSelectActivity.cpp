@@ -56,8 +56,12 @@ void DictionaryWordSelectActivity::performLookup() {
 
   std::string definition;
   std::string headword;
+  std::vector<Dictionary::LookupCandidate> candidates;
   Dictionary::LookupResult result = Dictionary::LookupResult::NotFound;
-  const bool found = ok && dict.lookup(lookupText.c_str(), definition, headword, &result);
+  const bool found =
+      ok && (lookupContext.empty()
+                 ? dict.lookup(lookupText.c_str(), definition, headword, &result)
+                 : dict.lookupWithContext(lookupText.c_str(), lookupContext, definition, headword, candidates, &result));
 
   if (found) {
     {
@@ -65,19 +69,23 @@ void DictionaryWordSelectActivity::performLookup() {
       popup = Popup::None;
       page.reset();
     }
+    const std::string activeQuery = !candidates.empty() ? candidates[0].query : lookupText;
     if (SETTINGS.vocabularyHistoryEnabled &&
-        !VocabularyStore::append(vocabulary, lookupText, headword, definition, dict.definitionsAreHtml())) {
+        !VocabularyStore::append(vocabulary, activeQuery, headword, definition, dict.definitionsAreHtml())) {
       LOG_ERR("VOCAB", "Could not save successful dictionary lookup");
     }
     auto activity = makeUniqueNoThrow<DictionaryDefinitionActivity>(renderer, mappedInput, std::move(headword),
                                                                     std::move(definition), dict.definitionsAreHtml());
-    if (!activity || !activity->enableLookup(dict, std::move(lookupText))) {
+    if (!activity || !activity->enableLookup(dict, std::string(activeQuery))) {
       LOG_ERR("DICT", "OOM: definition activity");
       popup = Popup::Error;
       popupMsg = StrId::STR_DICT_LOW_MEMORY;
       popupTime = millis();
       requestUpdate();
       return;
+    }
+    if (candidates.size() > 1) {
+      activity->setCandidates(std::move(candidates));
     }
     startActivityForResult(std::move(activity), [this](const ActivityResult& result) {
       setResult(ActivityResult{result});

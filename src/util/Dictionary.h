@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "DictionarySmartLookup.h"
+
 // Result of an index search — file location of a definition without reading it.
 struct DictLocation {
   uint32_t offset = 0;  // byte offset in .dict data
@@ -130,8 +132,22 @@ class Dictionary {
   // plain-text path, which draws the marked line in bold. Returns true on a
   // hit. *outResult (if provided) reports the precise outcome so the UI can
   // distinguish a genuine miss from a decompression / low-memory / read failure.
+  struct LookupCandidate {
+    std::string query;
+    std::string headword;
+  };
+  static constexpr size_t MAX_SMART_CANDIDATES = 5;
+
   bool lookup(const char* word, std::string& definitionOut, std::string& matchedHeadwordOut,
               LookupResult* outResult = nullptr);
+
+  // Probe 2- and 3-word phrases around `word` plus `word` itself inside a
+  // single open LookupSession. Populates `candidatesOut` with distinct matched
+  // candidates (longest matched phrase first, then single word) and loads the
+  // primary (index 0) definition into `definitionOut` / `matchedHeadwordOut`.
+  bool lookupWithContext(const char* word, const DictLookupContext& context, std::string& definitionOut,
+                         std::string& matchedHeadwordOut, std::vector<LookupCandidate>& candidatesOut,
+                         LookupResult* outResult = nullptr);
 
   // Reload the exact entry, including synonym targets with duplicate headwords.
   // With exceedsLimit, enforce the combined-output cap and report a size rejection separately from IO failure.
@@ -211,6 +227,14 @@ class Dictionary {
   // them all. *readError is set when the scan was cut short by an IO failure,
   // which is a read failure rather than a miss.
   void locateAll(LookupSession& session, const char* target, DictEntryList& out, bool* readError);
+
+  bool probeExactOrSynonym(LookupSession& session, const std::string& target, DictEntryList& group,
+                           std::string& matchedHeadwordOut, bool& groupFromSynonyms, bool& searchFailed);
+  bool probeWordInSession(LookupSession& session, const std::string& cleaned, bool allowElisionAndStems,
+                          DictEntryList& group, std::string& matchedHeadwordOut, bool& groupFromSynonyms,
+                          bool& searchFailed);
+  bool readGroupDefinitions(const DictEntryList& group, bool groupFromSynonyms, std::string& definitionOut,
+                            LookupResult* outResult);
 
   // Resolve an ordinal (the N-th .idx entry, 0-based) to its .dict location via
   // the .qidx samples. Leaves the resolved headword in wordBuf.
