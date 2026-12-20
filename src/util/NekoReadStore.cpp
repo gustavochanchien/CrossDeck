@@ -1,5 +1,7 @@
 #include "NekoReadStore.h"
 
+#include "CompactSort.h"
+
 #include <HalStorage.h>
 #include <Logging.h>
 
@@ -224,7 +226,7 @@ bool NekoReadStore::load() {
     readKeys_.push_back(std::move(line));
   }
 
-  std::sort(readKeys_.begin(), readKeys_.end());
+  compact::sort(readKeys_.begin(), readKeys_.end());
   readKeys_.erase(std::unique(readKeys_.begin(), readKeys_.end()), readKeys_.end());
   return true;
 }

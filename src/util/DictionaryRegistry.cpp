@@ -1,5 +1,7 @@
 #include "DictionaryRegistry.h"
 
+#include "CompactSort.h"
+
 #include <HalStorage.h>
 #include <Logging.h>
 
@@ -89,7 +91,7 @@ void discover(std::vector<DictionaryEntry>& out) {
   }
 
   // Case-insensitive sort by folder name (matches FileBrowserActivity ordering).
-  std::sort(out.begin(), out.end(), [](const DictionaryEntry& a, const DictionaryEntry& b) {
+  compact::sort(out.begin(), out.end(), [](const DictionaryEntry& a, const DictionaryEntry& b) {
     return StringUtils::asciiCaseCmp(a.name.c_str(), b.name.c_str()) < 0;
   });
 }

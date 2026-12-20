@@ -1,5 +1,7 @@
 #include "TodoStore.h"
 
+#include "CompactSort.h"
+
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <PersistableStore.h>
@@ -59,7 +61,7 @@ std::string sanitizeTodoId(const std::string& raw) {
 }
 
 void sortItems(std::vector<TodoItem>& items) {
-  std::stable_sort(items.begin(), items.end(), [](const TodoItem& a, const TodoItem& b) {
+  compact::stableSort(items.begin(), items.end(), [](const TodoItem& a, const TodoItem& b) {
     if (a.done != b.done) return !a.done;
     if (!a.done && a.priority != b.priority) return a.priority > b.priority;
     return false;
@@ -121,8 +123,8 @@ bool saveList(const TodoList& list) {
   }
   if (!list.deleted.empty()) {
     std::vector<TodoTombstone> sortedDel = list.deleted;
-    std::sort(sortedDel.begin(), sortedDel.end(),
-              [](const TodoTombstone& a, const TodoTombstone& b) { return a.deletedAt > b.deletedAt; });
+    compact::sort(sortedDel.begin(), sortedDel.end(),
+                  [](const TodoTombstone& a, const TodoTombstone& b) { return a.deletedAt > b.deletedAt; });
     JsonObject delObj = doc["deleted"].to<JsonObject>();
     size_t delCount = 0;
     for (const auto& t : sortedDel) {
