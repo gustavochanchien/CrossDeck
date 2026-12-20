@@ -157,10 +157,15 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(SettingInfo::StaticEnum(StrId::STR_CHARACTER_SPACING, &CrossPointSettings::characterSpacing,
                                CHAR_SPACING_VALUES, "characterSpacing", StrId::STR_CAT_READER)
            .withTextSettings());
-  emit(SettingInfo::Value(StrId::STR_SCREEN_MARGIN, &CrossPointSettings::screenMargin,
+  emit(SettingInfo::Value(StrId::STR_HORIZONTAL_MARGIN, &CrossPointSettings::screenMarginHorizontal,
                           {CrossPointSettings::SCREEN_MARGIN_MIN, CrossPointSettings::SCREEN_MARGIN_MAX,
                            CrossPointSettings::SCREEN_MARGIN_STEP},
-                          "screenMargin", StrId::STR_CAT_READER)
+                          "screenMarginHorizontal", StrId::STR_CAT_READER)
+           .withTextSettings());
+  emit(SettingInfo::Value(StrId::STR_VERTICAL_MARGIN, &CrossPointSettings::screenMarginVertical,
+                          {CrossPointSettings::SCREEN_MARGIN_MIN, CrossPointSettings::SCREEN_MARGIN_MAX,
+                           CrossPointSettings::SCREEN_MARGIN_STEP},
+                          "screenMarginVertical", StrId::STR_CAT_READER)
            .withTextSettings());
   emit(SettingInfo::StaticEnum(StrId::STR_PARA_ALIGNMENT, &CrossPointSettings::paragraphAlignment, PARA_ALIGN_VALUES,
                                "paragraphAlignment", StrId::STR_CAT_READER)

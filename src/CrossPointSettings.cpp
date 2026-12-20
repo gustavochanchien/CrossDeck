@@ -17,6 +17,7 @@
 #include "ReaderFontSizes.h"
 #include "ReaderLineSpacing.h"
 #include "SettingsList.h"
+#include "util/MarginMigration.h"
 #include "fontIds.h"
 #include "util/ParagraphIndentMigration.h"
 #include "util/PluginLocations.h"
@@ -142,6 +143,8 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   doc["uiTheme"] = uiTheme;
   doc["mangaReadingLabels"] = mangaReadingLabels;
   doc["setupCompleted"] = setupCompleted;
+  // Keep legacy single-margin key populated for backwards compatibility with older forks.
+  doc["screenMargin"] = screenMarginHorizontal;
 
   // Language -- managed by LanguageSelectActivity, not in SettingsList.
   // Stored as ISO code string ("EN", "DE", ...) for stability across enum reorders.
@@ -275,6 +278,21 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     sleepTimeoutMinutes = sleepTimeoutEnumToMinutes(legacyValue);
     needsResave = true;
   }
+  // Migrate legacy single `screenMargin` into independent horizontal & vertical margins
+  // when existing settings.json files predate the split.
+  {
+    const bool hasLegacy = doc["screenMargin"].is<int>();
+    const bool hasH = doc["screenMarginHorizontal"].is<int>();
+    const bool hasV = doc["screenMarginVertical"].is<int>();
+    const auto resolved = margins::resolveMargins(hasLegacy, hasLegacy ? doc["screenMargin"].as<int>() : 0, hasH,
+                                                  hasH ? doc["screenMarginHorizontal"].as<int>() : 0, hasV,
+                                                  hasV ? doc["screenMarginVertical"].as<int>() : 0);
+    screenMarginHorizontal = resolved.horizontal;
+    screenMarginVertical = resolved.vertical;
+    screenMargin = resolved.horizontal;
+    if (resolved.migrated) needsResave = true;
+  }
+
   // "lineSpacing" saves predate the 1.0 option: Tight/Normal/Wide/Extra Wide (0..3) become 1.1..1.45.
   if (doc["lineHeight"].isNull() && doc["lineSpacing"].is<uint8_t>()) {
     const int legacyValue = doc["lineSpacing"].as<uint8_t>();
