@@ -15,12 +15,13 @@ class FileBrowserActivity final : public UiListActivity {
  private:
   // File actions. The hold menu lists only the actions that apply to the
   // selected entry, so its rows map back through this id.
-  enum class EntryAction : uint8_t { Open, Delete, Rename, Move, Favorite, SleepImage };
-  static constexpr int MAX_ENTRY_ACTIONS = 6;
+  enum class EntryAction : uint8_t { Open, Sort, Delete, Rename, Move, Favorite, SleepImage };
+  static constexpr int MAX_ENTRY_ACTIONS = 7;
   bool removeDirFile(const std::string& fullPath);
   void countFolderEntries(const std::string& fullPath, size_t& totalItems, size_t& hiddenItems, bool& capped) const;
   void showFailurePopup(const char* message, bool reloadList = false);
   void showEntryActions();
+  void showSortMenu();
   void runEntryAction(EntryAction action);
   void startRename();
   void renameSelectedFile(const std::string& oldPath, const std::string& oldEntry, const std::string& newStem,

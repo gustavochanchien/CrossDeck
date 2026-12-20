@@ -21,6 +21,8 @@ class CrossPointState : public PersistableStore<CrossPointState> {
   uint8_t readerActivityLoadCount = 0;
   bool lastSleepFromReader = false;
   bool showBootScreen = true;
+  uint8_t fileBrowserSortField = 0;  // file_sort::SortField (0=Name, 1=Modified, 2=Size, 3=Type)
+  bool fileBrowserSortDesc = false;
 
   static constexpr bool preserveUnknownKeys = true;
   static const char* getFilePath() { return "/.crosspoint/state.json"; }

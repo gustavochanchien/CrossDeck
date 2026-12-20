@@ -30,6 +30,7 @@
 #include "util/BookmarkUtil.h"
 #include "util/BoundedFileList.h"
 #include "util/FileBrowserSafety.h"
+#include "util/FileBrowserSort.h"
 #include "util/SleepImageInstaller.h"
 
 namespace fui = freeink::ui;
@@ -199,6 +200,12 @@ void FileBrowserActivity::loadFiles() {
 
   // Cap in-memory folder listing so huge folders never trigger an OOM abort on ESP32-C3 (ACT-05).
   bounded_list::BoundedListCollector collector{bounded_list::MAX_BROWSER_ENTRIES, bounded_list::MAX_BROWSER_BYTES};
+  std::vector<file_sort::FileMeta> metas;
+  auto pushWithMeta = [&](std::string&& entryName, const uint32_t size, const uint32_t mtime) {
+    if (collector.tryPush(files, std::move(entryName))) {
+      metas.push_back(file_sort::FileMeta{size, mtime});
+    }
+  };
   for (auto file = root.openNextFile(); file; file = root.openNextFile()) {
     fileNameBuffer[0] = '\0';
     file.getName(fileNameBuffer.get(), NAME_BUFFER_SIZE);
@@ -213,17 +220,18 @@ void FileBrowserActivity::loadFiles() {
     }
 
     if (isDirectory) {
-      collector.tryPush(files, std::string(fileNameBuffer.get()) + "/");
+      const uint32_t mtime = file.modificationTime();
+      pushWithMeta(std::string(fileNameBuffer.get()) + "/", 0, mtime);
     } else {
       std::string_view filename{fileNameBuffer.get()};
       if (mode == Mode::PickFirmware) {
         // Firmware picker: only show .bin files.
         if (FsHelpers::checkFileExtension(filename, ".bin")) {
-          collector.tryPush(files, std::string(filename));
+          pushWithMeta(std::string(filename), static_cast<uint32_t>(file.fileSize()), file.modificationTime());
         }
       } else if (FsHelpers::hasReflowableBookExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
                  FsHelpers::hasImageExtension(filename)) {
-        collector.tryPush(files, std::string(filename));
+        pushWithMeta(std::string(filename), static_cast<uint32_t>(file.fileSize()), file.modificationTime());
       }
     }
   }
@@ -234,7 +242,9 @@ void FileBrowserActivity::loadFiles() {
     LOG_INF("FileBrowser", "Folder %s truncated to %zu of %zu entries", basepath.c_str(), files.size(),
             totalMatchingEntries);
   }
-  FsHelpers::sortFileList(files);
+  const file_sort::SortSpec sortSpec{file_sort::clampSortField(APP_STATE.fileBrowserSortField),
+                                     APP_STATE.fileBrowserSortDesc};
+  file_sort::sortInPlace(files, metas, sortSpec);
 }
 
 // fui::ListProps::rowProvider — formats row `index` from files[index] into the
@@ -580,6 +590,7 @@ void FileBrowserActivity::showEntryActions() {
     labels[actionCount++] = label;
   };
   add(EntryAction::Open, tr(STR_OPEN));
+  add(EntryAction::Sort, tr(STR_SORT_BY));
   std::string deleteTarget;
   if (file_browser_safety::resolveDeleteTarget(basepath, entry, deleteTarget)) {
     add(EntryAction::Delete, tr(STR_DELETE));
@@ -603,10 +614,49 @@ void FileBrowserActivity::showEntryActions() {
   requestUpdate();
 }
 
+void FileBrowserActivity::showSortMenu() {
+  if (mode != Mode::Books || optionPopup.isActive()) return;
+
+  const file_sort::SortSpec current{file_sort::clampSortField(APP_STATE.fileBrowserSortField),
+                                    APP_STATE.fileBrowserSortDesc};
+  const char* dirSuffix = current.descending ? " (v)" : " (^)";
+  std::vector<std::string> labels;
+  labels.reserve(4);
+  const StrId fieldStrs[4] = {StrId::STR_SORT_NAME, StrId::STR_SORT_DATE, StrId::STR_SORT_SIZE, StrId::STR_SORT_TYPE};
+  for (int i = 0; i < 4; ++i) {
+    std::string label = I18N.get(fieldStrs[i]);
+    if (i == static_cast<int>(current.field)) label += dirSuffix;
+    labels.push_back(std::move(label));
+  }
+
+  RenderLock lock(*this);
+  optionPopup.show(StrId::STR_SORT_BY, labels, static_cast<int>(current.field), [this](const int index) {
+    if (index < 0 || index >= static_cast<int>(file_sort::SortField::Count)) return;
+    const file_sort::SortSpec cur{file_sort::clampSortField(APP_STATE.fileBrowserSortField),
+                                  APP_STATE.fileBrowserSortDesc};
+    const file_sort::SortSpec next = file_sort::applySelection(cur, static_cast<file_sort::SortField>(index));
+    APP_STATE.fileBrowserSortField = static_cast<uint8_t>(next.field);
+    APP_STATE.fileBrowserSortDesc = next.descending;
+    APP_STATE.saveToFile();
+    {
+      RenderLock reloadLock(*this);
+      loadFiles();
+      nav.selected = 0;
+      nav.top = 0;
+    }
+    requestUpdate();
+  });
+  lock.unlock();
+  requestUpdate();
+}
+
 void FileBrowserActivity::runEntryAction(const EntryAction action) {
   switch (action) {
     case EntryAction::Open:
       activateSelected();
+      break;
+    case EntryAction::Sort:
+      showSortMenu();
       break;
     case EntryAction::Delete:
       deleteSelected();
@@ -1040,9 +1090,19 @@ void FileBrowserActivity::drawChrome() {
   if (listingTruncated) {
     folderName += " (" + std::to_string(files.size()) + "/" + std::to_string(totalMatchingEntries) + ")";
   }
+  char sortBadge[32] = {};
+  const char* subtitle = nullptr;
+  if (mode == Mode::Books && (APP_STATE.fileBrowserSortField != 0 || APP_STATE.fileBrowserSortDesc)) {
+    static constexpr StrId kSortNames[4] = {StrId::STR_SORT_NAME, StrId::STR_SORT_DATE, StrId::STR_SORT_SIZE,
+                                            StrId::STR_SORT_TYPE};
+    const uint8_t idx = APP_STATE.fileBrowserSortField < 4 ? APP_STATE.fileBrowserSortField : 0;
+    snprintf(sortBadge, sizeof(sortBadge), "%s %s", I18N.get(kSortNames[idx]),
+             APP_STATE.fileBrowserSortDesc ? "v" : "^");
+    subtitle = sortBadge;
+  }
   // Header via GUI.drawHeader (already FreeInkUI-themed) for the battery
   // indicator; the rest of the screen renders through the app.
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, folderName.c_str());
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, folderName.c_str(), subtitle);
 }
 
 void FileBrowserActivity::drawFooter() {
