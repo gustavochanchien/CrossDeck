@@ -82,8 +82,8 @@ void renderPreview(const GfxRenderer& renderer, PreviewLayout& layout, int previ
   const int lineH = renderer.getTextHeight(fontId);
   if (lineH <= 0) return;
 
-  const int textLeft = left + SETTINGS.screenMargin;
-  const int textWidth = width - 2 * SETTINGS.screenMargin;
+  const int textLeft = left + SETTINGS.screenMarginHorizontal;
+  const int textWidth = width - 2 * SETTINGS.screenMarginHorizontal;
   if (textWidth <= 0) return;
 
   const float compression = SETTINGS.getReaderLineCompression();
@@ -98,7 +98,8 @@ void renderPreview(const GfxRenderer& renderer, PreviewLayout& layout, int previ
   // FontCacheManager::PrewarmScope, used solely by the reader/dictionary activities.
   const PreviewKey key{.fontId = fontId,
                        .fontPointSize = SETTINGS.fontPointSize,
-                       .screenMargin = SETTINGS.screenMargin,
+                       .horizontalMargin = SETTINGS.screenMarginHorizontal,
+                       .verticalMargin = SETTINGS.screenMarginVertical,
                        .textWidth = textWidth,
                        .lineCompression = compression,
                        .alignment = SETTINGS.paragraphAlignment,
@@ -116,9 +117,10 @@ void renderPreview(const GfxRenderer& renderer, PreviewLayout& layout, int previ
     layout.key = key;
   }
 
-  // Draw the sample twice so the paragraph gap is visible
-  int y = top + previewPadding;
-  const int textBottomLimit = top + height - labelReserved;
+  // Draw the sample twice so the paragraph gap is visible, reflecting vertical margin live.
+  const int vMargin = std::max(0, static_cast<int>(SETTINGS.screenMarginVertical) - CrossPointSettings::SCREEN_MARGIN_MIN);
+  int y = top + previewPadding + vMargin;
+  const int textBottomLimit = top + height - labelReserved - vMargin;
   for (int paragraph = 0; paragraph < 2; paragraph++) {
     for (const auto& line : layout.lines) {
       if (y + lineH > textBottomLimit) return;

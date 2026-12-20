@@ -15,7 +15,8 @@ namespace textsettings {
 struct PreviewKey {
   int fontId = -1;
   int fontPointSize = -1;
-  int screenMargin = -1;
+  int horizontalMargin = -1;
+  int verticalMargin = -1;
   int textWidth = -1;
   float lineCompression = -1.0f;
   uint8_t alignment = 0xFF;

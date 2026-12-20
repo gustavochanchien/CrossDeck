@@ -37,7 +37,8 @@ class TextSettingsActivity final : public UiTabListActivity {
     ParaSpacing,
     ParaIndentation,
     Alignment,
-    ScreenMargin,
+    HorizontalMargin,
+    VerticalMargin,
     Count
   };
   enum class StyleRow {
