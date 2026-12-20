@@ -323,6 +323,7 @@ bool HalFile::seek64(uint64_t pos) { HAL_FILE_WRAPPED_CALL_RET(false, seekSet, p
 bool HalFile::seekCur(int64_t offset) { HAL_FILE_WRAPPED_CALL_RET(false, seekCur, offset); }
 bool HalFile::seekSet(size_t offset) { HAL_FILE_WRAPPED_CALL_RET(false, seekSet, offset); }
 bool HalFile::truncate(const uint64_t length) { HAL_FILE_WRAPPED_CALL_RET(false, truncate, length); }
+bool HalFile::preAllocate(const uint64_t length) { HAL_FILE_WRAPPED_CALL_RET(false, preAllocate, length); }
 int HalFile::available() const { HAL_FILE_WRAPPED_CALL_RET(0, available, ); }
 size_t HalFile::position() const { HAL_FILE_WRAPPED_CALL_RET(0, position, ); }
 int HalFile::read(void* buf, size_t count) { HAL_FILE_WRAPPED_CALL_RET(-1, read, buf, count); }

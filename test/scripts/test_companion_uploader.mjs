@@ -15,13 +15,26 @@ globalThis.window = {
 
 function createHarness() {
   const sdFiles = new Map(); // "/Books/foo.epub" -> Uint8Array
+  const sdParts = new Map(); // "/Books/foo.epub.part" -> Uint8Array
   const sdDirs = new Set(['/', '/Books']);
   const requests = [];
   const wsFramesSeen = [];
+  const wsControlsSeen = [];
 
-  let wsBehavior = 'normal'; // 'normal' | 'close-before-progress' | 'connect-fail'
+  let wsBehavior = 'normal'; // 'normal' | 'close-before-progress' | 'connect-fail' | 'drop-once-at-half' | 'drop-once-corrupt-part' | 'legacy-no-resume'
+  let wsDropFired = false;
   let httpBehavior = 'normal'; // 'normal' | 'fail-mid-upload'
   let fetchHang = false;
+
+  function crc32Prefix(bytes, maxLen = 4096) {
+    const len = Math.min(bytes.byteLength, maxLen);
+    let crc = 0xffffffff;
+    for (let i = 0; i < len; i++) {
+      crc ^= bytes[i];
+      for (let b = 0; b < 8; b++) crc = (crc & 1) ? ((crc >>> 1) ^ 0xedb88320) : (crc >>> 1);
+    }
+    return ((crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0');
+  }
 
   function dirEntries(normDir) {
     const prefix = normDir === '/' ? '/' : `${normDir}/`;
@@ -110,6 +123,7 @@ function createHarness() {
     send(payload) {
       if (this.readyState !== MockWebSocket.OPEN) return;
       if (typeof payload === 'string') {
+        wsControlsSeen.push(payload);
         if (payload.startsWith('START:')) {
           const rest = payload.slice(6);
           const first = rest.indexOf(':');
@@ -120,6 +134,11 @@ function createHarness() {
           const full = folder === '/' ? `/${name}` : `${folder}/${name}`;
           this._expectedSize = size;
           this._destPath = full;
+          this._partPath = `${full}.part`;
+          this._received = 0;
+          this._lastProgress = 0;
+          this._chunks = [];
+          sdParts.delete(this._partPath);
           if (sdFiles.has(full)) {
             setTimeout(() => this.onmessage?.({ data: `ERROR:File already exists: ${name}` }), 1);
             return;
@@ -130,6 +149,45 @@ function createHarness() {
             return;
           }
           setTimeout(() => this.onmessage?.({ data: 'READY' }), 1);
+        } else if (payload.startsWith('RESUME:')) {
+          if (wsBehavior === 'legacy-no-resume') {
+            setTimeout(() => this.onmessage?.({ data: 'ERROR:Invalid START format' }), 1);
+            return;
+          }
+          const rest = payload.slice(7);
+          const first = rest.indexOf(':');
+          const second = rest.indexOf(':', first + 1);
+          const last = rest.lastIndexOf(':');
+          const name = rest.slice(0, first);
+          const size = Number(rest.slice(first + 1, second));
+          const folder = rest.slice(second + 1, last);
+          const crcHex = rest.slice(last + 1).toLowerCase();
+          const full = folder === '/' ? `/${name}` : `${folder}/${name}`;
+          this._expectedSize = size;
+          this._destPath = full;
+          this._partPath = `${full}.part`;
+          if (sdFiles.has(full)) {
+            setTimeout(() => this.onmessage?.({ data: `ERROR:File already exists: ${name}` }), 1);
+            return;
+          }
+          let resumeOffset = 0;
+          const existingPart = sdParts.get(this._partPath);
+          const prefixNeed = Math.min(size, 4096);
+          if (existingPart && existingPart.byteLength >= prefixNeed && existingPart.byteLength < size) {
+            if (crc32Prefix(existingPart) === crcHex) {
+              resumeOffset = existingPart.byteLength;
+              this._chunks = [new Uint8Array(existingPart)];
+            } else {
+              sdParts.delete(this._partPath);
+              this._chunks = [];
+            }
+          } else {
+            sdParts.delete(this._partPath);
+            this._chunks = [];
+          }
+          this._received = resumeOffset;
+          this._lastProgress = resumeOffset;
+          setTimeout(() => this.onmessage?.({ data: `READY:${resumeOffset}` }), 1);
         }
         return;
       }
@@ -146,6 +204,31 @@ function createHarness() {
 
       this._chunks.push(new Uint8Array(bytes));
       this._received += bytes.byteLength;
+
+      // Persist staged .part on every chunk so disconnect preserves partial data (never dest file)
+      const partSnap = new Uint8Array(this._received);
+      let snapOff = 0;
+      for (const c of this._chunks) {
+        partSnap.set(c, snapOff);
+        snapOff += c.byteLength;
+      }
+      sdParts.set(this._partPath, partSnap);
+
+      if (
+        !wsDropFired &&
+        (wsBehavior === 'drop-once-at-half' || wsBehavior === 'drop-once-corrupt-part' || wsBehavior === 'legacy-no-resume') &&
+        this._received >= Math.floor(this._expectedSize / 2)
+      ) {
+        wsDropFired = true;
+        if (wsBehavior === 'drop-once-corrupt-part') {
+          partSnap[100] ^= 0xff;
+          sdParts.set(this._partPath, partSnap);
+        }
+        this.readyState = MockWebSocket.CLOSED;
+        setTimeout(() => this.onclose?.({ code: 1006 }), 1);
+        return;
+      }
+
       if (this._received - this._lastProgress >= 65536 || this._received >= this._expectedSize) {
         this._lastProgress = this._received;
         const rec = this._received;
@@ -154,12 +237,8 @@ function createHarness() {
           if (this.readyState !== MockWebSocket.OPEN) return;
           this.onmessage?.({ data: `PROGRESS:${rec}:${tot}` });
           if (rec >= tot) {
-            const out = new Uint8Array(tot);
-            let off = 0;
-            for (const c of this._chunks) {
-              out.set(c, off);
-              off += c.byteLength;
-            }
+            const out = sdParts.get(this._partPath);
+            sdParts.delete(this._partPath);
             sdFiles.set(this._destPath, out);
             this.onmessage?.({ data: 'DONE' });
           }
@@ -227,9 +306,11 @@ function createHarness() {
 
   return {
     sdFiles,
+    sdParts,
     sdDirs,
     requests,
     wsFramesSeen,
+    wsControlsSeen,
     setWsBehavior: (v) => { wsBehavior = v; },
     setHttpBehavior: (v) => { httpBehavior = v; },
     setFetchHang: (v) => { fetchHang = v; },
@@ -372,7 +453,73 @@ async function run() {
     'handlePostAnkiDeck must stage multi-chunk uploads in .part via uploadDeckChunk and swap atomically on finalize'
   );
 
-  console.log('ALL companion uploader & staged Anki upload tests PASSED.');
+  // 9. Mid-upload WebSocket drop at ~50% automatically reconnects with RESUME: and skips already-uploaded bytes (#62)
+  {
+    const h = createHarness();
+    h.setWsBehavior('drop-once-at-half');
+    const payload = new Uint8Array(256 * 1024);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 41 + 7) & 0xff;
+
+    const res = await uploader.uploadToDevice({
+      bytes: payload,
+      filename: 'resumable_manga.xtch',
+      folder: '/Books',
+      overwrite: true,
+      reconnectBaseDelayMs: 5,
+    });
+    assert.equal(res.transport, 'websocket');
+    assert.equal(h.wsControlsSeen.length, 2, 'should send START once then RESUME once');
+    assert.ok(h.wsControlsSeen[0].startsWith('START:resumable_manga.xtch:'));
+    assert.ok(h.wsControlsSeen[1].startsWith(`RESUME:resumable_manga.xtch:${payload.byteLength}:/Books:`));
+    const totalBytesSentOverWire = h.wsFramesSeen.reduce((a, b) => a + b, 0);
+    assert.ok(
+      totalBytesSentOverWire <= payload.byteLength + uploader.WS_CHUNK_BYTES * 2,
+      `expected resume without full re-send, sent ${totalBytesSentOverWire} vs ${payload.byteLength}`
+    );
+    assert.equal(h.sdParts.has('/Books/resumable_manga.xtch.part'), false, '.part must be promoted on DONE');
+    assert.deepEqual(h.sdFiles.get('/Books/resumable_manga.xtch'), payload);
+  }
+
+  // 10. Prefix CRC mismatch on .part forces clean restart from READY:0 and produces exact final file (#62)
+  {
+    const h = createHarness();
+    h.setWsBehavior('drop-once-corrupt-part');
+    const payload = new Uint8Array(128 * 1024);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 19 + 3) & 0xff;
+
+    const res = await uploader.uploadToDevice({
+      bytes: payload,
+      filename: 'corrupt_part_fallback.epub',
+      folder: '/Books',
+      overwrite: true,
+      reconnectBaseDelayMs: 5,
+    });
+    assert.equal(res.transport, 'websocket');
+    assert.ok(h.wsControlsSeen[1].startsWith('RESUME:'));
+    assert.deepEqual(h.sdFiles.get('/Books/corrupt_part_fallback.epub'), payload);
+  }
+
+  // 11. Legacy firmware rejecting RESUME: gracefully retries with START: and succeeds (#62)
+  {
+    const h = createHarness();
+    h.setWsBehavior('legacy-no-resume');
+    const payload = new Uint8Array(96 * 1024);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 13) & 0xff;
+
+    const res = await uploader.uploadToDevice({
+      bytes: payload,
+      filename: 'legacy_fw.epub',
+      folder: '/Books',
+      overwrite: true,
+      reconnectBaseDelayMs: 5,
+    });
+    assert.equal(res.transport, 'websocket');
+    assert.equal(h.wsControlsSeen.length, 3, 'START -> drop -> RESUME rejected -> START fallback');
+    assert.ok(h.wsControlsSeen[2].startsWith('START:legacy_fw.epub:'));
+    assert.deepEqual(h.sdFiles.get('/Books/legacy_fw.epub'), payload);
+  }
+
+  console.log('ALL companion uploader, resumable WS & staged Anki upload tests PASSED.');
 }
 
 run().catch((err) => {

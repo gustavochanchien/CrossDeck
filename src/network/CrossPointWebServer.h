@@ -68,6 +68,12 @@ class CrossPointWebServer {
   // Check if server is running
   bool isRunning() const { return running; }
 
+  // Timestamp (millis()) of the last HTTP or WebSocket client activity (excludes UDP discovery).
+  unsigned long lastTransferActivityMs() const { return lastTransferActivityMs_; }
+
+  // True while a file transfer (WebSocket, HTTP multipart, font, or plugin-fs) is actively writing.
+  bool hasActiveTransfer() const;
+
   WsUploadStatus getWsUploadStatus() const;
 
   // An HTTP upload holds handleClient() until its body is read, so this is polled on each chunk.
@@ -84,6 +90,7 @@ class CrossPointWebServer {
   int discoverySocket = -1;  // UDP discovery, -1 when closed
   unsigned long lastDiscoveryPollMs = 0;
   unsigned long lastWsIdleCheckMs = 0;
+  unsigned long lastTransferActivityMs_ = 0;
   void openDiscoverySocket();
   void closeDiscoverySocket();
   bool answerDiscovery() const;

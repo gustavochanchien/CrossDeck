@@ -22,6 +22,7 @@
 #include "fontIds.h"
 #include "network/HotspotIdentity.h"
 #include "network/WebServerSecurity.h"
+#include "network/WsUploadProtocol.h"
 #include "util/PluginEvents.h"
 #include "util/QrUtils.h"
 #include "util/TaskWatchdog.h"
@@ -483,6 +484,18 @@ void CrossPointWebServerActivity::loop() {
         }
       }
       lastHandleClientTime = millis();
+
+      // Auto-exit File Transfer after sustained inactivity so a forgotten Wi-Fi
+      // session cannot drain the battery to 0%. Active uploads keep the timer
+      // refreshed and prevent auto-sleep.
+      if (wsupload::shouldAutoExitIdle(lastHandleClientTime, webServer->lastTransferActivityMs(),
+                                       webServer->hasActiveTransfer())) {
+        LOG_INF("WEBACT", "File transfer idle for %lu s; shutting down Wi-Fi",
+                wsupload::DEFAULT_IDLE_TIMEOUT_MS / 1000UL);
+        state = WebServerActivityState::SHUTTING_DOWN;
+        onGoHome();
+        return;
+      }
     }
 
     // Also check outside the request-processing loop.
@@ -552,23 +565,23 @@ void CrossPointWebServerActivity::renderServerRunning() const {
 
     startY += QR_CODE_HEIGHT + 2 * metrics.verticalSpacing;
 
-    // Show primary URL (hostname)
+    // Show primary URL (numeric IP first for Android/Windows reliability; mDNS secondary)
     renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, startY, tr(STR_OPEN_URL_HINT), true,
                       EpdFontFamily::BOLD);
     startY += height10 + metrics.verticalSpacing * 2;
 
-    std::string hostnameUrl = std::string("http://") + AP_HOSTNAME + ".local/";
-    std::string ipUrl = tr(STR_OR_HTTP_PREFIX) + connectedIP + "/";
+    std::string ipUrl = "http://" + connectedIP + "/";
+    std::string hostnameUrl = std::string(tr(STR_OR_HTTP_PREFIX)) + AP_HOSTNAME + ".local/";
 
-    // Show QR code for URL
+    // Show QR code for numeric IP URL
     const Rect qrBoundsUrl(metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
-    QrUtils::drawQrCode(renderer, qrBoundsUrl, hostnameUrl);
+    QrUtils::drawQrCode(renderer, qrBoundsUrl, ipUrl);
 
-    // Show IP address as fallback
+    // Show numeric IP prominently, mDNS hostname as secondary fallback
     renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing, startY + 80,
-                      hostnameUrl.c_str());
-    renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing, startY + 100,
                       ipUrl.c_str());
+    renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing, startY + 100,
+                      hostnameUrl.c_str());
   } else {
     startY += metrics.verticalSpacing * 2;
 

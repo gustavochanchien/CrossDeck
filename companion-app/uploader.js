@@ -9,10 +9,45 @@
  */
 
 export const WS_CHUNK_BYTES = 4 * 1024; // 4 KB binary chunks stay well below device WEBSOCKETS_MAX_DATA_SIZE (15 KB)
+export const WS_PREFIX_CRC_BYTES = 4096;
+export const WS_MAX_RECONNECTS = 3;
 const WS_MAX_BUFFERED = 16 * 1024;      // Backpressure ceiling
 const DEFAULT_FETCH_TIMEOUT_MS = 8000;
 const WS_STALL_TIMEOUT_MS = 20000;
+const WS_RECONNECT_BASE_MS = 400;
 const HTTP_UPLOAD_STALL_MS = 30000;
+
+/**
+ * Compute standard IEEE 802.3 CRC32 (8 lowercase hex chars) of the first
+ * `min(data.byteLength, maxBytes)` bytes — matches firmware wsupload::crc32Buffer.
+ */
+export function computePrefixCrc32Hex(data, maxBytes = WS_PREFIX_CRC_BYTES) {
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data || 0);
+  const len = Math.min(bytes.byteLength, maxBytes);
+  let crc = 0xFFFFFFFF;
+  for (let i = 0; i < len; i++) {
+    crc ^= bytes[i];
+    for (let b = 0; b < 8; b++) {
+      crc = (crc & 1) ? ((crc >>> 1) ^ 0xEDB88320) : (crc >>> 1);
+    }
+  }
+  return ((crc ^ 0xFFFFFFFF) >>> 0).toString(16).padStart(8, '0');
+}
+
+function sleepAbortable(ms, signal) {
+  if (signal && signal.aborted) return Promise.reject(makeAbortError());
+  return new Promise((resolve, reject) => {
+    const onAbort = () => {
+      clearTimeout(t);
+      reject(makeAbortError());
+    };
+    const t = setTimeout(() => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 function makeAbortError(msg = 'Upload cancelled') {
   try {
@@ -244,6 +279,8 @@ export async function uploadToDevice({
   wsPort = 81,
   onProgress = null,
   signal = null,
+  maxReconnects = WS_MAX_RECONNECTS,
+  reconnectBaseDelayMs = WS_RECONNECT_BASE_MS,
 }) {
   if (signal && signal.aborted) {
     throw makeAbortError();
@@ -279,7 +316,17 @@ export async function uploadToDevice({
   }
 
   try {
-    await uploadViaWebSocket({ data, filename: cleanName, folder: targetFolder, overwrite, wsPort, onProgress, signal });
+    await uploadViaWebSocket({
+      data,
+      filename: cleanName,
+      folder: targetFolder,
+      overwrite,
+      wsPort,
+      onProgress,
+      signal,
+      maxReconnects,
+      reconnectBaseDelayMs,
+    });
     return { filename: cleanName, folder: targetFolder, transport: 'websocket' };
   } catch (wsErr) {
     if (wsErr && wsErr.name === 'AbortError') throw wsErr;
@@ -293,7 +340,73 @@ export async function uploadToDevice({
   }
 }
 
-function uploadViaWebSocket({ data, filename, folder, overwrite = false, wsPort, onProgress, signal }) {
+async function uploadViaWebSocket({
+  data,
+  filename,
+  folder,
+  overwrite = false,
+  wsPort,
+  onProgress,
+  signal,
+  maxReconnects = WS_MAX_RECONNECTS,
+  reconnectBaseDelayMs = WS_RECONNECT_BASE_MS,
+}) {
+  const startMs = performance.now();
+  const prefixCrcHex = computePrefixCrc32Hex(data);
+  let useResume = false;
+  let everReceivedProgress = false;
+
+  for (let attempt = 0; attempt <= maxReconnects; attempt++) {
+    if (signal && signal.aborted) throw makeAbortError();
+    try {
+      await runSingleWsAttempt({
+        data,
+        filename,
+        folder,
+        overwrite,
+        wsPort,
+        onProgress,
+        signal,
+        startMs,
+        useResume,
+        prefixCrcHex,
+        onProgressSeen: () => { everReceivedProgress = true; },
+      });
+      return;
+    } catch (err) {
+      if (err && err.name === 'AbortError') throw err;
+      if (err && err.legacyNoResume && attempt < maxReconnects) {
+        useResume = false;
+        await sleepAbortable(reconnectBaseDelayMs, signal);
+        continue;
+      }
+      if (err && err.canResumeRetry && attempt < maxReconnects) {
+        useResume = true;
+        const delayMs = reconnectBaseDelayMs * (1 << attempt);
+        await sleepAbortable(delayMs, signal);
+        continue;
+      }
+      if (everReceivedProgress && err) {
+        err.canFallbackHttp = false;
+      }
+      throw err;
+    }
+  }
+}
+
+function runSingleWsAttempt({
+  data,
+  filename,
+  folder,
+  overwrite = false,
+  wsPort,
+  onProgress,
+  signal,
+  startMs,
+  useResume = false,
+  prefixCrcHex = '',
+  onProgressSeen = null,
+}) {
   return new Promise((resolve, reject) => {
     if (signal && signal.aborted) {
       reject(makeAbortError());
@@ -316,11 +429,11 @@ function uploadViaWebSocket({ data, filename, folder, overwrite = false, wsPort,
     }
 
     let opened = false;
+    let receivedReady = false;
     let receivedProgress = false;
     let settled = false;
     let pumpActive = false;
     let stallTimer = null;
-    const startMs = performance.now();
 
     const clearTimers = () => {
       clearTimeout(connectTimer);
@@ -336,6 +449,7 @@ function uploadViaWebSocket({ data, filename, folder, overwrite = false, wsPort,
         if (!settled) {
           const err = new Error('WebSocket upload stalled');
           if (!receivedProgress) err.canFallbackHttp = true;
+          if (receivedReady) err.canResumeRetry = true;
           finish(err);
         }
       }, WS_STALL_TIMEOUT_MS);
@@ -365,6 +479,7 @@ function uploadViaWebSocket({ data, filename, folder, overwrite = false, wsPort,
         const err = new Error('WebSocket connection timed out');
         err.isConnectFailure = true;
         err.canFallbackHttp = true;
+        if (useResume) err.canResumeRetry = true;
         finish(err);
       }
     }, 4500);
@@ -385,15 +500,17 @@ function uploadViaWebSocket({ data, filename, folder, overwrite = false, wsPort,
       });
     };
 
-    const pumpChunks = async () => {
+    const pumpChunks = async (startOffset = 0) => {
       if (pumpActive) return;
       pumpActive = true;
-      let offset = 0;
+      let offset = Math.max(0, Math.min(data.byteLength, startOffset));
+      if (offset > 0) emitProgress(offset);
       try {
         while (offset < data.byteLength && !settled) {
           if (ws.readyState !== WebSocket.OPEN) {
             const err = new Error('Connection lost during upload');
             if (!receivedProgress) err.canFallbackHttp = true;
+            if (receivedReady) err.canResumeRetry = true;
             throw err;
           }
           if (ws.bufferedAmount > WS_MAX_BUFFERED) {
@@ -417,22 +534,34 @@ function uploadViaWebSocket({ data, filename, folder, overwrite = false, wsPort,
       opened = true;
       clearTimeout(connectTimer);
       resetStallTimer();
-      emitProgress(0);
-      ws.send(`START:${filename}:${data.byteLength}:${folder}`);
+      if (!useResume) emitProgress(0);
+      if (useResume && prefixCrcHex) {
+        ws.send(`RESUME:${filename}:${data.byteLength}:${folder}:${prefixCrcHex}`);
+      } else {
+        ws.send(`START:${filename}:${data.byteLength}:${folder}`);
+      }
     };
 
     ws.onmessage = (ev) => {
       resetStallTimer();
       const msg = typeof ev.data === 'string' ? ev.data : '';
       if (msg === 'READY') {
-        pumpChunks();
+        receivedReady = true;
+        pumpChunks(0);
+      } else if (msg.startsWith('READY:')) {
+        receivedReady = true;
+        const parsedOffset = Number(msg.slice(6));
+        const safeOffset = Number.isFinite(parsedOffset) && parsedOffset >= 0 ? Math.floor(parsedOffset) : 0;
+        pumpChunks(safeOffset);
       } else if (msg.startsWith('PROGRESS:')) {
         receivedProgress = true;
+        if (onProgressSeen) onProgressSeen();
         const parts = msg.split(':');
         const received = Number(parts[1]) || 0;
         emitProgress(received);
       } else if (msg === 'DONE') {
         receivedProgress = true;
+        if (onProgressSeen) onProgressSeen();
         emitProgress(data.byteLength);
         finish(null);
       } else if (msg.startsWith('ERROR:')) {
@@ -440,6 +569,9 @@ function uploadViaWebSocket({ data, filename, folder, overwrite = false, wsPort,
         const err = new Error(errMsg);
         if (overwrite && /already exists/i.test(errMsg)) {
           err.canFallbackHttp = true;
+        }
+        if (useResume && /invalid start format/i.test(errMsg)) {
+          err.legacyNoResume = true;
         }
         finish(err);
       }
@@ -449,14 +581,20 @@ function uploadViaWebSocket({ data, filename, folder, overwrite = false, wsPort,
       const err = new Error('WebSocket transfer failed');
       if (!opened) err.isConnectFailure = true;
       if (!receivedProgress) err.canFallbackHttp = true;
+      if (receivedReady || useResume) err.canResumeRetry = true;
       finish(err);
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (!settled) {
+        const closeCode = ev && typeof ev.code === 'number' ? ev.code : 0;
         const err = new Error(opened ? 'Connection closed before upload finished' : 'Could not open WebSocket');
         if (!opened) err.isConnectFailure = true;
         if (!receivedProgress) err.canFallbackHttp = true;
+        // Code 1009 ("Message Too Big") signals frame-size rejection — fall back to HTTP rather than retrying WS.
+        if (closeCode !== 1009 && (receivedReady || useResume)) {
+          err.canResumeRetry = true;
+        }
         finish(err);
       }
     };
