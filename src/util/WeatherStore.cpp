@@ -4,6 +4,7 @@
 #include <HalClock.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <PersistableStore.h>
 
 #include <algorithm>
 #include <cmath>
@@ -211,9 +212,8 @@ bool parseOpenMeteoJson(const char* json, const size_t len, const char* todayYmd
                         WeatherData& inOut, int32_t* outUtcOffsetSec) {
   if (!json || len == 0) return false;
   JsonDocument doc;
-  const DeserializationError err = deserializeJson(doc, json, len);
-  if (err) {
-    LOG_ERR("WTH", "Open-Meteo JSON parse failed: %s", err.c_str());
+  if (!PersistableStoreBase::parseJson(doc, json, len)) {
+    LOG_ERR("WTH", "Open-Meteo JSON parse failed");
     return false;
   }
 
@@ -284,7 +284,7 @@ uint8_t classifyPollenGrains(const double maxGrainsPerM3) {
 bool parseOpenMeteoAirQualityJson(const char* json, const size_t len, WeatherData& inOut) {
   if (!json || len == 0) return false;
   JsonDocument doc;
-  if (deserializeJson(doc, json, len)) return false;
+  if (!PersistableStoreBase::parseJson(doc, json, len)) return false;
 
   JsonObjectConst cur = doc["current"].as<JsonObjectConst>();
   if (cur.isNull()) return false;
@@ -323,7 +323,7 @@ bool parseOpenMeteoAirQualityJson(const char* json, const size_t len, WeatherDat
 bool parseIpGeoJson(const char* json, const size_t len, WeatherData& inOut, int32_t* outUtcOffsetSec) {
   if (!json || len == 0) return false;
   JsonDocument doc;
-  if (deserializeJson(doc, json, len)) return false;
+  if (!PersistableStoreBase::parseJson(doc, json, len)) return false;
 
   // Reject explicit API errors (ip-api.com uses status="fail", ipwho.is uses success=false).
   if (!doc["status"].isNull()) {
@@ -419,7 +419,7 @@ bool load(WeatherData& out) {
     return false;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, raw.c_str(), raw.size())) {
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size())) {
     return false;
   }
   return parseCanonicalJson(doc.as<JsonVariantConst>(), out);
@@ -430,7 +430,7 @@ bool save(const WeatherData& data) {
   JsonDocument doc;
   toJson(data, doc);
   String encoded;
-  serializeJson(doc, encoded);
+  PersistableStoreBase::stringifyJson(doc, encoded);
   return Storage.writeFile(WEATHER_FILE, encoded);
 }
 
