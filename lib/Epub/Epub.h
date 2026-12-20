@@ -118,4 +118,6 @@ class Epub {
   float calculateProgress(int currentSpineIndex, float currentSpineRead) const;
   CssParser* getCssParser() const { return cssParser.get(); }
   int resolveHrefToSpineIndex(const std::string& href) const;
+  bool extractFootnotePreview(const std::string& href, int currentSpineIndex, std::string& outText,
+                              bool& outTruncated, size_t maxBytes = 384) const;
 };

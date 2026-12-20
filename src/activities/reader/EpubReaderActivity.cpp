@@ -753,33 +753,44 @@ void EpubReaderActivity::startClipSelection(const int initialX, const int initia
   });
 }
 
-void EpubReaderActivity::openFootnoteSelect(const bool reopenMenuOnCancel) {
-  std::string singleHref;
+void EpubReaderActivity::openFootnoteSelect(const bool reopenMenuOnCancel, const std::string& initialHref) {
+  std::string fallbackHref = initialHref;
   std::unique_ptr<Page> page;
   {
     RenderLock lock;
     if (!section || currentPageFootnotes.empty()) return;
-    if (currentPageFootnotes.size() == 1) {
-      singleHref = currentPageFootnotes[0].href;
-    } else {
-      page = section->loadPage(section->currentPage);
+    if (fallbackHref.empty() && currentPageFootnotes.size() == 1) {
+      fallbackHref = currentPageFootnotes[0].href;
     }
+    page = section->loadPage(section->currentPage);
   }
-  if (!singleHref.empty()) {
-    navigateToHref(singleHref, true);
+  if (!page) {
+    if (!fallbackHref.empty()) {
+      navigateToHref(fallbackHref, true);
+    }
     return;
   }
-  if (!page) return;
+
+  // If the loaded page has no matching visual link for a single footnote, fall
+  // back directly to navigating so the user is never stuck in an empty picker.
+  if (page->links.empty() && !fallbackHref.empty()) {
+    navigateToHref(fallbackHref, true);
+    return;
+  }
 
   int orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft;
   renderer.getOrientedViewableTRBL(&orientedMarginTop, &orientedMarginRight, &orientedMarginBottom,
                                    &orientedMarginLeft);
   orientedMarginTop += SETTINGS.screenMarginVertical;
   orientedMarginLeft += SETTINGS.screenMarginHorizontal;
-  auto selector = makeUniqueNoThrow<EpubReaderFootnoteSelectActivity>(renderer, mappedInput, std::move(page),
-                                                                      orientedMarginLeft, orientedMarginTop);
+  auto selector = makeUniqueNoThrow<EpubReaderFootnoteSelectActivity>(
+      renderer, mappedInput, std::move(page), epub.get(), currentSpineIndex, orientedMarginLeft, orientedMarginTop,
+      initialHref);
   if (!selector) {
     LOG_ERR("ERA", "OOM: EpubReaderFootnoteSelectActivity");
+    if (!fallbackHref.empty()) {
+      navigateToHref(fallbackHref, true);
+    }
     return;
   }
   startActivityForResult(std::move(selector), [this, reopenMenuOnCancel](const ActivityResult& result) {
@@ -1094,6 +1105,7 @@ void EpubReaderActivity::loop() {
     int touchY = 0;
     if (mappedInput.wasScreenTapped(touchX, touchY)) {
       std::string tappedHref;
+      bool tappedIsFootnote = false;
       {
         RenderLock lock;
         if (!currentPageLinks.empty()) {
@@ -1101,11 +1113,21 @@ void EpubReaderActivity::loop() {
                                                           currentPageLinkMarginTop);
           if (link) {
             tappedHref = link->href;
+            for (const auto& fn : currentPageFootnotes) {
+              if (strcmp(fn.href, link->href) == 0) {
+                tappedIsFootnote = true;
+                break;
+              }
+            }
           }
         }
       }
       if (!tappedHref.empty()) {
-        navigateToHref(tappedHref, true);
+        if (tappedIsFootnote) {
+          openFootnoteSelect(false, tappedHref);
+        } else {
+          navigateToHref(tappedHref, true);
+        }
         haptic_feedback::touchAction();
         return;
       }
