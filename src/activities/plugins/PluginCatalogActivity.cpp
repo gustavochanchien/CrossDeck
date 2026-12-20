@@ -1,5 +1,7 @@
 #include "PluginCatalogActivity.h"
 
+#include "util/CompactSort.h"
+
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <FreeInkUIIcon.h>
@@ -318,7 +320,7 @@ std::vector<PluginRef> discoverPlugins(const std::vector<PluginLocations::Entry>
     }
     plugins.push_back(std::move(ref));
   }
-  std::sort(plugins.begin(), plugins.end(), [](const PluginRef& lhs, const PluginRef& rhs) {
+  compact::sort(plugins.begin(), plugins.end(), [](const PluginRef& lhs, const PluginRef& rhs) {
     const bool lhsHub = lhs.name == "pluginhub";
     const bool rhsHub = rhs.name == "pluginhub";
     if (lhsHub != rhsHub) return lhsHub;
@@ -934,7 +936,7 @@ bool PluginCatalogActivity::parseXmlList() {
   }
 
   // Folders first, then files, each alphabetical — matches how file managers list.
-  std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+  compact::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
     if (a.isDir != b.isDir) return a.isDir;
     return strcasecmp(a.title.c_str(), b.title.c_str()) < 0;
   });

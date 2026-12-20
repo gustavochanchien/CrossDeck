@@ -1,5 +1,7 @@
 #include "ZMachineActivity.h"
 
+#include "util/CompactSort.h"
+
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <Memory.h>
@@ -144,8 +146,8 @@ void ZMachineActivity::scanStories() {
     }
     stories.push_back(std::move(se));
   }
-  std::sort(stories.begin(), stories.end(),
-            [](const StoryEntry& a, const StoryEntry& b) { return a.title < b.title; });
+  compact::sort(stories.begin(), stories.end(),
+                [](const StoryEntry& a, const StoryEntry& b) { return a.title < b.title; });
   if (selectedStory >= static_cast<int>(stories.size())) {
     selectedStory = std::max(0, static_cast<int>(stories.size()) - 1);
   }

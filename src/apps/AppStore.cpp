@@ -1,5 +1,7 @@
 #include "AppStore.h"
 
+#include "util/CompactSort.h"
+
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <Logging.h>
@@ -239,8 +241,8 @@ bool scanInstalledWasmApps(std::vector<WasmAppManifest>& out) {
   }
   dir.close();
 
-  std::sort(out.begin(), out.end(),
-            [](const WasmAppManifest& a, const WasmAppManifest& b) { return a.name < b.name; });
+  compact::sort(out.begin(), out.end(),
+                [](const WasmAppManifest& a, const WasmAppManifest& b) { return a.name < b.name; });
   return true;
 }
 

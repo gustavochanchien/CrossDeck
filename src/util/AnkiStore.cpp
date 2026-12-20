@@ -1,5 +1,7 @@
 #include "AnkiStore.h"
 
+#include "CompactSort.h"
+
 #include <HalStorage.h>
 #include <Logging.h>
 #include <PersistableStore.h>
@@ -375,8 +377,8 @@ void loadExistingProgressByFront(const std::string& deckId, std::vector<CompactP
     }
   }
   file.close();
-  std::sort(out.begin(), out.end(),
-            [](const CompactProgress& a, const CompactProgress& b) { return a.frontHash < b.frontHash; });
+  compact::sort(out.begin(), out.end(),
+                [](const CompactProgress& a, const CompactProgress& b) { return a.frontHash < b.frontHash; });
 }
 
 const CompactProgress* findProgressByFront(const std::vector<CompactProgress>& entries, const std::string& front) {

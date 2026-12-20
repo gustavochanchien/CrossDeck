@@ -1,5 +1,7 @@
 #include "NekoLiteActivity.h"
 
+#include "util/CompactSort.h"
+
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <BitmapHelpers.h>
@@ -290,8 +292,8 @@ void NekoLiteActivity::scanDownloadedSeries(const bool refreshFreeSpace) {
   }
   root.close();
 
-  std::sort(downloadedSeries.begin(), downloadedSeries.end(),
-            [](const DownloadedSeriesSummary& a, const DownloadedSeriesSummary& b) { return a.series < b.series; });
+  compact::sort(downloadedSeries.begin(), downloadedSeries.end(),
+                [](const DownloadedSeriesSummary& a, const DownloadedSeriesSummary& b) { return a.series < b.series; });
   if (downloadedSeriesSelected >= static_cast<int>(downloadedSeries.size())) {
     downloadedSeriesSelected = downloadedSeries.empty() ? 0 : static_cast<int>(downloadedSeries.size()) - 1;
   }
@@ -360,8 +362,8 @@ void NekoLiteActivity::scanChaptersForSeries(const std::string& seriesDir) {
   }
   dir.close();
 
-  std::sort(activeSeriesChapters.begin(), activeSeriesChapters.end(),
-            [](const DownloadedChapter& a, const DownloadedChapter& b) { return a.filename < b.filename; });
+  compact::sort(activeSeriesChapters.begin(), activeSeriesChapters.end(),
+                [](const DownloadedChapter& a, const DownloadedChapter& b) { return a.filename < b.filename; });
   if (downloadedChapterSelected >= static_cast<int>(activeSeriesChapters.size())) {
     downloadedChapterSelected = activeSeriesChapters.empty() ? 0 : static_cast<int>(activeSeriesChapters.size()) - 1;
   }

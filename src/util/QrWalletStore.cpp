@@ -1,5 +1,7 @@
 #include "QrWalletStore.h"
 
+#include "CompactSort.h"
+
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <PersistableStore.h>
@@ -21,7 +23,7 @@ std::string escapeWifiField(const std::string& in) {
 }
 
 void sortItems(std::vector<QrItem>& items) {
-  std::stable_sort(items.begin(), items.end(), [](const QrItem& a, const QrItem& b) {
+  compact::stableSort(items.begin(), items.end(), [](const QrItem& a, const QrItem& b) {
     if (a.pinned != b.pinned) return a.pinned;
     return false;
   });

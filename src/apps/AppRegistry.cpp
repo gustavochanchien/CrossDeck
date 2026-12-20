@@ -1,5 +1,7 @@
 #include "AppRegistry.h"
 
+#include "util/CompactSort.h"
+
 #include <Memory.h>
 
 #include <algorithm>
@@ -217,7 +219,7 @@ std::vector<const AppDescriptor*> AppRegistry::allApps() const {
   for (const auto& a : nativeApps) list.push_back(&a);
   for (const auto& a : wasmApps) list.push_back(&a);
 
-  std::stable_sort(list.begin(), list.end(), [this](const AppDescriptor* a, const AppDescriptor* b) {
+  compact::stableSort(list.begin(), list.end(), [this](const AppDescriptor* a, const AppDescriptor* b) {
     const int ra = config.pinnedRank(a->id);
     const int rb = config.pinnedRank(b->id);
     if (ra >= 0 && rb >= 0) return ra < rb;

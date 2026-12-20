@@ -1,5 +1,7 @@
 #include "FreeBooksActivity.h"
 
+#include "util/CompactSort.h"
+
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <BlePageTurner.h>
@@ -659,7 +661,7 @@ void FreeBooksActivity::scanDownloadedBooks(const bool refreshFreeSpace) {
   }
 
   // Sort complete EPUBs first alphabetically, followed by partial downloads.
-  std::sort(downloadedBooks.begin(), downloadedBooks.end(), [](const DownloadedBook& a, const DownloadedBook& b) {
+  compact::sort(downloadedBooks.begin(), downloadedBooks.end(), [](const DownloadedBook& a, const DownloadedBook& b) {
     if (a.isPartial != b.isPartial) return !a.isPartial;
     return a.displayTitle < b.displayTitle;
   });

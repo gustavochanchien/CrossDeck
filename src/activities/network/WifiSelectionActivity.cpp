@@ -1,5 +1,7 @@
 #include "WifiSelectionActivity.h"
 
+#include "util/CompactSort.h"
+
 #include <GfxRenderer.h>
 #include <HalClock.h>
 #include <I18n.h>
@@ -249,7 +251,7 @@ void WifiSelectionActivity::processWifiScanResults() {
   }
 
   // Sort: saved-password networks first, then by signal strength (strongest first)
-  std::sort(networks.begin(), networks.end(), [](const WifiNetworkInfo& a, const WifiNetworkInfo& b) {
+  compact::sort(networks.begin(), networks.end(), [](const WifiNetworkInfo& a, const WifiNetworkInfo& b) {
     if (a.hasSavedPassword != b.hasSavedPassword) {
       return a.hasSavedPassword;
     }

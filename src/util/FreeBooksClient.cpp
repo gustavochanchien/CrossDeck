@@ -1,5 +1,7 @@
 #include "FreeBooksClient.h"
 
+#include "CompactSort.h"
+
 #include <HalStorage.h>
 #include <Logging.h>
 #include <StreamingJsonParser.h>
@@ -771,7 +773,7 @@ class WikisourceSax {
   bool ok() const { return sawQuery_ && !hasError(); }
 
   void finalize() {
-    std::stable_sort(out_.books.begin(), out_.books.end(), [](const BookSummary& a, const BookSummary& b) {
+    compact::stableSort(out_.books.begin(), out_.books.end(), [](const BookSummary& a, const BookSummary& b) {
       const bool aSub = a.title.find('/') != std::string::npos;
       const bool bSub = b.title.find('/') != std::string::npos;
       return (!aSub && bSub);
@@ -2119,7 +2121,7 @@ bool fetchSingleSourceSearch(Source src, const std::string& query, int page, con
         },
         outError, shouldCancel);
     if (ok) {
-      std::stable_sort(out.books.begin(), out.books.end(), [](const BookSummary& a, const BookSummary& b) {
+      compact::stableSort(out.books.begin(), out.books.end(), [](const BookSummary& a, const BookSummary& b) {
         return (a.title.find('/') == std::string::npos) && (b.title.find('/') != std::string::npos);
       });
       if (out.books.size() > maxResults) out.books.resize(maxResults);

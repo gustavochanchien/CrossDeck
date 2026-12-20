@@ -1,5 +1,7 @@
 #include "DailySnippetStore.h"
 
+#include "CompactSort.h"
+
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <Logging.h>
@@ -493,8 +495,8 @@ bool listSourceFiles(std::vector<QuoteSourceFile>& out, const DailyConfig* cfgOv
   }
   dir.close();
 
-  std::sort(out.begin(), out.end(),
-            [](const QuoteSourceFile& a, const QuoteSourceFile& b) { return a.label < b.label; });
+  compact::sort(out.begin(), out.end(),
+                [](const QuoteSourceFile& a, const QuoteSourceFile& b) { return a.label < b.label; });
   return true;
 }
 
