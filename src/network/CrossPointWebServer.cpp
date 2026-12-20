@@ -55,6 +55,7 @@
 #include "WebServerSecurity.h"
 #include "WifiCredentialStore.h"
 #include "WifiPowerSaveGuard.h"
+#include "WsUploadProtocol.h"
 #include "activities/RenderLock.h"
 #include "apps/AppRegistry.h"
 #include "apps/AppStore.h"
@@ -159,6 +160,7 @@ HalFile wsUploadFile;
 String wsUploadFileName;
 String wsUploadPath;
 String wsUploadPartPath;
+String wsLastPartialPath;
 size_t wsUploadSize = 0;
 size_t wsUploadReceived = 0;
 unsigned long wsUploadStartTime = 0;
@@ -619,6 +621,7 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
   // catches hard CPU lockups, matching the rest of the application lifecycle.
 
   running = true;
+  lastTransferActivityMs_ = millis();
 
   LOG_DBG("WEB", "Web server started on port %d", port);
   // Show the correct IP based on network mode
@@ -731,10 +734,18 @@ void CrossPointWebServer::abortWsUpload(const char* tag) {
   } else {
     LOG_DBG(tag, "Failed to delete incomplete upload: %s", removePath.c_str());
   }
+  if (wsUploadPartPath == wsLastPartialPath) {
+    wsLastPartialPath = "";
+  }
   wsUploadPartPath = "";
   wsUploadInProgress = false;
   wsUploadClientNum = 255;
   wsLastProgressSent = 0;
+}
+
+bool CrossPointWebServer::hasActiveTransfer() const {
+  return wsUploadInProgress || static_cast<bool>(upload.file) || static_cast<bool>(fontUpload.file) ||
+         pluginFsUpload.started;
 }
 
 void CrossPointWebServer::stop() {
@@ -751,6 +762,10 @@ void CrossPointWebServer::stop() {
   // Close any in-progress WebSocket upload and remove partial file
   if (wsUploadInProgress && wsUploadFile) {
     abortWsUpload("WEB");
+  }
+  if (!wsLastPartialPath.isEmpty()) {
+    Storage.remove(wsLastPartialPath.c_str());
+    wsLastPartialPath = "";
   }
 
   // Stop WebSocket server
@@ -805,9 +820,13 @@ bool CrossPointWebServer::handleClient() {
 
   auto* httpServer = static_cast<CrossPointHttpServer*>(server.get());
   httpServer->clearHandledWrite();
-  bool hadActivity = httpServer->hasActiveClient();
+  const bool httpBefore = httpServer->hasActiveClient();
   server->handleClient();
-  hadActivity = hadActivity || httpServer->takeHandledWrite() || httpServer->hasActiveClient();
+  const bool httpActivity = httpBefore || httpServer->takeHandledWrite() || httpServer->hasActiveClient();
+  bool hadActivity = httpActivity;
+  if (httpActivity) {
+    lastTransferActivityMs_ = now;
+  }
   // WebServer otherwise keeps the last request's argument strings allocated
   // until another request arrives. They are no longer observable once its
   // handler returns, so release them now instead of retaining a JSON body.
@@ -820,6 +839,9 @@ bool CrossPointWebServer::handleClient() {
     const uint8_t wsAfter = wsServer->connectedClients(false);
     if (wsBefore > 0 || wsAfter > 0 || wsUploadInProgress) {
       hadActivity = true;
+      if (wsUploadInProgress) {
+        lastTransferActivityMs_ = now;
+      }
     }
     if (now - lastWsIdleCheckMs >= 1000) {
       lastWsIdleCheckMs = now;
@@ -3581,22 +3603,38 @@ void CrossPointWebServer::wsEventCallback(uint8_t num, WStype_t type, uint8_t* p
   }
 }
 
-// WebSocket event handler for fast binary uploads
+// WebSocket event handler for fast binary uploads (with byte-offset resume)
 // Protocol:
-//   1. Client sends TEXT message: "START:<filename>:<size>:<path>"
-//   2. Client sends BINARY messages with file data chunks
-//   3. Server sends TEXT "PROGRESS:<received>:<total>" after each chunk
-//   4. Server sends TEXT "DONE" or "ERROR:<message>" when complete
+//   1. Client sends TEXT message:
+//        "START:<filename>:<size>:<path>"
+//      or "RESUME:<filename>:<size>:<path>:<crc32_prefix_hex>"
+//   2. Server replies "READY" (for START) or "READY:<offset>" (for RESUME)
+//   3. Client sends BINARY messages starting at <offset>
+//   4. Server sends TEXT "PROGRESS:<received>:<total>" after each 64 KB
+//   5. Server sends TEXT "DONE" or "ERROR:<message>" when complete
 void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length) {
-  if (num < WEBSOCKETS_SERVER_CLIENT_MAX) wsLastActivity[num] = type == WStype_DISCONNECTED ? 0 : millis();
+  const unsigned long nowMs = millis();
+  if (num < WEBSOCKETS_SERVER_CLIENT_MAX) wsLastActivity[num] = type == WStype_DISCONNECTED ? 0 : nowMs;
+  if (type != WStype_DISCONNECTED) {
+    lastTransferActivityMs_ = nowMs;
+  }
   switch (type) {
     case WStype_DISCONNECTED:
       LOG_DBG("WS", "Client %u disconnected", num);
-      // Only clean up if this is the client that owns the active upload.
-      // A new client may have already started a fresh upload before this
-      // DISCONNECTED event fires (race condition on quick cancel + retry).
+      // Preserve the flushed .part file on transient disconnect so a
+      // reconnecting client can resume via RESUME:<name>:<size>:<path>:<crc32>.
+      // The final destination path is never created until DONE.
       if (num == wsUploadClientNum && wsUploadInProgress && wsUploadFile) {
-        abortWsUpload("WS");
+        wsUploadFile.flush();
+        wsUploadFile.close();
+        if (!wsUploadPartPath.isEmpty()) {
+          wsLastPartialPath = wsUploadPartPath;
+        }
+        wsUploadInProgress = false;
+        wsUploadClientNum = 255;
+        wsLastProgressSent = 0;
+        LOG_DBG("WS", "Paused partial upload at %u/%u bytes: %s", static_cast<unsigned>(wsUploadReceived),
+                static_cast<unsigned>(wsUploadSize), wsLastPartialPath.c_str());
       }
       break;
 
@@ -3607,118 +3645,146 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
 
     case WStype_TEXT: {
       // Parse length-bounded control messages without assuming NUL termination
-      if (!payload || length == 0 || length > 512) {
+      if (!payload || length == 0 || length > wsupload::MAX_CONTROL_MSG_BYTES) {
         wsServer->sendTXT(num, "ERROR:Invalid control message");
         break;
       }
-      const std::string rawMsg(reinterpret_cast<const char*>(payload), length);
-      if (rawMsg.find('\0') != std::string::npos) {
-        wsServer->sendTXT(num, "ERROR:Invalid control message");
+      if (length == 6 && std::memcmp(payload, "CANCEL", 6) == 0) {
+        if (num == wsUploadClientNum && wsUploadInProgress) {
+          abortWsUpload("WS");
+        }
+        wsServer->sendTXT(num, "ERROR:Upload cancelled");
         break;
       }
-      String msg(rawMsg.c_str());
-      LOG_DBG("WS", "Text from client %u: %s", num, msg.c_str());
 
-      if (msg.startsWith("START:")) {
-        // Reject any START while an upload is already active to prevent
-        // leaking the open wsUploadFile handle (owning client re-START included)
-        if (wsUploadInProgress) {
-          wsServer->sendTXT(num, "ERROR:Upload already in progress");
+      wsupload::ControlRequest req;
+      if (!wsupload::parseControlMessage(reinterpret_cast<const char*>(payload), length, req)) {
+        wsServer->sendTXT(num, "ERROR:Invalid START format");
+        break;
+      }
+
+      // Reject any START/RESUME while an upload is already active to prevent
+      // leaking the open wsUploadFile handle (owning client re-START included)
+      if (wsUploadInProgress) {
+        wsServer->sendTXT(num, "ERROR:Upload already in progress");
+        break;
+      }
+
+      wsUploadFileName = req.filename.c_str();
+      if (!FsHelpers::isSafePathComponent(wsUploadFileName)) {
+        LOG_DBG("WS", "%s rejected: invalid filename '%s'", req.isResume ? "RESUME" : "START",
+                wsUploadFileName.c_str());
+        wsServer->sendTXT(num, "ERROR:Invalid file name");
+        return;
+      }
+
+      wsUploadSize = req.totalSize;
+      wsUploadPath = normalizeWebPath(String(req.path.c_str()));
+      wsUploadReceived = 0;
+      wsLastProgressSent = 0;
+      wsUploadStartTime = nowMs;
+
+      String filePath = wsUploadPath;
+      if (!filePath.endsWith("/")) filePath += "/";
+      filePath += wsUploadFileName;
+      if (protectedpaths::isProtectedUserPath(filePath.c_str())) {
+        wsServer->sendTXT(num, "ERROR:Cannot write protected items");
+        return;
+      }
+
+      resetTaskWatchdogIfSubscribed();
+      if (Storage.exists(filePath.c_str())) {
+        LOG_DBG("WS", "Upload collision: %s", filePath.c_str());
+        wsServer->sendTXT(num, "ERROR:File already exists: " + wsUploadFileName);
+        return;
+      }
+
+      // Stage into a .part file so an interrupted upload or sudden power loss
+      // never leaves a truncated book at the destination path.
+      wsUploadPartPath = filePath + ".part";
+      if (!wsLastPartialPath.isEmpty() && wsLastPartialPath != wsUploadPartPath) {
+        Storage.remove(wsLastPartialPath.c_str());
+        wsLastPartialPath = "";
+      }
+
+      size_t resumeOffset = 0;
+      if (req.isResume && wsUploadSize > 0 && Storage.exists(wsUploadPartPath.c_str())) {
+        HalFile probe;
+        if (Storage.openFileForRead("WS", wsUploadPartPath.c_str(), probe)) {
+          const size_t partSize = probe.size();
+          const auto decision = wsupload::evaluateResume(partSize, wsUploadSize, req.prefixCrc32,
+                                                         [&probe](uint8_t* dst, size_t n) -> int {
+                                                           resetTaskWatchdogIfSubscribed();
+                                                           return probe.read(dst, n);
+                                                         });
+          probe.close();
+          if (decision.canResume) {
+            HalFile resumeFile = Storage.open(wsUploadPartPath.c_str(), O_RDWR);
+            if (resumeFile && resumeFile.seekSet(decision.offset) && resumeFile.truncate(decision.offset)) {
+              wsUploadFile = std::move(resumeFile);
+              resumeOffset = decision.offset;
+              wsUploadReceived = resumeOffset;
+              wsLastProgressSent = resumeOffset;
+              LOG_DBG("WS", "Resuming upload: %s at %u/%u bytes", wsUploadFileName.c_str(),
+                      static_cast<unsigned>(resumeOffset), static_cast<unsigned>(wsUploadSize));
+            } else {
+              resumeFile.close();
+            }
+          }
+        }
+      }
+
+      if (resumeOffset == 0) {
+        LOG_DBG("WS", "Starting upload: %s (%u bytes) to %s", wsUploadFileName.c_str(),
+                static_cast<unsigned>(wsUploadSize), filePath.c_str());
+        Storage.remove(wsUploadPartPath.c_str());
+
+        resetTaskWatchdogIfSubscribed();
+        if (!Storage.openFileForWrite("WS", wsUploadPartPath, wsUploadFile)) {
+          wsUploadPartPath = "";
+          wsServer->sendTXT(num, "ERROR:Failed to create file");
+          wsUploadInProgress = false;
+          wsUploadClientNum = 255;
+          return;
+        }
+        if (wsUploadSize > 0) {
+          // Best-effort contiguous cluster pre-allocation to avoid mid-stream SD stalls.
+          wsUploadFile.preAllocate(wsUploadSize);
+        }
+        resetTaskWatchdogIfSubscribed();
+      }
+
+      // Zero-byte upload: complete immediately without waiting for BIN frames
+      if (wsUploadSize == 0) {
+        // Explicit close() required: file-scope global persists beyond function scope
+        const bool closed = wsUploadFile.close();
+        const bool promoted = closed && Storage.replaceFile(wsUploadPartPath.c_str(), filePath.c_str());
+        if (!promoted) {
+          Storage.remove(wsUploadPartPath.c_str());
+          wsUploadPartPath = "";
+          wsServer->sendTXT(num, "ERROR:Failed to finalize file");
           break;
         }
+        wsUploadPartPath = "";
+        wsLastPartialPath = "";
+        wsLastCompleteName = wsUploadFileName;
+        wsLastCompleteSize = 0;
+        wsLastCompleteAt = millis();
+        LOG_DBG("WS", "Zero-byte upload complete: %s", filePath.c_str());
+        clearBookCache(filePath.c_str());
+        if (library::isLibraryBookFile(filePath.c_str())) library::markLibraryIndexDirty();
+        wsServer->sendTXT(num, "DONE");
+        wsLastProgressSent = 0;
+        break;
+      }
 
-        // Parse: START:<filename>:<size>:<path>
-        int firstColon = msg.indexOf(':', 6);
-        int secondColon = msg.indexOf(':', firstColon + 1);
-
-        if (firstColon > 0 && secondColon > 0) {
-          wsUploadFileName = msg.substring(6, firstColon);
-          if (!FsHelpers::isSafePathComponent(wsUploadFileName)) {
-            LOG_DBG("WS", "START rejected: invalid filename '%s'", wsUploadFileName.c_str());
-            wsServer->sendTXT(num, "ERROR:Invalid file name");
-            return;
-          }
-          String sizeToken = msg.substring(firstColon + 1, secondColon);
-          bool sizeValid = sizeToken.length() > 0;
-          int digitStart = (sizeValid && sizeToken[0] == '+') ? 1 : 0;
-          if (digitStart > 0 && sizeToken.length() < 2) sizeValid = false;
-          for (int i = digitStart; i < (int)sizeToken.length() && sizeValid; i++) {
-            if (!isdigit((unsigned char)sizeToken[i])) sizeValid = false;
-          }
-          if (!sizeValid) {
-            LOG_DBG("WS", "START rejected: invalid size token '%s'", sizeToken.c_str());
-            wsServer->sendTXT(num, "ERROR:Invalid START format");
-            return;
-          }
-          wsUploadSize = sizeToken.toInt();
-          wsUploadPath = normalizeWebPath(msg.substring(secondColon + 1));
-          wsUploadReceived = 0;
-          wsLastProgressSent = 0;
-          wsUploadStartTime = millis();
-
-          String filePath = wsUploadPath;
-          if (!filePath.endsWith("/")) filePath += "/";
-          filePath += wsUploadFileName;
-          if (protectedpaths::isProtectedUserPath(filePath.c_str())) {
-            wsServer->sendTXT(num, "ERROR:Cannot write protected items");
-            return;
-          }
-
-          resetTaskWatchdogIfSubscribed();
-          if (Storage.exists(filePath.c_str())) {
-            LOG_DBG("WS", "Upload collision: %s", filePath.c_str());
-            wsServer->sendTXT(num, "ERROR:File already exists: " + wsUploadFileName);
-            return;
-          }
-
-          LOG_DBG("WS", "Starting upload: %s (%d bytes) to %s", wsUploadFileName.c_str(), wsUploadSize,
-                  filePath.c_str());
-
-          // Stage into a .part file so an interrupted upload or sudden power loss
-          // never leaves a truncated book at the destination path.
-          wsUploadPartPath = filePath + ".part";
-          Storage.remove(wsUploadPartPath.c_str());
-
-          // Open staged file for writing
-          resetTaskWatchdogIfSubscribed();
-          if (!Storage.openFileForWrite("WS", wsUploadPartPath, wsUploadFile)) {
-            wsUploadPartPath = "";
-            wsServer->sendTXT(num, "ERROR:Failed to create file");
-            wsUploadInProgress = false;
-            wsUploadClientNum = 255;
-            return;
-          }
-          resetTaskWatchdogIfSubscribed();
-
-          // Zero-byte upload: complete immediately without waiting for BIN frames
-          if (wsUploadSize == 0) {
-            // Explicit close() required: file-scope global persists beyond function scope
-            const bool closed = wsUploadFile.close();
-            const bool promoted = closed && Storage.replaceFile(wsUploadPartPath.c_str(), filePath.c_str());
-            if (!promoted) {
-              Storage.remove(wsUploadPartPath.c_str());
-              wsUploadPartPath = "";
-              wsServer->sendTXT(num, "ERROR:Failed to finalize file");
-              break;
-            }
-            wsUploadPartPath = "";
-            wsLastCompleteName = wsUploadFileName;
-            wsLastCompleteSize = 0;
-            wsLastCompleteAt = millis();
-            LOG_DBG("WS", "Zero-byte upload complete: %s", filePath.c_str());
-            clearBookCache(filePath.c_str());
-            if (library::isLibraryBookFile(filePath.c_str())) library::markLibraryIndexDirty();
-            wsServer->sendTXT(num, "DONE");
-            wsLastProgressSent = 0;
-            break;
-          }
-
-          wsUploadClientNum = num;
-          wsUploadInProgress = true;
-          wsServer->sendTXT(num, "READY");
-        } else {
-          wsServer->sendTXT(num, "ERROR:Invalid START format");
-        }
+      wsUploadClientNum = num;
+      wsUploadInProgress = true;
+      if (req.isResume) {
+        String readyMsg = "READY:" + String(resumeOffset);
+        wsServer->sendTXT(num, readyMsg);
+      } else {
+        wsServer->sendTXT(num, "READY");
       }
       break;
     }
@@ -3776,6 +3842,7 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
           break;
         }
         wsUploadPartPath = "";
+        wsLastPartialPath = "";
 
         wsLastCompleteName = wsUploadFileName;
         wsLastCompleteSize = wsUploadSize;
