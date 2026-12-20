@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <PersistableStore.h>
 
 #include <algorithm>
 #include <cctype>
@@ -266,12 +267,12 @@ bool parseSnippetLine(const std::string& rawLine, const bool isCsv, const bool i
   if (isJsonl) {
     if (trimmed[0] != '{') return false;
     JsonDocument doc;
-    if (deserializeJson(doc, trimmed.c_str(), trimmed.size()) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+    if (!PersistableStoreBase::parseJson(doc, trimmed.c_str(), trimmed.size()) || !doc.is<JsonObject>()) {
       return false;
     }
-    outTitle = doc["title"] | (doc["word"] | (doc["term"] | std::string("")));
-    outBody = doc["body"] | (doc["definition"] | (doc["quote"] | (doc["text"] | std::string(""))));
-    outAttribution = doc["attribution"] | (doc["author"] | std::string(""));
+    outTitle = doc["title"] | (doc["word"] | (doc["term"] | ""));
+    outBody = doc["body"] | (doc["definition"] | (doc["quote"] | (doc["text"] | "")));
+    outAttribution = doc["attribution"] | (doc["author"] | "");
     return !outBody.empty();
   }
 
@@ -403,7 +404,7 @@ bool loadConfig(DailyConfig& out) {
     return false;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, raw.c_str(), raw.size()) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size()) || !doc.is<JsonObject>()) {
     return false;
   }
   if (doc["cadence"].is<const char*>()) {
@@ -438,10 +439,10 @@ bool saveConfig(const DailyConfig& cfg) {
   JsonArray arr = doc["enabledFiles"].to<JsonArray>();
   for (const auto& f : cfg.enabledFiles) arr.add(f);
   if (doc.overflowed()) return false;
-  const size_t expectedLen = measureJson(doc);
+  const size_t expectedLen = PersistableStoreBase::measureJsonDoc(doc);
   if (expectedLen == 0 || expectedLen > 4096) return false;
   String encoded;
-  serializeJson(doc, encoded);
+  PersistableStoreBase::stringifyJson(doc, encoded);
   if (encoded.length() != expectedLen) return false;
   return Storage.writeFile(DAILY_CONFIG_FILE, encoded);
 }

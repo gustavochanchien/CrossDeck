@@ -2,6 +2,7 @@
 
 #include <HalStorage.h>
 #include <Logging.h>
+#include <PersistableStore.h>
 
 #include <algorithm>
 #include <cctype>
@@ -150,7 +151,7 @@ bool fileHasOversizedLine(const std::string& path) {
 bool parseCardLine(const std::string& line, Card& out) {
   if (line.empty() || line[0] != '{') return false;
   JsonDocument doc;
-  if (deserializeJson(doc, line.c_str(), line.size())) return false;
+  if (!PersistableStoreBase::parseJson(doc, line.c_str(), line.size())) return false;
   out.id = doc["id"] | 0u;
   out.ankiCardId = doc["cid"] | 0LL;
   out.front = doc["f"] | "";
@@ -177,7 +178,7 @@ std::string serializeCardLine(const Card& c) {
   doc["reps"] = c.reps;
   doc["lapses"] = c.lapses;
   std::string out;
-  serializeJson(doc, out);
+  PersistableStoreBase::stringifyJson(doc, out);
   return out;
 }
 
@@ -303,7 +304,7 @@ void loadSdImports(std::map<std::string, SdImportRecord>& out) {
   std::string raw;
   if (!Storage.readFileToString("ANKI", SD_IMPORTS_FILE, 8192, raw) || raw.empty()) return;
   JsonDocument doc;
-  if (deserializeJson(doc, raw.c_str(), raw.size()) || !doc.is<JsonObject>()) return;
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size()) || !doc.is<JsonObject>()) return;
   for (JsonPairConst kv : doc.as<JsonObjectConst>()) {
     if (!kv.value().is<JsonObjectConst>()) continue;
     SdImportRecord rec;
@@ -328,7 +329,7 @@ void saveSdImports(const std::map<std::string, SdImportRecord>& recs) {
     if (kv.second.deleted) obj["deleted"] = true;
   }
   String encoded;
-  serializeJson(doc, encoded);
+  PersistableStoreBase::stringifyJson(doc, encoded);
   Storage.writeFile(SD_IMPORTS_FILE, encoded);
 }
 
@@ -652,13 +653,13 @@ bool loadDecks(std::vector<DeckInfo>& out) {
     return false;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, raw.c_str(), raw.size()) || !doc.is<JsonArray>()) {
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size()) || !doc.is<JsonArray>()) {
     return false;
   }
   for (JsonObjectConst obj : doc.as<JsonArrayConst>()) {
     DeckInfo d;
     d.id = sanitizeDeckId(obj["id"] | "");
-    d.name = obj["name"] | d.id;
+    d.name = obj["name"] | d.id.c_str();
     d.total = obj["total"] | 0u;
     d.due = obj["due"] | 0u;
     d.newCount = obj["newCount"] | 0u;
@@ -695,9 +696,9 @@ bool saveDecks(const std::vector<DeckInfo>& decks) {
     obj["newCount"] = d.newCount;
   }
   if (doc.overflowed()) return false;
-  const size_t expectedLen = measureJson(doc);
+  const size_t expectedLen = PersistableStoreBase::measureJsonDoc(doc);
   String encoded;
-  serializeJson(doc, encoded);
+  PersistableStoreBase::stringifyJson(doc, encoded);
   if (encoded.length() != expectedLen) return false;
   return Storage.writeFile(DECKS_INDEX_FILE, encoded);
 }
@@ -709,7 +710,7 @@ bool loadStats(Stats& out) {
     return false;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, raw.c_str(), raw.size())) {
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size())) {
     return false;
   }
   out.doneToday = doc["doneToday"] | 0u;
@@ -736,9 +737,9 @@ bool saveStats(const Stats& stats) {
   doc["activeDeckId"] = stats.activeDeckId;
   doc["activeDeckName"] = stats.activeDeckName;
   if (doc.overflowed()) return false;
-  const size_t expectedLen = measureJson(doc);
+  const size_t expectedLen = PersistableStoreBase::measureJsonDoc(doc);
   String encoded;
-  serializeJson(doc, encoded);
+  PersistableStoreBase::stringifyJson(doc, encoded);
   if (encoded.length() != expectedLen) return false;
   return Storage.writeFile(STATS_FILE, encoded);
 }
@@ -1118,7 +1119,7 @@ bool recordReviews(const std::string& rawId, const std::string& deckName, const 
         if (hasYmd) rev["day"] = ymd;
         rev["ivl"] = r.updatedCard.interval;
         std::string revLine;
-        serializeJson(rev, revLine);
+        PersistableStoreBase::stringifyJson(rev, revLine);
         revLine.push_back('\n');
         logFile.write(reinterpret_cast<const uint8_t*>(revLine.data()), revLine.size());
       }
