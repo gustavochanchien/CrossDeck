@@ -11,6 +11,7 @@
 #include <LibraryBuilder.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <PersistableStore.h>
 #include <WiFi.h>
 #include <Xtc.h>
 
@@ -144,7 +145,7 @@ void NekoLiteActivity::loadSavedLibrary() {
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, raw) != DeserializationError::Ok) return;
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size())) return;
   JsonArrayConst arr = doc["series"].as<JsonArrayConst>();
   if (arr.isNull()) return;
   for (JsonObjectConst obj : arr) {
@@ -168,7 +169,7 @@ void NekoLiteActivity::saveSavedLibrary() const {
   }
 
   std::string out;
-  serializeJson(doc, out);
+  PersistableStoreBase::stringifyJson(doc, out);
 
   HalFile f;
   if (!Storage.openFileForWrite("NEKO", kLibraryTmpPath, f)) {
