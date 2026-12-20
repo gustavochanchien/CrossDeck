@@ -544,7 +544,9 @@ int main() {
 dictionary_source = (ROOT / "src/util/Dictionary.cpp").read_text()
 lookup_methods = "\n".join(block(dictionary_source, name) for name in (
     "std::string Dictionary::cleanWord", "void Dictionary::stemVariants",
-    "std::string Dictionary::lowerCased", "bool Dictionary::lookup"
+    "std::string Dictionary::lowerCased", "bool Dictionary::probeExactOrSynonym",
+    "bool Dictionary::probeWordInSession", "bool Dictionary::readGroupDefinitions",
+    "bool Dictionary::lookup", "bool Dictionary::lookupWithContext",
 ))
 lookup_harness = r'''
 #include <algorithm>
@@ -558,6 +560,7 @@ lookup_harness = r'''
 #include <vector>
 #include <CjkBreaks.h>
 #include <Utf8.h>
+#include "util/DictionarySmartLookup.h"
 #define LOG_ERR(...) ((void)0)
 #define LOG_INF(...) ((void)0)
 constexpr size_t DEFINITION_HEAP_HEADROOM_BYTES = 8192;
@@ -598,10 +601,20 @@ class Dictionary {
     return false;
   }
   bool readDefinition(DictLocation, std::string&, LookupResult*, bool = false, bool* = nullptr) { return false; }
+  struct LookupCandidate {
+    std::string query;
+    std::string headword;
+  };
+  static constexpr size_t MAX_SMART_CANDIDATES = 5;
   static std::string cleanWord(const char*);
   static void stemVariants(const std::string&, std::vector<std::string>&);
   static std::string lowerCased(const std::string&);
+  bool probeExactOrSynonym(LookupSession&, const std::string&, DictEntryList&, std::string&, bool&, bool&);
+  bool probeWordInSession(LookupSession&, const std::string&, bool, DictEntryList&, std::string&, bool&, bool&);
+  bool readGroupDefinitions(const DictEntryList&, bool, std::string&, LookupResult*);
   bool lookup(const char*, std::string&, std::string&, LookupResult*);
+  bool lookupWithContext(const char*, const DictLookupContext&, std::string&, std::string&,
+                         std::vector<LookupCandidate>&, LookupResult*);
 };
 ''' + lookup_methods + r'''
 int main() {
@@ -688,8 +701,9 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run([str(path / "navigation")], check=True)
     (path / "lookup.cpp").write_text(lookup_harness)
     subprocess.run(["c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
-                    "-I", str(ROOT / "lib/Epub/Epub"), "-I", str(ROOT / "lib/Utf8"),
+                    "-I", str(ROOT / "src"), "-I", str(ROOT / "lib/Epub/Epub"), "-I", str(ROOT / "lib/Utf8"),
                     str(path / "lookup.cpp"),
+                    str(ROOT / "src/util/DictionarySmartLookup.cpp"),
                     str(ROOT / "lib/Utf8/Utf8.cpp"), str(ROOT / "lib/Epub/Epub/CjkBreaks.cpp"),
                     str(ROOT / "lib/Epub/Epub/hyphenation/HyphenationCommon.cpp"),
                     "-o", str(path / "lookup")], check=True)
