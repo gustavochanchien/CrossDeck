@@ -34,9 +34,32 @@
 
   <br />
 
-  <img src="./docs/images/crossdeck-apps.jpg" alt="CrossDeck Apps Launcher running on an Xteink X3 e-reader" width="380" />
-  <br />
-  <sub><em>CrossDeck Apps Launcher running on Xteink X3 (ESP32-C3, 400 KB SRAM)</em></sub>
+  <table>
+    <tr>
+      <td align="center">
+        <img src="./docs/images/crossdeck-dashboard.gif" alt="CrossDeck Home Screen transitioning to the Daily Dashboard Sleep Screen on an Xteink X3" width="280" />
+        <br />
+        <sub><em>Deck Home &amp; Daily Dashboard Sleep Screen</em></sub>
+      </td>
+      <td align="center">
+        <img src="./docs/images/crossdeck-manga-demo.gif" alt="Fast manga reading and panning outdoors on an Xteink X3 running CrossDeck" width="280" />
+        <br />
+        <sub><em>Fast Manga Reading &amp; Panning in Sunlight</em></sub>
+      </td>
+    </tr>
+    <tr>
+      <td align="center">
+        <img src="./docs/images/crossdeck-apps.jpg" alt="CrossDeck Apps Launcher running on an Xteink X3 e-reader" width="280" />
+        <br />
+        <sub><em>Apps Launcher (Built-In + Sandboxed WASM)</em></sub>
+      </td>
+      <td align="center">
+        <img src="./docs/images/crossdeck-manga.jpg" alt="Close-up of crisp manga rendering on an Xteink X3 running CrossDeck" width="280" />
+        <br />
+        <sub><em>Crisp E-Ink Manga Rendering (Xteink X3)</em></sub>
+      </td>
+    </tr>
+  </table>
 </div>
 
 ---
