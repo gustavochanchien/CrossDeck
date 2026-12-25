@@ -100,6 +100,7 @@ struct UITheme {
   void drawHeader(GfxRenderer& renderer, Rect rect, const char*) { renderer.header = rect; }
 };
 #define GUI UITheme::getInstance()
+struct { uint8_t efficientMode = 0; } SETTINGS;
 #define tr(id) id
 constexpr const char* STR_TEXT_SETTINGS = "Text Settings";
 constexpr const char* STR_PREVIEW = """ + english.split("STR_PREVIEW: ", 1)[1].splitlines()[0] + r""";

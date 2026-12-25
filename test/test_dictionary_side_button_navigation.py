@@ -72,6 +72,12 @@ unsigned long millis() { return clockMs; }
 namespace ReaderUtils {
 """ + front_buttons + r"""
 }
+void MappedInputManager::effectiveFrontButtons(uint8_t& back, uint8_t& confirm, uint8_t& left, uint8_t& right) const {
+  back = SETTINGS.frontButtonBack;
+  confirm = SETTINGS.frontButtonConfirm;
+  left = SETTINGS.frontButtonLeft;
+  right = SETTINGS.frontButtonRight;
+}
 bool MappedInputManager::wasPressed(Button button) const { return mapButton(button, &HalGPIO::wasPressed); }
 bool MappedInputManager::wasReleased(Button button) const { return mapButton(button, &HalGPIO::wasReleased); }
 bool MappedInputManager::isPressed(Button button) const { return mapButton(button, &HalGPIO::isPressed); }
