@@ -1,21 +1,21 @@
-# CrossPoint User Guide
+# CrossDeck User Guide
 
-Welcome to the **CrossPoint** firmware. This guide outlines the hardware controls, navigation, and reading features of the device.
+Welcome to **CrossDeck** — an open-source pocket E-Ink OS built directly on [CrossPoint Reader](https://github.com/crosspoint-reader/crosspoint-reader) and the [FreeInk SDK](https://github.com/Free-Ink/freeink-sdk). This guide outlines hardware controls, the Setup Wizard, Deck Home & Personal Hub, reading features, built-in apps and games, USB-C and Wi-Fi transfers, and settings.
 
-- [CrossPoint User Guide](#crosspoint-user-guide)
+- [CrossDeck User Guide](#crossdeck-user-guide)
   - [1. Hardware Overview](#1-hardware-overview)
     - [Button Layout](#button-layout)
     - [Taking a Screenshot](#taking-a-screenshot)
     - [Control Center and Frontlight](#control-center-and-frontlight)
-  - [2. Power \& Startup](#2-power--startup)
+  - [2. Power, Startup \& Setup Wizard](#2-power-startup--setup-wizard)
     - [Power On / Off](#power-on--off)
-    - [First Launch](#first-launch)
+    - [First Launch \& Setup Wizard](#first-launch--setup-wizard)
   - [3. Screens](#3-screens)
-    - [3.1 Home Screen](#31-home-screen)
+    - [3.1 Home Screen (Deck Home \& Personal Hub)](#31-home-screen-deck-home--personal-hub)
     - [3.2 Reading Mode](#32-reading-mode)
     - [3.3 Browse Files Screen](#33-browse-files-screen)
     - [3.4 Library Screen](#34-library-screen)
-    - [3.5 File Transfer Screen](#35-file-transfer-screen)
+    - [3.5 File Transfer Screen \& USB-C Transfer](#35-file-transfer-screen--usb-c-transfer)
     - [3.5.1 Calibre Wireless Transfers](#351-calibre-wireless-transfers)
       - [Installing the Plugin in Calibre](#installing-the-plugin-in-calibre)
       - [Configuring the CrossPoint Plugin in Calibre](#configuring-the-crosspoint-plugin-in-calibre)
@@ -25,7 +25,7 @@ Welcome to the **CrossPoint** firmware. This guide outlines the hardware control
       - [3.6.1 Display](#361-display)
       - [3.6.2 Reader](#362-reader)
       - [3.6.3 Controls](#363-controls)
-      - [3.6.4 System](#364-system)
+      - [3.6.4 System, Library \& Connectivity](#364-system-library--connectivity)
       - [3.6.5 OPDS Servers (Multiple Libraries)](#365-opds-servers-multiple-libraries)
       - [3.6.6 Web Settings (Wi-Fi + OPDS)](#366-web-settings-wi-fi--opds)
       - [3.6.7 KOReader Sync Quick Setup](#367-koreader-sync-quick-setup)
@@ -36,7 +36,9 @@ Welcome to the **CrossPoint** firmware. This guide outlines the hardware control
     - [3.7 Sleep Screen](#37-sleep-screen)
       - [Cover settings](#cover-settings)
       - [Custom images](#custom-images)
+      - [Transparent overlay images](#transparent-overlay-images)
     - [3.8 Custom Fonts (SD Card)](#38-custom-fonts-sd-card)
+    - [3.9 Built-in Apps, Games \& WASM Apps](#39-built-in-apps-games--wasm-apps)
   - [4. Reading Mode](#4-reading-mode)
     - [Page Turning](#page-turning)
     - [Chapter Navigation](#chapter-navigation)
@@ -55,16 +57,18 @@ Welcome to the **CrossPoint** firmware. This guide outlines the hardware control
 
 ## 1. Hardware Overview
 
-The device utilises the standard buttons on the Xteink X4 (in the same layout as the manufacturer firmware, by default):
+CrossDeck supports button-driven ESP32-C3 e-readers (Xteink X3 and X4) as well as ESP32-S3 and ESP32-C61 boards inherited from CrossPoint Reader (X4 Pro, X4 Classic, Seeed reTerminal Sticky, Waveshare 3.97", Metalio E-Ink 4, M5Stack Paper Mono, EEGO Reader A4, BOOX Picco, and OnePage).
 
 ### Button Layout
 
-| Location        | Buttons                                              |
-| --------------- | ---------------------------------------------------- |
-| **Bottom Edge** | **Back**, **Confirm**, **Left**, **Right**           |
-| **Right Side**  | **Power**, **Side Up**, **Side Down**, **Reset** |
+On 4-front-key button devices (such as Xteink X3/X4), CrossDeck's default bottom-edge preset (left to right) is **Left**, **Select (Confirm)**, **Back**, **Right**:
 
-Button layout can be customized in the **[Controls Settings](#363-controls)**.
+| Location        | Default Buttons (CrossDeck)                          |
+| --------------- | ---------------------------------------------------- |
+| **Bottom Edge** | **Left**, **Select (Confirm)**, **Back**, **Right**  |
+| **Right Side**  | **Power**, **Side Up**, **Side Down**, **Reset**     |
+
+You can switch to the CrossPoint classic layout (**Back**, **Select**, **Left**, **Right**), pick another preset, or remap individual buttons during the **[Setup Wizard](#first-launch--setup-wizard)** or in **[Controls Settings](#363-controls)**.
 
 ### Taking a Screenshot
 
@@ -87,31 +91,42 @@ If the frontlight doesn't come back on after the device wakes from sleep, check 
 
 ---
 
-## 2. Power & Startup
+## 2. Power, Startup & Setup Wizard
 
 ### Power On / Off
 
 To turn the device on or off, **press and hold the Power button for approximately half a second**.
-In the **[Controls Settings](#363-controls)** you can configure the power button to turn the device off with a short press instead of a long one.
+In **[Controls Settings](#363-controls)** you can configure what a short press of the power button does (by default, **Back / Home** on button-driven devices and **Ignore** on touch devices; you can set it to **Sleep** to put the device to sleep with a short click).
 
 To reboot the device (for example after a firmware update or if it's frozen), press and release the Reset button, and then quickly press and hold the Power button for a few seconds.
 
-### First Launch
+### First Launch & Setup Wizard
 
-Upon turning the device on for the first time, you will be placed on the **[Home](#31-home-screen)** screen.
+On a clean first boot, CrossDeck runs the on-device **Setup Wizard** before opening the **[Home](#31-home-screen-deck-home--personal-hub)** screen:
+
+1. **Language** – Choose the interface language.
+2. **Front Button Preset** *(4-key button devices)* – Pick a bottom-edge button layout with a live physical-key preview.
+3. **Keyboard Style** *(4-key button devices)* – Choose **Standard**, **4-Key Huffman**, or **D-Pad QWERTY**.
+4. **Display Mode** – Choose **Efficient Mode** (recommended low-ink outline/triangle UI chrome) or **Standard**.
+
+Press **Back** on the first step to skip the wizard and keep the defaults. Upgrades from an existing `settings.json` skip the wizard automatically, and you can re-run it at any time from **Settings → System → Setup Wizard**.
 
 > [!NOTE]
-> On subsequent restarts, the firmware will automatically reopen the last book you were reading.
+> On subsequent restarts after setup is complete, the firmware will automatically reopen the last book you were reading.
 
 ---
 
 ## 3. Screens
 
-### 3.1 Home Screen
+### 3.1 Home Screen (Deck Home & Personal Hub)
 
-The Home screen is the main entry point to the firmware. From here you can navigate to **[Reading Mode](#4-reading-mode)** with the most recently read book, **[Browse Files](#33-browse-files-screen)**, the **[Library](#34-library-screen)**, **[File Transfer](#35-file-transfer-screen)**, or **[Settings](#36-settings)**.
+The Home screen is the main entry point to CrossDeck. By default, CrossDeck uses the **Deck** UI theme, which combines reading and Personal Hub access on one screen:
 
-When saved reading progress is available, Lyra shows the percentage and a progress bar below the book title and author.
+- **Continue Reading hero card** at the top (showing the most recently opened book cover, title, author, and reading progress; navigate horizontally through recent books or press **Resume** / **Confirm** to jump straight back in).
+- **Glance strip** summarizing your Anki due/streak status, open To-Do tasks, and (when opted in under **Settings → Connectivity → Weather**) current local weather.
+- **Six quick-launch tiles:** **Library**, **Apps**, **File Transfer**, **Files**, **Anki**, and **Settings**.
+
+You can switch to **Classic**, **Lyra**, **Lyra Extended** (3 recent covers), **RoundedRaff**, or **Cover Grid** (on supported boards) in **Settings → Display → UI Theme**. Every theme includes an **Apps** entry that opens the App Drawer. When saved reading progress is available, Lyra shows the percentage and a progress bar below the book title and author.
 
 ### 3.2 Reading Mode
 
@@ -149,13 +164,17 @@ On a touch device, tap tabs, books, and the Search icon directly. Tap the active
 
 The index is created automatically the first time the Library is opened, and it is rebuilt after books are added through file transfer. To pick up other file changes or updated metadata, choose **Refresh Library** from a Recent book's options, or tap the refresh icon on a touch device. **Settings → Library → Refresh Library** does the same from any device, including when the Library shows no books. The **Use Book Metadata** setting controls whether the index reads titles and authors stored inside books.
 
-### 3.5 File Transfer Screen
+### 3.5 File Transfer Screen & USB-C Transfer
 
-The File Transfer screen allows you to upload and manage files on the device. When you enter the screen, choose **Join a Network**, **Calibre Wireless**, **Create Hotspot**, or (on Xteink X3/X4 and other non-USB-MSC devices) **USB Transfer**. The Wi-Fi modes start the web server for the selected option. **Create Hotspot** starts a Wi-Fi network named `CrossDeck-XXXX`, where `XXXX` is a random id made on first use; rename it in **Settings > Connectivity > Hotspot Name**. The password changes every time and is shown on screen with a QR code. The screen also lists **OPDS Browser**, which opens your OPDS catalogs; with no server configured it opens the server list so you can add one (see [OPDS Servers](#365-opds-servers-multiple-libraries)). When the plugin system is off and a server is configured, OPDS Browser is on the Home screen instead.
+The File Transfer screen allows you to upload and manage files on the device. When you enter the screen, choose **Join a Network**, **Calibre Wireless**, **Create Hotspot**, or a wired USB-C option:
 
-**USB Transfer** lets you drag and drop books, folders, WASM apps, and backups over a USB-C cable directly from **CrossDeck Web Studio** in Chrome, Edge, or Brave—or from the desktop CLI (`scripts/crossdeck_usb_mount.py`)—without ejecting the microSD card. See the [USB-Serial SD transfer docs](./docs/usb-serial-transfer.md) for setup and CLI usage.
+- **USB Transfer** *(ESP32-C3 / Xteink X3 & X4 and other non-USB-MSC boards)*: Streams files over USB-C using the crash-safe `XUSB` v1 protocol without ejecting the microSD card. Connect a data-capable USB-C cable and open **CrossDeck Web Studio** (`https://gustavochanchien.github.io/CrossDeck/`) in Chrome, Edge, or Brave (under **Apps & SD Manager → Connect via USB-C**), or use the desktop CLI (`scripts/crossdeck_usb_mount.py`). On exit, CrossDeck automatically marks the Library index dirty and reloads modified settings, apps, and fonts. See [docs/usb-serial-transfer.md](./docs/usb-serial-transfer.md).
+- **USB Drive** *(ESP32-S3 boards with USB-OTG such as X4 Pro, X4 Classic, Waveshare 3.97", Metalio E-Ink 4, Paper Mono, EEGO A4, and BOOX Picco)*: Exports the microSD card as a standard USB Mass Storage drive and reboots back to normal USB Serial mode when you exit.
+- **Create Hotspot**: Starts a **WPA2-protected** Wi-Fi network named `CrossDeck-XXXX` (where `XXXX` is a random id made on first use; customize it in **Settings → Connectivity → Hotspot Name**). A random 12-character passphrase is generated every session and shown on screen with a QR code.
+- **Join a Network**: Joins a saved Wi-Fi network and serves the Companion PWA (if installed at `/.crossink/app/`) or the built-in portal (`/legacy`, `/files`, `/settings`, `/fonts`, `/plugins`) plus **WebDAV** on port 80 and fast WebSocket uploads on port 81.
+- **OPDS Browser**: Opens your OPDS catalogs; with no server configured it opens the server list so you can add one (see [OPDS Servers](#365-opds-servers-multiple-libraries)). On non-Deck themes, when the plugin system is off and a server is configured, OPDS Browser also appears on the Home screen.
 
-See the [web server docs](./docs/webserver.md) for more information on how to connect to the web server and upload files.
+See the [web server docs](./docs/webserver.md) and [webserver endpoints reference](./docs/webserver-endpoints.md) for connection, WebDAV, and `curl` details.
 
 The web interface also supports **WebDAV**, allowing you to mount the device as a network drive and manage files directly from your computer's file manager.
 
@@ -212,185 +231,162 @@ Books cannot be removed from your device through Calibre. Use the web interface 
 
 ### 3.6 Settings
 
-Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **Library**, and **Connectivity**. System contains language, keyboard layouts, hidden-file visibility, file-extension visibility, Clock (where available), firmware updates, and About. Library contains Use Book Metadata, Hide New Files in Recent, Clear Read Books from Recent List, Move Finished Books to Read Folder, and Refresh Library. Time to Sleep is under Display; Clear Reading Cache is under Reader. Connectivity contains Wi-Fi, Bluetooth Page Turner, CrossPoint Sync, OPDS, and the Plugins toggle. The options below describe these settings.
+Settings are grouped into **System**, **Display**, **Reader**, **Controls**, **Library**, and **Connectivity**.
+
+- **System**: Language, Keyboard Layouts, Setup Wizard, Keyboard Style (button devices), Show Hidden Files, Show File Extensions, Clock (RTC boards), Check for Updates, SD Firmware Update, and About.
+- **Display**: Sleep Screen, Sleep Screen Cover Mode, Sleep Screen Cover Filter, Sleep Screen Refresh, Quick Resume on Timeout, Hide Battery %, Refresh Frequency, UI Theme, UI Font, Efficient Mode, Sunlight Fading Fix (X3/X4), Fast UI Refresh (X3), Restore Light on Wake (frontlight boards), Night Mode, and Time to Sleep.
+- **Reader**: Text Settings (font family/size, spacing, margins, alignment, styles, hyphenation, anti-aliasing), Manage Fonts, Reading Orientation, Images, Reader Menu Style, Dictionary & Save Vocabulary Lookups (when a dictionary is installed), Daily Reading Goal, Customise Status Bar, and Clear Reading Cache.
+- **Controls**: Global front/side button layouts, Remap Front Buttons, Per-App Controls, Reader Side Keys, board-specific haptics/slide-switch/tilt options, and submenus for Home button, Taps and gestures, Power button, and More button options.
+- **Library**: Use Book Metadata, Hide New Files in Recent, Clear Read Books from Recent List, Move Finished Books to Read Folder, and Refresh Library.
+- **Connectivity**: Wi-Fi Networks, Bluetooth Page Turner, CrossPoint Sync, OPDS Servers, Plugins, Weather (opt-in), and Hotspot Name.
 
 #### 3.6.1 Display
 
 - **Sleep Screen**: Which sleep screen to display when the device sleeps:
-  
-  - "Dark" (default) - The default dark Crosspoint logo sleep screen
-  - "Light" - The same default sleep screen, on a white background
-  - "Custom" - Custom images from the SD card; see [Sleep Screen](#37-sleep-screen) below for more information
+  - "Dark" (default) - The default dark logo sleep screen
+  - "Light" - The default sleep screen on a white background
+  - "Custom" - Custom images from the SD card; see [Sleep Screen](#37-sleep-screen) below
   - "Cover" - The book cover image
+  - "Cover + Custom" - The book cover image while actively reading, falling back to "Custom" otherwise
   - "None" - A blank screen
-  - "Cover + Custom" - The book cover image while actively reading, falls back to "Custom" behavior otherwise
-  - "Quick resume" - The text of the last page read will be displayed on the sleep screen and a moon icon is shown on the edge of the screen. Waking up the device will return to the same page of the opened book. This is useful for quickly resuming reading without waiting for the device to fully wake up and load the book.
-  - "Transparent" - A transparent overlay image drawn over the current screen; see [Sleep Screen](#37-sleep-screen) below for more information
-  - "Cover + Transparent" - The transparent overlay image drawn over the cover of the last opened book, falls back to "Transparent" behavior if there is no book cover
+  - "Quick resume" - Keeps the last page read visible with a moon icon on the edge of the screen for instant wake-and-read
+  - "Transparent" - A transparent overlay image drawn over the current screen; see [Sleep Screen](#37-sleep-screen) below
+  - "Cover + Transparent" - The transparent overlay drawn over the cover of the last opened book, falling back to "Transparent" if there is no book cover
+  - "Daily Dashboard" - CrossDeck's wake-ready standby dashboard combining currently reading info, Anki/To-Do glance info, daily quotes/vocabulary from `/quotes`, and optional 14-day weather (with automatic midnight RTC refresh when available)
 - **Sleep Screen Cover Mode**: How to display the book cover or custom sleep image:
-  
   - "Fit" (default) - Scale the image to fit centered on the screen, padding with white borders as necessary
-  - "Crop" - Scale the image and crop as necessary to try to fill the screen
-
-- **Sleep Screen Cover Filter**: What filter will be applied to the book cover when "Cover" sleep screen is selected:
-  
-  - "None" (default) - The cover image will be converted to a grayscale image and displayed as it is
-  - "Contrast" - The image will be displayed as a black & white image without grayscale conversion
-  - "Inverted" - The image will be inverted as in white & black and will be displayed without grayscale conversion
-
-- **Quick Resume on Timeout**: Whether to enable the "Quick Resume" sleep screen when the device goes to sleep due to inactivity (Display > Time to Sleep). This is useful for quickly resuming reading without waiting for the device to fully wake up and load the book. This overwrites the Sleep Screen Cover Mode when enabled.
-
-- **Status Bar**: Configure the status bar displayed while reading:
-  
-  - "None" - No status bar
-  - "No Progress" - Show status bar without reading progress
-  - "Full w/ Percentage" - Show status bar with book progress (as percentage)
-  - "Full w/ Book Bar" - Show status bar with book progress (as bar)
-  - "Book Bar Only" - Show book progress (as bar)
-  - "Full w/ Chapter Bar" - Show status bar with chapter progress (as bar)
-
-- **Hide Battery %**: Configure where to suppress the battery percentage display in the status bar; the battery icon will still be shown:
-  
+  - "Crop" - Scale the image and crop to fill the screen
+- **Sleep Screen Cover Filter**: What filter is applied to the book cover when "Cover" sleep screen is selected:
+  - "None" (default) - Grayscale conversion
+  - "Contrast" - Black & white without grayscale conversion
+  - "Inverted" - Inverted black & white
+- **Sleep Screen Refresh** *(boards where fast and complete sleep cleans differ)*: Choose **Fast** (default, single-pass half clean) or **Complete** (full-waveform clean to clear faint ghosting before sleep).
+- **Quick Resume on Timeout**: Automatically use the **Quick resume** sleep screen when sleeping due to inactivity (**Display → Time to Sleep**). Options are "OFF" (default) or "ON".
+- **Hide Battery %**: Configure where to suppress the battery percentage next to the battery icon:
   - "Never" (default) - Always show battery percentage
-  - "In Reader" - Show battery percentage everywhere except in reading mode
+  - "In Reader" - Hide percentage while reading
   - "Always" - Always hide battery percentage
+- **Refresh Frequency**: How often the screen performs a full refresh while reading to clear ghosting; options are every **1**, **5**, **10**, **15** (default), **30** pages, or **Never**.
+- **UI Theme**: Choose the home screen and chrome style:
+  - "Deck" (default) - The CrossDeck Personal Hub home: Continue Reading hero card, glance strip (Anki, To-Do, optional Weather), and 6 tiles (**Library**, **Apps**, **File Transfer**, **Files**, **Anki**, **Settings**)
+  - "Classic" - Original CrossPoint theme
+  - "Lyra" - Rounded elements and menu icons
+  - "Lyra Extended" - Lyra showing 3 recent books on Home
+  - "RoundedRaff" - Rounded theme with additional visual styling
+  - "Cover Grid" *(supported boards)* - Grid of recent book covers on Home
 
-- **Refresh Frequency**: Set how often the screen does a full refresh while reading to reduce ghosting; options are every 1, 5, 10, 15, or 30 pages.
+  Every theme's Home includes an **Apps** entry that opens the App Drawer.
+- **UI Font**: Choose the font used for menus, library titles, and interface text. See [Menu Fonts](docs/sd-card-fonts.md#menu-fonts).
+- **Efficient Mode**: Opt-in low-ink UI mode ("OFF" default, "ON" recommended in Setup Wizard) using crisp outline cards, triangle selection pointers, and zero-dither chrome to cut partial-refresh ink churn.
+- **Sunlight Fading Fix** *(Xteink X3/X4)*: Software compensation for grayscale fading in direct sunlight; "OFF" (default) or "ON".
+- **Fast UI Refresh** *(Xteink X3 only)*: Opt-in shortened single-phase Turbo UI LUT with automatic ~1.2 s idle settle pass for faster menu navigation; "OFF" (default) or "ON".
+- **Restore Light on Wake** *(frontlight boards)*: Re-apply the previous frontlight on/off state when waking from sleep; "ON" (default) or "OFF".
+- **Night Mode**: Invert display polarity (dark background, light text) across all screens; "OFF" (default) or "ON".
+- **Time to Sleep**: Duration of inactivity before auto-sleep, adjustable from **1 to 30 minutes** in 1-minute steps (**10 minutes** default), or **Never**.
 
-- **UI Theme**: Set which UI theme to use:
-  
-  - "Deck" (default) - The CrossDeck home: Continue Reading, a weather and Anki strip, and tiles for Library, Apps, Hotspot, Files, Anki and Settings
-  - "Classic" - The original Crosspoint theme
-  - "Lyra" - The new theme for Crosspoint featuring rounded elements and menu icons
-  - "Lyra Extended" - Lyra, but displays 3 books instead of 1 on the **[Home Screen](#31-home-screen)**
-  - "RoundedRaff" - A rounded theme with additional visual styling
-
-  Every theme's Home has an **Apps** entry that opens the App Drawer (Anki, Reading Stats, games, tools and installed WASM apps).
-
-- **UI Font**: Choose the font used for menus, library titles, and other interface text. See [Menu Fonts](docs/sd-card-fonts.md#menu-fonts) for supported files and sizes.
-
-- **Sunlight Fading Fix**: Configure whether to enable a software-fix for the issue where white X4 models may fade when used in direct sunlight:
-  
-  - "OFF" (default) - Disable the fix
-  - "ON" - Enable the fix
+> [!NOTE]
+> Reader status bar options live in **Settings → Reader → Customise Status Bar** (not under Display).
 
 #### 3.6.2 Reader
 
-- **Reader Font Family**: Choose the font used for reading:
-  
-  - "Noto Sans" (default) - Google's sans-serif font
-  - Installed SD card families
+Typography and layout controls are grouped under **Settings → Reader → Text Settings** (also reachable directly from the Reader Menu):
 
-- **Reader Font Size**: Choose a point size. Built-in and direct TTF/OTF/TTC fonts offer 12, 14, 16, and 18 pt. A `.cpfont` family offers the sizes installed for that family.
+- **Reader Font Family**: Built-in **Noto Sans** (default) plus installed SD-card font families.
+- **Reader Font Size**: Point size; built-in and direct TTF/OTF/TTC fonts offer **12**, **14** (default), **16**, and **18 pt**. A `.cpfont` family offers the sizes installed for that family.
+- **Reader Line Spacing**: Space added between lines, as a percentage of font size: **0%**, **+10%**, **+20%** (default), **+30%**, **+45%**, **+60%**, or **+75%**.
+- **Word Spacing**: Space width between words from **50%** to **200%** in 25% steps (**100%** default).
+- **Character Spacing**: Additional inter-character tracking from **-2** to **+2 px** (**0** default).
+- **Horizontal Margin** / **Vertical Margin**: Independent left/right and top/bottom reading margins from **5** to **40 px** in 5 px steps (**5 px** default).
+- **Reader Paragraph Alignment**: **Justified** (default), **Left**, **Center**, **Right**, or **Book's Style** (follows the book's CSS alignment).
+- **Embedded Style**: Use the EPUB's embedded HTML/CSS styling; **ON** (default) or **OFF**.
+- **Publisher Fonts** *(PSRAM boards with vector-font support, under Text Settings → Style; requires Embedded Style ON)*:
+  - **Off**: Always use your selected reading font.
+  - **Ignore Body Font** (default): Keep your selected reading font for body text while allowing other embedded fonts from the book.
+  - **All Text**: Use the book's embedded fonts wherever specified and supported, falling back to your reading font.
+- **Focus Reading**: Bolds the first part of each word to create visual fixation points; **OFF** (default) or **ON**.
+- **Hyphenation**: Soft-hyphenate words across line breaks; **OFF** (default) or **ON**. Korean text wraps only at spaces when OFF, and may also wrap between syllables or at Latin/digit/bracket boundaries when ON (no hyphen drawn).
+- **Extra Paragraph Spacing**: Add vertical spacing between paragraphs; **ON** (default) or **OFF**.
+- **Paragraph Indentation**: First-line paragraph indentation from **0 to 5 spaces** (**2** default).
+- **Text Anti-Aliasing**: Smooth grayscale edges on reading text (slightly slower page turns); **ON** (default) or **OFF**.
 
-- **Reader Line Spacing**: Space added between lines, as a percentage of font size: 0%, +10%, +20% (default), +30%, +45%, +60%, or +75%.
+Additional entries directly in **Settings → Reader**:
 
-- **Reader Screen Margin**: Controls the screen margins in Reading Mode between 5 and 40 pixels in 5-pixel increments.
-
-- **Reader Paragraph Alignment**: Set the alignment of paragraphs; options are "Justified" (default), "Left", "Center", or "Right".
-
-- **Embedded Style**: Whether to use the EPUB file's embedded HTML and CSS stylisation and formatting; options are "ON" or "OFF".
-
-- **Publisher Fonts**: On devices with external RAM, open **Text Settings → Style** to choose how fonts embedded in an EPUB are used. **Embedded Style** must be on, and the book must contain supported font files.
-  - **Off**: Use your selected reading font instead of the book's embedded fonts.
-  - **Ignore Body Font** (default): Use your selected reading font instead of the publisher's main body font. Allow other embedded fonts from the book. Text using the same font family as the book's body also uses your selected reading font.
-  - **All Text**: Use the book's embedded fonts wherever they are specified and supported, with your reading font as the fallback.
-
-- **Hyphenation**: Whether to hyphenate text in Reading Mode; options are "ON" or "OFF". Korean text wraps only at spaces when "OFF"; when "ON", a Korean word may also wrap at the end of a line between syllables or where it meets digits, Latin letters, or brackets (no hyphen is drawn).
-
-- **Reading Orientation**: Set the screen orientation for reading EPUB files:
-  
-  - "Portrait" (default) - Standard portrait orientation
-  - "Landscape CW" - Landscape, rotated clockwise
-  - "Inverted" - Portrait, upside down
-  - "Landscape CCW" - Landscape, rotated counter-clockwise
-
-- **Extra Paragraph Spacing**: Set how to handle paragraph breaks:
-  
-  - "ON" - Vertical space will be added between paragraphs in Reading Mode
-  - "OFF" - Paragraphs will not have vertical space added, but will have first-line indentation
-
-- **Dictionary**: Select the StarDict dictionary used for word lookups while reading, or "None" to disable lookups. *(Only shown when at least one dictionary folder exists under `/dictionaries/` on the SD card — see [docs/dictionary.md](docs/dictionary.md) for setup and usage.)*
-
-- **Text Anti-Aliasing**: Whether to show smooth grey edges (anti-aliasing) on text in reading mode. Note this slows down page turns slightly.
-
-- **Images**: How embedded images (JPG/PNG/GIF) in EPUB files are shown. GIFs render only the first frame; interlaced GIFs are not supported.
-  - **Display** (default): images in gray levels. Pages with images take an extra grayscale refresh.
-  - **Placeholder**: the image's alt text in place of the image.
-  - **Suppress**: images are left out.
-  - **Black & White**: images drawn as a black-and-white dot pattern. Pages with images turn like text pages, without the extra refresh.
-
-- **Focus Reading**: Bolds the first part of each word to create visual fixation points, similar to Bionic Reading. This can help improve reading speed and focus; options are "ON" or "OFF" (default).
+- **Manage Fonts**: Browse, download, and manage SD-card font families (see [Custom Fonts (SD Card)](#38-custom-fonts-sd-card)).
+- **Reading Orientation**: **Portrait** (default), **Landscape CW**, **Portrait 180°**, or **Landscape CCW**.
+- **Images**: How embedded JPG/PNG/GIF images in EPUBs are shown (GIFs show only the first frame; interlaced GIFs are unsupported):
+  - **Display** (default): Grayscale images (adds a grayscale refresh on image pages).
+  - **Placeholder**: Show alt text in place of the image.
+  - **Suppress**: Omit images.
+  - **Black & White**: Dithered 1-bit images (turns at text speed with no extra grayscale refresh).
+- **Reader Menu Style**: Choose **List** (default full-screen menu) or **Toolbar** (top/bottom overlay bars with Contents / Text / More bottom sheets).
+- **Dictionary** *(shown only when at least one dictionary folder exists under `/dictionaries/`)*: Select the StarDict dictionary for word lookups, or **None** (see [docs/dictionary.md](docs/dictionary.md)).
+- **Save Vocabulary Lookups** *(shown when a dictionary is installed)*: Save looked-up words to vocabulary history; **OFF** (default) or **ON**.
+- **Daily Reading Goal**: Daily reading target displayed in Reading Stats — **Off** (default), **10 min**, **20 min**, **30 min**, **45 min**, or **60 min**.
+- **Customise Status Bar**: Live-preview editor with **Layout Preset** (**Button Guides** [default on 4-key button boards], **Standard** [default on touch], **Clean**, **Progress Bar**, **Hide**, or **Custom**) plus individual controls for **Button Guides** (*Off* / *Compact* / *Bottom Row* on 4-key button boards), **Chapter Page Count**, **Book Progress Percentage**, **Progress Bar** (*Book* / *Chapter* / *Hide*), **Progress Bar Thickness** (*Thin* / *Medium* / *Thick*), **Title** (*Book* / *Chapter* / *Hide*), **Battery**, **XTC Status Bar** (*Hide* / *Bottom* / *Top*), and **Clock** (*Hide* / *Right* / *Left* on RTC boards).
+- **Clear Reading Cache**: Clears cached book layouts and saved reading positions (keeps bookmarks, clippings, and settings).
 
 #### 3.6.3 Controls
 
-Controls are grouped into Home button gestures, Power button, Front buttons,
-Side buttons, and Taps and gestures where supported by the device. See the
-[Controls guide](docs/controls.md) for the menu hierarchy and X4 Pro double-click actions.
+**Settings → Controls** puts the primary global button settings right at the top, with device-specific options and secondary submenus (**Home button**, **Taps and gestures**, **Power button**, **More button options**) below. See [docs/controls.md](docs/controls.md) for X4 Pro Home-button and double-click details.
 
-- **Remap Front Buttons**: A menu for customising the function of each bottom edge button.
+- **Front Buttons (All)** *(4-key button devices)*: Choose a bottom-edge layout preset — **Left / Sel / Back / Right** (CrossDeck default), **Left / Back / Sel / Right**, **Back / Sel / Left / Right** (CrossPoint classic), **Left / Right / Back / Sel**, **Back / Sel / Right / Left**, or **Custom**.
+- **Side Keys (All)**: Choose how side buttons navigate menus — **Auto** (default: Left/Right on opposite-edge boards like X3, Up/Down on stacked-side boards like X4), **Left / Right**, or **Up / Down**.
+- **Remap Front Buttons** *(4-key button devices)*: Customise the function of each physical bottom-edge button individually.
+- **Per-App Controls**: Override button navigation mappings for specific built-in apps.
+- **Layout (reader only)**: Side button order while reading — **Prev/Next** (default), **Next/Prev**, **Disabled**, **Next/Next** (both turn forward), or **Prev/Prev** (both turn back).
+- **Vibration & Haptic Intensity** *(boards with haptics)*: **Touch**, **Touch + Page**, or **Off** (default), and intensity (**Low**, **Medium**, **High**).
+- **Slide Switch** *(BOOX Picco)*: Bind the hardware slide switch to **Frontlight** (default), **Night Mode**, or **Touch controls while reading**.
+- **Tilt Page Turn** *(Xteink X3 / IMU boards)*: **Off** (default), **Normal**, or **Inverted**.
+- **Taps and gestures** *(touch devices)*:
+  - **Touch controls while reading**: Master toggle (**ON** default).
+  - **Touch Word Selection**: **Off**, **Long Press**, or **Standard** (default).
+  - **Touch Palm Margin**: Outer bezel palm-rejection zone — **Off** (default), **12 px**, or **24 px**.
+  - **Next Page Gesture** / **Previous Page Gesture**: **Tap and Swipe**, **Tap Only**, **Swipe Only** (default), **Inverted Tap**, or **Disabled**.
+  - **Show Reader Menu** *(boards with a capacitive Home key)*: **Off**, **Tap** (default), or **Swipe Up**.
+- **Power button → Short click**: Action for a short press of the power button:
+  - Default is **Back / Home** on button-driven boards (X3/X4) and **Ignore** on touch boards.
+  - Options: **Ignore**, **Sleep**, **Page Turn**, **Refresh**, **Links and Footnotes**, plus **Back / Home** and **Create Clipping** on button-only boards (or **Confirm** on touch boards, and **Bookmark**, **CrossPoint Sync**, and **Reader Menu** on touch boards without a home key and EEGO A4).
+- **Power button → Double click** *(all boards where Power is not Confirm)*: Same actions as Short click plus **Frontlight** on frontlit boards (defaults to **Frontlight** on X4 Pro and EEGO A4, **Ignore** elsewhere).
+- **More button options**:
+  - **Orient Front Buttons** *(button-only devices)*: Rotate front-button directions with reading orientation (**OFF** default).
+  - **Orient Side Buttons**: Reverse the reader's **Layout (reader only)** in both landscape modes (**OFF** default; normal portrait always keeps the layout and Portrait 180° always reverses it; `Next/Next`, `Prev/Prev`, and `Disabled` are unchanged).
+  - **Short Back to File Browser** *(button-only devices)*: Swaps short and long Back press while reading so short Back opens Browse Files and long Back goes Home (**OFF** default).
+  - **Page turn long press**: Action when holding a page-turn button while reading — **Off** (default), **Chapter Skip** (hold Next for next chapter, Previous for chapter start / previous chapter), or **Orientation Change** (rotate reading orientation).
+  - **Menu long press** *(button-only devices; hidden on touch boards)*: Function bound to holding **Confirm** while reading an EPUB (a short press always opens the Reader Menu):
+    - **Disabled** (default) - Long-press is ignored; only short-press opens the Reader Menu.
+    - **Bookmark** - Hold Confirm (~0.4 s) to toggle a bookmark on the current page.
+    - **CrossPoint Sync** - Hold Confirm (~1 s) to launch KOReader Sync directly.
+    - **Dictionary** - Hold Confirm (~0.4 s) to start dictionary word selection on the current page.
+    - **Create Clipping** - Hold Confirm (~0.4 s) to start clipping selection on the current page.
+    - **Links and Footnotes** - Hold Confirm (~0.4 s) to open link selection (or return to the previous location after following a link).
+    - **Reader Menu** *(only on boards with a Home key)*.
 
-- **Layout (reader only)**: Swap the order of the up and down side buttons from "Prev/Next" (default) to "Next/Prev". You can also disable them entirely. This change is only in effect when reading.
+#### 3.6.4 System, Library & Connectivity
 
-- **Orient Front Buttons**: Make front-button directions follow the reading orientation. Available on devices without touch.
-- **Orient Side Buttons**: Available on all supported devices with side page buttons, including touch and button-only devices. Reverse the reader's selected **Layout (reader only)** in both landscape modes when enabled. Normal portrait always keeps the selected layout, and upside-down portrait always reverses it, whether this option is on or off. Layouts that give both buttons the same action, or disable them, are unchanged. This option is off by default, including when upgrading from a version without it. Existing saved choices are preserved.
-
-- **Page turn long press**: Set the action for a long press of a page-turn button.
-  Open **Settings → Controls → Front buttons** or **Settings → Controls → Side buttons** on supported devices.
-  Both entries change the same setting:
-
-  - "Off" (default) - No special long-press action.
-  - "Chapter Skip" - In EPUBs, hold Next to open the next chapter or Previous to return to the chapter start. At the chapter start, hold Previous to open the previous chapter.
-  - "Orientation Change" - Hold a page-turn button to rotate the reading orientation.
-
-- **Menu long press**: Selects the function bound to holding the menu button (Confirm) while reading an EPUB. **Cycles through the available functions** each time the setting is selected — additional functions may be added in future releases, so this is not a binary on/off toggle. A short press of Confirm always opens the reader menu as normal:
-  - "Bookmark" (default) - Hold Confirm (~0.4 second) to drop a bookmark at the current page.
-  - "CrossPoint Sync" - Hold Confirm (~1 second) to launch KOReader sync directly.
-  - "Dictionary" - Hold Confirm (~0.4 second) to start dictionary word selection on the current page (see [docs/dictionary.md](docs/dictionary.md)).
-  - "Create Clipping" - Hold Confirm (~0.4 second) to start clipping selection on the current page.
-  - "Disabled" - Long-press is ignored; only short-press opens the reader menu.
-
-- **Short click**: Controls the effect of a short click of the power button:
-  
-  - "Ignore" (default) - Require a long press to turn off the device
-  - "Sleep" - A short press puts the device into sleep mode
-  - "Page Turn" - A short press in reading mode turns to the next page; a long press turns the device off
-  - "Links and Footnotes" - A short press in reading mode opens link selection. If the page has only one link, it opens directly. After following a link, a short press returns to the previous location.
-  - "Refresh" - A short press triggers a manual full-screen refresh, useful for clearing ghosting
-
-#### 3.6.4 System
-
-**About** shows hardware and firmware information. On EEGO Reader A4, it also shows the factory UID, matching the stock firmware. If the UID cannot be read, its value shows **Error.**
-
-- **Time to Sleep** (**Settings → Display**): Set the duration of inactivity before the device automatically goes to sleep; options are 1, 3, 5, 10 (default), 15 or 30 minutes.
-
-- **Wi-Fi Networks**: Connect to Wi-Fi networks for file transfers and firmware updates.
-
-- **Bluetooth Page Turner** (**Settings → Connectivity**): Enable Bluetooth, then open **Scan for Remotes** to connect a page turner. **Paired Remotes** lists saved remotes; selecting a row marked **Forget** removes it. Once connected, open **Map Buttons**, choose a page, chapter, Confirm, Back, reader menu, or clipping action, and press the remote button within 15 seconds. Release the button within 15 seconds: a hold of at least 0.7 seconds is mapped separately from its tap. If the remote never reports a release, learning waits 15 seconds and saves the press as a tap. Hold Confirm on an action, or long-press its row, to clear it. Back cancels learning or returns to the Bluetooth menu. Mapping is optional: without custom mappings, the default remote controls remain available. Each button gesture maps to one action; assigning it again replaces its previous action. Confirm and Back act like the device buttons while reading and in the reader list menu. Next/Previous Page navigate items while a reader menu is open and turn pages when it is closed. Bluetooth can also be toggled from the reader list menu or the toolbar’s **More** menu.
-
-- **CrossPoint Sync**: Settings for syncing book progress with CrossPoint Sync or a compatible KOSync server. **Smart sync** is the default for new configurations and auto-resolves simple push/pull decisions. Existing credential files retain **Ask every time** when migrated; you can switch Sync Behavior at any time if you prefer manual confirmation.
-
-- **OPDS Servers**: Manage one or more OPDS [(Open Publication Distribution System)](https://en.wikipedia.org/wiki/Open_Publication_Distribution_System) libraries for browsing and downloading books. See [OPDS Servers (Multiple Libraries)](#365-opds-servers-multiple-libraries) below.
-
-- **Clear Reading Cache** (**Settings → Reader**): Clear the internal SD card cache.
-
-- **Use book metadata**: Read the title and author stored inside each book when the Library index is rebuilt. When disabled or unavailable, the Library uses the filename.
-
-- **Refresh Library** (**Settings → Library**): Rescan the SD card for books while preserving the arrival history of books already in the index.
-
-- **Check for updates**: Check for CrossDeck firmware updates over Wi-Fi. Downloads are checked against the SHA-256 published with each release before they are installed, and a new version that fails to start up properly rolls back to the previous one on the next restart. Firmware can also be updated without a USB connection by placing a `firmware.bin` file on the SD card. Neither option is available on the BOOX Picco, which is updated over USB.
-
-- **Plugins** (**Settings → Connectivity**): Enable or disable SD-card plugins. Clean installs start disabled; upgrades with existing plugins are kept enabled automatically. Disabling plugins leaves all plugin files on the SD card but stops plugin discovery and execution until they are enabled again.
-  - Enabling plugins immediately adds **Plugins** to the Home screen, even when no plugins are installed yet. Sideloaded SD-card plugins work without Plugin Hub.
-  - Open **Home → Plugins** to view installed plugins. Hold **Confirm** on a selected installed plugin for one second (or long-press its row on a touch device) to open an uninstall confirmation. Confirming deletes that plugin's installed folder and files; cancelling leaves it installed. If no usable on-device Plugin Hub is available and its installer has not been hidden, a **Plugin Hub — Download, discover, and update plugins** entry is also shown. A manually sideloaded Hub with a valid `device.json` is recognized without requiring the optional README or browser files.
-  - Selecting that Plugin Hub entry offers **Install**, **Hide**, or **Cancel**. **Install** downloads Plugin Hub over Wi-Fi. If you back out of Wi-Fi selection, installation is cancelled, Wi-Fi is turned back off, and you return to Plugins with the installer still available. **Hide** removes only the Plugin Hub install entry; it does not disable plugins or affect sideloaded plugins. **Cancel** leaves the entry unchanged.
-  - **Hide** persists across reboots. Setting **Settings → Connectivity → Plugins** to **Enabled** again brings the installer back.
-  - Plugins with web settings appear on the **Plugins** page of the web UI while **File Transfer** is running. Its link is hidden while plugins are disabled.
-  - Plugin Hub is optional. Users who prefer manual installation can download it directly from [crosspoint-plugin-hub releases](https://github.com/crosspoint-reader/crosspoint-plugin-hub/releases) and copy/extract the `pluginhub` folder so it ends up at `/.crosspoint/plugins/pluginhub/`, `/plugins/pluginhub/`, or `/.plugins/pluginhub/`. Once installed, Plugin Hub appears as a normal entry under **Home → Plugins**.
-
-- **Language**: Set the UI language. CrossPoint supports 32 languages: English, Spanish, French, German, Czech, Brazilian Portuguese, European Portuguese, Russian, Swedish, Romanian, Catalan, Ukrainian, Belarusian, Italian, Polish, Finnish, Danish, Dutch, Turkish, Kazakh, Hungarian, Lithuanian, Slovenian, Valencian, Hebrew, Arabic, Slovak, Bosnian, Vietnamese, Norwegian Bokmål, Indonesian, and Orangutan.
-
-- **Manage Fonts**: Browse, download, and manage custom font families installed from the SD card. See [Custom Fonts (SD Card)](#38-custom-fonts-sd-card) for more information.
+- **Language** (**Settings → System**): Set the UI language. CrossDeck builds with **35 languages**: Arabic, Azerbaijani, Belarusian, Bosnian, Bulgarian, Catalan, Czech, Danish, Dutch, English, Finnish, French, German, Hebrew, Hungarian, Indonesian, Italian, Kazakh, Lithuanian, Norwegian Bokmål, Orangutan, Persian, Polish, Portuguese (Brazil), Portuguese (Portugal), Romanian, Russian, Slovak, Slovenian, Spanish, Swedish, Turkish, Ukrainian, Valencian, and Vietnamese.
+- **Keyboard Layouts** (**Settings → System**): Choose which character layouts are available on the on-screen keyboard.
+- **Setup Wizard** (**Settings → System**): Re-run the first-boot setup wizard at any time.
+- **Keyboard Style** (**Settings → System**, button devices): **Standard** (default), **4-Key Huffman**, or **D-Pad QWERTY**.
+- **Show Hidden Files / Show File Extensions** (**Settings → System**): Control dotfile visibility (OFF default) and filename extension display (ON default) in Browse Files.
+- **Clock** (**Settings → System**, RTC boards): Set timezone, DST rule, 12/24-hour format, header clock visibility, and NTP sync.
+- **Check for updates / SD Firmware Update** (**Settings → System**): Check for CrossDeck releases over Wi-Fi (every download is verified against the release SHA-256 digest and rolls back automatically if the new image fails to boot) or flash a `firmware.bin` placed on the SD card. Neither option is available on the BOOX Picco, which is updated over USB.
+- **About** (**Settings → System**): Shows hardware, firmware version, and storage info. On EEGO Reader A4, also shows the factory UID (or **Error** if unreadable).
+- **Library Settings** (**Settings → Library**):
+  - **Use Book Metadata** (ON default): Read embedded titles/authors when building the Library index; turn off to use filenames for faster rebuilds.
+  - **Hide New Files in Recent** (OFF default): Restrict the Library's Recent tab to opened books only.
+  - **Clear Read Books from Recent List** (OFF default): Remove finished books from Recent Books when reaching the End-of-Book screen.
+  - **Move Finished Books to Read Folder** (OFF default): Move finished EPUBs to `/Read/`.
+  - **Refresh Library**: Rescan the SD card for books while preserving arrival history.
+- **Wi-Fi Networks** (**Settings → Connectivity**): Connect to and manage saved 2.4 GHz Wi-Fi networks.
+- **Bluetooth Page Turner** (**Settings → Connectivity**): Enable Bluetooth, then open **Scan for Remotes** to connect a page turner. **Paired Remotes** lists saved remotes; selecting a row marked **Forget** removes it. Once connected, open **Map Buttons**, choose a page, chapter, Confirm, Back, reader menu, or clipping action, and press the remote button within 15 seconds. Release the button within 15 seconds: a hold of at least 0.7 seconds is mapped separately from its tap. If the remote never reports a release, learning waits 15 seconds and saves the press as a tap. Hold Confirm on an action, or long-press its row, to clear it. Back cancels learning or returns to the Bluetooth menu. Mapping is optional: without custom mappings, the default remote controls remain available. Each button gesture maps to one action; assigning it again replaces its previous action. Confirm and Back act like the device buttons while reading and in the reader list menu. Next/Previous Page navigate items while a reader menu is open and turn pages when it is closed. Bluetooth can also be toggled from the reader list menu or the toolbar's **More** menu.
+- **CrossPoint Sync** (**Settings → Connectivity**): Sync book progress (and optional bookmarks/clippings/sessions) with CrossPoint Sync or a compatible KOSync server. **Smart sync** is the default for new configurations; existing migrated files keep **Ask every time**.
+- **OPDS Servers** (**Settings → Connectivity**): Manage up to 8 OPDS [(Open Publication Distribution System)](https://en.wikipedia.org/wiki/Open_Publication_Distribution_System) catalogs. See [OPDS Servers (Multiple Libraries)](#365-opds-servers-multiple-libraries).
+- **Plugins** (**Settings → Connectivity**): Enable or disable SD-card plugins. Clean installs start disabled; upgrades with existing plugins stay enabled automatically. Disabling plugins keeps all plugin files on the SD card but stops discovery and execution until re-enabled.
+  - Enabling plugins adds **Plugins** to the Home screen (non-Deck themes) and exposes the **Plugins** tab in the built-in web UI.
+  - Open **Plugins** to view installed plugins. Hold **Confirm** for 1 s (or long-press on touch) to uninstall a plugin. If Plugin Hub is not installed and not hidden, selecting its row offers **Install** (over Wi-Fi), **Hide**, or **Cancel**; re-enabling Plugins restores a hidden prompt.
+  - Manual installation: extract `pluginhub` from [crosspoint-plugin-hub releases](https://github.com/crosspoint-reader/crosspoint-plugin-hub/releases) into `/.crosspoint/plugins/pluginhub/`, `/plugins/pluginhub/`, or `/.plugins/pluginhub/`.
+- **Weather** (**Settings → Connectivity**): Opt-in 14-day Open-Meteo weather sync and display on Deck Home & Daily Dashboard sleep screen (**OFF** default on clean installs; automatically enabled on upgrade if `/.crossink/weather.json` already exists).
+- **Hotspot Name** (**Settings → Connectivity**): Customize the suffix of the `CrossDeck-<id>` Wi-Fi hotspot SSID.
 
 #### 3.6.5 OPDS Servers (Multiple Libraries)
 
@@ -600,6 +596,8 @@ The **Sleep Screen** setting controls what is displayed when the device goes to 
 | **Cover + Custom** | The cover of the currently open book, shown only while actively reading. Falls back to **Custom** behavior when not reading. |
 | **Transparent**    | A BMP or PNG overlay drawn over the current screen. Supports PNG and 32-bit BGRA alpha transparency, and treats white as transparent in regular BMPs. Falls back to **Dark** if no valid overlay image is found. |
 | **Cover + Transparent** | The **Transparent** overlay drawn over the cover of the last opened book, from any screen. Falls back to **Transparent** behavior if there is no book cover, and to the plain cover if no valid overlay image is found. |
+| **Quick resume**   | Keeps the last page read visible with a moon icon on the edge of the screen for instant resume on wake.                      |
+| **Daily Dashboard** | Wake-ready standby screen showing current book, Anki/To-Do glance info, daily quotes from `/quotes`, and optional weather.  |
 | **None**           | A blank screen.                                                                                                              |
 
 #### Cover settings
@@ -662,6 +660,26 @@ See [docs/sd-card-fonts.md](./docs/sd-card-fonts.md) for full installation detai
 
 ---
 
+### 3.9 Built-in Apps, Games & WASM Apps
+
+Open **Apps** from the Home screen to launch built-in CrossDeck apps, solo/P2P games, and installed WebAssembly apps, or open **App Manager** to pin, reorder, hide, or uninstall WASM apps:
+
+- **Anki**: Native SM-2 spaced-repetition flashcards with a built-in Beginner Chinese starter deck. Drop `.tsv`, `.csv`, `.txt`, or `.jsonl` files into `/flashcards` on the SD card (auto-synced on device) or import `.apkg` SQLite decks via the Companion PWA.
+- **Weather (Opt-In)**: Disabled by default on clean installs. Enable in **Settings → Connectivity → Weather** for cached 14-day Open-Meteo forecasts (including AQI, UV Index, and Pollen) shown on Deck Home and the Daily Dashboard sleep screen, updated over home Wi-Fi or via the Companion PWA.
+- **Reading Stats**: Tracks reading time, streaks, and progress toward your **Daily Reading Goal** (**Settings → Reader → Daily Reading Goal**).
+- **FreeBooks**: Browse and download public-domain EPUBs and classics directly to your SD card over Wi-Fi.
+- **Neko-Lite**: MangaDex catalog downloader and manga reader optimized for e-ink.
+- **Daily Quotes**: Browse daily quotes, vocabulary, and study snippets from `/quotes` (also surfaced on the Daily Dashboard sleep screen).
+- **Calculator**: Scientific calculator with a scrollable history tape.
+- **To-Do List**: Offline task list that syncs bidirectionally with the Companion PWA.
+- **QR Wallet**: Store scannable links, Wi-Fi network QR codes, tickets, and passes (cleanable via the Companion PWA; Wi-Fi passwords are redacted in `/api/qr` reads).
+- **Interactive Fiction (Z-Machine)**: Play classic `.z3` and `.z5` text adventures placed in `/games`, with save/restore snapshots stored in `/.crossink/zmachine_saves/`.
+- **P2P & Solo Games**: Zero-router ESP-NOW peer-to-peer multiplayer (plus AI / solo modes) for **Chess**, **Battleship**, and **Tic-Tac-Toe**; plus solo **Code Breaker** (Mastermind), **Minesweeper**, and **Magic 8-Ball** (shake-enabled on IMU boards like X3).
+- **Display Bench**: On-device hardware diagnostic suite covering refresh speed / Hz sweeps, 4-level grayscale and halftone ramps, sharpness/dead-pixel patterns, and live button/sensor tests.
+- **WASM Apps (`wasm3`)**: Drop sandboxed WebAssembly apps (`app.json` + `app.wasm`, max 64 KB binary, 64 KB linear memory) into `/.crossink/apps/<id>/` or install them via the Companion PWA or Web Studio. Hold **Back** for **1.2 seconds** at any time for an un-overrideable emergency exit. See [docs/WASM_APP_SDK.md](./docs/WASM_APP_SDK.md).
+
+---
+
 ## 4. Reading Mode
 
 Once you have opened a book, the button layout changes to facilitate reading.
@@ -673,18 +691,20 @@ Once you have opened a book, the button layout changes to facilitate reading.
 | **Previous Page** | Press **Left** _or_ **Side Up**    |
 | **Next Page**     | Press **Right** _or_ **Side Down** |
 
-The role of the side buttons can be swapped in the **[Controls Settings](#363-controls)**.
+The role of the side buttons can be swapped or set to one-handed mode (`Next/Next` / `Prev/Prev`) in **[Controls Settings](#363-controls)**.
 
-If the **Short click** setting is set to "Page Turn", you can also turn to the next page by briefly pressing the Power button.
+If **Settings → Controls → Power button → Short click** is set to **Page Turn**, you can also turn to the next page by briefly pressing the Power button.
 
 In EPUB books, page-turn presses made while the screen is still refreshing are remembered, up to four in either direction. When the screen is free they are applied together: the reader goes straight to the page you asked for and draws only that one. Four quick presses can therefore show as two screen updates, the first page and then a jump of three.
 
 ### Chapter Navigation
 
-* **Next Chapter:** Press and **hold** the **Right** (or **Side Down**) button briefly, then release.
-* **Previous Chapter:** Press and **hold** the **Left** (or **Side Up**) button briefly, then release.
+When **Settings → Controls → More button options → Page turn long press** is set to **Chapter Skip** (it is **Off** by default):
 
-This feature can be disabled in the **[Controls Settings](#363-controls)** to help avoid changing chapters by mistake.
+* **Next Chapter:** Press and **hold** the **Right** (or **Side Down**) button briefly, then release.
+* **Previous Chapter:** Press and **hold** the **Left** (or **Side Up**) button briefly, then release (returns to the start of the current chapter, or jumps to the previous chapter if already at the start).
+
+You can also set **Page turn long press** to **Orientation Change**, or leave it **Off** to avoid accidental chapter jumps.
 
 ### Auto Page Turn
 
@@ -692,30 +712,30 @@ Auto Page Turn automatically advances pages at a set interval, useful for hands-
 
 ### Tilt Page Turn (X3 only)
 
-On the **Xteink X3**, the gyroscope can be used to turn pages by tilting the device. This feature is available in the Controls settings.
+On the **Xteink X3** (and other boards with a gyroscope), tilting the device can turn pages. Enable it in **Settings → Controls → Tilt Page Turn** (**Off** by default).
 
 ### Links and footnotes
 
-Internal EPUB links include chapter links, cross-references, and footnotes. Tap a link on a touchscreen device, or choose "Links and Footnotes" from the Reader Menu to select a link. Press Back to return to the previous location.
+Internal EPUB links include chapter links, cross-references, and footnotes. Tap a link on a touchscreen device, or choose **Links and Footnotes** from the Reader Menu to select a link. Press **Back** to return to the previous location.
 
 If the device sleeps or you close the book after following a link, the book reopens on the page you were viewing. Back still returns you to where you followed the link. The reader keeps the three most recent return positions.
 
 ### Dictionary Lookup
 
-Words on the current page can be looked up in an offline StarDict dictionary stored on the SD card. Copy a dictionary to the `/dictionaries/` folder, select it in **Settings → Reader → Dictionary**, then start a lookup by choosing **Look Up** in the **[Reader Menu](#5-reader-menu)** (or by holding **Confirm**, if the **Menu long press** setting in **[Controls Settings](#363-controls)** is set to "Dictionary"). Use **Left/Right** to highlight a word and press **Confirm** to show its definition.
+Words on the current page can be looked up in an offline StarDict dictionary stored on the SD card. Copy a dictionary to the `/dictionaries/` folder, select it in **Settings → Reader → Dictionary**, then start a lookup by choosing **Look Up** in the **[Reader Menu](#5-reader-menu)** (or by holding **Confirm**, if **Menu long press** in **[Controls Settings](#363-controls)** is set to **Dictionary**). Use **Left/Right** to highlight a word and press **Confirm** to show its definition.
 
 See [docs/dictionary.md](docs/dictionary.md) for supported formats, setup, and where to find dictionaries.
 
 ### System Navigation
 
-* **Return to Home:** Press the **Back** button to close the book and return to the **[Home](#31-home-screen)** screen.
-* **Return to Browse Files:** Press and hold the **Back** button to close the book and return to the **[Browse Files](#33-browse-files-screen)** screen.
-* **Reader Menu:** Press **Confirm** to open the **[Reader Menu](#5-reader-menu)**, which includes chapter navigation, reading options, and more.
-* **Long-press Confirm (configurable):** Holding **Confirm** runs the function chosen by the **Menu long press** setting in **[Controls Settings](#363-controls)** — including bookmarks, KOReader Sync, dictionary lookup, or clipping selection. A short press always opens the Reader Menu.
+* **Return to Home:** Press **Back** to close the book and return to the **[Home](#31-home-screen-deck-home--personal-hub)** screen.
+* **Return to Browse Files:** Press and hold **Back** to close the book and return to **[Browse Files](#33-browse-files-screen)**. *(Enable **Settings → Controls → More button options → Short Back to File Browser** to swap short and long Back press.)*
+* **Reader Menu:** Press **Confirm** to open the **[Reader Menu](#5-reader-menu)**, which includes chapter navigation, bookmarks, typography, and more.
+* **Long-press Confirm (opt-in, button devices):** By default, **Menu long press** is **Disabled**. Configure it in **Settings → Controls → More button options → Menu long press** to bind holding **Confirm** to **Bookmark**, **CrossPoint Sync**, **Dictionary**, **Create Clipping**, or **Links and Footnotes**. A short press always opens the Reader Menu.
 
 ### Supported Languages
 
-CrossPoint renders text using the following Unicode character blocks, enabling support for a wide range of languages:
+CrossDeck renders text using the following Unicode character blocks, enabling support for a wide range of languages:
 
 * **Latin Script (Basic, Supplement, Extended-A/B):** Covers English, German, French, Spanish, Portuguese, Italian, Dutch, Swedish, Norwegian, Danish, Finnish, Polish, Czech, Hungarian, Romanian, Slovak, Slovenian, Turkish, Catalan, and others.
 * **Cyrillic Script (Standard and Extended):** Covers Russian, Ukrainian, Belarusian, Bulgarian, Serbian, Macedonian, Kazakh, Kyrgyz, Mongolian, and others.
@@ -727,32 +747,38 @@ The UI includes Arabic and Hebrew (menus use built-in fonts with presentation-fo
 
 ## 5. Reader Menu
 
-Press **Confirm** while reading to open the Reader Menu. From here you can access reading utilities and navigation options without leaving the book.
+Press **Confirm** while reading to open the Reader Menu (choose **List** [default] or **Toolbar** style in **Settings → Reader → Reader Menu Style**).
 
 The list menu remembers the selected entry while the book stays open. If that entry is no longer available, the cursor returns to the first entry. Closing the book resets the selection.
 
-Available options include:
+Available options in the list menu:
 
 - **Select Chapter** – Open the table of contents to jump to a specific chapter (see [Chapter Selection](#51-chapter-selection) below).
-- **Links and Footnotes** – Select an internal link on the current page. This option appears when the page contains links.
-- **Look Up** – Select a word on the current page and show its dictionary definition (see [docs/dictionary.md](docs/dictionary.md)). Requires a dictionary to be selected in **Settings → Reader → Dictionary**.
-- **Bluetooth Page Turner** – Toggle Bluetooth for the saved remote. This entry appears after pairing a remote in **Settings → Connectivity → Bluetooth Page Turner** and disappears if that selected remote is forgotten.
-- **Create Clipping** – Select a range of text on the current page and save it as a highlighted clipping.
+- **Links and Footnotes** – Select an internal link on the current page *(shown when the page contains links)*.
+- **Bookmarks** – View and jump to saved bookmarks *(shown when the book has at least one bookmark)*.
+- **Toggle Bookmark** – Add a bookmark on the current page, or remove it if this page is already bookmarked.
+- **Create Clipping** – Select a range of text on the current page and save it as a highlighted clipping (or look up / bookmark it).
 - **View Clippings** – Open this book's saved clippings *(shown after the first clipping is saved)*.
-- **Reading Orientation** – Cycle through screen orientations without leaving the reader.
-- **Auto Turn (Pages Per Minute)** – Cycle through automatic page turn speed options for hands-free reading.
+- **Night Mode** – Toggle inverted display polarity *(hidden if a hardware slide switch owns Night Mode)*.
+- **Frontlight** – Toggle the frontlight on or off *(shown on frontlit boards unless a hardware slide switch owns the frontlight)*.
+- **Bluetooth Page Turner** – Toggle Bluetooth for the saved remote *(shown after pairing a remote in **Settings → Connectivity → Bluetooth Page Turner**)*.
+- **Look Up** – Select a word on the current page and show its dictionary definition *(shown when a dictionary is selected in **Settings → Reader → Dictionary**)*.
+- **Reading Orientation** – Change screen orientation without leaving the reader.
+- **Auto Turn (Pages Per Minute)** – Configure automatic page turn speed for hands-free reading.
 - **Go to %** – Jump to a specific position in the book by percentage.
 - **Take screenshot** – Save a screenshot of the current page to the `screenshots/` folder.
 - **Show page as QR** – Display a QR code encoding the current reading position.
 - **Go Home** – Close the book and return to the Home screen.
-- **Sync Progress** – Push or pull reading progress with a KOReader sync server (see [KOReader Sync Quick Setup](#367-koreader-sync-quick-setup)). This entry appears when sync credentials are saved or an enabled plugin subscribes to device events. Without sync credentials, it connects to Wi-Fi to send queued plugin events.
+- **Sync Progress** – Push or pull reading progress with a KOReader sync server (see [KOReader Sync Quick Setup](#367-koreader-sync-quick-setup)). Shown when sync credentials are saved or an enabled plugin subscribes to device events.
 - **Delete Book Cache** – Clear the cached layout data for the current book, forcing a re-index on next open.
+- **Text Settings** – Adjust font family, size, spacing, margins, alignment, and style without leaving the book.
+- **Status Bar** – Open **Customise Status Bar** with a live preview.
 
 Press **Back** at any time to close the menu and return to your current page.
 
 ### 5.1 Chapter Selection
 
-Accessible by selecting **Chapters** from the Reader Menu.
+Accessible by selecting **Select Chapter** from the Reader Menu.
 
 1. Use **Left** (or **Side Up**), or **Right** (or **Side Down**) to highlight the desired chapter.
 2. Press **Confirm** to jump to that chapter.
@@ -762,13 +788,12 @@ Accessible by selecting **Chapters** from the Reader Menu.
 
 ### 5.2 Bookmarks
 
-Bookmarks can be created to quickly save and restore your place in a book.
+Bookmarks let you quickly save and restore your place in a book.
 
-To create a bookmark, hold **Confirm** for about half a second while inside a book. A popup will appear letting you know a bookmark was created. The popup message will automatically disappear in a couple of seconds.
+- **Add or remove a bookmark:** Open the **Reader Menu** (press **Confirm**) and select **Toggle Bookmark** (you can also bookmark a passage from **Create Clipping**). If you prefer a one-button shortcut on button devices, set **Settings → Controls → More button options → Menu long press** to **Bookmark** (it is **Disabled** by default), then hold **Confirm** (~0.4 s) while reading to toggle a bookmark on the current page. On touch devices, you can also assign **Bookmark** to a Home-button or Power-button shortcut where supported.
+- **Open or delete bookmarks:** Press **Confirm** to open the Reader Menu and select **Bookmarks** *(shown when the book has saved bookmarks)*. Press **Confirm** on a bookmark to jump to it, or hold **Confirm** for ~0.7 s to confirm deletion.
 
-To open bookmarks, press **Confirm** while inside a book. Then navigate to the **Bookmarks** menu. Bookmarks can be opened by navigating to them and pressing **Confirm**, which will redirect you to that place in the book. You can delete bookmarks by holding **Confirm** for about 0.7 seconds, and then pressing **Confirm** again to confirm deletion, or **Back** to cancel.
-
-Bookmarks are stored in the `.crosspoint/bookmarks` folder in the JSON format.
+Bookmarks are stored under `/.crosspoint/bookmarks/` in JSON format.
 
 ### 5.3 Clippings and Highlights
 
@@ -793,9 +818,9 @@ Please note that this firmware is currently in active development. The following
 
 ## 7. Troubleshooting Issues & Escaping Bootloop
 
-If an issue or crash is encountered while using Crosspoint, feel free to raise an issue ticket and attach the logs.
+If an issue or crash is encountered while using CrossDeck, feel free to open a GitHub issue ticket and attach the logs.
 
-**Crash reports on SD card:** After a crash, CrossPoint automatically saves a crash report to the SD card (no USB connection needed). Check the root of the SD card for a crash log file and include it with any bug report.
+**Crash reports on SD card:** After a crash, CrossDeck automatically saves a crash report to the SD card (no USB connection needed). Check the root of the SD card for `crash_report.txt` and include it with any bug report.
 
 **Serial monitor logs:** For more detailed debugging, connect the device to a computer and run the custom debugging monitor script (requires Python 3 with `pyserial`, `colorama`, and `matplotlib`; install via `pip3 install pyserial colorama matplotlib`):
 
