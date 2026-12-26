@@ -146,7 +146,7 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
   const bool tabsFocused = ringPos() == 0;
   if (metrics.tabPillFullSlot) {
     tabProps.text = screen.theme().bodyText;
-    tabProps.tabInset = fui::Insets{4, 4, 7, 4};
+    tabProps.tabInset = fui::Insets{4, 2, 7, 2};
     tabProps.contentInset = fui::Insets{2, 0, 2, 0};
   } else {
     tabProps.text = screen.theme().smallText;
@@ -154,7 +154,7 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
     // Unfocused state: no bottom inset, so the pill (and the 2px selected
     // underline drawn along its bottom edge) reaches the band's 1px divider —
     // legacy Lyra drew the underline sitting on that rule, not floating above.
-    tabProps.tabInset = tabsFocused ? fui::Insets{2, 4, 4, 4} : fui::Insets{2, 4, 0, 4};
+    tabProps.tabInset = tabsFocused ? fui::Insets{2, 2, 4, 2} : fui::Insets{2, 2, 0, 2};
     tabProps.contentInset = fui::Insets{2, 0, 2, 0};
   }
   const int16_t tabLineHeight = screen.target().lineHeight(tabProps.text.font);
@@ -162,7 +162,7 @@ void UiTabListActivity::buildTabBar(UiScreen& screen) {
       mappedInput.hasTouch() ? TOUCH_TAB_BAR_HEIGHT : static_cast<int16_t>(metrics.tabBarHeight);
   const int16_t tabBand = preferredTabHeight > tabLineHeight + 10 ? preferredTabHeight : tabLineHeight + 10;
 
-  if (tabPillMaxPad > 0) {
+  if (tabPillMaxPad > 0 && !metrics.tabPillFullSlot) {
     // Cap each pill at its label plus this padding: the equal-width slots (and
     // so the tab positions) stay exactly where they were, only the pill stops
     // stretching across the whole slot. The SDK shrinks the pill to content

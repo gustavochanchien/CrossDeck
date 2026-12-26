@@ -213,7 +213,7 @@ void TicTacToeActivity::render(RenderLock&&) {
     link.formatPeerShort(pid, sizeof(pid));
     std::snprintf(sub, sizeof(sub), "P2P X3-%s · You: %c", pid, localPlayer == 1 ? 'X' : 'O');
   }
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, w, metrics.headerHeight}, "Tic-Tac-Toe", sub);
+  p2p::drawGameHeader(renderer, "Tic-Tac-Toe", sub);
 
   // Score pill strip
   char scoreBuf[64];

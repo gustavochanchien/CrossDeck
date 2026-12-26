@@ -851,7 +851,8 @@ void SettingsActivity::drawFooter() {
   const int selected = nav.selected;
   const bool picker =
       selected >= 0 && selected < static_cast<int>(settings.size()) &&
-      (settings[selected].type == SettingType::ACTION || settings[selected].nameId == StrId::STR_TIME_TO_SLEEP);
+      (settings[selected].type == SettingType::ACTION || settings[selected].type == SettingType::STRING ||
+       settings[selected].nameId == StrId::STR_TIME_TO_SLEEP);
   const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
   const auto hints = mappedInput.mapMenuHints(tr(STR_BACK), picker ? tr(STR_SELECT) : tr(STR_TOGGLE),
                                               sideHoriz ? tr(STR_DIR_UP) : "^", sideHoriz ? tr(STR_DIR_DOWN) : "v");

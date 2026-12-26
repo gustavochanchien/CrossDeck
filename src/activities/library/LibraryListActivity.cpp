@@ -97,9 +97,9 @@ std::string basenameOf(const std::string& path) {
 
 LibraryListActivity::LibraryListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
     : UiTabListActivity("Library", renderer, mappedInput, true) {
-  // Four short tab labels: a full-slot pill would stretch across a quarter of
-  // the screen, so cap it at the label plus padding (slots stay put).
-  tabPillMaxPad = 16;
+  // Four tab labels: cap pill padding at 4px per side so short labels stay
+  // snug while wider labels ("Favorites" + sort arrow) never truncate on 528px X3.
+  tabPillMaxPad = 4;
   clearProgressCache();
 }
 
@@ -1678,11 +1678,13 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
   props.labelText.maxLines = inSeriesFolder ? 1 : 2;
   props.rowGap = std::max<int16_t>(screen.theme().listRowGap, 6);
   props.headerUnderline = false;
-  // Compact progress badges ("47%", "2/9") should not squeeze wrapped book titles
-  // and need extra right clearance from edge side-button hint pills on X3.
+  // Compact progress badges ("47%", "2/9") should not squeeze wrapped book titles.
+  // Edge side-button clearance on X3 is handled by uiThemeTokens().
   props.balanceWrappedLabelWithValue = false;
-  props.valueInset = mappedInput.hasEdgeSideButtons() ? 18 : 6;
+  props.valueInset = 6;
   syncTabListViewport(screen, props);
+  // Never draw a clipped trailing row touching the bottom position/hold-help bar (X3 L-28).
+  props.partialTrailingRow = false;
 
   const size_t cap = static_cast<size_t>(nav.visibleRows > 0 ? nav.visibleRows : 1) + 1;
   if (winTitles.size() < cap) winTitles.resize(cap);

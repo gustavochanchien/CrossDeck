@@ -930,8 +930,8 @@ void BenchmarkActivity::renderDiagTab(const int tab) {
     renderer.drawRoundedRect(leftX, subTop, contentW, y - subTop, 2, 10, true);
   }
 
-  const char* upDownLbl = report.hasRun ? (showSpecs ? "Score" : "Specs") : "Specs";
-  const auto hints = mappedInput.mapMenuHints("Back", report.hasRun ? "Re-Run" : "Run", upDownLbl, upDownLbl, "<", ">");
+  const char* toggleViewLbl = report.hasRun ? (showSpecs ? "Score" : "Specs") : "";
+  const auto hints = mappedInput.mapMenuHints("Back", report.hasRun ? "Re-Run" : "Run", toggleViewLbl, "", "<", ">");
   GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
   GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
   renderer.setFastUiMode(false);
