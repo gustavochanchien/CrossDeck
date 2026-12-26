@@ -358,6 +358,7 @@ void EpubReaderFootnoteSelectActivity::render(RenderLock&&) {
 
   // Render the page underneath
   if (page) {
+    const GfxRenderer::CrispBwTextScope crispBwScope(renderer, !SETTINGS.textAntiAliasing);
     page->render(renderer, SETTINGS.getReaderFontId(), marginLeft, marginTop);
   }
 

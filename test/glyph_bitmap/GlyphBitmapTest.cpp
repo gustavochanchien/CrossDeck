@@ -142,3 +142,24 @@ TEST(GlyphBitmap, EmptyAndFullyClippedGlyphsDoNotWrite) {
     }
   }
 }
+
+TEST(GlyphBitmap, CrispBwDropsQuarterCoverageFringe) {
+  // Single 4-pixel 2bpp row holding ink values 0 (0%), 1 (25%), 2 (50%), 3 (75%+).
+  const uint8_t row = static_cast<uint8_t>((0u << 6) | (1u << 4) | (2u << 2) | 3u);
+  const glyphBitmap::Clip clip{0, 0, 4, 1};
+
+  auto renderBits = [&](Plane plane, bool crispBw, uint8_t initByte) {
+    uint8_t buf[1] = {initByte};
+    const glyphBitmap::Target target{buf, 8, 1, 0, 1, {0, 0, 1, 0, 0, 1}};
+    glyphBitmap::draw(&row, 4, 1, /*twoBit=*/true, plane, /*state=*/true, target, clip, crispBw);
+    return static_cast<uint8_t>(buf[0] >> 4);
+  };
+
+  // Standard BW (for Overlay AA base): clears levels 1, 2, 3 -> 0b1000.
+  EXPECT_EQ(renderBits(Plane::BW, false, 0xFF), 0b1000);
+  // Crisp 1-bit BW (AA off): clears levels 2, 3 only -> 0b1100 (drops 25% fringe).
+  EXPECT_EQ(renderBits(Plane::BW, true, 0xFF), 0b1100);
+  // Grayscale planes remain unaffected by crispBw.
+  EXPECT_EQ(renderBits(Plane::GrayLSB, true, 0x00), 0b0010);
+  EXPECT_EQ(renderBits(Plane::GrayMSB, true, 0x00), 0b0110);
+}
