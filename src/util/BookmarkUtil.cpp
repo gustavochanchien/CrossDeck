@@ -1,5 +1,6 @@
 #include "BookmarkUtil.h"
 
+#include <CacheIntegrity.h>
 #include <Utf8.h>
 #include <mbedtls/sha256.h>
 
@@ -12,8 +13,19 @@
 std::string BookmarkUtil::getBookmarksDir() { return "/.crosspoint/bookmarks/"; }
 
 std::string BookmarkUtil::getBookmarkPath(const std::string& bookPath) {
-  // remove leading slash and replace internal slashes to create a flat filename
-  std::string bookName = std::string(bookPath).erase(0, 1);
+  // Hash the full path including extension so e.g. Dune.epub and Dune.txt never collide.
+  const uint64_t hash = cache_integrity::stablePathHash(bookPath);
+  char name[24];
+  snprintf(name, sizeof(name), "%016llx.json", static_cast<unsigned long long>(hash));
+  return getBookmarksDir() + name;
+}
+
+std::string BookmarkUtil::getLegacyBookmarkPath(const std::string& bookPath) {
+  // Legacy flattened filename (leading slash removed, slashes -> '_', extension stripped).
+  std::string bookName = bookPath;
+  if (!bookName.empty() && (bookName[0] == '/' || bookName[0] == '\\')) {
+    bookName.erase(0, 1);
+  }
   std::replace(bookName.begin(), bookName.end(), '/', '_');
   std::replace(bookName.begin(), bookName.end(), '\\', '_');
   const size_t lastDot = bookName.find_last_of('.');

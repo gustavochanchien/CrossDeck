@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 
 namespace readingstats {
 
@@ -100,6 +101,8 @@ class Accumulator {
   bool addLine(const char* line, size_t length);
   void addSession(const Session& session);
   void noteSkipped() { ++skipped; }
+  void setGoalMinutes(const uint16_t minutes) { params.goalMinutes = minutes; }
+  void releaseParser() { doc.clear(); }
   void finish(Summary& out) const;
 
  private:
@@ -143,7 +146,9 @@ size_t feedLines(LineFn onLine, void* sink, ReadFn read, void* context, char* bu
 
 // Device: summarizes the SD session log with the current clock and goal setting.
 // False only when memory or the file could not be opened (logged); a missing
-// log is an empty summary.
-bool loadFromSd(Summary& out);
+// log is an empty summary. When outAccumulator is supplied, retains the populated
+// day/book accumulator (with its JSON parser buffer released) so goal changes can
+// recompute streaks without re-reading the SD card.
+bool loadFromSd(Summary& out, std::unique_ptr<Accumulator>* outAccumulator = nullptr);
 
 }  // namespace readingstats

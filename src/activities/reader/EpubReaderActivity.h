@@ -66,7 +66,7 @@ class EpubReaderActivity final : public ReaderActivity {
   int idlePrewarmOffset = 0;
   bool idlePrewarmBackward = false;
   unsigned long lastRenderCompleteMs = 0;
-  bool bookmarkRemoved = false;
+  StrId bookmarkMessage = StrId::STR_BOOKMARK_ADDED;
   std::vector<BookmarkEntry> cachedBookmarks;
   bool recentsEntryRemoved = false;
   unsigned long bookmarkMessageTime = 0UL;
@@ -232,7 +232,7 @@ class EpubReaderActivity final : public ReaderActivity {
   unsigned long confirmLongPressThreshold() const;
   void toggleAutoPageTurn(uint8_t selectedPageTurnOption);
   void loadCachedBookmarks();
-  void addBookmark();
+  bool addBookmark();
   void updateBookmarkFlag();
 
   void navigateToHref(const std::string& href, bool savePosition = false);

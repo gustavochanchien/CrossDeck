@@ -9,6 +9,9 @@
 // derivation (BookmarkUtil) and directory creation are hidden inside.
 namespace BookmarkFile {
 
+// Per-book cap so resident bookmark vectors and the 50 KB SD JSON file stay bounded on ESP32-C3.
+inline constexpr size_t MAX_BOOKMARKS = 128;
+
 // Loads the bookmarks for bookPath. The vector is cleared first; a missing or
 // empty bookmark file yields an empty list and returns false.
 // Sync bookkeeping stored beside the bookmarks.
@@ -25,5 +28,12 @@ bool save(const std::string& bookPath, const std::vector<BookmarkEntry>& bookmar
 
 // Saves the list a sync with account produced and clears the pending deletions.
 bool saveSynced(const std::string& bookPath, const std::vector<BookmarkEntry>& bookmarks, const std::string& account);
+
+// Returns the existing bookmark file path (hashed, falling back to legacy if not yet migrated),
+// or the canonical hashed path when neither exists.
+std::string existingPath(const std::string& bookPath);
+
+// Deletes bookmark files (and .bak/.tmp sidecars) for bookPath, including an un-migrated legacy file.
+bool remove(const std::string& bookPath);
 
 }  // namespace BookmarkFile

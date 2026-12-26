@@ -71,10 +71,10 @@ void EpubReaderBookmarksActivity::rebuildBookmarkRowItems() {
 }
 
 void EpubReaderBookmarksActivity::openSelectedBookmark() {
-  if (bookmarks.empty()) {
+  if (bookmarks.empty() || nav.selected < 0 || nav.selected >= listCount()) {
     return;
   }
-  const auto& bookmark = bookmarks.at(nav.selected);
+  const auto& bookmark = bookmarks[nav.selected];
   ProgressChangeResult result{};
   result.xpath = bookmark.xpath;
   result.percentage = bookmark.percentage;
@@ -222,6 +222,9 @@ void EpubReaderBookmarksActivity::swipeDelete(const int index) {
 #endif
 
 void EpubReaderBookmarksActivity::deleteSelectedBookmark() {
+  if (nav.selected < 0 || nav.selected >= listCount()) {
+    return;
+  }
   bookmarks.erase(bookmarks.begin() + nav.selected);
   // Deleting shifts every later bookmark's index, so the cached subtitles and
   // actionValues must be re-derived, not just trimmed — and before the SD

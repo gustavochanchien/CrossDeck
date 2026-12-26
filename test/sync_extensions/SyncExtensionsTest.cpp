@@ -382,6 +382,61 @@ void summaryIsCutOnCharacterBoundary() {
   assert(BookmarkUtil::sanitizeBookmarkSummary(std::string(71, 'a') + "\xC3\xA9").size() == 71);
   assert(BookmarkUtil::sanitizeBookmarkSummary(std::string(70, 'a') + "\xC3\xA9").size() == 72);
 }
+
+void bookmarkPathHashingMigrationAndCleanup() {
+  fake::reset();
+  // Full path (including extension) is hashed so Dune.epub and Dune.txt never collide.
+  const std::string epubPath = BookmarkUtil::getBookmarkPath("/Dune.epub");
+  const std::string txtPath = BookmarkUtil::getBookmarkPath("/Dune.txt");
+  assert(epubPath != txtPath);
+  assert(epubPath.rfind(BookmarkUtil::getBookmarksDir(), 0) == 0);
+  assert(txtPath.rfind(BookmarkUtil::getBookmarksDir(), 0) == 0);
+  assert(epubPath.size() > 5 && epubPath.substr(epubPath.size() - 5) == ".json");
+  assert(txtPath.size() > 5 && txtPath.substr(txtPath.size() - 5) == ".json");
+  assert(BookmarkUtil::getLegacyBookmarkPath("/Dune.epub") == BookmarkUtil::getLegacyBookmarkPath("/Dune.txt"));
+
+  // Legacy bookmark file is transparently loaded and migrated to the hashed filename.
+  const std::string legacyPath = BookmarkUtil::getLegacyBookmarkPath("/Dune.epub");
+  fake::add(legacyPath,
+            "{\"bookmarks\":[{\"xpath\":\"/body/p[1]\",\"percentage\":0.25,\"summary\":\"Arrakis\",\"si\":1,\"pc\":10,"
+            "\"pp\":2}]}");
+  std::vector<BookmarkEntry> loaded;
+  assert(BookmarkFile::load("/Dune.epub", loaded));
+  assert(loaded.size() == 1 && loaded[0].xpath == "/body/p[1]" && loaded[0].summary == "Arrakis");
+  assert(Storage.exists(epubPath.c_str()));
+  assert(!Storage.exists(legacyPath.c_str()));
+
+  // Saving bookmarks for Dune.txt uses its own distinct hashed file.
+  assert(BookmarkFile::save("/Dune.txt", {bookmark("/txt/1", false)}));
+  assert(Storage.exists(txtPath.c_str()));
+  std::vector<BookmarkEntry> epubLoaded;
+  std::vector<BookmarkEntry> txtLoaded;
+  assert(BookmarkFile::load("/Dune.epub", epubLoaded) && epubLoaded.size() == 1 && epubLoaded[0].xpath == "/body/p[1]");
+  assert(BookmarkFile::load("/Dune.txt", txtLoaded) && txtLoaded.size() == 1 && txtLoaded[0].xpath == "/txt/1");
+
+  // BookmarkFile::remove deletes the hashed bookmark file and sidecars without touching sibling books.
+  fake::add(epubPath + ".bak", "{}");
+  assert(BookmarkFile::remove("/Dune.epub"));
+  assert(!Storage.exists(epubPath.c_str()));
+  assert(!Storage.exists((epubPath + ".bak").c_str()));
+  assert(Storage.exists(txtPath.c_str()));
+
+  // Un-migrated legacy bookmark file is also cleaned up when its book is removed.
+  const std::string orphanLegacy = BookmarkUtil::getLegacyBookmarkPath("/OldBook.epub");
+  fake::add(orphanLegacy, "{\"bookmarks\":[]}");
+  assert(BookmarkFile::remove("/OldBook.epub"));
+  assert(!Storage.exists(orphanLegacy.c_str()));
+
+  // Bookmark cap enforcement: saving above MAX_BOOKMARKS fails cleanly.
+  std::vector<BookmarkEntry> tooMany;
+  tooMany.reserve(BookmarkFile::MAX_BOOKMARKS + 1);
+  for (size_t i = 0; i <= BookmarkFile::MAX_BOOKMARKS; ++i) {
+    tooMany.push_back(bookmark("/p/" + std::to_string(i), false));
+  }
+  assert(!BookmarkFile::save("/CapBook.epub", tooMany));
+  tooMany.pop_back();
+  assert(BookmarkFile::save("/CapBook.epub", tooMany));
+}
 }  // namespace
 
 int main() {
@@ -391,5 +446,6 @@ int main() {
   engineGatesEveryUpload();
   sessionsUploadOnce();
   summaryIsCutOnCharacterBoundary();
+  bookmarkPathHashingMigrationAndCleanup();
   puts("Sync extension tests passed");
 }

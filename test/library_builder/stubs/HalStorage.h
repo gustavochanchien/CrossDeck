@@ -156,6 +156,7 @@ class HalFile {
     return true;
   }
   bool seek(const size_t offset) { return seekSet(offset); }
+  bool seek64(const uint64_t offset) { return seekSet(static_cast<size_t>(offset)); }
   bool seekCur(const size_t offset) { return seek(pos + offset); }
   int available() const { return node ? static_cast<int>(node->bytes.size() - std::min(pos, node->bytes.size())) : -1; }
   size_t size() const { return fileSize(); }

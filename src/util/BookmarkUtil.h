@@ -7,6 +7,8 @@ class BookmarkUtil {
  public:
   static std::string getBookmarksDir();
   static std::string getBookmarkPath(const std::string& bookPath);
+  // Pre-hash flattened filename retained only for transparent migration and cleanup.
+  static std::string getLegacyBookmarkPath(const std::string& bookPath);
   static std::string sanitizeBookmarkSummary(std::string summary);
 
   // CrossPoint Sync bookmark id: the first 8 bytes of SHA-256(xpath). Every

@@ -646,6 +646,7 @@ bool Dictionary::locateSynonyms(LookupSession& session, const char* target, Dict
     if (readError) *readError = true;
     return false;
   }
+  size_t matched = 0;
   while (static_cast<uint32_t>(session.syn.position()) < session.synSize) {
     if (readWordInto(session.syn, wordBuf, sizeof(wordBuf)) < 0) break;
     uint8_t ordBytes[4];
@@ -653,6 +654,8 @@ bool Dictionary::locateSynonyms(LookupSession& session, const char* target, Dict
 
     const int cmp = StringUtils::asciiCaseCmp(wordBuf, target);
     if (cmp == 0) {
+      if (matched >= DictEntryList::kMaxEntries) break;
+      ++matched;
       const DictLocation location = locateByOrdinal(session, readBe32(ordBytes));
       if (location.readError && readError) *readError = true;
       if (location.found) {

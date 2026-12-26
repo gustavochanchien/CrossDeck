@@ -58,14 +58,76 @@ TEST(TxtToHtmlTest, PreservesCacheVersionTagsForBothFormats) {
 }
 
 TEST(TxtToHtmlTest, RepairsEncodingForExpat) {
-  // Windows-1252, a stray continuation byte, a cut-off sequence, an overlong
-  // form, a surrogate and U+FFFF each become one U+FFFD; valid text is kept.
+  // With an explicit UTF-8 BOM, stray continuation bytes, cut-off sequences,
+  // overlong forms, surrogates, and U+FFFF each become one U+FFFD; valid UTF-8 is kept.
   const std::string fffd = "\xEF\xBF\xBD";
-  EXPECT_EQ(convert("caf\xE9 \x80 \xE2\x82 x \xC0\xAF \xED\xA0\x80 \xEF\xBF\xBF \xE2\x82\xAC"),
+  EXPECT_EQ(convert("\xEF\xBB\xBF" "caf\xE9 \x80 \xE2\x82 x \xC0\xAF \xED\xA0\x80 \xEF\xBF\xBF \xE2\x82\xAC"),
             kHeader + "caf" + fffd + " " + fffd + " " + fffd + " x " + fffd + fffd + " " + fffd + " " + fffd +
                 " \xE2\x82\xAC" + kFooter);
-  EXPECT_EQ(convert("end \xE2\x82"), kHeader + "end " + fffd + kFooter);
+  EXPECT_EQ(convert("\xEF\xBB\xBF" "end \xE2\x82"), kHeader + "end " + fffd + kFooter);
 }
+
+TEST(TxtToHtmlTest, FallsBackToWindows1252WhenNotValidUtf8) {
+  // Windows-1252 bytes (é=0xE9, €=0x80, “=0x93, ”=0x94, —=0x97, undefined 0x81->U+FFFD).
+  const std::string fffd = "\xEF\xBF\xBD";
+  EXPECT_EQ(convert("caf\xE9 \x80 \x93hi\x94 \x97 \x81"),
+            kHeader + "caf\xC3\xA9 \xE2\x82\xAC \xE2\x80\x9Chi\xE2\x80\x9D \xE2\x80\x94 " + fffd + kFooter);
+
+  // Pure ASCII first 8 KB chunk followed by Windows-1252 in the second chunk.
+  std::string lateWin1252(8200, 'a');
+  lateWin1252 += "caf\xE9";
+  const std::string html = convert(lateWin1252);
+  EXPECT_NE(html.find("acaf\xC3\xA9" + kFooter), std::string::npos);
+}
+
+TEST(TxtToHtmlTest, DecodesUtf16LeAndBeWithBom) {
+  auto encodeUtf16 = [](const std::initializer_list<uint16_t> units, const bool littleEndian) {
+    std::string bytes;
+    bytes.push_back(static_cast<char>(littleEndian ? 0xFF : 0xFE));
+    bytes.push_back(static_cast<char>(littleEndian ? 0xFE : 0xFF));
+    for (const uint16_t u : units) {
+      if (littleEndian) {
+        bytes.push_back(static_cast<char>(u & 0xFF));
+        bytes.push_back(static_cast<char>(u >> 8));
+      } else {
+        bytes.push_back(static_cast<char>(u >> 8));
+        bytes.push_back(static_cast<char>(u & 0xFF));
+      }
+    }
+    return bytes;
+  };
+
+  // "café <中>\r\n😀" with surrogate pair (0xD83D, 0xDE00) -> U+1F600.
+  const std::initializer_list<uint16_t> sample = {'c', 'a', 'f', 0x00E9, ' ', '<', 0x4E2D, '>', '\r', '\n', 0xD83D,
+                                                  0xDE00};
+  const std::string expected = kHeader + "caf\xC3\xA9 &lt;\xE4\xB8\xAD&gt;<br />\xF0\x9F\x98\x80" + kFooter;
+  EXPECT_EQ(convert(encodeUtf16(sample, true)), expected);
+  EXPECT_EQ(convert(encodeUtf16(sample, false)), expected);
+
+  // Unpaired surrogates and odd trailing byte become U+FFFD.
+  std::string malformed = encodeUtf16({0xD83D, 'A', 0xDC00}, true);
+  malformed.push_back(0x42);
+  EXPECT_EQ(convert(malformed), kHeader + "\xEF\xBF\xBD" "A\xEF\xBF\xBD\xEF\xBF\xBD" + kFooter);
+
+  // UTF-16 LE surrogate pair split across the 8192-byte read boundary.
+  std::string longLe;
+  longLe.push_back(static_cast<char>(0xFF));
+  longLe.push_back(static_cast<char>(0xFE));
+  for (int i = 0; i < 4094; ++i) {
+    longLe.push_back('a');
+    longLe.push_back(0);
+  }
+  // Offset 8190..8193: high surrogate (0xD83D) at 8190-8191, low surrogate (0xDE00) at 8192-8193.
+  longLe.push_back(static_cast<char>(0x3D));
+  longLe.push_back(static_cast<char>(0xD8));
+  longLe.push_back(static_cast<char>(0x00));
+  longLe.push_back(static_cast<char>(0xDE));
+  const std::string html = convert(longLe);
+  EXPECT_NE(html.find("a\xF0\x9F\x98\x80" + kFooter), std::string::npos);
+  EXPECT_EQ(html.find("\xEF\xBF\xBD"), std::string::npos);
+}
+
+TEST(TxtToHtmlTest, HandlesEmptyInput) { EXPECT_EQ(convert(""), kHeader + kFooter); }
 
 TEST(TxtToHtmlTest, KeepsSequencesSplitAcrossReads) {
   // The streamer reads 8 KB at a time; put a euro sign across the boundary.

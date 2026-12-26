@@ -142,8 +142,8 @@ bool Txt::validateCache(const std::string& filepath, const std::string& cachePat
     }
   }
 
-  // 2. Check if source file size changed
-  if (valid && cachedSize > 0) {
+  // 2. Check if source file size changed (including 0-byte files later populated)
+  if (valid) {
     HalFile rawFile;
     if (Storage.openFileForRead("TXT", filepath, rawFile)) {
       if (rawFile.size() != cachedSize) {

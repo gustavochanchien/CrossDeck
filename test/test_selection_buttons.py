@@ -97,6 +97,18 @@ int main() {
   RenderLock::busy = false;
   poll(600, 0, 0);
   assert(activity.selected == 23 && activity.pendingButtonCount == 0);
+  // Remote NavNext / NavPrevious (without Screen* direction) map to horizontal cursor movement.
+  poll(700, Input::INPUT_NEXT, 0);
+  assert(activity.selected == 24);
+  poll(750, Input::INPUT_PREVIOUS, 0);
+  assert(activity.selected == 23);
+  // Physical ScreenUp + NavPrevious must not also inject INPUT_LEFT.
+  {
+    MappedInputManager phys;
+    phys.pressed = Input::INPUT_UP | Input::INPUT_PREVIOUS;
+    const uint8_t edges = Input::buttonEdges(phys);
+    assert((edges & Input::INPUT_UP) && !(edges & Input::INPUT_LEFT));
+  }
 }
 """
 # Exercise the empty selector's production popup path, including dismissal without a callback.

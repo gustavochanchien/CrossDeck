@@ -27,6 +27,7 @@
 #include "fontIds.h"
 #include "util/BookCacheUtils.h"
 #include "util/BookPathUtils.h"
+#include "util/BookmarkFile.h"
 #include "util/BookmarkUtil.h"
 #include "util/BoundedFileList.h"
 #include "util/FileBrowserSafety.h"
@@ -112,7 +113,7 @@ bool relocateBookFile(const std::string& oldPath, const std::string& newPath) {
   const std::string oldCachePath = getBookCachePath(oldPath, oldPath);
   const std::string newCachePath = getBookCachePath(newPath, oldPath);
   const bool hasBookmarks = FsHelpers::hasReflowableBookExtension(oldPath);
-  const std::string oldBookmarkPath = hasBookmarks ? BookmarkUtil::getBookmarkPath(oldPath) : "";
+  const std::string oldBookmarkPath = hasBookmarks ? BookmarkFile::existingPath(oldPath) : "";
   const std::string newBookmarkPath = hasBookmarks ? BookmarkUtil::getBookmarkPath(newPath) : "";
   bool cacheMoved = false;
   bool bookmarksMoved = false;

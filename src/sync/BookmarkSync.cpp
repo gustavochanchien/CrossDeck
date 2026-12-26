@@ -21,7 +21,7 @@ constexpr size_t PAGE_SIZE = 10;
 constexpr size_t MAX_XPATH_LENGTH = 512;  // server limit
 // Bound what a remote list can add: the reader keeps the list in RAM, and the
 // bookmark file must stay under the 50,000 bytes the storage layer reads back.
-constexpr size_t MAX_BOOKMARKS = 128;
+constexpr size_t MAX_BOOKMARKS = BookmarkFile::MAX_BOOKMARKS;
 // Leaves room for every bookmark to receive a full-length name from the server later.
 constexpr size_t MAX_LIST_BYTES = 24 * 1024;
 // Upper bounds on pagination so a misbehaving server returning `more: true`
@@ -181,7 +181,7 @@ bool bookmarkSync::run(SyncRequest& sync, const std::string& bookPath, const std
   std::vector<BookmarkEntry> bookmarks;
   BookmarkFile::SyncState state;
   if (!BookmarkFile::load(bookPath, bookmarks, &state) &&
-      Storage.exists(BookmarkUtil::getBookmarkPath(bookPath).c_str())) {
+      Storage.exists(BookmarkFile::existingPath(bookPath).c_str())) {
     // An unreadable file is not an empty list: saving the server's list over it would drop local bookmarks.
     LOG_ERR("BKS", "Bookmark file unreadable; sync skipped");
     return false;
