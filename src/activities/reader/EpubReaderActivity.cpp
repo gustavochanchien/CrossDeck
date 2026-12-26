@@ -43,6 +43,9 @@
 #include "EpubReaderPercentSelectionActivity.h"
 #include "EpubReaderUtils.h"
 #include "FavoriteBooksStore.h"
+#if FREEINK_CAP_FRONTLIGHT
+#include "FrontlightEdgeSwipeHelper.h"
+#endif
 #include "KOReaderCredentialStore.h"
 #include "KOReaderSyncActivity.h"
 #include "MappedInputManager.h"
@@ -934,6 +937,9 @@ void EpubReaderActivity::loop() {
   // open, so the timer must neither flip the page under it nor eat the panel's next
   // Confirm/Back release.
   if (overlay != Overlay::None) {
+#if FREEINK_CAP_FRONTLIGHT
+    frontlightEdgeSwipe.reset();
+#endif
     if (usesToolbarMenu()) {
       // Hold the interval at zero elapsed so closing the panel starts a fresh one.
       lastPageTurnTime = millis();
@@ -947,6 +953,20 @@ void EpubReaderActivity::loop() {
     requestUpdate();
     return;
   }
+
+#if FREEINK_CAP_FRONTLIGHT
+  {
+    bool edgeUpdate = false;
+    const bool edgeHandled = frontlightedge::handleReaderLoop(
+        frontlightEdgeSwipe, frontlightEdgeFeedback, renderer, mappedInput,
+        !atEndOfBook && SETTINGS.touchReaderControls, millis(), edgeUpdate);
+    if (edgeUpdate) requestUpdate();
+    if (edgeHandled) {
+      touchWordGuard.reset();
+      return;
+    }
+  }
+#endif
 
   int selectionX = 0;
   int selectionY = 0;
@@ -2339,6 +2359,10 @@ void EpubReaderActivity::renderBook() {
   if (showClippingMessage) {
     GUI.drawPopup(renderer, I18N.get(clippingMessage));
   }
+
+#if FREEINK_CAP_FRONTLIGHT
+  frontlightedge::drawReaderFeedback(renderer, frontlightEdgeFeedback);
+#endif
 
   pageBufferStale = false;  // the page is back in the framebuffer
 
@@ -3795,11 +3819,19 @@ void EpubReaderActivity::restoreSavedPosition() {
 }
 
 void EpubReaderActivity::onExit() {
+#if FREEINK_CAP_FRONTLIGHT
+  frontlightEdgeSwipe.reset();
+  frontlightEdgeFeedback.clear();
+#endif
   flushProgress();
   ReaderActivity::onExit();
 }
 
 void EpubReaderActivity::prepareForSleep() {
+#if FREEINK_CAP_FRONTLIGHT
+  frontlightEdgeSwipe.reset();
+  frontlightEdgeFeedback.clear();
+#endif
   flushProgress();
   ReaderActivity::prepareForSleep();
   if (!epub || !KOREADER_STORE.getSyncOnSleep() || !KOREADER_STORE.hasCredentials()) return;

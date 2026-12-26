@@ -10,6 +10,9 @@
 #include <algorithm>
 
 #include "CrossPointSettings.h"
+#if FREEINK_CAP_FRONTLIGHT
+#include "FrontlightEdgeSwipeHelper.h"
+#endif
 #include "ProgressFile.h"
 #include "ReaderActivity.h"
 #include "ReaderUtils.h"
@@ -69,6 +72,19 @@ bool XtcReaderActivity::handleFormatInput() {
   if (!xtc) {
     return false;
   }
+
+#if FREEINK_CAP_FRONTLIGHT
+  {
+    bool edgeUpdate = false;
+    const bool edgeHandled = frontlightedge::handleReaderLoop(
+        frontlightEdgeSwipe, frontlightEdgeFeedback, renderer, mappedInput,
+        !isAtEndOfBook() && SETTINGS.touchReaderControls, millis(), edgeUpdate);
+    if (edgeUpdate) requestUpdate();
+    if (edgeHandled) {
+      return true;
+    }
+  }
+#endif
 
   // When zoomed in (2x), Back exits zoom cleanly back to normal 1x reading instead of leaving the book.
   if (zoomState.zoomed && mappedInput.wasReleased(MappedInputManager::Button::Back)) {
@@ -264,6 +280,9 @@ void XtcReaderActivity::renderBook() {
   }
 
   renderPage();
+#if FREEINK_CAP_FRONTLIGHT
+  frontlightedge::drawReaderFeedback(renderer, frontlightEdgeFeedback);
+#endif
   dwell.pageShown(millis());
   const uint32_t total = xtc->getPageCount();
   const uint32_t clampedPage = (total > 0 && currentPage >= total) ? total - 1 : currentPage;
@@ -957,11 +976,19 @@ bool XtcReaderActivity::onReturnFromEndOfBook() {
 }
 
 void XtcReaderActivity::onExit() {
+#if FREEINK_CAP_FRONTLIGHT
+  frontlightEdgeSwipe.reset();
+  frontlightEdgeFeedback.clear();
+#endif
   flushProgress();
   ReaderActivity::onExit();
 }
 
 void XtcReaderActivity::prepareForSleep() {
+#if FREEINK_CAP_FRONTLIGHT
+  frontlightEdgeSwipe.reset();
+  frontlightEdgeFeedback.clear();
+#endif
   flushProgress();
   ReaderActivity::prepareForSleep();
 }

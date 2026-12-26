@@ -1,5 +1,6 @@
 #pragma once
 
+#include <BoardConfig.h>
 #include <Epub.h>
 #include <Epub/FootnoteEntry.h>
 #include <Epub/PageLink.h>
@@ -21,6 +22,9 @@
 #include "ReaderActivity.h"
 #include "ReaderToolbarUi.h"
 #include "TouchWordGuard.h"
+#if FREEINK_CAP_FRONTLIGHT
+#include "FrontlightEdgeSwipe.h"
+#endif
 #include "components/OptionPopup.h"
 
 class EpubReaderActivity final : public ReaderActivity {
@@ -143,6 +147,10 @@ class EpubReaderActivity final : public ReaderActivity {
 
   readerprogress::ProgressDebouncer progressDebouncer;
   touchword::DeliberateHoldGuard touchWordGuard;
+#if FREEINK_CAP_FRONTLIGHT
+  frontlightedge::Controller frontlightEdgeSwipe;
+  frontlightedge::FeedbackState frontlightEdgeFeedback;
+#endif
   // Chapter title shown in the status bar, cached per spine item.
   mutable int statusTitleSpine = -1;
   mutable std::string statusTitle;
