@@ -110,7 +110,12 @@ namespace textsettings {
 """ + preview_caption + r"""
 }
 struct UiTabListActivity {
-  struct { bool touch = false; bool hasTouch() const { return touch; } } mappedInput;
+  struct {
+    bool touch = false;
+    bool edgeSideButtons = false;
+    bool hasTouch() const { return touch; }
+    bool hasEdgeSideButtons() const { return edgeSideButtons; }
+  } mappedInput;
   int tabPillMaxPad = 0, selected = 0;
   int tabCount() const { return 4; }
   const char* tabLabel(int index) const {
@@ -209,7 +214,14 @@ void checkLayout(const BoardConfig::BoardProfile& profile, GfxRenderer::Orientat
   activity.renderer.panelWidth = profile.displayWidth;
   activity.renderer.panelHeight = profile.displayHeight;
   activity.renderer.orientation = orientation;
+  const bool edgeSides = profile.board == BoardConfig::Board::XteinkX3 ||
+                         profile.board == BoardConfig::Board::XteinkX3Uc8279 ||
+                         profile.board == BoardConfig::Board::XteinkX4Pro ||
+                         profile.board == BoardConfig::Board::XteinkX4Classic;
   activity.mappedInput.touch = touch;
+  activity.mappedInput.edgeSideButtons = edgeSides;
+  const int expectedSideHintInset =
+      (!touch && BoardConfig::hasHorizontalKeys() && edgeSides) ? (metrics.sideButtonHintsWidth + 4) : 0;
   const int width = activity.renderer.getScreenWidth();
   const int height = activity.renderer.getScreenHeight();
   int top, right, bottom, left;
@@ -220,7 +232,8 @@ void checkLayout(const BoardConfig::BoardProfile& profile, GfxRenderer::Orientat
   activity.enterGeometry();
   activity.drawChrome();
   const Rect preview = activity.renderer.preview;
-  assert(preview.x == safe.x && preview.width == safe.width);
+  assert(preview.x == safe.x + expectedSideHintInset &&
+         preview.width == safe.width - 2 * expectedSideHintInset);
   assert(preview.y == safe.y + metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing);
   assert(preview.y + preview.height <= safe.y + safe.height);
   assert(activity.renderer.header.x + bezel.left == safe.x);
@@ -283,11 +296,14 @@ void checkLayout(const BoardConfig::BoardProfile& profile, GfxRenderer::Orientat
     activity.buildRows(screen);
     assert(!target.textRects.empty());
     for (const auto& rect : target.textRects) {
-      assert(rect.x >= safe.x && rect.right() <= safe.x + safe.width);
+      assert(rect.x >= safe.x + expectedSideHintInset &&
+             rect.right() <= safe.x + safe.width - expectedSideHintInset);
       assert(rect.y >= content.y && rect.bottom() <= content.bottom());
     }
-    assert(std::any_of(target.fills.begin(), target.fills.end(), [safe, content, theme](fui::Rect rect) {
-      return rect.width == theme.listScrollWidth && rect.x >= safe.x && rect.right() <= safe.x + safe.width &&
+    assert(std::any_of(target.fills.begin(), target.fills.end(),
+                       [safe, content, theme, expectedSideHintInset](fui::Rect rect) {
+      return rect.width == theme.listScrollWidth && rect.x >= safe.x + expectedSideHintInset &&
+             rect.right() <= safe.x + safe.width - expectedSideHintInset &&
              rect.y == content.y && rect.bottom() == content.bottom();
     }));
   }
@@ -301,6 +317,10 @@ void checkStyleRowsFit(const BoardConfig::BoardProfile& profile, GfxRenderer::Or
   activity.renderer.panelWidth = profile.displayWidth;
   activity.renderer.panelHeight = profile.displayHeight;
   activity.renderer.orientation = orientation;
+  activity.mappedInput.edgeSideButtons = profile.board == BoardConfig::Board::XteinkX3 ||
+                                         profile.board == BoardConfig::Board::XteinkX3Uc8279 ||
+                                         profile.board == BoardConfig::Board::XteinkX4Pro ||
+                                         profile.board == BoardConfig::Board::XteinkX4Classic;
   activity.enterGeometry();
   const char* labels[] = {""" + style_labels + r"""};
   for (const char* label : labels) {

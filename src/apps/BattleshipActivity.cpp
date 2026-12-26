@@ -400,8 +400,7 @@ void BattleshipActivity::render(RenderLock&&) {
   const int h = renderer.getScreenHeight();
 
   if (screen == Screen::PassHandoff || screen == Screen::WaitPeerReady) {
-    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, w, metrics.headerHeight}, "Battleship",
-                   screen == Screen::WaitPeerReady ? "ESP-NOW P2P" : "Pass & Play");
+    p2p::drawGameHeader(renderer, "Battleship", screen == Screen::WaitPeerReady ? "ESP-NOW P2P" : "Pass & Play");
     renderer.drawRoundedRect(38, h / 2 - 80, w - 76, 150, 2, 10, true);
     if (screen == Screen::WaitPeerReady) {
       renderer.drawCenteredText(UI_12_FONT_ID, h / 2 - 34, "Fleet Deployed!", true, EpdFontFamily::BOLD);
@@ -428,7 +427,7 @@ void BattleshipActivity::render(RenderLock&&) {
     char sub[40];
     if (playMode == p2p::PlayMode::PassAndPlay) std::snprintf(sub, sizeof(sub), "Player %d Fleet", deployPlayer + 1);
     else std::snprintf(sub, sizeof(sub), "Your Fleet (5 ships)");
-    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, w, metrics.headerHeight}, "Battleship", sub);
+    p2p::drawGameHeader(renderer, "Battleship", sub);
 
     const int cell = 44;
     const int gsz = cell * battleship::SIZE;
@@ -467,7 +466,7 @@ void BattleshipActivity::render(RenderLock&&) {
 
   char sub[48];
   std::snprintf(sub, sizeof(sub), "You: %d/5  ·  Enemy: %d/5", myShips, enemyShips);
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, w, metrics.headerHeight}, "Battleship", sub);
+  p2p::drawGameHeader(renderer, "Battleship", sub);
 
   // Enemy Radar (42px cells = 336x336)
   const int cell = 42;

@@ -3,6 +3,7 @@
 #include <GfxRenderer.h>
 
 #include <cstdio>
+#include <string>
 
 #include "MappedInputManager.h"
 #include "P2pLink.h"
@@ -12,13 +13,30 @@
 
 namespace p2p {
 
+void drawGameHeader(GfxRenderer& renderer, const char* title, const char* subtitle) {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int w = renderer.getScreenWidth();
+  const Rect content = UITheme::getContentArea(renderer);
+  const int innerW = content.width - 2 * metrics.headerSidePadding;
+  const int titleW = title ? renderer.getTextWidth(UI_12_FONT_ID, title, EpdFontFamily::BOLD) : 0;
+  const bool centered = metrics.headerTitleAlign == 1;
+  const int maxSubW = centered ? ((innerW - titleW) / 2 - 10) : (innerW - titleW - 10);
+  std::string fittedSub;
+  const char* subPtr = nullptr;
+  if (subtitle && subtitle[0] != '\0' && maxSubW > 0) {
+    fittedSub = renderer.truncatedText(SMALL_FONT_ID, subtitle, maxSubW);
+    if (!fittedSub.empty()) subPtr = fittedSub.c_str();
+  }
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, w, metrics.headerHeight}, title, subPtr);
+}
+
 void drawModePickerScreen(GfxRenderer& renderer, const MappedInputManager& mappedInput, const char* title,
                           const char* subtitle, const int selectedIdx) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const int w = renderer.getScreenWidth();
   const int h = renderer.getScreenHeight();
 
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, w, metrics.headerHeight}, title, subtitle);
+  drawGameHeader(renderer, title, subtitle);
 
   static constexpr const char* kTitles[3] = {
       "Solo vs CPU",
@@ -55,11 +73,10 @@ void drawModePickerScreen(GfxRenderer& renderer, const MappedInputManager& mappe
 
 void drawP2pLobbyScreen(GfxRenderer& renderer, const MappedInputManager& mappedInput, const char* title,
                         const P2pLink& link) {
-  const auto& metrics = UITheme::getInstance().getMetrics();
   const int w = renderer.getScreenWidth();
   const int h = renderer.getScreenHeight();
 
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, w, metrics.headerHeight}, title, "ESP-NOW P2P");
+  drawGameHeader(renderer, title, "ESP-NOW P2P");
 
   char selfId[16];
   link.formatSelfShort(selfId, sizeof(selfId));
