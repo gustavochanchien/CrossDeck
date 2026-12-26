@@ -1,32 +1,68 @@
 # Webserver Endpoints
 
 This document describes the HTTP, WebSocket, WebDAV, and discovery endpoints
-available while CrossPoint Reader is in File Transfer or Calibre Wireless mode.
+available while CrossDeck is in File Transfer (Join a Network / Create Hotspot)
+or Calibre Wireless mode.
 
 - HTTP server: port 80
 - WebSocket upload server: port 81
 - UDP discovery listener: port 8134
 - WebDAV: port 80, handled by the same HTTP server
 
-Examples use `crosspoint.local`. If mDNS does not resolve on your network, use
-the IP address shown on the device screen.
+Examples use `crosspoint.local` (or `crossdeck.local`). If mDNS does not resolve
+on your network, use the IP address shown on the device screen (for example
+`192.168.4.1` in Hotspot mode).
 
-## HTTP Pages
+## Security & Request Guards
+
+Wildcard CORS (`Access-Control-Allow-Origin: *`) is disabled. Before any route,
+multipart upload, or WebDAV write runs, the server enforces:
+
+- **Host allow-list (anti-DNS-rebinding):** Requests must target the device's
+  active IP, `crosspoint.local`, `crossdeck.local`, the device mDNS hostname, or
+  `localhost`/`127.0.0.1`/`[::1]`.
+- **Origin / Referer / Fetch-Metadata CSRF protection:** Cross-origin or
+  cross-site mutations (`POST`/`PUT`/`DELETE`/WebDAV) and cross-site `/api/*`,
+  `/download`, and `/plugin` reads are rejected with `403`. Top-level `GET`
+  page navigations (such as opening `/` or `/send`) remain allowed.
+- **WebSocket handshake validation (port 81):** The server validates `Host`,
+  `Origin`, `Sec-Fetch-Site`, and `Sec-Fetch-Mode` headers on connection.
+- **Protected paths:** Credential stores and internal directories
+  (`/.crosspoint/*`, `/.crossink/qr_wallet.json`,
+  `/.crossink/freebooks/config.json`, `/.crossink/app/*`,
+  `System Volume Information`, `XTCache`) cannot be downloaded, uploaded,
+  renamed, moved, deleted, or overwritten through the file or WebDAV endpoints.
+
+## HTTP Pages & Static Assets
+
+All routes are registered in `CrossPointWebServer::RouteHandler` (plus
+`CompanionAppRequestHandler` for `/app/*` and `WebDAVHandler` for WebDAV
+methods).
 
 | Method | Path | Purpose |
 |--------|------|---------|
-| `GET` | `/` | Home/status page |
-| `GET` | `/files` | File manager page |
-| `GET` | `/settings` | Web settings page |
-| `GET` | `/fonts` | SD-card font manager page |
-| `GET` | `/plugins` | Plugins page (web settings of SD-card plugins) |
-| `GET` | `/js/jszip.min.js` | JavaScript asset used by the file manager |
-| `GET` | `/js/epub-optimizer.js` | File manager EPUB optimizer, loaded with JSZip only when needed |
-| `GET` | `/js/plugin-host.js` | Browser plugin host shared by the Plugins, File Manager, and `/plugins-run` pages |
+| `GET` | `/` | Serves the on-device Companion PWA (`/.crossink/app/index.html`) when installed; otherwise falls back to the built-in portal (`HomePage.html`) |
+| `GET` | `/legacy` | Always serves the built-in flash-resident portal home/status page (`HomePage.html`) |
+| `GET` | `/send` | Serves the on-device Companion PWA index (or installation instructions with a link to `/legacy` if not installed on SD) |
+| `GET` | `/manifest.json` | Companion PWA web app manifest from `/.crossink/app/manifest.json` |
+| `GET` | `/apple-touch-icon.png` | Companion PWA touch icon from `/.crossink/app/apple-touch-icon.png` |
+| `GET`, `HEAD` | `/app/*` | Companion PWA static assets from `/.crossink/app/<path>` (transparent `.gz` fallback) |
+| `GET` | `/files` | Built-in File Manager page |
+| `GET` | `/settings` | Built-in Web Settings page |
+| `GET` | `/fonts` | Built-in SD-card Font Manager page |
+| `GET` | `/plugins` | Built-in Plugins page (web settings of SD-card plugins) |
+| `GET` | `/plugins-run` | Headless plugin job executor page |
+| `GET` | `/js/jszip.min.js` | JavaScript asset used by the File Manager |
+| `GET` | `/js/epub-optimizer.js` | File Manager EPUB optimizer, loaded with JSZip only when needed |
+| `GET` | `/js/plugin-host.js` | Browser plugin host shared by `/plugins`, `/files`, and `/plugins-run` |
+| `GET` | `/assets/web.css` | Shared stylesheet for the built-in portal pages |
+| `GET` | `/assets/icons.svg` | Shared SVG icon sprite for the built-in portal pages |
+| `GET` | `/assets/crosspoint-icon.svg` | Portal icon / favicon SVG |
 
-HTML page responses, including `304 Not Modified`, set the cookie `cpPlugins=1` while
-plugins are enabled and `cpPlugins=0` otherwise. The page header uses it to hide the
-Plugins link.
+Built-in HTML page responses, including `304 Not Modified`, set the cookie
+`cpPlugins=1; Path=/; SameSite=Strict` while plugins are enabled and
+`cpPlugins=0; Path=/; SameSite=Strict` otherwise. The page header uses it to
+hide the Plugins link.
 
 ## Device Status
 
@@ -40,34 +76,66 @@ Response:
 
 ```json
 {
-  "version": "1.0.0",
+  "version": "2.1.0",
   "firmwareFamily": "crosspoint",
   "pluginApi": 1,
-  "pluginCapabilities": "catalog.lists,catalog.notices,catalog.bundle_install,catalog.version_tracking,catalog.compatibility,catalog.item_details,catalog.encoded_item_fields,catalog.list_index_mapping",
+  "pluginCapabilities": "catalog.lists,catalog.notices,catalog.bundle_install,catalog.version_tracking,catalog.compatibility,catalog.item_details,catalog.encoded_item_fields,catalog.list_index_mapping,catalog.list_requirements,catalog.server_paths",
   "ip": "192.168.1.100",
   "mode": "STA",
   "rssi": -45,
   "freeHeap": 123456,
   "uptime": 3600,
   "embeddedFonts": false,
-  "device": "X4"
+  "device": "X3",
+  "serial": "Not found",
+  "screenWidth": 528,
+  "screenHeight": 792,
+  "wsPort": 81,
+  "companionApp": true,
+  "sdTotalBytes": 31914983424,
+  "sdUsedBytes": 2147483648,
+  "ankiDecks": 2,
+  "ankiDue": 14,
+  "ankiNew": 20,
+  "ankiDoneToday": 8,
+  "ankiDailyGoal": 30,
+  "ankiStreak": 4,
+  "weatherEnabled": false,
+  "weatherLocation": "",
+  "weatherFreshness": 0
 }
 ```
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `version` | string | Firmware version |
-| `firmwareFamily` | string | Stable compatibility family; stock CrossPoint uses `crosspoint` |
-| `pluginApi` | number | Numeric plugin API level used for catalog compatibility |
-| `pluginCapabilities` | string | Comma-separated firmware capabilities used for catalog compatibility |
-| `ip` | string | Device IP address |
+| `version` | string | Firmware version (`CROSSPOINT_VERSION`) |
+| `firmwareFamily` | string | Stable compatibility family (`"crosspoint"`) |
+| `pluginApi` | number | Numeric plugin API level used for catalog compatibility (`1`) |
+| `pluginCapabilities` | string | Comma-separated firmware plugin capabilities advertised by `firmwareidentity::PLUGIN_CAPABILITIES` |
+| `ip` | string | Device IP address (STA IP or AP IP) |
 | `mode` | string | `"STA"` for joined Wi-Fi or `"AP"` for hotspot mode |
 | `rssi` | number | Wi-Fi RSSI in dBm; `0` in AP mode |
-| `freeHeap` | number | Free heap in bytes |
+| `freeHeap` | number | Free internal heap in bytes |
 | `uptime` | number | Seconds since boot |
-| `embeddedFonts` | boolean | `true` when the firmware can render TrueType/OpenType fonts embedded in EPUBs (PSRAM boards); the EPUB optimizer then keeps the embedded fonts the device can load |
-| `deviceId` | string | With `?plugin=<name>`: 64 hex chars, stable per device and plugin (SHA-256 of an on-device NVS secret and the name); omitted if NVS is unavailable |
-| `device` | string | `"X3"` or `"X4"` hardware detection |
+| `embeddedFonts` | boolean | `true` when the firmware can render TrueType/OpenType fonts embedded in EPUBs (PSRAM boards); the EPUB optimizer then keeps embedded fonts the device can load |
+| `deviceId` | string | Optional; present only with `?plugin=<name>` (max 64 chars) when NVS device secret is available — 64 hex chars (`SHA-256(secret \|\| lower(name))`), stable per device and plugin |
+| `device` | string | `"X3"` or `"X4"` on Xteink C3 builds, or `BoardConfig::ACTIVE.name` on other boards |
+| `serial` | string | Factory serial string from eFuse `USER_DATA` (C3/S3), or `"Not found"` |
+| `screenWidth` | number | Portrait panel width (`min(displayWidth, displayHeight)`) in pixels |
+| `screenHeight` | number | Portrait panel height (`max(displayWidth, displayHeight)`) in pixels |
+| `wsPort` | number | WebSocket upload server port (`81`) |
+| `companionApp` | boolean | `true` when `/.crossink/app/index.html` (or `.gz`) is present on the SD card |
+| `sdTotalBytes` | number | Total SD card capacity in bytes |
+| `sdUsedBytes` | number | Optional; cached SD card used bytes (omitted if SD usage scan failed) |
+| `ankiDecks` | number | Number of loaded Anki decks |
+| `ankiDue` | number | Total due Anki cards across decks |
+| `ankiNew` | number | Total new Anki cards across decks |
+| `ankiDoneToday` | number | Anki reviews completed today |
+| `ankiDailyGoal` | number | Configured daily Anki review goal |
+| `ankiStreak` | number | Current Anki study streak in days |
+| `weatherEnabled` | boolean | `true` when opt-in Weather is enabled in **Settings → Connectivity → Weather** |
+| `weatherLocation` | string | Cached weather location name when weather is enabled, or `""` when disabled/unset |
+| `weatherFreshness` | number | Weather cache freshness enum (`0` when disabled or uncached) |
 
 ## File Management
 
@@ -97,9 +165,10 @@ Response:
 Hidden dotfiles are omitted unless the device setting `showHiddenFiles` is
 enabled. `System Volume Information` and `XTCache` are always hidden/protected.
 
-The saved-credential stores (`/.crosspoint/wifi.json`, `opds.json`,
-`koreader.json`) can never be downloaded, uploaded, renamed, moved, deleted or
-written by a plugin over the network, however the path is spelled.
+The saved-credential stores (`/.crosspoint/*`, `/.crossink/qr_wallet.json`,
+`/.crossink/freebooks/config.json`) and on-device Companion PWA directory
+(`/.crossink/app/*`) can never be downloaded, uploaded, renamed, moved, deleted,
+or written over the network, however the path is spelled.
 
 ### `GET /download`
 
@@ -554,28 +623,191 @@ The final field is the WebSocket upload port.
 
 ### Access Point Mode (AP)
 
-- Device creates an open hotspot named `CrossPoint-Reader`.
-- The device shows a Wi-Fi QR code and URL QR code.
+- Device creates a **WPA2-protected** hotspot named `CrossDeck-<id>` (where
+  `<id>` is a random suffix created on first use and editable in **Settings →
+  Connectivity → Hotspot Name**).
+- A random 12-character passphrase is generated per session using hardware RNG
+  (`esp_fill_random`) and displayed on screen alongside a `WIFI:T:WPA;...` QR
+  code and URL QR code.
 - The fallback IP is typically `192.168.4.1`.
 - `/api/status` returns `"mode": "AP"` and `"rssi": 0`.
 - The hotspot's DNS answers every name with the device's IP. A `GET` or `HEAD`
-  request whose `Host` is any other domain name (not an IP address, a `.local`
-  name or a single-label name such as `crosspoint`) gets
-  `302 Location: http://<AP IP>/`, so phones and computers can open the home
-  page as a captive portal. Other methods are not redirected.
+  request with no `Origin` header whose `Host` is a foreign domain name gets
+  `302 Location: http://<AP IP>/`, so phones and computers can open the portal
+  as a captive portal. Other methods are not redirected.
 
 ### Calibre Wireless
 
 Calibre Wireless starts the same web server in STA mode and displays setup
 instructions plus WebSocket upload progress on the device screen.
 
+## CrossDeck Personal Hub & Companion APIs
+
+These endpoints power the Companion PWA and Personal Hub features (Weather,
+Time sync, Anki, WASM Apps, Daily Quotes, QR Wallet, and To-Do List).
+
+### Weather & Time
+
+#### `GET /api/weather`
+
+Returns the opt-in weather toggle state (`enabled`), cached 14-day forecast
+fields (when enabled and cached), `freshness`, and `cacheAgeDays`.
+
+#### `POST /api/weather`
+
+Saves a canonical Open-Meteo / Companion weather payload (max 16 KB JSON) to
+`/.crossink/weather.json`. Returns `403` when Weather is disabled in
+**Settings → Connectivity → Weather**. Passing `"refreshNow": true` in STA mode
+also triggers a home Wi-Fi weather refresh. Response:
+`{"ok":true,"days":N,"location":"..."}`.
+
+#### `POST /api/time`
+
+Sets the device RTC UTC epoch and optional timezone offset. Body (max 1 KB JSON):
+
+```json
+{"epoch": 1767225600, "utcOffsetMin": -300}
+```
+
+`epoch` is validated against the firmware's trusted-time floor (`400` if
+implausible). Response: `{"ok":true}`.
+
+### Anki Flashcards
+
+#### `GET /api/anki/decks`
+
+Syncs any newly dropped files in `/flashcards`, then returns study `stats`
+(`doneToday`, `dailyGoal`, `streakDays`, `lastStudyDay`, `totalReviews`,
+`activeDeckId`, `activeDeckName`) and the `decks` array (`id`, `name`, `total`,
+`due`, `newCount`).
+
+#### `POST /api/anki/deck`
+
+Uploads a deck payload (single request or chunked) as a raw text body (max 64 KB
+per chunk, 512 KB total deck size, 4,096 B max line length).
+
+Query parameters:
+
+| Parameter | Required | Default | Description |
+|-----------|----------|---------|-------------|
+| `id` | Yes, unless `name` is set | derived from `name` | Deck identifier (sanitized) |
+| `name` | Yes, unless `id` is set | `id` | Display name |
+| `append` | No | `0` | `1` appends to an in-progress chunked deck |
+| `finalize` | No | `1` when `append=0`, `0` when `append=1` | `1` finalizes the deck and returns counts (`total`, `due`, `newCount`, optional `skipped`) |
+
+#### `DELETE /api/anki/deck?id=<id>`
+
+Deletes the specified Anki deck. Response: `{"ok":true}`.
+
+#### `GET /api/anki/reviews`
+
+Streams the Anki review log (`application/x-ndjson`), or an empty body if none
+exists yet.
+
+#### `DELETE /api/anki/reviews`
+
+Clears the Anki review log. Response: `{"ok":true}`.
+
+#### `POST /api/anki/stats`
+
+Updates Anki study settings. Body (max 1 KB JSON): `{"dailyGoal": 30}` (clamped
+to `5..500`). Response: `{"ok":true}`.
+
+### Apps & WASM App Platform
+
+#### `GET /api/apps`
+
+Reloads the app registry and returns `wasmEnabled`, `maxWasmBytes` (`65536`),
+`activeWidget`, and the `apps` array (`id`, `name`, `subtitle`, `author`,
+`version`, `category`, `source` [`"native"` or `"wasm"`], `enabled`, `pinned`,
+`supportsWidget`, `wasmBytes`).
+
+#### `POST /api/apps/install`
+
+Installs a sandboxed `wasm3` app into `/.crossink/apps/<id>/`. Body (max 96 KB
+JSON) contains `wasmBase64` (8 B to 64 KB decoded WASM binary), `id`/`name`, and
+optional `manifest` object (or top-level `subtitle`, `author`, `version`,
+`category`, `entry`; max 4 KB serialized manifest). Built-in native app IDs
+cannot be overwritten (`400`). Response:
+`{"ok":true,"id":"...","name":"...","category":"...","wasmBytes":N,"wasmEnabled":true}`.
+
+#### `DELETE /api/apps?id=<id>`
+
+Uninstalls an installed WASM app (`400` for built-in native apps, `404` if not
+found). Response: `{"ok":true}`.
+
+#### `POST /api/apps/config`
+
+Updates app launcher/widget configuration. Body (max 2 KB JSON):
+`{"id":"<app-id>","enabled":true,"pinned":true,"movePinned":-1,"activeWidget":true}`
+(all fields except `id` are optional). Response: `{"ok":true}`.
+
+### Daily Quotes
+
+#### `GET /api/quotes`
+
+Returns `cadence`, `showOnSleep`, the `current` snippet (`valid`, `sourceLabel`,
+`sourceFile`, `title`, `body`, `attribution`, `index`, `totalEntries`), and the
+list of `/quotes` source `files` (`fileName`, `label`, `entryCount`, `enabled`).
+
+#### `POST /api/quotes/config`
+
+Updates Daily Quotes settings (`cadence`, `showOnSleep`, `enabledFiles` array of
+up to 32 safe filenames) and returns the updated `GET /api/quotes` payload.
+
+#### `POST /api/quotes/next`
+
+Advances to the next quote snippet and returns the updated `GET /api/quotes`
+payload.
+
+### QR Wallet
+
+#### `GET /api/qr`
+
+Lists saved QR Wallet items (`items`: `id`, `label`, `category`, `payload`,
+`pinned`). `WIFI:` passwords are always redacted as `P:[redacted]`.
+
+#### `POST /api/qr`
+
+Creates or updates a QR Wallet item (max 4 KB JSON). Accepts either an explicit
+`payload` (`{"id":"","label":"...","category":"link","payload":"https://...","pinned":false}`)
+or Wi-Fi helper fields (`{"ssid":"...","password":"...","auth":"WPA"}`). Returns
+`{"ok":true,"id":"...","label":"...","category":"...","payload":"..."}` with any
+Wi-Fi password redacted.
+
+#### `DELETE /api/qr?id=<id>`
+
+Deletes a QR Wallet item by ID. Response: `{"ok":true}` (`404` if not found).
+
+### To-Do List
+
+#### `GET /api/todos`
+
+Returns the To-Do list (`updatedAt`, `items` with `id`, `text`, `done`,
+`priority`, `updatedAt`, and optional `deleted` tombstones map).
+
+#### `POST /api/todos`
+
+Updates the To-Do list (max 16 KB JSON) and returns the updated `GET /api/todos`
+payload. Supports:
+
+- Full sync or replace: `{"updatedAt":...,"items":[...],"deleted":{...},"replace":false}`
+- Add item: `{"add":"Buy milk","priority":0}`
+- Toggle done: `{"toggleDone":"<id>"}`
+- Toggle priority: `{"togglePriority":"<id>"}`
+- Clear completed: `{"clearCompleted":true}`
+
+#### `DELETE /api/todos?id=<id>`
+
+Deletes a single To-Do item by ID. Response: `{"ok":true}` (`404` if not found).
+
 ## Plugin API
 
 Device capabilities for browser-side SD plugins (`plugin.js`). Plugins normally
 reach these through the plugin host wrappers in `/js/plugin-host.js`
 (`api.relay`, `api.crypto`, `api.fetchToSd`, `api.writeFile`); the raw
-contracts are below. Outbound TLS is encrypted but the peer is not verified
-(the transport ships no CA bundle).
+contracts are below. Outbound HTTPS verifies peer certificates against the
+firmware's embedded root CA bundle (`lib/TlsTrust/TlsTrust.cpp`).
 
 ### `GET /api/plugins`
 

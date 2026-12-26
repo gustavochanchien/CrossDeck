@@ -19,7 +19,8 @@ SDK.
 | Screen flow | `src/activities/Activity.h`, `src/activities/ActivityManager.{h,cpp}` | The activity stack, lifecycle, result callbacks, render scheduling, and top-level navigation factories. |
 | Reading | `src/activities/reader/ReaderActivity.h`, the matching `EpubReaderActivity`, `TxtReaderActivity`, or `XtcReaderActivity` | Reader UI, controls, progress, dictionary/clipping flows, and format dispatch. |
 | EPUB engine | `lib/Epub/Epub.{h,cpp}`, `lib/Epub/Epub/` | ZIP/OPF/HTML/CSS parsing, layout, page model, hyphenation, images, and SD cache serialization. |
-| UI and input | `src/components/UITheme.{h,cpp}`, `src/MappedInputManager.{h,cpp}`, `src/QuickActions.{h,cpp}` | App theme policy, logical buttons/gestures, shortcuts, and app-specific touch components. |
+| UI and input | `src/components/UITheme.{h,cpp}`, `src/MappedInputManager.{h,cpp}` | App theme policy, logical buttons/gestures, and app-specific touch components. |
+| Apps & Hub | `src/apps/AppRegistry.{h,cpp}`, `src/apps/AppDrawerActivity.{h,cpp}`, `src/apps/WasmAppActivity.{h,cpp}`, `src/components/HubHomeUi.{h,cpp}` | Deck Home, built-in native apps/games, ESP-NOW P2P games, and sandboxed `wasm3` SD-card apps. |
 | Hardware boundary | `lib/hal/` then `freeink-sdk/` | CrossPoint HAL wrappers; display, storage, input, power, and board drivers live in `freeink-sdk`. |
 | Network and transfers | `src/activities/network/`, `src/network/CrossPointWebServer.{h,cpp}` | Wi-Fi flow, web/WebDAV/WebSocket transfer, OTA, Calibre, Nearby, and USB Drive activities. |
 | Persistence | `lib/Serialization/`, `src/*Store.*`, `src/clippings/`, `docs/app-development.md` | Settings/session data plus per-feature SD stores (all update-persistent state lives on SD, never NVS/LittleFS); EPUB cache is a separate layout/cache concern. |
@@ -35,21 +36,24 @@ SDK.
 
 ### Directory And Generated-Asset Map
 
-- `src/activities/{boot_sleep,home,reader,settings,network,util}`: screen controllers grouped by user flow.
+- `src/activities/{boot_sleep,home,library,network,plugins,reader,settings,util}` and `src/activities/anki/`: screen controllers grouped by user flow.
+- `src/apps/`: built-in CrossDeck apps, solo & ESP-NOW P2P games, App Drawer/Manager, and the `wasm3` WASM app runtime.
 - `src/components/`: shared app UI, themes, touch helpers, and generated icon headers. `src/util/` holds app-domain helpers such as dictionaries, cache utilities, navigation, and string/layout helpers.
-- `lib/EpdFont`, `lib/GfxRenderer`, `lib/FsHelpers`, `lib/Memory`, `lib/I18n`, `lib/Serialization`, `lib/Txt`, and `lib/Xtc` are focused local libraries. Prefer extending the closest existing library over adding a cross-cutting helper.
+- `lib/EpdFont`, `lib/GfxRenderer`, `lib/FsHelpers`, `lib/Memory`, `lib/I18n`, `lib/Serialization`, `lib/TlsTrust`, `lib/Txt`, and `lib/Xtc` are focused local libraries. Prefer extending the closest existing library over adding a cross-cutting helper.
 - `freeink-sdk/` is a submodule providing the FreeInkUI, HAL-backed device drivers, board profiles, and network primitives. Check its pinned SHA with `git submodule status` before diagnosing or claiming an SDK integration.
-- `test/` is a native CMake/CTest suite with isolated target folders; `test/epubs-src/` contains fixture sources and `test/device/` contains device-oriented checks. `scripts/run_simulator_smoke_test.py` is the broad app-flow regression tripwire.
-- `web/templates/`, `web/pages/`, and `web/assets/` are the editable flash-served web portal sources. `flasher/` is the GitHub Pages Web Flasher static site.
-- Do not edit generated outputs: `src/network/html/*.generated.h` (from `scripts/build_web.py`), `lib/I18n/I18nKeys.h`, `I18nStrings.h`, and `I18nStrings.cpp` (from `scripts/gen_i18n.py`), icon headers listed by `src/components/icons/*.manifest` (from `scripts/generate_icons.py`), or EPUB hyphenation tries under `lib/Epub/Epub/hyphenation/generated/`.
+- `test/` is a native CMake/CTest suite with isolated unit-test folders plus `test/scripts/` Python and Node host regression tests (security hardening, portal XSS/pages, Companion PWA, Web Flasher, USB-Serial transfer, SD persistence policy).
+- `src/network/html/` holds the editable flash-served web portal sources (`HomePage.html`, `FilesPage.html`, `SettingsPage.html`, `FontsPage.html`, `PluginsPage.html`, `RunnerPage.html`, `shared/Header.html.inc`, `shared/Footer.html.inc`, `assets/`, `js/`). `companion-app/` holds the offline Companion PWA, and `flasher/` holds the GitHub Pages Web Studio (Flasher + SD Manager).
+- Do not edit generated outputs: `src/network/html/**/*.generated.h` (built at PlatformIO build time by `pre:scripts/build_html.py`), `lib/I18n/I18nKeys.h`, `I18nStrings.h`, and `I18nStrings.cpp` (from `pre:scripts/gen_i18n.py`), icon headers listed by `src/components/icons/*.manifest` (from `freeink-sdk/libs/assets/Icons/tools/gen_icons.py`), or EPUB hyphenation tries under `lib/Epub/Epub/hyphenation/generated/` (from `scripts/generate_hyphenation_trie.py`).
 
 ### Target Selection
 
-- `default`: Xteink X3/X4, ESP32-C3, buttons, SPI SD, no touch/PSRAM/USB Drive.
-- `sticky`: reTerminal Sticky, ESP32-S3, touch, SPI SD, PSRAM framebuffer.
-- `x4-pro`: Xteink X4 Pro, ESP32-S3, touch, SDMMC, PSRAM framebuffer, and USB Drive capability.
-- `simulator`, `simulator-X3`, `sticky-simulator`, and `x4-pro-simulator`: native profiles. Match the simulator profile to the capability/device branch being changed.
-- `platformio.ini` is the capability-source build matrix. Read the matching environment's flags before adding `#if` branches; use `AppCapabilities`/device capability helpers rather than duplicating macro checks in activities.
+- `default`: Xteink X3/X4 (unified), ESP32-C3, buttons, SPI SD, no touch/PSRAM/USB-MSC (uses `XUSB` USB-Serial transfer). Also `device_qa`, `slim`, `gh_release`, `gh_release_rc`.
+- `sticky`: Seeed reTerminal Sticky, ESP32-S3, touch, SPI SD, PSRAM framebuffer.
+- `x4pro`: Xteink X4 Pro, ESP32-S3, touch, frontlight, 1-bit SDMMC, PSRAM framebuffer, and USB Drive (`FREEINK_CAP_USB_MSC`).
+- `x4c`: Xteink X4 Classic, ESP32-S3, buttons-only, 1-bit SDMMC, PSRAM framebuffer, USB Drive.
+- Additional board environments in `platformio.ini`: `ws397` (Waveshare 3.97"), `metalio_eink4`, `papermono` (M5Stack Paper Mono), `eego_a4`, `picco` (BOOX Picco, uses `partitions_picco.csv`), and `onepage` (ESP32-C61, 2 MB PSRAM), each with `-gh_release` / `-gh_release_rc` variants.
+- There are no PlatformIO simulator environments in `platformio.ini`; run host verification via the CMake/CTest suite in `test/` and host scripts in `test/scripts/`.
+- `platformio.ini` is the capability-source build matrix. Read the matching environment's flags before adding `#if` branches; use `BoardConfig`/device capability helpers rather than duplicating macro checks in activities.
 
 ## Core Rules
 
@@ -62,22 +66,18 @@ SDK.
 - Explain fixes in plain language where possible, ideally in terms a Node / React developer would follow.
 - After proposing or making a fix, say how to verify it on hardware.
 
-## Persistent Context
+## Repo Rules & Skills
 
-- Read `.claude/CONTEXT.md` at session start for durable repo-specific gotchas.
-- Keep `.claude/CONTEXT.md` short. Add only reusable findings, not turn-by-turn history.
-
-## Repo Skills
-
-- Do not read every `.claude/skills/*/SKILL.md` at session start.
-- Use this section as an index. Read a local skill only when the task clearly matches its folder name or purpose.
-- Current local skills:
+- Detailed topic rules live under `.agents/rules/*.md` (indexed in `.agents/README.md`).
+- Do not read every `.agents/skills/*/SKILL.md` at session start. Use this section as an index and read a local skill only when the task clearly matches its folder name or purpose.
+- Current local skills under `.agents/skills/`:
   - `control-flow-clarity`: simplify confusing logic without behavior changes.
-  - `refactor-for-review`: small refactors intended to reduce review risk.
+  - `firmware-handoff`: multi-axis review workflow after implementation and self-review.
   - `hal-and-abstractions`: HAL boundaries and platform abstraction work.
   - `heap-discipline`: memory allocation, lifetime, and fragmentation-sensitive work.
+  - `refactor-for-review`: small refactors intended to reduce review risk.
+  - `review-architecture`, `review-correctness`, `review-embedded`, `review-i18n-docs`: read-only review axes used by `firmware-handoff`.
   - `scope-discipline`: keep changes narrow and avoid unrelated cleanup.
-  - `custom-fonts`: font generation, conversion, and SD/built-in font work.
 - Treat these as task-specific playbooks layered on top of this guide. If a skill conflicts with this file, prefer `AGENTS.md` and note the conflict.
 
 ## Hardware Constraints
@@ -158,13 +158,13 @@ SDK.
 - PlatformIO is the source of truth. Personal overrides belong in `platformio.local.ini`.
 - Host environment may be macOS, Linux, WSL, or Windows Git Bash. Check `uname -s` before recommending platform-specific shell commands.
 - Logging uses `LOG_INF`, `LOG_DBG`, and `LOG_ERR`.
-- The simulator env in this repo is `simulator`.
-- For simulator work, build from this firmware repo unless the change belongs in `crossink-simulator` itself.
+- **Flash headroom budget (`default` / ESP32-C3):** `partitions.csv` allocates `0x640000` (6,553,600 B) per OTA app slot (`app0`/`app1`). `platformio.ini` sets `custom_firmware_min_free_bytes = 64K` (`65,536 B` minimum free headroom), enforced automatically by `post:scripts/check_firmware_size.py` (currently ~71 KB free on `main` for `default`). Watch binary size closely on C3 before adding code or assets.
 - Common validation commands:
-  - `pio run -e simulator` for simulator-facing UI/reader work.
-  - `pio run -e default` for the ESP32-C3 X3/X4 firmware.
+  - `pio run -e default` for the unified ESP32-C3 X3/X4 firmware.
   - `pio run -e sticky` for the ESP32-S3 Sticky firmware.
-  - `pio run -e x4-pro` for the ESP32-S3 X4 Pro firmware.
+  - `pio run -e x4pro` for the ESP32-S3 X4 Pro firmware.
+  - `cmake -S test -B build/test -G Ninja && cmake --build build/test && ctest --test-dir build/test --output-on-failure -LE fuzz -j` for native C++ unit tests.
+  - `python3 test/scripts/test_security_hardening.py`, `node test/scripts/test_portal_xss.mjs`, `node test/scripts/test_portal_pages.mjs` (and sibling `test/scripts/*.{py,mjs}` checks run in `.github/workflows/ci.yml`).
   - `pio check -e default --fail-on-defect low --fail-on-defect medium --fail-on-defect high` for static analysis.
   - `find src lib include test -name "*.cpp" -o -name "*.h" | xargs clang-format -i` for formatting touched C++ files.
 - For crash debugging, check serial logs, internal heap with `ESP.getFreeHeap()` and `ESP.getMaxAllocHeap()`, task stack high-water marks, and whether cache files need clearing. On S3 targets, also inspect PSRAM free space and largest allocatable block; abundant PSRAM does not prove that internal-RAM or DMA-capable allocations can succeed.
@@ -173,9 +173,9 @@ SDK.
 ## Generated Files
 
 - Do not edit generated files directly.
-- Web portal headers under `src/network/html/*.generated.h` are built by `scripts/build_web.py` from sources in `web/`: pages compose `web/templates/base.html` (shared chrome) with `web/pages/<slug>.{html,css,js}`, plus shared assets `web/assets/style.css` (served at `/style.css`) and `web/assets/logo.png` (served at `/logo.png`). Edit the `web/` sources, never the generated headers.
-- I18n generated files under `lib/I18n/` come from `lib/I18n/translations/english.yaml` and `lib/I18n/languages.json` via `scripts/gen_i18n.py`. Other YAML files are community SD-language assets, not firmware build inputs. New English keys do not require community translations; use a `_FORMAT` suffix for new printf-format keys. See `docs/languages.md`.
-- Icon headers are generated from the manifests in `src/components/icons/` with `scripts/generate_icons.py`; hyphenation trie headers are generated under `lib/Epub/Epub/hyphenation/generated/`. Edit their source manifests/data and regenerate.
+- Web portal headers under `src/network/html/**/*.generated.h` are built automatically by `pre:scripts/build_html.py` from sources in `src/network/html/`: `HomePage.html`, `FilesPage.html`, `SettingsPage.html`, `FontsPage.html`, `PluginsPage.html`, `RunnerPage.html` (which inline `shared/Header.html.inc` and `shared/Footer.html.inc`), plus assets in `src/network/html/assets/` and scripts in `src/network/html/js/`. Edit the `src/network/html/` sources, never the generated headers.
+- I18n generated files under `lib/I18n/` (`I18nKeys.h`, `I18nStrings.h`, `I18nStrings.cpp`) are built automatically by `pre:scripts/gen_i18n.py` from the per-language YAML files in `lib/I18n/translations/*.yaml` (with `english.yaml` as the reference). New English keys do not require community translations; missing keys fall back to English. See `docs/i18n.md`.
+- Icon headers under `src/components/icons/` are generated from their `*.manifest` files with `freeink-sdk/libs/assets/Icons/tools/gen_icons.py` (see the command comment at the top of each `.manifest`; `scripts/convert_icon.py` converts single custom PNG/SVG icons). Hyphenation trie headers under `lib/Epub/Epub/hyphenation/generated/` are built via `scripts/generate_hyphenation_trie.py` / `scripts/update_hyphenation.sh`. Edit their source manifests/data and regenerate.
 
 ## Cache Format
 
@@ -221,12 +221,12 @@ CrossDeck is actively developed by multiple collaborators running multiple paral
 - **Open a Draft PR early:** For any task larger than a quick fix, push an initial commit and open a **Draft PR** right away. GitHub's open PR list acts as the shared ownership board across machines.
 - **Keep scope tight:** One PR = one logical change. Avoid opportunistic formatting or unrelated cleanups outside the files your task owns.
 - **Coordinate before touching "Hot Files":**
-  - `platformio.ini` — `[env:default]` (`0x640000` OTA app slot) plus S3 envs (`x4pro`, `sticky`) enforce `custom_firmware_min_free_bytes = 64K` via `post:scripts/check_firmware_size.py`. Check CI binary size before merging any feature that adds code or assets.
-  - `src/SettingsList.h` & `src/SettingsList.cpp` — `BASE_SETTINGS_CAPACITY` must match the exact `add()` count (enforced by `test/scripts/test_personal_hub_regressions.py`).
+  - `platformio.ini` — `[env:default]` (`0x640000` OTA app slot, currently ~71 KB free on `main`) plus S3 envs (`x4pro`, `sticky`, etc.) enforce `custom_firmware_min_free_bytes = 64K` (`65,536 B` minimum headroom) via `post:scripts/check_firmware_size.py`. Check CI binary size before merging any feature that adds code or assets.
+  - `src/SettingsList.h` & `src/SettingsList.cpp` — uses the streaming visitor `forEachBaseSetting()` / `countBaseSettings()` (verified by `test/scripts/test_web_settings_streaming.py`); keep board conditions fixed before settings load and put runtime hardware probes in `isHiddenOnDevice()`.
   - `src/CrossPointSettings.{h,cpp}` & `src/network/CrossPointWebServer.cpp` — high-traffic central files; prefer adding new self-contained helpers in `src/network/` or `src/util/` rather than growing monoliths.
   - `lib/I18n/translations/english.yaml` & `CHANGELOG.md` — add entries cleanly and expect to rebase if another PR merges first.
   - `freeink-sdk` submodule gitlink — only one PR at a time should advance the submodule pointer.
-- **Generated files:** Edit source files only (`web/`, `lib/I18n/translations/`, `src/components/icons/`). If a change requires regenerating outputs (`scripts/build_web.py`, `scripts/gen_i18n.py`, `firebase/prepare_hosting.py`), regenerate them **after** rebasing onto `origin/main` so merge conflicts never happen in generated blobs.
+- **Generated files:** Edit source files only (`src/network/html/`, `lib/I18n/translations/`, `src/components/icons/`). Build-time headers (`scripts/build_html.py`, `scripts/gen_i18n.py`) are regenerated automatically during PlatformIO builds; for tracked/hosted outputs (`firebase/prepare_hosting.py`, icon headers, hyphenation tries), regenerate **after** rebasing onto `origin/main` so merge conflicts never happen in generated blobs.
 
 ### 4. Upstream & Conflict Resolution Hygiene
 
