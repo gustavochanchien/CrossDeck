@@ -2432,6 +2432,9 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   forcedRefreshPending = false;
   const bool cleanImageBasePending = manualRefreshPending || pagesUntilFullRefresh <= 1;
   const bool needsTextGrayscale = SETTINGS.textAntiAliasing;
+  // Without a follow-up gray pass, drop 25% AA fringe pixels so 2-bit fonts
+  // render as crisp 1-bit stems (>=50% ink) instead of bloated strokes.
+  const GfxRenderer::CrispBwTextScope crispBwScope(renderer, !needsTextGrayscale);
   const bool needsAnyGrayscale = needsTextGrayscale || pageHasImages;
   const bool absoluteImageGrayscale =
       pageHasImages && !gpio.deviceIsX3() &&

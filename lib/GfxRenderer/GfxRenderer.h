@@ -60,6 +60,7 @@ class GfxRenderer {
   HalDisplay& display;
   RenderMode renderMode;
   mutable bool absoluteGrayPlanes = false;
+  mutable bool crispBwText_ = false;
   bool ditherImagesInBw = false;
   Orientation orientation;
   bool fadingFix;
@@ -494,6 +495,16 @@ class GfxRenderer {
   // Grayscale functions
   void setRenderMode(RenderMode mode);
   RenderMode getRenderMode() const { return renderMode; }
+  void setCrispBwText(bool enabled) const { crispBwText_ = enabled; }
+  bool crispBwText() const { return crispBwText_; }
+  struct CrispBwTextScope {
+    const GfxRenderer& renderer;
+    bool prev;
+    CrispBwTextScope(const GfxRenderer& r, bool enabled) : renderer(r), prev(r.crispBwText()) {
+      renderer.setCrispBwText(enabled);
+    }
+    ~CrispBwTextScope() { renderer.setCrispBwText(prev); }
+  };
   // Settle the full frame after displaying the B/W base and before writing
   // the grayscale planes (no-op on X4).
   void preconditionGrayscale() const;

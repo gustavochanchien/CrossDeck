@@ -118,6 +118,7 @@ void renderPreview(const GfxRenderer& renderer, PreviewLayout& layout, int previ
   }
 
   // Draw the sample twice so the paragraph gap is visible, reflecting vertical margin live.
+  const GfxRenderer::CrispBwTextScope crispBwScope(renderer, !SETTINGS.textAntiAliasing);
   const int vMargin = std::max(0, static_cast<int>(SETTINGS.screenMarginVertical) - CrossPointSettings::SCREEN_MARGIN_MIN);
   int y = top + previewPadding + vMargin;
   const int textBottomLimit = top + height - labelReserved - vMargin;

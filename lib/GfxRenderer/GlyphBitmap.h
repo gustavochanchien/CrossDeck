@@ -93,12 +93,16 @@ __attribute__((always_inline)) inline void paint(uint8_t* buffer, int destinatio
 // Clipping happens before pixel decoding, so fully hidden glyphs cost nothing.
 template <bool paired>
 inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, Plane plane, bool state,
-                     const Target& target, Clip clip, uint8_t* secondBuffer) {
+                     const Target& target, Clip clip, uint8_t* secondBuffer, bool crispBw = false) {
   // Bit n of levels set means source value n is painted.
+  // In BW mode, default 0x0e inks >=25% coverage so a subsequent Overlay gray
+  // pass can nudge levels 1 and 2 lighter. When rendering pure 1-bit BW text
+  // without a gray pass (crispBw), 0x0c inks >=50% coverage so faint 25% AA
+  // fringe pixels do not bloat stems.
   uint8_t levels = 0x02;
   bool clearBits = state;
   if (twoBit) {
-    levels = plane == Plane::BW ? 0x0e : plane == Plane::GrayMSB ? 0x06 : 0x04;
+    levels = plane == Plane::BW ? (crispBw ? 0x0c : 0x0e) : plane == Plane::GrayMSB ? 0x06 : 0x04;
     if (plane != Plane::BW) clearBits = false;
   }
 
@@ -162,8 +166,8 @@ inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, 
 }
 
 inline void draw(const uint8_t* bitmap, int width, int height, bool twoBit, Plane plane, bool state,
-                 const Target& target, Clip clip) {
-  drawImpl<false>(bitmap, width, height, twoBit, plane, state, target, clip, nullptr);
+                 const Target& target, Clip clip, bool crispBw = false) {
+  drawImpl<false>(bitmap, width, height, twoBit, plane, state, target, clip, nullptr, crispBw);
 }
 
 // Identical geometry and clipping for both planes; decode each source pixel once.
