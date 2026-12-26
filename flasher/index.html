@@ -175,8 +175,18 @@
               <span class="step-badge">3</span>
               <div>
                 <h2>Connect &amp; Flash</h2>
-                <p>Plug in via USB-C and keep connected until reboot.</p>
+                <p>Wake your reader, plug in via USB-C, and keep connected until reboot.</p>
               </div>
+            </div>
+          </div>
+
+          <div id="wakeReminder" class="wake-reminder" role="note">
+            <svg class="wake-reminder-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v9" />
+              <path d="M18.36 6.64a9 9 0 1 1-12.73 0" />
+            </svg>
+            <div>
+              <strong>Wake your reader first:</strong> Plugging in over USB-C while asleep only charges the battery&mdash;the e-ink sleep screen stays visible, but USB serial stays off. Press <strong>Power</strong> to wake your reader before clicking <strong>Connect Reader</strong>.
             </div>
           </div>
 
@@ -185,7 +195,7 @@
               <span id="connDot" class="dot"></span>
               <div>
                 <strong id="connHeadline">No device connected</strong>
-                <div id="connDetail" class="muted-line">Click Connect Reader and select <code>USB JTAG/serial debug unit</code>.</div>
+                <div id="connDetail" class="muted-line">Press Power to wake your reader, then click Connect Reader and select <code>USB JTAG/serial debug unit</code>.</div>
               </div>
             </div>
             <div class="action-group">
@@ -258,12 +268,13 @@
         <details id="sd-update" class="drawer">
           <summary>
             <span>SD Update &amp; Troubleshooting</span>
-            <span class="drawer-meta">No-USB updates, Download Mode, CLI command</span>
+            <span class="drawer-meta">No-USB updates, wake &amp; USB tips, Download Mode, CLI</span>
           </summary>
           <div class="drawer-body">
             <ul class="tips-list">
               <li><strong>Update from SD Card:</strong> Copy any <code>crossdeck-*.bin</code> to your SD card and open <em>Settings &rarr; System &rarr; SD Card Firmware Update</em>.</li>
               <li><strong>Data Safety:</strong> All settings, button layouts, reading progress, flashcards, and WASM apps live on your SD card and survive firmware updates.</li>
+              <li><strong>Reader Not Appearing Over USB:</strong> Deep sleep powers down ESP32 USB Serial/JTAG even while the e-ink sleep screen stays visible and the battery charges. Press <strong>Power</strong> to wake the reader, use a data-capable USB-C cable, then click <em>Connect Reader</em> and select <code>USB JTAG/serial debug unit</code>.</li>
               <li><strong>Download Mode:</strong> If USB won't connect, hold <strong>Boot</strong>, tap <strong>Reset</strong>, release, and click <em>Connect Reader</em>.</li>
               <li><strong>CLI Fallback:</strong> <code>esptool --chip esp32c3 --baud 921600 write-flash -z 0x10000 firmware.bin</code></li>
             </ul>

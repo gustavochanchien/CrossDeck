@@ -124,6 +124,7 @@ const el = {
   inspChip: document.getElementById("inspChip"),
   inspBoard: document.getElementById("inspBoard"),
   validationAlert: document.getElementById("validationAlert"),
+  wakeReminder: document.getElementById("wakeReminder"),
   connDot: document.getElementById("connDot"),
   connHeadline: document.getElementById("connHeadline"),
   connDetail: document.getElementById("connDetail"),
@@ -435,6 +436,7 @@ function refreshValidationAndControls() {
   el.connectBtn.disabled = !hasWebSerial() || state.busy || isConnected;
   el.disconnectBtn.classList.toggle("hidden", !isConnected);
   el.disconnectBtn.disabled = state.busy;
+  el.wakeReminder?.classList.toggle("hidden", isConnected);
   el.backupQuickBtn.disabled = !canOperate;
   el.backupBtn.disabled = !canOperate;
   el.switchSlotBtn.disabled = !(canOperate && state.partitions?.app0 && state.partitions?.app1 && state.otaData);
@@ -574,7 +576,7 @@ async function connectDevice() {
   state.busy = true;
   el.connDot.className = "dot busy";
   el.connHeadline.textContent = "Connecting…";
-  el.connDetail.textContent = "Select your Xteink reader in the browser serial prompt.";
+  el.connDetail.textContent = "Make sure your reader is awake, then select it in the browser serial prompt.";
   refreshValidationAndControls();
 
   try {
@@ -611,17 +613,25 @@ async function connectDevice() {
     el.connDot.className = "dot connected";
     el.connHeadline.textContent = `Connected: ${chip}`;
     el.connDetail.textContent = `${flashMb} MB Flash${mac ? ` · MAC ${mac}` : ""}`;
+    el.wakeReminder?.classList.toggle("hidden", true);
     logLine(`Connected to ${chip} (${flashMb} MB flash${mac ? `, MAC ${mac}` : ""}).`);
 
     await readDevicePartitionsAndOta();
     showStatus("ok", `Connected to <strong>${escapeHtml(chip)}</strong> (${escapeHtml(flashMb)} MB flash). Ready to back up or flash CrossDeck.`);
   } catch (err) {
-    logLine(`Connection failed: ${err.message}`);
-    await disconnectDevice(true);
-    if (err.name !== "NotFoundError") {
+    if (err?.name === "NotFoundError") {
+      logLine("Serial port picker dismissed (no device selected).");
+      await disconnectDevice(true);
+      showStatus(
+        "warn",
+        "<strong>No reader selected.</strong> Didn't see <code>USB JTAG/serial debug unit</code> in the list? Press <strong>Power</strong> to wake your reader (plugging in while asleep only charges the battery), check that your USB-C cable supports data, and click <strong>Connect Reader</strong> again."
+      );
+    } else {
+      logLine(`Connection failed: ${err?.message || err}`);
+      await disconnectDevice(true);
       showStatus(
         "error",
-        `<strong>Connection failed:</strong> ${escapeHtml(err.message)}. Try a data-capable USB-C cable or enter Download Mode (hold Boot + tap Reset).`
+        `<strong>Connection failed:</strong> ${escapeHtml(err?.message || err)}. Make sure your reader is awake (press <strong>Power</strong>), try a data-capable USB-C cable, or enter Download Mode (hold Boot + tap Reset).`
       );
     }
   } finally {
@@ -646,7 +656,7 @@ async function disconnectDevice(silent = false) {
 
   el.connDot.className = "dot";
   el.connHeadline.textContent = "No device connected";
-  el.connDetail.innerHTML = "Click Connect Reader and pick <code>USB JTAG/serial debug unit</code>.";
+  el.connDetail.innerHTML = "Press Power to wake your reader, then click Connect Reader and select <code>USB JTAG/serial debug unit</code>.";
   renderPartitionSummary();
   if (!silent) {
     logLine("Disconnected serial port.");

@@ -702,6 +702,33 @@ textarea.text-input {
   overflow-y: auto;
 }
 
+/* Pre-connect Wake Reminder inside Flasher */
+.wake-reminder {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--warn-soft);
+  border: 1px solid color-mix(in srgb, var(--warn) 32%, transparent);
+  margin-bottom: 12px;
+  font-size: 0.83rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+}
+
+.wake-reminder strong {
+  color: var(--ink);
+}
+
+.wake-reminder-icon {
+  width: 17px;
+  height: 17px;
+  color: var(--warn);
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
 /* Connection Strip inside Flasher */
 .conn-bar {
   display: flex;

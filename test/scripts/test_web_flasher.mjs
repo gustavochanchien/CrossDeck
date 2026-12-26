@@ -315,4 +315,77 @@ assert.ok(flasherSrc.includes("readFlashId()"), "flasher.js must use readFlashId
 assert.ok(flasherSrc.includes("calculateMD5Hash"), "flasher.js must pass calculateMD5Hash to writeFlash");
 
 console.log("PASS: Firmware integrity, board-tag stop, backup validation, flash ID & offline esptool-js");
+
+// 8. Sleeping-device USB-C wake-up reminder, picker NotFoundError guidance, error copy & troubleshooting tip (#126)
+const flasherHtml = fs.readFileSync(path.join(repoRoot, "flasher/index.html"), "utf8");
+const flasherCss = fs.readFileSync(path.join(repoRoot, "flasher/style.css"), "utf8");
+
+// Step 3 wake-up reminder markup & styling
+const wakeBlockMatch = flasherHtml.match(/<div\s+id="wakeReminder"[^>]*>([\s\S]*?)<\/div>\s*<\/div>/);
+assert.ok(wakeBlockMatch, "flasher/index.html must include #wakeReminder callout in Step 3");
+assert.ok(
+  !/<div\s+id="wakeReminder"[^>]*\bhidden\b/.test(wakeBlockMatch[0]),
+  "#wakeReminder must be visible by default before a device is connected"
+);
+assert.match(wakeBlockMatch[0], /while asleep only charges the battery/i, "#wakeReminder must explain charging-only sleep behavior");
+assert.match(wakeBlockMatch[0], /Press\s*<strong>Power<\/strong>/i, "#wakeReminder must instruct user to press Power");
+assert.match(wakeBlockMatch[0], /Connect Reader/i, "#wakeReminder must reference Connect Reader");
+assert.match(flasherCss, /\.wake-reminder\s*\{/, "flasher/style.css must style .wake-reminder");
+
+// Step 3 subtitle & connection status copy mention waking the reader first
+assert.match(
+  flasherHtml,
+  /<h2>Connect &amp; Flash<\/h2>\s*<p>[^<]*Wake your reader[^<]*USB-C/i,
+  "Step 3 subtitle must mention waking the reader before USB-C connect"
+);
+assert.match(
+  flasherHtml,
+  /id="connDetail"[^>]*>[^<]*wake your reader/i,
+  "Initial #connDetail copy must mention waking the reader"
+);
+
+// Wake reminder auto-hides on connect and restores on disconnect via refreshValidationAndControls()
+assert.ok(
+  flasherSrc.includes('wakeReminder: document.getElementById("wakeReminder")'),
+  "flasher.js must bind #wakeReminder"
+);
+assert.ok(
+  flasherSrc.includes('el.wakeReminder?.classList.toggle("hidden", isConnected)'),
+  "flasher.js must hide #wakeReminder when connected and restore it on disconnect"
+);
+assert.match(
+  flasherSrc,
+  /el\.connDetail\.innerHTML\s*=\s*"[^"]*wake your reader[^"]*USB JTAG\/serial debug unit/i,
+  "disconnectDevice() must restore #connDetail copy mentioning waking the reader"
+);
+
+// connectDevice() shows dismissible warning banner on NotFoundError and mentions waking on general failure
+const connectCatchMatch = flasherSrc.match(/async function connectDevice\([\s\S]*?catch\s*\(err\)\s*\{([\s\S]*?)\}\s*finally/);
+assert.ok(connectCatchMatch, "flasher.js must have catch block in connectDevice()");
+const connectCatch = connectCatchMatch[1];
+assert.match(
+  connectCatch,
+  /err\?\.name === "NotFoundError"[\s\S]*?showStatus\(\s*"warn",[\s\S]*?Power[\s\S]*?asleep only charges/i,
+  "connectDevice() must show a dismissible warn banner reminding to wake the reader on NotFoundError"
+);
+assert.match(
+  connectCatch,
+  /showStatus\(\s*"error",[\s\S]*?awake \(press <strong>Power<\/strong>\)/i,
+  "connectDevice() general failure error must remind user to make sure the reader is awake"
+);
+assert.ok(
+  flasherSrc.includes('notice-close'),
+  "showStatus() banners must include a dismiss button (.notice-close)"
+);
+
+// SD Update & Troubleshooting drawer includes Reader Not Appearing Over USB tip
+const sdDrawerMatch = flasherHtml.match(/<details id="sd-update"[\s\S]*?<\/details>/);
+assert.ok(sdDrawerMatch, "flasher/index.html must contain #sd-update troubleshooting drawer");
+assert.match(
+  sdDrawerMatch[0],
+  /<li><strong>Reader Not Appearing Over USB:<\/strong>[\s\S]*?Deep sleep[\s\S]*?<strong>Power<\/strong>[\s\S]*?USB JTAG\/serial debug unit/i,
+  "Troubleshooting drawer must include 'Reader Not Appearing Over USB' tip with deep-sleep and Power wake guidance"
+);
+
+console.log("PASS: Sleeping-device USB-C wake-up reminder, NotFoundError guidance, error copy & troubleshooting tip (#126)");
 console.log("ALL CrossDeck Web Flasher tests PASSED.");
