@@ -400,6 +400,8 @@ bool ImageBlock::needsDecode() const { return !imageFailedThisRender(imagePath) 
 
 void ImageBlock::clearRenderFailures() { failedImageCount = 0; }
 
+bool ImageBlock::hasRenderFailures() { return failedImageCount != 0; }
+
 void ImageBlock::releaseRenderCache() { releasePxcSlot(); }
 
 void ImageBlock::renderPlaceholder(GfxRenderer& renderer, const int x, const int y) const {

@@ -516,9 +516,13 @@ bool EpubReaderActivity::backgroundBuildTick() {
     requestUpdate();
     return true;
   }
-  if (section->isBuildComplete() && applyDeferredReposition()) {
-    requestUpdate();
-    return true;
+  if (!section->isBuilding()) {
+    const bool retryImages = pageHadImageRenderFailure;
+    pageHadImageRenderFailure = false;
+    if (applyDeferredReposition() || retryImages) {
+      requestUpdate();
+      return true;
+    }
   }
   return false;
 }
@@ -1780,6 +1784,7 @@ bool EpubReaderActivity::pageTurnLocked(bool isForwardTurn) {
   // A "Bluetooth failed" note has been read: the page this turn paints shows the title again.
   bleturner::acknowledgeLinkNote();
   clearDeferredReposition();
+  pageHadImageRenderFailure = false;
   if (isForwardTurn) {
     if (section->currentPage < section->pageCount - 1 || section->isBuilding()) {
       section->currentPage++;
@@ -1818,6 +1823,7 @@ bool EpubReaderActivity::skipPages(int amount) {
   RenderLock lock;
   if (!section) return false;
   bleturner::acknowledgeLinkNote();
+  pageHadImageRenderFailure = false;
   if (amount > 0) {
     pendingPageJump.reset();
     nextPageNumber = 0;
@@ -1963,6 +1969,7 @@ bool EpubReaderActivity::skipLoopDelay() {
 
 void EpubReaderActivity::renderBook() {
   currentPageLinks.clear();
+  pageHadImageRenderFailure = false;
   if (!epub) return;
   // A radio start in flight takes ~50 KB while the stack comes up: the page waits for it rather than
   // take the heap beside it (X3: abort() in a page restore at free 22,676 B). About 20 ms, once a visit.
@@ -2302,6 +2309,7 @@ void EpubReaderActivity::renderBook() {
 
     const auto start = millis();
     renderContents(std::move(p), orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft);
+    pageHadImageRenderFailure = ImageBlock::hasRenderFailures();
     LOG_DBG("ERS", "Rendered page in %dms", millis() - start);
     lastRenderCompleteMs = millis();
     markPageRendered();
@@ -2454,14 +2462,31 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     ~PxcSlotGuard() { ImageBlock::releaseRenderCache(); }
   } pxcSlotGuard;
 
+  // Covers both grayscale and B/W image modes so an active chapter build
+  // (~50-80 KB parser/Expat/CSS heap) is suspended into a partial .bin before
+  // prewarming fonts or lazily extracting and decoding images.
+  const bool anyImagesNeedingDecode = page->hasImagesNeedingDecode();
+  if (anyImagesNeedingDecode && section && section->isBuilding()) {
+#ifdef BOARD_HAS_PSRAM
+    if (ESP.getFreeHeap() < 110 * 1024) {
+      section->suspendBuild();
+    }
+#else
+    section->suspendBuild();
+#endif
+  }
+
   auto* fcm = renderer.getFontCacheManager();
+  auto scanAndPrewarm = [&](FontCacheManager::PrewarmScope& s) {
+    page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
+    // Scan the status bar too: a CJK book/chapter title redirected to the SD
+    // fallback font joins the page's single batch prewarm instead of triggering
+    // its own SD pass after the scope ends.
+    renderStatusBar();
+    s.endScanAndPrewarm();
+  };
   auto scope = fcm->createPrewarmScope();
-  page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
-  // Scan the status bar too: a CJK book/chapter title redirected to the SD
-  // fallback font joins the page's single batch prewarm instead of triggering
-  // its own SD pass after the scope ends.
-  renderStatusBar();
-  scope.endScanAndPrewarm();
+  scanAndPrewarm(scope);
   const auto tPrewarm = millis();
 
   // Black & White images: the page turns as plain B/W, images dither in the
@@ -2479,7 +2504,7 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     ~FullToneScope() { display.setOverlayFullTone(false); }
   } fullToneScope;
   display.setOverlayFullTone(pageHasImages);
-  const bool pageHasImagesNeedingDecode = pageHasImages && page->hasImagesNeedingDecode();
+  const bool pageHasImagesNeedingDecode = pageHasImages && anyImagesNeedingDecode;
   const bool manualRefreshPending = forcedRefreshPending;
   forcedRefreshPending = false;
   const bool cleanImageBasePending = manualRefreshPending || pagesUntilFullRefresh <= 1;
@@ -2522,9 +2547,31 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
     renderer.clearScreen();
   }
 
-  [[maybe_unused]] const bool drewClippingHighlights =
+  [[maybe_unused]] bool drewClippingHighlights =
       drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
   page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
+  if (ImageBlock::hasRenderFailures()) {
+    if (section && section->isBuilding()) {
+      section->suspendBuild();
+    }
+    ImageBlock::releaseRenderCache();
+    fcm->releaseSdFontCaches();
+    ImageBlock::clearRenderFailures();
+    // Decode uncached images into .pxc on SD with maximum free heap, without
+    // claiming the RAM pxc slot for already-cached images on the same page.
+    for (const auto& el : page->elements) {
+      if (el->getTag() == TAG_PageImage && static_cast<const PageImage&>(*el).getImageBlock().needsDecode()) {
+        el->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
+      }
+    }
+    {
+      auto retryScope = fcm->createPrewarmScope(true);
+      scanAndPrewarm(retryScope);
+    }
+    renderer.clearScreen();
+    drewClippingHighlights = drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
+    page->render(renderer, fontId, orientedMarginLeft, orientedMarginTop);
+  }
   renderStatusBar();
   const auto tBwRender = millis();
 
