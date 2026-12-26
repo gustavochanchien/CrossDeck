@@ -87,19 +87,21 @@ void MastermindActivity::loop() {
     link.poll(static_cast<uint32_t>(millis()));
     if (link.consumeStateChanged()) dirty = true;
     if (screen == Screen::P2pLobby && link.isConnected()) {
+      RenderLock lock(*this);
       startRound();
     } else if (screen != Screen::P2pLobby && link.state() == p2p::LinkState::Error && peerResult != 3) {
+      RenderLock lock(*this);
       peerResult = 3;
       dirty = true;
     } else if (link.isConnected()) {
       p2p::Packet pkt;
       while (link.popIncoming(pkt)) {
+        RenderLock lock(*this);
         const auto mt = static_cast<p2p::MsgType>(pkt.type);
         if (mt == p2p::MsgType::Move && pkt.payloadLen >= 1) {
           if (pkt.payload[0] == 1 && pkt.payloadLen >= 5) {
             const bool inSecretPhase = (screen == Screen::SetSecret || screen == Screen::WaitPeerSecret);
             if (!p2p::canAcceptMastermindSecret(inSecretPhase, gotPeerSecret)) continue;
-            // Received opponent's secret code for us to crack!
             bool validCode = true;
             for (int i = 0; i < mastermind::CODE_LEN; ++i) {
               if (pkt.payload[1 + i] >= mastermind::NUM_SYMBOLS) {
@@ -129,138 +131,144 @@ void MastermindActivity::loop() {
         } else if (mt == p2p::MsgType::Rematch) {
           const bool localOver =
               (screen == Screen::Playing && game.getStatus() != mastermind::Game::Status::Playing);
-          if (p2p::canAcceptRematch(localOver) && peerResult != 3) {
-            startRound();
-          }
+          if (p2p::canAcceptRematch(localOver) && peerResult != 3) startRound();
         }
       }
     }
   }
 
-  if (screen == Screen::ModePicker) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      finish();
-      return;
-    }
-    if (mappedInput.wasPressed(navUp)) {
-      modeCursor = (modeCursor + 2) % 3;
-      dirty = true;
-    } else if (mappedInput.wasPressed(navDown)) {
-      modeCursor = (modeCursor + 1) % 3;
-      dirty = true;
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      playMode = static_cast<p2p::PlayMode>(modeCursor);
-      if (playMode == p2p::PlayMode::EspNowP2p) {
-        link.setRequirePairingConfirm(true);
-        link.begin(p2p::GameId::Mastermind);
-        screen = Screen::P2pLobby;
+  const bool back = mappedInput.wasReleased(MappedInputManager::Button::Back);
+  const bool confirm = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
+  const bool up = mappedInput.wasPressed(navUp);
+  const bool down = mappedInput.wasPressed(navDown);
+  const bool left = mappedInput.wasPressed(navLeft);
+  const bool right = mappedInput.wasPressed(navRight);
+
+  if (screen == Screen::ModePicker && back) {
+    finish();
+    return;
+  }
+
+  if (back || confirm || up || down || left || right) {
+    RenderLock lock(*this);
+    if (screen == Screen::ModePicker) {
+      if (up) {
+        modeCursor = (modeCursor + 2) % 3;
         dirty = true;
-      } else {
-        startRound();
+      } else if (down) {
+        modeCursor = (modeCursor + 1) % 3;
+        dirty = true;
+      } else if (confirm) {
+        playMode = static_cast<p2p::PlayMode>(modeCursor);
+        if (playMode == p2p::PlayMode::EspNowP2p) {
+          link.setRequirePairingConfirm(true);
+          link.begin(p2p::GameId::Mastermind);
+          screen = Screen::P2pLobby;
+          dirty = true;
+        } else {
+          startRound();
+        }
       }
-    }
-  } else if (screen == Screen::P2pLobby) {
-    if (link.hasPendingInvite()) {
-      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-        if (link.acceptPendingInvite()) startRound();
-        dirty = true;
-      } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-        link.declinePendingInvite();
+    } else if (screen == Screen::P2pLobby) {
+      if (link.hasPendingInvite()) {
+        if (confirm) {
+          if (link.acceptPendingInvite()) startRound();
+          dirty = true;
+        } else if (back) {
+          link.declinePendingInvite();
+          dirty = true;
+        }
+      } else if (back) {
+        link.end();
+        screen = Screen::ModePicker;
         dirty = true;
       }
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      link.end();
-      screen = Screen::ModePicker;
-      dirty = true;
-    }
-  } else if (screen == Screen::WaitPeerSecret) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      link.end();
-      screen = Screen::ModePicker;
-      dirty = true;
-    }
-  } else if (screen == Screen::SetSecret) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      link.end();
-      screen = Screen::ModePicker;
-      dirty = true;
-    } else if (mappedInput.wasPressed(navLeft)) {
-      slotCursor = (slotCursor + mastermind::CODE_LEN - 1) % mastermind::CODE_LEN;
-      dirty = true;
-    } else if (mappedInput.wasPressed(navRight)) {
-      slotCursor = (slotCursor + 1) % mastermind::CODE_LEN;
-      dirty = true;
-    } else if (mappedInput.wasPressed(navUp)) {
-      draft[slotCursor] = static_cast<uint8_t>((draft[slotCursor] + 1) % mastermind::NUM_SYMBOLS);
-      dirty = true;
-    } else if (mappedInput.wasPressed(navDown)) {
-      draft[slotCursor] = static_cast<uint8_t>((draft[slotCursor] + mastermind::NUM_SYMBOLS - 1) % mastermind::NUM_SYMBOLS);
-      dirty = true;
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      if (playMode == p2p::PlayMode::PassAndPlay) {
-        game.startWithSecret(draft);
-        draft = {0, 1, 2, 3};
-        slotCursor = 0;
-        screen = Screen::PassHandoff;
-      } else {
-        uint8_t payload[5] = {1, draft[0], draft[1], draft[2], draft[3]};
-        link.sendMove(payload, 5);
-        sentMySecret = true;
-        if (gotPeerSecret) {
-          game.startWithSecret(peerSecret);
+    } else if (screen == Screen::WaitPeerSecret) {
+      if (back) {
+        link.end();
+        screen = Screen::ModePicker;
+        dirty = true;
+      }
+    } else if (screen == Screen::SetSecret) {
+      if (back) {
+        link.end();
+        screen = Screen::ModePicker;
+        dirty = true;
+      } else if (left) {
+        slotCursor = (slotCursor + mastermind::CODE_LEN - 1) % mastermind::CODE_LEN;
+        dirty = true;
+      } else if (right) {
+        slotCursor = (slotCursor + 1) % mastermind::CODE_LEN;
+        dirty = true;
+      } else if (up) {
+        draft[slotCursor] = static_cast<uint8_t>((draft[slotCursor] + 1) % mastermind::NUM_SYMBOLS);
+        dirty = true;
+      } else if (down) {
+        draft[slotCursor] = static_cast<uint8_t>((draft[slotCursor] + mastermind::NUM_SYMBOLS - 1) % mastermind::NUM_SYMBOLS);
+        dirty = true;
+      } else if (confirm) {
+        if (playMode == p2p::PlayMode::PassAndPlay) {
+          game.startWithSecret(draft);
           draft = {0, 1, 2, 3};
           slotCursor = 0;
-          screen = Screen::Playing;
+          screen = Screen::PassHandoff;
         } else {
-          screen = Screen::WaitPeerSecret;
-        }
-      }
-      dirty = true;
-    }
-  } else if (screen == Screen::PassHandoff) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      screen = Screen::ModePicker;
-      dirty = true;
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      screen = Screen::Playing;
-      dirty = true;
-    }
-  } else {
-    // Playing
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      link.end();
-      screen = Screen::ModePicker;
-      dirty = true;
-    } else if (game.getStatus() != mastermind::Game::Status::Playing) {
-      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-        if (playMode == p2p::PlayMode::EspNowP2p) {
-          link.sendControl(p2p::MsgType::Rematch);
-        }
-        startRound();
-      }
-    } else if (mappedInput.wasPressed(navLeft)) {
-      slotCursor = (slotCursor + mastermind::CODE_LEN - 1) % mastermind::CODE_LEN;
-      dirty = true;
-    } else if (mappedInput.wasPressed(navRight)) {
-      slotCursor = (slotCursor + 1) % mastermind::CODE_LEN;
-      dirty = true;
-    } else if (mappedInput.wasPressed(navUp)) {
-      draft[slotCursor] = static_cast<uint8_t>((draft[slotCursor] + 1) % mastermind::NUM_SYMBOLS);
-      dirty = true;
-    } else if (mappedInput.wasPressed(navDown)) {
-      draft[slotCursor] = static_cast<uint8_t>((draft[slotCursor] + mastermind::NUM_SYMBOLS - 1) % mastermind::NUM_SYMBOLS);
-      dirty = true;
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      if (game.submitGuess(draft)) {
-        if (playMode == p2p::PlayMode::EspNowP2p) {
-          uint8_t payload[3] = {
-              2,
-              static_cast<uint8_t>(game.count()),
-              static_cast<uint8_t>(game.getStatus()),
-          };
-          link.sendMove(payload, 3);
+          uint8_t payload[5] = {1, draft[0], draft[1], draft[2], draft[3]};
+          link.sendMove(payload, 5);
+          sentMySecret = true;
+          if (gotPeerSecret) {
+            game.startWithSecret(peerSecret);
+            draft = {0, 1, 2, 3};
+            slotCursor = 0;
+            screen = Screen::Playing;
+          } else {
+            screen = Screen::WaitPeerSecret;
+          }
         }
         dirty = true;
+      }
+    } else if (screen == Screen::PassHandoff) {
+      if (back) {
+        screen = Screen::ModePicker;
+        dirty = true;
+      } else if (confirm) {
+        screen = Screen::Playing;
+        dirty = true;
+      }
+    } else {
+      if (back) {
+        link.end();
+        screen = Screen::ModePicker;
+        dirty = true;
+      } else if (game.getStatus() != mastermind::Game::Status::Playing) {
+        if (confirm) {
+          if (playMode == p2p::PlayMode::EspNowP2p) link.sendControl(p2p::MsgType::Rematch);
+          startRound();
+        }
+      } else if (left) {
+        slotCursor = (slotCursor + mastermind::CODE_LEN - 1) % mastermind::CODE_LEN;
+        dirty = true;
+      } else if (right) {
+        slotCursor = (slotCursor + 1) % mastermind::CODE_LEN;
+        dirty = true;
+      } else if (up) {
+        draft[slotCursor] = static_cast<uint8_t>((draft[slotCursor] + 1) % mastermind::NUM_SYMBOLS);
+        dirty = true;
+      } else if (down) {
+        draft[slotCursor] = static_cast<uint8_t>((draft[slotCursor] + mastermind::NUM_SYMBOLS - 1) % mastermind::NUM_SYMBOLS);
+        dirty = true;
+      } else if (confirm) {
+        if (game.submitGuess(draft)) {
+          if (playMode == p2p::PlayMode::EspNowP2p) {
+            uint8_t payload[3] = {
+                2,
+                static_cast<uint8_t>(game.count()),
+                static_cast<uint8_t>(game.getStatus()),
+            };
+            link.sendMove(payload, 3);
+          }
+          dirty = true;
+        }
       }
     }
   }

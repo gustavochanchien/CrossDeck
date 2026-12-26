@@ -24,10 +24,21 @@
 
 namespace fake_storage {
 inline std::map<std::string, std::string> files;
+inline std::map<std::string, uint32_t> mtimes;
 inline std::set<std::string> dirs;
+inline uint32_t singleByteReadCalls = 0;
+inline uint32_t blockReadCalls = 0;
+inline uint32_t openReadCalls = 0;
+inline void resetReadCounters() {
+  singleByteReadCalls = 0;
+  blockReadCalls = 0;
+  openReadCalls = 0;
+}
 inline void clear() {
   files.clear();
+  mtimes.clear();
   dirs.clear();
+  resetReadCounters();
 }
 inline std::string norm(const std::string& p) {
   std::string s = p;
@@ -53,6 +64,12 @@ class HalFile {
     if (!openFlag || dirFlag) return 0;
     auto it = fake_storage::files.find(path);
     return (it == fake_storage::files.end()) ? 0 : it->second.size();
+  }
+
+  uint32_t modificationTime() const {
+    if (!openFlag || dirFlag) return 0;
+    auto it = fake_storage::mtimes.find(path);
+    return (it == fake_storage::mtimes.end()) ? 0 : it->second;
   }
 
   void getName(char* buf, size_t len) const {
@@ -82,6 +99,7 @@ class HalFile {
 
   int read() {
     if (!openFlag) return -1;
+    fake_storage::singleByteReadCalls++;
     auto it = fake_storage::files.find(path);
     if (it == fake_storage::files.end() || pos >= it->second.size()) return -1;
     return static_cast<unsigned char>(it->second[pos++]);
@@ -89,6 +107,7 @@ class HalFile {
 
   int read(void* buf, size_t count) {
     if (!openFlag || !buf) return -1;
+    fake_storage::blockReadCalls++;
     auto it = fake_storage::files.find(path);
     if (it == fake_storage::files.end() || pos >= it->second.size()) return 0;
     const size_t avail = it->second.size() - pos;
@@ -180,6 +199,7 @@ class HalStorage {
   bool openFileForRead(const char*, const std::string& p, HalFile& out) {
     const std::string np = fake_storage::norm(p);
     if (fake_storage::files.count(np) == 0) return false;
+    fake_storage::openReadCalls++;
     out = HalFile{};
     out.path = np;
     out.openFlag = true;

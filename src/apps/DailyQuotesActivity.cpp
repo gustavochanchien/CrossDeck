@@ -25,19 +25,32 @@ void DailyQuotesActivity::onEnter() {
 
 void DailyQuotesActivity::reloadData() {
   daily::ensureSeeded();
-  daily::loadConfig(config);
-  daily::listSourceFiles(sources, &config);
-  daily::resolveCurrentSnippet(false, current);
+  daily::DailySnippet nextCurrent;
+  daily::DailyConfig nextConfig;
+  std::vector<daily::QuoteSourceFile> nextSources;
+  daily::resolveCurrentSnippet(false, nextCurrent);
+  daily::loadConfig(nextConfig);
+  daily::listSourceFiles(nextSources, &nextConfig);
+  RenderLock lock(*this);
+  config = std::move(nextConfig);
+  sources = std::move(nextSources);
+  current = std::move(nextCurrent);
 }
 
 void DailyQuotesActivity::persistEnabledFiles() {
-  config.hasExplicitFileSelection = true;
-  config.enabledFiles.clear();
-  for (const auto& s : sources) {
-    if (s.enabled) config.enabledFiles.push_back(s.fileName);
+  {
+    RenderLock lock(*this);
+    config.hasExplicitFileSelection = true;
+    config.enabledFiles.clear();
+    for (const auto& s : sources) {
+      if (s.enabled) config.enabledFiles.push_back(s.fileName);
+    }
   }
   daily::saveConfig(config);
-  daily::resolveCurrentSnippet(false, current);
+  daily::DailySnippet nextCurrent;
+  daily::resolveCurrentSnippet(false, nextCurrent);
+  RenderLock lock(*this);
+  current = std::move(nextCurrent);
 }
 
 void DailyQuotesActivity::loop() {
@@ -52,19 +65,34 @@ void DailyQuotesActivity::loop() {
       return;
     }
     if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      mode = Mode::Settings;
-      selectedRow = 0;
-      daily::listSourceFiles(sources, &config);
+      std::vector<daily::QuoteSourceFile> nextSources;
+      daily::listSourceFiles(nextSources, &config);
+      {
+        RenderLock lock(*this);
+        mode = Mode::Settings;
+        selectedRow = 0;
+        sources = std::move(nextSources);
+      }
       requestUpdate();
       return;
     }
     if (mappedInput.wasPressed(navRight) || mappedInput.wasPressed(navDown)) {
-      daily::stepSnippet(1, current);
+      daily::DailySnippet next;
+      daily::stepSnippet(1, next);
+      {
+        RenderLock lock(*this);
+        current = std::move(next);
+      }
       requestUpdate();
       return;
     }
     if (mappedInput.wasPressed(navLeft) || mappedInput.wasPressed(navUp)) {
-      daily::stepSnippet(-1, current);
+      daily::DailySnippet next;
+      daily::stepSnippet(-1, next);
+      {
+        RenderLock lock(*this);
+        current = std::move(next);
+      }
       requestUpdate();
       return;
     }
@@ -74,18 +102,29 @@ void DailyQuotesActivity::loop() {
   // Settings mode: Row 0 = Rotate Cadence, Row 1 = Show on Sleep Screen, Rows 2..N = /quotes files
   const int totalRows = 2 + static_cast<int>(sources.size());
   if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    mode = Mode::Card;
-    daily::resolveCurrentSnippet(false, current);
+    daily::DailySnippet next;
+    daily::resolveCurrentSnippet(false, next);
+    {
+      RenderLock lock(*this);
+      mode = Mode::Card;
+      current = std::move(next);
+    }
     requestUpdate();
     return;
   }
   if (mappedInput.wasPressed(navDown)) {
-    selectedRow = (selectedRow + 1) % totalRows;
+    {
+      RenderLock lock(*this);
+      selectedRow = (selectedRow + 1) % totalRows;
+    }
     requestUpdate();
     return;
   }
   if (mappedInput.wasPressed(navUp)) {
-    selectedRow = (selectedRow + totalRows - 1) % totalRows;
+    {
+      RenderLock lock(*this);
+      selectedRow = (selectedRow + totalRows - 1) % totalRows;
+    }
     requestUpdate();
     return;
   }
@@ -96,19 +135,27 @@ void DailyQuotesActivity::loop() {
   if (!confirm && !nextOpt && !prevOpt) return;
 
   if (selectedRow == 0) {
-    const int delta = prevOpt ? -1 : 1;
-    const int next = (static_cast<int>(config.cadence) + delta + 5) % 5;
-    config.cadence = static_cast<daily::RotationCadence>(next);
+    {
+      RenderLock lock(*this);
+      const int delta = prevOpt ? -1 : 1;
+      config.cadence = static_cast<daily::RotationCadence>((static_cast<int>(config.cadence) + delta + 5) % 5);
+    }
     daily::saveConfig(config);
     requestUpdate();
   } else if (selectedRow == 1) {
-    config.showOnSleepDashboard = !config.showOnSleepDashboard;
+    {
+      RenderLock lock(*this);
+      config.showOnSleepDashboard = !config.showOnSleepDashboard;
+    }
     daily::saveConfig(config);
     requestUpdate();
   } else {
     const int srcIdx = selectedRow - 2;
     if (srcIdx >= 0 && srcIdx < static_cast<int>(sources.size())) {
-      sources[static_cast<size_t>(srcIdx)].enabled = !sources[static_cast<size_t>(srcIdx)].enabled;
+      {
+        RenderLock lock(*this);
+        sources[static_cast<size_t>(srcIdx)].enabled = !sources[static_cast<size_t>(srcIdx)].enabled;
+      }
       persistEnabledFiles();
       requestUpdate();
     }

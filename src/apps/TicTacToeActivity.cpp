@@ -22,6 +22,7 @@ void TicTacToeActivity::startNewMatch(const bool resetScores) {
   if (resetScores) {
     scoreX = scoreO = scoreDraw = 0;
   }
+  screen = Screen::Playing;
   dirty = true;
 }
 
@@ -57,60 +58,28 @@ void TicTacToeActivity::loop() {
   const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
-  if (screen == Screen::ModePicker) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      finish();
-      return;
-    }
-    if (mappedInput.wasPressed(navUp)) {
-      modeCursor = (modeCursor + 2) % 3;
-      dirty = true;
-    } else if (mappedInput.wasPressed(navDown)) {
-      modeCursor = (modeCursor + 1) % 3;
-      dirty = true;
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      playMode = static_cast<p2p::PlayMode>(modeCursor);
-      if (playMode == p2p::PlayMode::EspNowP2p) {
-        link.setRequirePairingConfirm(true);
-        link.begin(p2p::GameId::TicTacToe);
-        screen = Screen::P2pLobby;
-      } else {
-        localPlayer = 1;
-        startNewMatch(true);
-        screen = Screen::Playing;
-      }
-      dirty = true;
-    }
-  } else if (screen == Screen::P2pLobby) {
+  const bool back = mappedInput.wasReleased(MappedInputManager::Button::Back);
+  const bool confirm = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
+  const bool up = mappedInput.wasPressed(navUp);
+  const bool down = mappedInput.wasPressed(navDown);
+  const bool left = mappedInput.wasPressed(navLeft);
+  const bool right = mappedInput.wasPressed(navRight);
+
+  if (screen == Screen::ModePicker && back) {
+    finish();
+    return;
+  }
+
+  if (screen == Screen::P2pLobby || (screen == Screen::Playing && playMode == p2p::PlayMode::EspNowP2p)) {
     link.poll(static_cast<uint32_t>(millis()));
     if (link.consumeStateChanged()) dirty = true;
-    if (link.hasPendingInvite()) {
-      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-        if (link.acceptPendingInvite()) {
-          localPlayer = link.isHost() ? 1 : 2;
-          startNewMatch(true);
-          screen = Screen::Playing;
-        }
-        dirty = true;
-      } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-        link.declinePendingInvite();
-        dirty = true;
-      }
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      link.end();
-      screen = Screen::ModePicker;
-      dirty = true;
-    } else if (link.isConnected()) {
+    if (screen == Screen::P2pLobby && !link.hasPendingInvite() && link.isConnected()) {
+      RenderLock lock(*this);
       localPlayer = link.isHost() ? 1 : 2;
       startNewMatch(true);
-      screen = Screen::Playing;
-      dirty = true;
-    }
-  } else {
-    // Playing
-    if (playMode == p2p::PlayMode::EspNowP2p) {
-      link.poll(static_cast<uint32_t>(millis()));
+    } else if (screen == Screen::Playing) {
       if (link.state() == p2p::LinkState::Error && peerStatusNote == nullptr) {
+        RenderLock lock(*this);
         peerStatusNote = (link.failure() == p2p::LinkFailure::DeliveryFailed)
                              ? "Peer unreachable — press Menu"
                              : "Connection lost — press Menu";
@@ -118,6 +87,7 @@ void TicTacToeActivity::loop() {
       }
       p2p::Packet pkt;
       while (link.popIncoming(pkt)) {
+        RenderLock lock(*this);
         const auto mt = static_cast<p2p::MsgType>(pkt.type);
         if (mt == p2p::MsgType::Move && pkt.payloadLen >= 1 &&
             p2p::canAcceptTurnBasedMove(screen == Screen::Playing, game.getStatus() != 0, isLocalTurn())) {
@@ -129,52 +99,88 @@ void TicTacToeActivity::loop() {
           peerStatusNote = "Peer left the match — press Menu";
           dirty = true;
         } else if (mt == p2p::MsgType::Rematch) {
-          if (p2p::canAcceptRematch(game.getStatus() != 0) && peerStatusNote == nullptr) {
-            startNewMatch(false);
-          }
+          if (p2p::canAcceptRematch(game.getStatus() != 0) && peerStatusNote == nullptr) startNewMatch(false);
         }
       }
     }
+  }
 
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      link.end();
-      screen = Screen::ModePicker;
-      dirty = true;
-    } else if (mappedInput.wasPressed(navUp)) {
-      GridNav::stepUp(curX, curY, 3, 3);
-      dirty = true;
-    } else if (mappedInput.wasPressed(navDown)) {
-      GridNav::stepDown(curX, curY, 3, 3);
-      dirty = true;
-    } else if (mappedInput.wasPressed(navLeft)) {
-      GridNav::stepLeft(curX, curY, 3, 3);
-      dirty = true;
-    } else if (mappedInput.wasPressed(navRight)) {
-      GridNav::stepRight(curX, curY, 3, 3);
-      dirty = true;
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      if (playMode == p2p::PlayMode::EspNowP2p && peerStatusNote != nullptr) {
-        // Peer disconnected/resigned; stay in view until Back returns to Menu.
-      } else if (game.getStatus() != 0) {
+  if (back || confirm || up || down || left || right) {
+    RenderLock lock(*this);
+    if (screen == Screen::ModePicker) {
+      if (up) {
+        modeCursor = (modeCursor + 2) % 3;
+        dirty = true;
+      } else if (down) {
+        modeCursor = (modeCursor + 1) % 3;
+        dirty = true;
+      } else if (confirm) {
+        playMode = static_cast<p2p::PlayMode>(modeCursor);
         if (playMode == p2p::PlayMode::EspNowP2p) {
-          link.sendControl(p2p::MsgType::Rematch);
+          link.setRequirePairingConfirm(true);
+          link.begin(p2p::GameId::TicTacToe);
+          screen = Screen::P2pLobby;
+          dirty = true;
+        } else {
+          localPlayer = 1;
+          startNewMatch(true);
         }
-        startNewMatch(false);
-      } else if (isLocalTurn()) {
-        const int idx = curY * 3 + curX;
-        if (game.play(idx)) {
-          recordOutcomeIfEnded();
-          if (playMode == p2p::PlayMode::EspNowP2p) {
-            const uint8_t b = static_cast<uint8_t>(idx);
-            link.sendMove(&b, 1);
-          } else if (playMode == p2p::PlayMode::SoloCpu && game.getStatus() == 0) {
-            const int aiIdx = game.bestMove(2);
-            if (aiIdx >= 0) {
-              game.play(aiIdx);
-              recordOutcomeIfEnded();
-            }
+      }
+    } else if (screen == Screen::P2pLobby) {
+      if (link.hasPendingInvite()) {
+        if (confirm) {
+          if (link.acceptPendingInvite()) {
+            localPlayer = link.isHost() ? 1 : 2;
+            startNewMatch(true);
           }
           dirty = true;
+        } else if (back) {
+          link.declinePendingInvite();
+          dirty = true;
+        }
+      } else if (back) {
+        link.end();
+        screen = Screen::ModePicker;
+        dirty = true;
+      }
+    } else {
+      if (back) {
+        link.end();
+        screen = Screen::ModePicker;
+        dirty = true;
+      } else if (up) {
+        GridNav::stepUp(curX, curY, 3, 3);
+        dirty = true;
+      } else if (down) {
+        GridNav::stepDown(curX, curY, 3, 3);
+        dirty = true;
+      } else if (left) {
+        GridNav::stepLeft(curX, curY, 3, 3);
+        dirty = true;
+      } else if (right) {
+        GridNav::stepRight(curX, curY, 3, 3);
+        dirty = true;
+      } else if (confirm) {
+        if (playMode == p2p::PlayMode::EspNowP2p && peerStatusNote != nullptr) {
+        } else if (game.getStatus() != 0) {
+          if (playMode == p2p::PlayMode::EspNowP2p) link.sendControl(p2p::MsgType::Rematch);
+          startNewMatch(false);
+        } else if (isLocalTurn()) {
+          const int idx = curY * 3 + curX;
+          if (game.play(idx)) {
+            recordOutcomeIfEnded();
+            if (playMode == p2p::PlayMode::EspNowP2p) {
+              const uint8_t b = static_cast<uint8_t>(idx);
+              link.sendMove(&b, 1);
+            } else if (playMode == p2p::PlayMode::SoloCpu && game.getStatus() == 0) {
+              const int aiIdx = game.bestMove(2);
+              if (aiIdx >= 0) {
+                game.play(aiIdx);
+                recordOutcomeIfEnded();
+              }
+            }
+            dirty = true;
+          }
         }
       }
     }

@@ -34,13 +34,22 @@ enum class Status : uint8_t {
   Check = 1,
   Checkmate = 2,
   Stalemate = 3,
+  Draw50Move = 4,
+  DrawInsufficient = 5,
 };
+
+inline bool isDraw(const Status s) {
+  return s == Status::Stalemate || s == Status::Draw50Move || s == Status::DrawInsufficient;
+}
+
+inline bool isGameOver(const Status s) { return s == Status::Checkmate || isDraw(s); }
 
 struct Position {
   int8_t sq[64] = {0};  // r=0 is rank 8 (Black), r=7 is rank 1 (White)
   bool whiteToMove = true;
   uint8_t castleRights = 0x0F;  // bit0=WK, bit1=WQ, bit2=BK, bit3=BQ
   int8_t epSq = -1;
+  uint8_t halfmoveClock = 0;
   uint16_t ply = 0;
 
   void resetStart() {
@@ -55,6 +64,7 @@ struct Position {
     whiteToMove = true;
     castleRights = 0x0F;
     epSq = -1;
+    halfmoveClock = 0;
     ply = 0;
   }
 
@@ -135,9 +145,11 @@ struct Position {
     const int8_t p = sq[m.from];
     const int pt = absType(p);
     const bool w = isWhite(p);
+    const bool isEpCapture = (pt == 1 && static_cast<int>(m.to) == epSq && (m.from % 8) != (m.to % 8));
+    const bool isCapture = (sq[m.to] != EMPTY) || isEpCapture;
 
     // En passant capture removes the passed pawn
-    if (pt == 1 && static_cast<int>(m.to) == epSq && (m.from % 8) != (m.to % 8)) {
+    if (isEpCapture) {
       const int capSq = w ? (m.to + 8) : (m.to - 8);
       sq[capSq] = EMPTY;
     }
@@ -174,6 +186,12 @@ struct Position {
       epSq = -1;
     }
 
+    if (pt == 1 || isCapture) {
+      halfmoveClock = 0;
+    } else if (halfmoveClock < 200) {
+      halfmoveClock++;
+    }
+
     whiteToMove = !whiteToMove;
     ply++;
   }
@@ -206,9 +224,16 @@ struct Position {
         const int promoR = w ? 0 : 7;
         const int r1 = r + dir;
         if (r1 >= 0 && r1 < 8) {
+          auto addPawn = [&](const int to) {
+            if (r1 == promoR) {
+              for (uint8_t pr = 5; pr >= 2; --pr) tryAdd(i, to, pr);
+            } else {
+              tryAdd(i, to, 0);
+            }
+          };
           const int fwd = r1 * 8 + c;
           if (sq[fwd] == EMPTY) {
-            tryAdd(i, fwd, r1 == promoR ? 5 : 0);
+            addPawn(fwd);
             if (r == startR) {
               const int fwd2 = (r + 2 * dir) * 8 + c;
               if (sq[fwd2] == EMPTY) tryAdd(i, fwd2);
@@ -220,7 +245,7 @@ struct Position {
             const int cap = r1 * 8 + nc;
             const int8_t target = sq[cap];
             if ((target != EMPTY && isWhite(target) != w) || cap == epSq) {
-              tryAdd(i, cap, r1 == promoR ? 5 : 0);
+              addPawn(cap);
             }
           }
         }
@@ -295,13 +320,47 @@ struct Position {
     return count;
   }
 
+  bool isInsufficientMaterial() const {
+    int wn = 0, wb = 0, bn = 0, bb = 0;
+    int wBCol = -1, bBCol = -1;
+    for (int i = 0; i < 64; ++i) {
+      const int8_t p = sq[i];
+      if (p == EMPTY) continue;
+      const int pt = absType(p);
+      if (pt == 1 || pt == 4 || pt == 5) return false;
+      if (pt == 2) {
+        if (isWhite(p)) ++wn;
+        else ++bn;
+      } else if (pt == 3) {
+        const int col = ((i / 8) + (i % 8)) & 1;
+        if (isWhite(p)) {
+          ++wb;
+          wBCol = col;
+        } else {
+          ++bb;
+          bBCol = col;
+        }
+      }
+    }
+    const int minors = wn + wb + bn + bb;
+    if (minors <= 1) return true;
+    return minors == 2 && wb == 1 && bb == 1 && wBCol == bBCol;
+  }
+
   bool makeMove(const Move& m) {
     Move legal[128];
     const int n = generateLegalMoves(legal);
     for (int i = 0; i < n; ++i) {
       if (legal[i].from == m.from && legal[i].to == m.to) {
-        applyUnchecked(legal[i]);
-        return true;
+        if (legal[i].promo == 0) {
+          applyUnchecked(legal[i]);
+          return true;
+        }
+        const uint8_t wantPromo = (m.promo == 0) ? 5 : m.promo;
+        if (legal[i].promo == wantPromo) {
+          applyUnchecked(legal[i]);
+          return true;
+        }
       }
     }
     return false;
@@ -312,6 +371,8 @@ struct Position {
     const int n = generateLegalMoves(legal);
     const bool inCheck = isKingInCheck(whiteToMove);
     if (n == 0) return inCheck ? Status::Checkmate : Status::Stalemate;
+    if (halfmoveClock >= 100) return Status::Draw50Move;
+    if (isInsufficientMaterial()) return Status::DrawInsufficient;
     return inCheck ? Status::Check : Status::Playing;
   }
 
@@ -345,12 +406,13 @@ struct Position {
     if (n == 0) {
       return isKingInCheck(whiteToMove) ? (-18000 - depth * 100) : 0;
     }
+    if (halfmoveClock >= 100 || isInsufficientMaterial()) return 0;
     if (depth <= 0) return evaluate();
 
-    // Order captures first for fast alpha-beta pruning
+    // Order captures and queen promotions first for fast alpha-beta pruning
     int capEnd = 0;
     for (int i = 0; i < n; ++i) {
-      if (sq[moves[i].to] != EMPTY) {
+      if (sq[moves[i].to] != EMPTY || moves[i].promo == 5) {
         std::swap(moves[i], moves[capEnd++]);
       }
     }
@@ -370,10 +432,10 @@ struct Position {
   bool findBestMove(Move& out, const int depth = 2) const {
     Move moves[128];
     const int n = generateLegalMoves(moves);
-    if (n == 0) return false;
+    if (n == 0 || halfmoveClock >= 100 || isInsufficientMaterial()) return false;
     int capEnd = 0;
     for (int i = 0; i < n; ++i) {
-      if (sq[moves[i].to] != EMPTY) std::swap(moves[i], moves[capEnd++]);
+      if (sq[moves[i].to] != EMPTY || moves[i].promo == 5) std::swap(moves[i], moves[capEnd++]);
     }
     int bestScore = -30000;
     int alpha = -30000;

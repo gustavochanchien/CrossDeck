@@ -52,19 +52,6 @@ std::string toLowerCopy(std::string s) {
   return s;
 }
 
-std::string sanitizeSaveName(const std::string& name) {
-  std::string out;
-  out.reserve(name.size());
-  for (char c : name) {
-    if (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-') {
-      out.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
-    } else if (c == ' ') {
-      out.push_back('_');
-    }
-  }
-  return out.empty() ? "story" : out;
-}
-
 }  // namespace
 
 void ZMachineActivity::ensureGamesSeeded() {
@@ -122,8 +109,9 @@ void ZMachineActivity::ensureGamesSeeded() {
 }
 
 void ZMachineActivity::scanStories() {
-  stories.clear();
+  std::vector<StoryEntry> scanned;
   const auto files = Storage.listFiles(kGamesDir, 64);
+  scanned.reserve(files.size());
   for (const auto& entry : files) {
     std::string name(entry.c_str());
     if (name.empty() || name[0] == '.') continue;
@@ -136,7 +124,7 @@ void ZMachineActivity::scanStories() {
     se.title = name.substr(0, dot);
     se.path = std::string(kGamesDir) + "/" + name;
     se.ext = ext;
-    se.savePath = std::string(kSavesDir) + "/" + sanitizeSaveName(se.title) + ".zsave";
+    se.savePath = zmachine::makeSavePath(kSavesDir, se.path);
     se.hasSave = Storage.exists(se.savePath.c_str());
 
     HalFile f;
@@ -144,10 +132,12 @@ void ZMachineActivity::scanStories() {
       se.sizeBytes = static_cast<uint32_t>(f.size());
       f.close();
     }
-    stories.push_back(std::move(se));
+    scanned.push_back(std::move(se));
   }
-  compact::sort(stories.begin(), stories.end(),
+  compact::sort(scanned.begin(), scanned.end(),
                 [](const StoryEntry& a, const StoryEntry& b) { return a.title < b.title; });
+  RenderLock lock(*this);
+  stories = std::move(scanned);
   if (selectedStory >= static_cast<int>(stories.size())) {
     selectedStory = std::max(0, static_cast<int>(stories.size()) - 1);
   }
@@ -211,6 +201,11 @@ void ZMachineActivity::flushVmOutput() {
 }
 
 void ZMachineActivity::stepVmSlice() {
+  RenderLock lock(*this);
+  stepVmSliceLocked();
+}
+
+void ZMachineActivity::stepVmSliceLocked() {
   if (vm.state() != zmachine::RunState::Running) return;
   const bool hadOutput = !vm.outputBuffer().empty();
   vm.stepUntilInput(kVmSliceBudget);
@@ -239,6 +234,7 @@ void ZMachineActivity::stepVmSlice() {
 }
 
 bool ZMachineActivity::openStory(const int idx) {
+  RenderLock lock(*this);
   if (idx < 0 || idx >= static_cast<int>(stories.size())) return false;
   activeStory = idx;
   transcript.clear();
@@ -252,26 +248,28 @@ bool ZMachineActivity::openStory(const int idx) {
   const auto& st = stories[static_cast<size_t>(idx)];
   if (!vm.loadFromFile(st.path, st.savePath)) {
     bannerMsg = "Load error: " + vm.errorMessage();
+    dirty = true;
     return false;
   }
   mode = Mode::Playing;
-  stepVmSlice();
+  stepVmSliceLocked();
   dirty = true;
   return true;
 }
 
 void ZMachineActivity::submitCommand(const std::string& cmd) {
-  bannerMsg.clear();
   if (vm.state() == zmachine::RunState::Halted || vm.state() == zmachine::RunState::Error) {
     openStory(activeStory);
     return;
   }
+  RenderLock lock(*this);
+  bannerMsg.clear();
   if (vm.state() == zmachine::RunState::WaitingChar) {
     const uint8_t ch = cmd.empty() ? static_cast<uint8_t>('\r') : static_cast<uint8_t>(cmd[0]);
     vm.submitChar(ch);
     turnWorkUsed = 0;
     workingBannerShown = false;
-    stepVmSlice();
+    stepVmSliceLocked();
     dirty = true;
     return;
   }
@@ -287,7 +285,7 @@ void ZMachineActivity::submitCommand(const std::string& cmd) {
     turnWorkUsed = 0;
     workingBannerShown = false;
     pendingSaveRefresh = (toLowerCopy(cmd) == "save");
-    stepVmSlice();
+    stepVmSliceLocked();
   }
   dirty = true;
 }
@@ -330,56 +328,64 @@ void ZMachineActivity::loop() {
   const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
+  const bool back = mappedInput.wasReleased(MappedInputManager::Button::Back);
+  const bool confirm = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
+  const bool up = mappedInput.wasPressed(navUp);
+  const bool down = mappedInput.wasPressed(navDown);
+  const bool left = mappedInput.wasPressed(navLeft);
+  const bool right = mappedInput.wasPressed(navRight);
+
   if (mode == Mode::StoryList) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    if (back) {
       finish();
       return;
     }
     if (!stories.empty()) {
-      if (mappedInput.wasPressed(navUp)) {
-        selectedStory = (selectedStory + static_cast<int>(stories.size()) - 1) % static_cast<int>(stories.size());
+      if (up || down) {
+        RenderLock lock(*this);
+        const int n = static_cast<int>(stories.size());
+        selectedStory = (selectedStory + (up ? n - 1 : 1)) % n;
         dirty = true;
-      } else if (mappedInput.wasPressed(navDown)) {
-        selectedStory = (selectedStory + 1) % static_cast<int>(stories.size());
-        dirty = true;
-      } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      } else if (confirm) {
         openStory(selectedStory);
       }
     }
   } else {
     // Playing mode — always check Back first so long/looping stories can be exited immediately.
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      vm.close();
-      turnWorkUsed = 0;
-      workingBannerShown = false;
-      pendingSaveRefresh = false;
+    if (back) {
+      {
+        RenderLock lock(*this);
+        vm.close();
+        turnWorkUsed = 0;
+        workingBannerShown = false;
+        pendingSaveRefresh = false;
+        mode = Mode::StoryList;
+      }
       scanStories();
-      mode = Mode::StoryList;
       dirty = true;
     } else if (vm.state() == zmachine::RunState::Running) {
-      if (mappedInput.wasPressed(navUp)) {
+      RenderLock lock(*this);
+      if (up) {
         const int maxScroll = std::max(0, static_cast<int>(transcript.size()) - 10);
         scrollFromBottom = std::min(maxScroll, scrollFromBottom + 6);
         dirty = true;
-      } else if (mappedInput.wasPressed(navDown)) {
+      } else if (down) {
         scrollFromBottom = std::max(0, scrollFromBottom - 6);
         dirty = true;
       }
-      stepVmSlice();
-    } else if (mappedInput.wasPressed(navLeft)) {
-      cmdIdx = (cmdIdx + kQuickCommandCount - 1) % kQuickCommandCount;
+      stepVmSliceLocked();
+    } else if (left || right || up || down) {
+      RenderLock lock(*this);
+      if (left || right) {
+        cmdIdx = (cmdIdx + (left ? kQuickCommandCount - 1 : 1)) % kQuickCommandCount;
+      } else if (up) {
+        const int maxScroll = std::max(0, static_cast<int>(transcript.size()) - 10);
+        scrollFromBottom = std::min(maxScroll, scrollFromBottom + 6);
+      } else {
+        scrollFromBottom = std::max(0, scrollFromBottom - 6);
+      }
       dirty = true;
-    } else if (mappedInput.wasPressed(navRight)) {
-      cmdIdx = (cmdIdx + 1) % kQuickCommandCount;
-      dirty = true;
-    } else if (mappedInput.wasPressed(navUp)) {
-      const int maxScroll = std::max(0, static_cast<int>(transcript.size()) - 10);
-      scrollFromBottom = std::min(maxScroll, scrollFromBottom + 6);
-      dirty = true;
-    } else if (mappedInput.wasPressed(navDown)) {
-      scrollFromBottom = std::max(0, scrollFromBottom - 6);
-      dirty = true;
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    } else if (confirm) {
       if (vm.state() == zmachine::RunState::Halted || vm.state() == zmachine::RunState::Error) {
         openStory(activeStory);
       } else if (cmdIdx == 0) {

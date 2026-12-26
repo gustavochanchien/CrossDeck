@@ -29,20 +29,53 @@ std::string toLowerAscii(std::string s) {
   return s;
 }
 
-bool readLine(HalFile& file, std::string& outLine) {
-  outLine.clear();
-  if (!file.available()) return false;
-  while (file.available()) {
-    const int c = file.read();
-    if (c < 0) break;
-    if (c == '\n') break;
-    if (c == '\r') continue;
-    if (outLine.size() < 1024) {
-      outLine.push_back(static_cast<char>(c));
+constexpr size_t kDailyConfigMaxBytes = 8192;
+constexpr size_t kMaxCachedFiles = 32;
+
+class BufferedLineReader {
+ public:
+  BufferedLineReader(HalFile& file, const size_t maxBytes) : file_(file), maxBytes_(maxBytes) {}
+
+  bool nextLine(std::string& outLine) {
+    outLine.clear();
+    bool gotAny = false;
+    while (true) {
+      if (pos_ >= len_) {
+        if (eof_ || totalRead_ >= maxBytes_) {
+          eof_ = true;
+          return gotAny;
+        }
+        const size_t want = std::min(sizeof(buf_), maxBytes_ - totalRead_);
+        const int n = file_.read(buf_, want);
+        if (n <= 0) {
+          eof_ = true;
+          return gotAny;
+        }
+        pos_ = 0;
+        len_ = static_cast<size_t>(n);
+        totalRead_ += len_;
+      }
+      gotAny = true;
+      while (pos_ < len_) {
+        const char c = buf_[pos_++];
+        if (c == '\n') return true;
+        if (c == '\r') continue;
+        if (outLine.size() < 1024) {
+          outLine.push_back(c);
+        }
+      }
     }
   }
-  return true;
-}
+
+ private:
+  HalFile& file_;
+  char buf_[256];
+  size_t pos_ = 0;
+  size_t len_ = 0;
+  size_t totalRead_ = 0;
+  size_t maxBytes_ = 0;
+  bool eof_ = false;
+};
 
 bool hasSupportedExt(const std::string& fileName, std::string& outExt) {
   const std::string low = toLowerAscii(fileName);
@@ -166,45 +199,30 @@ constexpr const char* DEFAULT_MEDICAL_TSV =
     "Auscultation\tListening to internal body sounds (heart, lungs, bowel), typically using a stethoscope.\n"
     "Prophylaxis\tAction or treatment taken proactively to prevent a disease or medical complication.\n";
 
-uint32_t countEntriesInFile(const std::string& fullPath, const std::string& ext) {
+bool scanFileEntries(const std::string& fullPath, const std::string& ext, const bool fetchOne,
+                     const uint32_t targetIdx, uint32_t& outCount, std::string& outTitle, std::string& outBody,
+                     std::string& outAttr) {
+  outCount = 0;
   HalFile f;
-  if (!Storage.openFileForRead("QTE", fullPath, f)) return 0;
+  if (!Storage.openFileForRead("QTE", fullPath, f)) return false;
+  const size_t fsz = f.size();
+  if (fsz == 0 || fsz > MAX_QUOTE_FILE_BYTES) {
+    if (fsz > MAX_QUOTE_FILE_BYTES) {
+      LOG_ERR("QTE", "Skipping oversized quote file %s (%u B > %u B)", fullPath.c_str(), static_cast<unsigned>(fsz),
+              static_cast<unsigned>(MAX_QUOTE_FILE_BYTES));
+    }
+    f.close();
+    return false;
+  }
+
   const bool isCsv = (ext == ".csv");
   const bool isJsonl = (ext == ".jsonl");
-  std::string line, title, body, attr;
+  BufferedLineReader reader(f, MAX_QUOTE_FILE_BYTES);
+  std::string line;
   uint32_t count = 0;
   bool firstLine = true;
   bool checkedHeader = false;
-  while (readLine(f, line)) {
-    if (firstLine) {
-      firstLine = false;
-      if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
-          static_cast<unsigned char>(line[1]) == 0xBB && static_cast<unsigned char>(line[2]) == 0xBF) {
-        line.erase(0, 3);
-      }
-    }
-    if (!parseSnippetLine(line, isCsv, isJsonl, title, body, attr)) continue;
-    if (!checkedHeader && !isJsonl) {
-      checkedHeader = true;
-      if (isHeaderPair(title, body)) continue;
-    }
-    count++;
-  }
-  f.close();
-  return count;
-}
-
-bool readNthEntryInFile(const std::string& fullPath, const std::string& ext, const uint32_t targetIdx,
-                        std::string& outTitle, std::string& outBody, std::string& outAttr) {
-  HalFile f;
-  if (!Storage.openFileForRead("QTE", fullPath, f)) return false;
-  const bool isCsv = (ext == ".csv");
-  const bool isJsonl = (ext == ".jsonl");
-  std::string line;
-  uint32_t idx = 0;
-  bool firstLine = true;
-  bool checkedHeader = false;
-  while (readLine(f, line)) {
+  while (reader.nextLine(line)) {
     if (firstLine) {
       firstLine = false;
       if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
@@ -217,14 +235,28 @@ bool readNthEntryInFile(const std::string& fullPath, const std::string& ext, con
       checkedHeader = true;
       if (isHeaderPair(outTitle, outBody)) continue;
     }
-    if (idx == targetIdx) {
+    if (fetchOne && count == targetIdx) {
       f.close();
       return true;
     }
-    idx++;
+    count++;
   }
   f.close();
-  return false;
+  outCount = count;
+  return !fetchOne;
+}
+
+uint32_t countEntriesInFile(const std::string& fullPath, const std::string& ext) {
+  uint32_t count = 0;
+  std::string title, body, attr;
+  scanFileEntries(fullPath, ext, false, 0, count, title, body, attr);
+  return count;
+}
+
+bool readNthEntryInFile(const std::string& fullPath, const std::string& ext, const uint32_t targetIdx,
+                        std::string& outTitle, std::string& outBody, std::string& outAttr) {
+  uint32_t unused = 0;
+  return scanFileEntries(fullPath, ext, true, targetIdx, unused, outTitle, outBody, outAttr);
 }
 
 }  // namespace
@@ -402,7 +434,7 @@ void ensureSeeded() {
 bool loadConfig(DailyConfig& out) {
   out = DailyConfig{};
   std::string raw;
-  if (!Storage.readFileToString("QTE", DAILY_CONFIG_FILE, 4096, raw) || raw.empty()) {
+  if (!Storage.readFileToString("QTE", DAILY_CONFIG_FILE, kDailyConfigMaxBytes, raw) || raw.empty()) {
     return false;
   }
   JsonDocument doc;
@@ -426,6 +458,17 @@ bool loadConfig(DailyConfig& out) {
       if (s && s[0]) out.enabledFiles.emplace_back(s);
     }
   }
+  if (doc["fileCounts"].is<JsonObjectConst>()) {
+    for (JsonPairConst kv : doc["fileCounts"].as<JsonObjectConst>()) {
+      if (out.fileCounts.size() >= kMaxCachedFiles) break;
+      const char* val = kv.value().as<const char*>();
+      if (!val) continue;
+      unsigned sz = 0, mt = 0, cnt = 0;
+      if (std::sscanf(val, "%u:%u:%u", &sz, &mt, &cnt) == 3) {
+        out.fileCounts.push_back(FileCountCacheEntry{kv.key().c_str(), sz, mt, cnt});
+      }
+    }
+  }
   return true;
 }
 
@@ -440,25 +483,37 @@ bool saveConfig(const DailyConfig& cfg) {
   doc["sleepCount"] = cfg.sleepRotationCount;
   JsonArray arr = doc["enabledFiles"].to<JsonArray>();
   for (const auto& f : cfg.enabledFiles) arr.add(f);
+  if (!cfg.fileCounts.empty()) {
+    JsonObject counts = doc["fileCounts"].to<JsonObject>();
+    char buf[36];
+    size_t added = 0;
+    for (const auto& ce : cfg.fileCounts) {
+      if (added++ >= kMaxCachedFiles) break;
+      std::snprintf(buf, sizeof(buf), "%u:%u:%u", static_cast<unsigned>(ce.fileSize),
+                    static_cast<unsigned>(ce.mtime), static_cast<unsigned>(ce.entryCount));
+      counts[ce.fileName] = buf;
+    }
+  }
   if (doc.overflowed()) return false;
   const size_t expectedLen = PersistableStoreBase::measureJsonDoc(doc);
-  if (expectedLen == 0 || expectedLen > 4096) return false;
+  if (expectedLen == 0 || expectedLen > kDailyConfigMaxBytes) return false;
   String encoded;
   PersistableStoreBase::stringifyJson(doc, encoded);
   if (encoded.length() != expectedLen) return false;
   return Storage.writeFile(DAILY_CONFIG_FILE, encoded);
 }
 
-bool listSourceFiles(std::vector<QuoteSourceFile>& out, const DailyConfig* cfgOverride) {
-  out.clear();
-  ensureSeeded();
+static bool loadConfigChecked(DailyConfig& cfg, bool& canSave) {
+  const std::string cfgBak = std::string(DAILY_CONFIG_FILE) + ".bak";
+  const bool cfgPresent = Storage.exists(DAILY_CONFIG_FILE) || Storage.exists(cfgBak.c_str());
+  const bool cfgLoaded = loadConfig(cfg);
+  canSave = cfgLoaded || !cfgPresent;
+  return cfgLoaded;
+}
 
-  DailyConfig localCfg;
-  const DailyConfig* cfg = cfgOverride;
-  if (!cfg) {
-    loadConfig(localCfg);
-    cfg = &localCfg;
-  }
+static bool scanSourceFiles(std::vector<QuoteSourceFile>& out, DailyConfig& cfg, bool& cacheDirty) {
+  out.clear();
+  cacheDirty = false;
 
   HalFile dir = Storage.open(QUOTES_DIR, O_RDONLY);
   if (!dir || !dir.isDirectory()) {
@@ -466,37 +521,91 @@ bool listSourceFiles(std::vector<QuoteSourceFile>& out, const DailyConfig* cfgOv
     return false;
   }
 
+  std::vector<FileCountCacheEntry> nextCache;
   HalFile entry;
-  while (out.size() < 32 && (entry = dir.openNextFile())) {
+  while (nextCache.size() < kMaxCachedFiles && (entry = dir.openNextFile())) {
     if (entry.isDirectory()) {
       entry.close();
       continue;
     }
     char nameBuf[128] = {0};
     entry.getName(nameBuf, sizeof(nameBuf));
+    const size_t fsz = entry.size();
+    const uint32_t mtime = entry.modificationTime();
     entry.close();
     if (!nameBuf[0] || nameBuf[0] == '.') continue;
     std::string ext;
     if (!hasSupportedExt(nameBuf, ext)) continue;
-
-    QuoteSourceFile src;
-    src.fileName = nameBuf;
-    src.label = prettifyLabel(src.fileName);
-    src.entryCount = countEntriesInFile(std::string(QUOTES_DIR) + "/" + src.fileName, ext);
-    if (src.entryCount == 0) continue;
-
-    if (!cfg->hasExplicitFileSelection) {
-      src.enabled = true;
-    } else {
-      src.enabled = std::find(cfg->enabledFiles.begin(), cfg->enabledFiles.end(), src.fileName) !=
-                    cfg->enabledFiles.end();
+    if (fsz == 0 || fsz > MAX_QUOTE_FILE_BYTES) {
+      if (fsz > MAX_QUOTE_FILE_BYTES) {
+        LOG_ERR("QTE", "Skipping oversized quote file %s (%u B)", nameBuf, static_cast<unsigned>(fsz));
+      }
+      continue;
     }
-    out.push_back(std::move(src));
+    nextCache.push_back(FileCountCacheEntry{nameBuf, static_cast<uint32_t>(fsz), mtime, 0});
   }
   dir.close();
 
+  for (auto& d : nextCache) {
+    bool hit = false;
+    for (const auto& ce : cfg.fileCounts) {
+      if (ce.fileName == d.fileName && ce.fileSize == d.fileSize && ce.mtime == d.mtime) {
+        d.entryCount = ce.entryCount;
+        hit = true;
+        break;
+      }
+    }
+    if (!hit) {
+      std::string ext;
+      hasSupportedExt(d.fileName, ext);
+      d.entryCount = countEntriesInFile(std::string(QUOTES_DIR) + "/" + d.fileName, ext);
+      cacheDirty = true;
+    }
+    if (d.entryCount == 0) continue;
+
+    QuoteSourceFile src;
+    src.fileName = d.fileName;
+    src.label = prettifyLabel(src.fileName);
+    src.entryCount = d.entryCount;
+    src.enabled = !cfg.hasExplicitFileSelection ||
+                  (std::find(cfg.enabledFiles.begin(), cfg.enabledFiles.end(), src.fileName) != cfg.enabledFiles.end());
+    out.push_back(std::move(src));
+  }
+
+  if (nextCache.size() != cfg.fileCounts.size()) {
+    cacheDirty = true;
+  }
+  cfg.fileCounts = std::move(nextCache);
+
   compact::sort(out.begin(), out.end(),
                 [](const QuoteSourceFile& a, const QuoteSourceFile& b) { return a.label < b.label; });
+  return true;
+}
+
+bool listSourceFiles(std::vector<QuoteSourceFile>& out, const DailyConfig* cfgOverride) {
+  out.clear();
+  ensureSeeded();
+
+  DailyConfig localCfg;
+  bool canSaveCfg = false;
+  if (!cfgOverride) {
+    loadConfigChecked(localCfg, canSaveCfg);
+  } else {
+    localCfg.hasExplicitFileSelection = cfgOverride->hasExplicitFileSelection;
+    localCfg.enabledFiles = cfgOverride->enabledFiles;
+    if (!cfgOverride->fileCounts.empty()) {
+      localCfg.fileCounts = cfgOverride->fileCounts;
+    } else {
+      DailyConfig diskCfg;
+      if (loadConfig(diskCfg)) localCfg.fileCounts = std::move(diskCfg.fileCounts);
+    }
+  }
+
+  bool cacheDirty = false;
+  if (!scanSourceFiles(out, localCfg, cacheDirty)) return false;
+  if (!cfgOverride && cacheDirty && canSaveCfg) {
+    saveConfig(localCfg);
+  }
   return true;
 }
 
@@ -536,15 +645,14 @@ bool resolveCurrentSnippet(const bool isSleepTrigger, DailySnippet& out) {
   ensureSeeded();
 
   DailyConfig cfg;
-  const std::string cfgBak = std::string(DAILY_CONFIG_FILE) + ".bak";
-  const bool cfgPresent = Storage.exists(DAILY_CONFIG_FILE) || Storage.exists(cfgBak.c_str());
-  const bool cfgLoaded = loadConfig(cfg);
-  const bool canSaveCfg = cfgLoaded || !cfgPresent;
+  bool canSaveCfg = false;
+  loadConfigChecked(cfg, canSaveCfg);
 
   std::vector<QuoteSourceFile> files;
-  if (!listSourceFiles(files, &cfg) || files.empty()) return false;
+  bool cacheDirty = false;
+  if (!scanSourceFiles(files, cfg, cacheDirty) || files.empty()) return false;
 
-  bool cfgDirty = false;
+  bool cfgDirty = cacheDirty;
   if (cfg.cadence == RotationCadence::EverySleep) {
     if (isSleepTrigger) {
       cfg.sleepRotationCount++;
@@ -571,13 +679,12 @@ bool stepSnippet(const int delta, DailySnippet& out) {
   out = DailySnippet{};
   ensureSeeded();
   DailyConfig cfg;
-  const std::string cfgBak = std::string(DAILY_CONFIG_FILE) + ".bak";
-  const bool cfgPresent = Storage.exists(DAILY_CONFIG_FILE) || Storage.exists(cfgBak.c_str());
-  const bool cfgLoaded = loadConfig(cfg);
-  const bool canSaveCfg = cfgLoaded || !cfgPresent;
+  bool canSaveCfg = false;
+  loadConfigChecked(cfg, canSaveCfg);
 
   std::vector<QuoteSourceFile> files;
-  if (!listSourceFiles(files, &cfg) || files.empty()) return false;
+  bool cacheDirty = false;
+  if (!scanSourceFiles(files, cfg, cacheDirty) || files.empty()) return false;
 
   cfg.cursor = static_cast<uint32_t>(static_cast<int64_t>(cfg.cursor) + delta);
   if (cfg.cadence != RotationCadence::EverySleep) {

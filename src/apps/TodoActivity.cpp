@@ -25,13 +25,18 @@ void TodoActivity::onEnter() {
 }
 
 void TodoActivity::reload() {
-  todo::loadList(list);
-  openCount = 0;
-  doneCount = 0;
-  for (const auto& item : list.items) {
-    if (item.done) doneCount++;
-    else openCount++;
+  todo::TodoList next;
+  todo::loadList(next);
+  size_t nextOpen = 0;
+  size_t nextDone = 0;
+  for (const auto& item : next.items) {
+    if (item.done) nextDone++;
+    else nextOpen++;
   }
+  RenderLock lock(*this);
+  list = std::move(next);
+  openCount = nextOpen;
+  doneCount = nextDone;
   const int rows = totalRows();
   if (selectedIdx >= rows) selectedIdx = rows > 0 ? rows - 1 : 0;
 }
@@ -65,13 +70,13 @@ void TodoActivity::loop() {
   const int rows = totalRows();
   if (rows <= 0) return;
 
-  if (mappedInput.wasPressed(navDown)) {
-    selectedIdx = (selectedIdx + 1) % rows;
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasPressed(navUp)) {
-    selectedIdx = (selectedIdx + rows - 1) % rows;
+  const bool down = mappedInput.wasPressed(navDown);
+  const bool up = mappedInput.wasPressed(navUp);
+  if (down || up) {
+    {
+      RenderLock lock(*this);
+      selectedIdx = (selectedIdx + (down ? 1 : rows - 1)) % rows;
+    }
     requestUpdate();
     return;
   }
