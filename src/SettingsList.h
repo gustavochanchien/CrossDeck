@@ -359,6 +359,10 @@ inline bool isHiddenOnDevice(const SettingInfo& s) {
     // switch's position owns its bound function (the light at boot too).
     case StrId::STR_RESTORE_LIGHT_ON_WAKE:
       return !Frontlight.present() || slideSwitchOwnsLight();
+#if FREEINK_CAP_FRONTLIGHT
+    case StrId::STR_EDGE_LIGHT_SWIPE:
+      return !Frontlight.present() || !BoardConfig::hasTouch();
+#endif
     case StrId::STR_BRIGHTNESS:
     case StrId::STR_FRONTLIGHT:
       return !Frontlight.present();
