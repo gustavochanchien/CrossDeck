@@ -319,18 +319,26 @@ void AppDrawerActivity::loop() {
   const bool down = mappedInput.wasPressed(navDown);
   const bool up = mappedInput.wasPressed(navUp);
 
-  if (right || left || down || up) {
+  if (right || left) {
     {
       RenderLock lock(*this);
-      if (right || left) {
-        activeTab = (activeTab + (right ? 1 : TAB_COUNT - 1)) % TAB_COUNT;
-        selectedIdx = 0;
-        if (!efficientui::enabled()) AppRegistry::instance().reloadAll();
-        filterItemsLocked();
-      } else {
-        const int totalSlots = static_cast<int>(items.size()) + 1;
-        selectedIdx = (selectedIdx + (down ? 1 : totalSlots - 1)) % totalSlots;
-      }
+      activeTab = (activeTab + (right ? 1 : TAB_COUNT - 1)) % TAB_COUNT;
+      selectedIdx = 0;
+    }
+    if (efficientui::enabled()) {
+      filterItems();
+    } else {
+      reloadItems();
+    }
+    requestUpdate();
+    return;
+  }
+
+  if (down || up) {
+    {
+      RenderLock lock(*this);
+      const int totalSlots = static_cast<int>(items.size()) + 1;
+      selectedIdx = (selectedIdx + (down ? 1 : totalSlots - 1)) % totalSlots;
     }
     requestUpdate();
     return;
