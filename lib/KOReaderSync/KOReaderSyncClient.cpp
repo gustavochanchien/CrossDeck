@@ -3,6 +3,7 @@
 #include <ArduinoJson.h>
 #include <HalMemory.h>
 #include <Logging.h>
+#include <PersistableStore.h>
 #include <SecureHttpClient.h>
 #include <TlsTrust.h>
 
@@ -107,7 +108,7 @@ KOReaderSyncClient::Error KOReaderSyncClient::createUser() {
   doc["username"] = KOREADER_STORE.getUsername();
   doc["password"] = KOREADER_STORE.getMd5Password();
   std::string body;
-  serializeJson(doc, body);
+  PersistableStoreBase::stringifyJson(doc, body);
 
   freeink::SecureHttpClient http;
   tlstrust::configureClient(http);
@@ -188,19 +189,23 @@ KOReaderSyncClient::Error KOReaderSyncClient::getProgress(const std::string& doc
 
   if (httpCode >= 200 && httpCode < 300) {
     JsonDocument doc;
-    const DeserializationError error = deserializeJson(doc, responseBody);
-
-    if (error) {
-      LOG_ERR("KOSync", "JSON parse failed: %s", error.c_str());
+    if (!PersistableStoreBase::parseJson(doc, responseBody.c_str(), responseBody.size())) {
+      LOG_ERR("KOSync", "JSON parse failed");
       return JSON_ERROR;
     }
 
+    auto readTextField = [](JsonVariantConst v) -> std::string {
+      if (const char* s = v.as<const char*>()) return s;
+      if (v.is<int64_t>()) return std::to_string(v.as<int64_t>());
+      return "";
+    };
+
     outProgress.document = documentHash;
-    outProgress.progress = doc["progress"].as<std::string>();
+    outProgress.progress = readTextField(doc["progress"]);
     normalizeEpubBodies(outProgress.progress);
     outProgress.percentage = doc["percentage"].as<float>();
-    outProgress.device = doc["device"].as<std::string>();
-    outProgress.deviceId = doc["device_id"].as<std::string>();
+    outProgress.device = readTextField(doc["device"]);
+    outProgress.deviceId = readTextField(doc["device_id"]);
     outProgress.timestamp = doc["timestamp"].as<int64_t>();
 
     outProgress.position.reset();
@@ -261,7 +266,8 @@ KOReaderSyncClient::Error KOReaderSyncClient::updateProgress(const KOReaderProgr
 
     JsonDocument extra;
     if (!progress.metadata->extraJson.empty() &&
-        deserializeJson(extra, progress.metadata->extraJson) == DeserializationError::Ok) {
+        PersistableStoreBase::parseJson(extra, progress.metadata->extraJson.c_str(),
+                                        progress.metadata->extraJson.size())) {
       for (JsonPairConst kv : extra.as<JsonObjectConst>()) {
         // Flat strings, numbers, and booleans keep their JSON type; null and
         // nested values are skipped, and the reserved keys above always win.
@@ -290,7 +296,7 @@ KOReaderSyncClient::Error KOReaderSyncClient::updateProgress(const KOReaderProgr
   }
 
   std::string body;
-  serializeJson(doc, body);
+  PersistableStoreBase::stringifyJson(doc, body);
 
   LOG_DBG("KOSync", "Request body: %s", body.c_str());
 

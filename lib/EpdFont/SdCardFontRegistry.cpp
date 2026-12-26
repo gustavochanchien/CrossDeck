@@ -3,6 +3,7 @@
 #if CROSSPOINT_VECTOR_FONTS
 #include <FtFont.h>
 #endif
+#include <CompactSort.h>
 #include <HalStorage.h>
 #include <Logging.h>
 #include <Memory.h>
@@ -63,7 +64,7 @@ std::vector<uint8_t> SdCardFontFamilyInfo::availableSizes() const {
     }
     if (!found) sizes.push_back(f.pointSize);
   }
-  std::sort(sizes.begin(), sizes.end());
+  compact::sort(sizes.begin(), sizes.end());
   return sizes;
 }
 
@@ -587,7 +588,7 @@ bool SdCardFontRegistry::discover() {
 #endif
 
   // Sort families alphabetically
-  std::sort(families_.begin(), families_.end(),
+  compact::sort(families_.begin(), families_.end(),
             [](const SdCardFontFamilyInfo& a, const SdCardFontFamilyInfo& b) { return a.name < b.name; });
 
   // Cap at MAX_SD_FAMILIES

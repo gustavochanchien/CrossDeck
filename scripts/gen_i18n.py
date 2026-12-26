@@ -449,6 +449,58 @@ def compute_character_set(translations: Dict[str, List[str]], lang_index: int) -
 # ---------------------------------------------------------------------------
 
 
+def _select_parent_languages(
+    languages: List[str],
+    string_keys: List[str],
+    translations: Dict[str, List[str]],
+    compiled: List[str],
+) -> Dict[str, str]:
+    """Choose an acyclic parent language for each non-English compiled language.
+
+    For any StrId where a language's translation matches its parent's translation
+    (and is not already present in the English blob), its offset table stores
+    0xFFFF to delegate to the parent at lookup time. Restricting parent choices
+    to strictly earlier language indices guarantees an acyclic chain.
+    """
+    compiled_set = set(compiled)
+    en_unique = {translations[key][0] for key in string_keys}
+    lang_idx_by_code = {code: idx for idx, code in enumerate(languages)}
+    parents: Dict[str, str] = {}
+
+    for lang_idx, code in enumerate(languages):
+        if lang_idx == 0 or code not in compiled_set:
+            continue
+        best_parent = languages[0]
+        best_save = 0
+        for p_idx in range(1, lang_idx):
+            p_code = languages[p_idx]
+            if p_code not in compiled_set:
+                continue
+            matched_unique: Set[str] = set()
+            unmatched_unique: Set[str] = set()
+            for key in string_keys:
+                s = translations[key][lang_idx]
+                if s in en_unique:
+                    continue
+                if s == translations[key][p_idx]:
+                    matched_unique.add(s)
+                else:
+                    unmatched_unique.add(s)
+            saved_bytes = sum(
+                len(s.encode("utf-8")) + 1 for s in (matched_unique - unmatched_unique)
+            )
+            if saved_bytes > best_save:
+                best_save = saved_bytes
+                best_parent = p_code
+        parents[code] = best_parent
+
+    # Verify acyclicity against language index ordering.
+    for code, parent in parents.items():
+        if parent != languages[0] and lang_idx_by_code[parent] >= lang_idx_by_code[code]:
+            raise ValueError(f"Cyclic i18n parent selection: {code} -> {parent}")
+    return parents
+
+
 def generate_keys_header(
     languages: List[str],
     language_names: List[str],
@@ -457,6 +509,7 @@ def generate_keys_header(
     output_path: str,
     verbose: bool = False,
     builtin: Optional[Set[str]] = None,
+    parent_languages: Optional[Dict[str, str]] = None,
 ) -> None:
     """Generate I18nKeys.h.
 
@@ -516,27 +569,30 @@ def generate_keys_header(
     lines.append("")
 
     # LangStrings struct
-    lines.append("// Holds a flat string blob and its offset table for one language")
+    lines.append("// Holds a flat string blob, its offset table, and optional parent fallback")
     lines.append("struct LangStrings {")
     lines.append("  const char* data;")
     lines.append("  const uint16_t* offsets;")
+    lines.append("  Language parent;")
     lines.append("};")
     lines.append("")
 
     # getLanguageStrings helper
+    first_code = languages[0]
+    parents = parent_languages or {}
     lines.append("// Helper function to get string data for a language")
     lines.append("inline LangStrings getLanguageStrings(Language lang) {")
     lines.append("  switch (lang) {")
     # A language left out of the build falls through to English below.
     for code in compiled:
+        parent_code = parents.get(code, first_code)
         lines.append(f"    case Language::{code}:")
         lines.append(
-            f"      return {{i18n_strings::STRINGS_{code}_DATA, i18n_strings::OFFSETS_{code}}};"
+            f"      return {{i18n_strings::STRINGS_{code}_DATA, i18n_strings::OFFSETS_{code}, Language::{parent_code}}};"
         )
-    first_code = languages[0]
     lines.append("    default:")
     lines.append(
-        f"      return {{i18n_strings::STRINGS_{first_code}_DATA, i18n_strings::OFFSETS_{first_code}}};"
+        f"      return {{i18n_strings::STRINGS_{first_code}_DATA, i18n_strings::OFFSETS_{first_code}, Language::{first_code}}};"
     )
     lines.append("  }")
     lines.append("}")
@@ -628,6 +684,7 @@ def generate_strings_cpp(
     output_path: str,
     verbose: bool = False,
     builtin: Optional[Set[str]] = None,
+    parent_languages: Optional[Dict[str, str]] = None,
 ) -> None:
     """Generate I18nStrings.cpp."""
     compiled = [c for c in languages if builtin is None or c in builtin]
@@ -668,13 +725,19 @@ def generate_strings_cpp(
     lines.append("")
 
     # Per-language flat string blobs and offset tables.
-    # Non-English languages skip strings identical to English; their offset
-    # tables use bit 15 (0x8000) to flag "use English blob at offset & 0x7FFF".
+    # - Identical strings within a language share one blob offset.
+    # - Any non-English string matching any English string sets bit 15 (0x8000)
+    #   to point directly into STRINGS_EN_DATA at (offset & 0x7FFF).
+    # - A non-English string matching its parent language at the same StrId
+    #   stores 0xFFFF to delegate to the parent at lookup time.
     lines.append(I18N_NAMESPACE_OPEN)
     lines.append("")
 
-    en_strings = [translations[key][0] for key in string_keys]
-    en_offsets: List[int] = []
+    parents = parent_languages or {}
+    lang_idx_by_code = {code: idx for idx, code in enumerate(languages)}
+    en_offset_by_text: Dict[str, int] = {}
+    emitted_blobs: Dict[str, bytes] = {}
+    emitted_offsets: Dict[str, List[int]] = {}
 
     for lang_idx, code in enumerate(languages):
         if code not in compiled:
@@ -683,35 +746,54 @@ def generate_strings_cpp(
         is_english = lang_idx == 0
 
         if is_english:
-            # Precompute byte offsets (UTF-8 encoded, +1 per string for null terminator)
             offsets: List[int] = []
             current_offset = 0
+            blob_strings: List[str] = []
             for s in lang_strings:
-                offsets.append(current_offset)
-                current_offset += len(s.encode("utf-8")) + 1
-            if current_offset > 0x7FFF:
-                raise ValueError(
-                    f"Language {code}: blob size ({current_offset} bytes) exceeds "
-                    "15-bit offset limit (32767)"
-                )
-            en_offsets = list(offsets)
-            blob_strings = lang_strings
-        else:
-            offsets = []
-            current_offset = 0
-            blob_strings = []
-            for i, (s, en_s) in enumerate(zip(lang_strings, en_strings)):
-                if s == en_s:
-                    offsets.append(en_offsets[i] | 0x8000)
+                existing = en_offset_by_text.get(s)
+                if existing is not None:
+                    offsets.append(existing)
                 else:
+                    en_offset_by_text[s] = current_offset
                     offsets.append(current_offset)
                     current_offset += len(s.encode("utf-8")) + 1
                     blob_strings.append(s)
+            # Reserve 0x7FFF so (offset | 0x8000) never equals the 0xFFFF parent sentinel.
+            if current_offset >= 0x7FFF:
+                raise ValueError(
+                    f"Language {code}: blob size ({current_offset} bytes) exceeds "
+                    "15-bit offset limit (32766)"
+                )
+        else:
+            parent_code = parents.get(code, languages[0])
+            parent_idx = lang_idx_by_code[parent_code]
+            offsets = []
+            current_offset = 0
+            blob_strings = []
+            own_offset_by_text: Dict[str, int] = {}
+            for key, s in zip(string_keys, lang_strings):
+                en_off = en_offset_by_text.get(s)
+                if en_off is not None:
+                    offsets.append(en_off | 0x8000)
+                elif parent_idx > 0 and s == translations[key][parent_idx]:
+                    offsets.append(0xFFFF)
+                else:
+                    existing = own_offset_by_text.get(s)
+                    if existing is not None:
+                        offsets.append(existing)
+                    else:
+                        own_offset_by_text[s] = current_offset
+                        offsets.append(current_offset)
+                        current_offset += len(s.encode("utf-8")) + 1
+                        blob_strings.append(s)
             if current_offset > 0x7FFF:
                 raise ValueError(
                     f"Language {code}: blob size ({current_offset} bytes) exceeds "
                     "15-bit offset limit (32767)"
                 )
+
+        emitted_blobs[code] = b"".join(s.encode("utf-8") + b"\x00" for s in blob_strings) or b"\x00"
+        emitted_offsets[code] = offsets
 
         # Flat string data blob — all strings concatenated with \0 separators.
         lines.append(f"const char STRINGS_{code}_DATA[] =")
@@ -730,6 +812,34 @@ def generate_strings_cpp(
             lines.append("    " + ", ".join(str(o) for o in chunk) + ",")
         lines.append("};")
         lines.append("")
+
+    # Self-verify every (language, StrId) lookup matches the source translations bit-for-bit.
+    en_blob = emitted_blobs[languages[0]]
+    for code in compiled:
+        lang_idx = lang_idx_by_code[code]
+        for key_idx, key in enumerate(string_keys):
+            cur = code
+            hops = 0
+            while True:
+                off = emitted_offsets[cur][key_idx]
+                if off == 0xFFFF:
+                    cur = parents[cur]
+                    hops += 1
+                    if hops > len(compiled):
+                        raise ValueError(f"I18n parent cycle detected at {code}:{key}")
+                    continue
+                if off & 0x8000:
+                    start = off & 0x7FFF
+                    end = en_blob.index(0, start)
+                    decoded = en_blob[start:end].decode("utf-8")
+                else:
+                    blob = emitted_blobs[cur]
+                    end = blob.index(0, off)
+                    decoded = blob[off:end].decode("utf-8")
+                break
+            expected = translations[key][lang_idx]
+            if decoded != expected:
+                raise ValueError(f"I18n round-trip mismatch for {code}:{key}: {decoded!r} != {expected!r}")
 
     lines.append(I18N_NAMESPACE_CLOSE)
     lines.append("")
@@ -935,22 +1045,34 @@ def main(
             print()
             sys.exit(1)
 
-        # Compute per-language data blob sizes (after dedup).
-        # Non-English languages omit strings identical to English.
+        if unused_set and strip_unused:
+            string_keys = [k for k in string_keys if k not in unused_set]
+            translations = {
+                k: v for k, v in translations.items() if k not in unused_set
+            }
+            print(f"  Stripping {len(unused_set)} unused string(s) from output.")
+
+        compiled_langs = [c for c in languages if builtin is None or c in builtin]
+        parent_languages = _select_parent_languages(
+            languages, string_keys, translations, compiled_langs
+        )
+
+        # Compute per-language data blob sizes (after dedup + parent delegation).
+        en_unique = {translations[k][0] for k in string_keys}
+        lang_idx_by_code = {c: idx for idx, c in enumerate(languages)}
         data_sizes = []
-        for i in range(len(languages)):
+        for i, code in enumerate(languages):
             if i == 0:
-                data_sizes.append(
-                    sum(len(translations[k][0].encode("utf-8")) + 1 for k in string_keys)
-                )
+                data_sizes.append(sum(len(s.encode("utf-8")) + 1 for s in en_unique))
             else:
-                data_sizes.append(
-                    sum(
-                        len(translations[k][i].encode("utf-8")) + 1
-                        for k in string_keys
-                        if translations[k][i] != translations[k][0]
-                    )
-                )
+                p_idx = lang_idx_by_code[parent_languages.get(code, languages[0])]
+                own_unique = {
+                    translations[k][i]
+                    for k in string_keys
+                    if translations[k][i] not in en_unique
+                    and not (p_idx > 0 and translations[k][i] == translations[k][p_idx])
+                }
+                data_sizes.append(sum(len(s.encode("utf-8")) + 1 for s in own_unique))
 
         _print_language_table(
             languages,
@@ -963,19 +1085,14 @@ def main(
         )
         print()
 
+        if unused_set and strip_unused:
+            inherited_sets = [s - unused_set for s in inherited_sets]
+
         if verbose and unused_set:
             print(f"  Unused keys ({len(unused_set)}):")
             for key in sorted(unused_set):
                 print(f"    - {key}")
             print()
-
-        if unused_set and strip_unused:
-            string_keys = [k for k in string_keys if k not in unused_set]
-            translations = {
-                k: v for k, v in translations.items() if k not in unused_set
-            }
-            inherited_sets = [s - unused_set for s in inherited_sets]
-            print(f"  Stripping {len(unused_set)} unused string(s) from output.")
 
         out = Path(output_dir)
         generate_keys_header(
@@ -986,6 +1103,7 @@ def main(
             str(out / "I18nKeys.h"),
             verbose,
             builtin,
+            parent_languages,
         )
         generate_strings_header(
             languages, str(out / "I18nStrings.h"), verbose, builtin
@@ -998,6 +1116,7 @@ def main(
             str(out / "I18nStrings.cpp"),
             verbose,
             builtin,
+            parent_languages,
         )
 
         print()

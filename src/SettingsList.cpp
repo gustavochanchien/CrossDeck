@@ -6,6 +6,241 @@
 
 #include "network/HotspotIdentity.h"
 
+[[gnu::noinline]] SettingInfo::SettingInfo() = default;
+[[gnu::noinline]] SettingInfo::~SettingInfo() = default;
+SettingInfo::SettingInfo(const SettingInfo&) = default;
+SettingInfo::SettingInfo(SettingInfo&&) noexcept = default;
+SettingInfo& SettingInfo::operator=(const SettingInfo&) = default;
+SettingInfo& SettingInfo::operator=(SettingInfo&&) noexcept = default;
+
+[[gnu::noinline]] SettingInfo SettingInfo::Toggle(StrId nameId, uint8_t CrossPointSettings::* ptr, const char* key,
+                                                  StrId category) {
+  SettingInfo s;
+  s.nameId = nameId;
+  s.type = SettingType::TOGGLE;
+  s.valuePtr = ptr;
+  s.key = key;
+  s.category = category;
+  return s;
+}
+
+[[gnu::noinline]] SettingInfo SettingInfo::Enum(StrId nameId, uint8_t CrossPointSettings::* ptr,
+                                                std::vector<StrId> values, const char* key, StrId category) {
+  SettingInfo s;
+  s.nameId = nameId;
+  s.type = SettingType::ENUM;
+  s.valuePtr = ptr;
+  s.enumValues = std::move(values);
+  s.key = key;
+  s.category = category;
+  return s;
+}
+
+[[gnu::noinline]] SettingInfo SettingInfo::StaticEnum(StrId nameId, uint8_t CrossPointSettings::* ptr,
+                                                      std::span<const StrId> values, const char* key, StrId category) {
+  SettingInfo s;
+  s.nameId = nameId;
+  s.type = SettingType::ENUM;
+  s.valuePtr = ptr;
+  s.staticEnumValues = values;
+  s.key = key;
+  s.category = category;
+  return s;
+}
+
+[[gnu::noinline]] SettingInfo SettingInfo::Action(StrId nameId, SettingAction action) {
+  SettingInfo s;
+  s.nameId = nameId;
+  s.type = SettingType::ACTION;
+  s.action = action;
+  return s;
+}
+
+[[gnu::noinline]] SettingInfo SettingInfo::Value(StrId nameId, uint8_t CrossPointSettings::* ptr,
+                                                 const ValueRange valueRange, const char* key, StrId category) {
+  SettingInfo s;
+  s.nameId = nameId;
+  s.type = SettingType::VALUE;
+  s.valuePtr = ptr;
+  s.valueRange = valueRange;
+  s.key = key;
+  s.category = category;
+  return s;
+}
+
+[[gnu::noinline]] SettingInfo SettingInfo::String(StrId nameId, const char* ptr, size_t maxLen, const char* key,
+                                                  StrId category) {
+  SettingInfo s;
+  s.nameId = nameId;
+  s.type = SettingType::STRING;
+  s.stringOffset = (size_t)ptr - (size_t)&SETTINGS;
+  s.stringMaxLen = maxLen;
+  s.key = key;
+  s.category = category;
+  return s;
+}
+
+[[gnu::noinline]] SettingInfo SettingInfo::DynamicEnum(StrId nameId, std::vector<StrId> values,
+                                                       std::function<uint8_t()> getter,
+                                                       std::function<void(uint8_t)> setter, const char* key,
+                                                       StrId category) {
+  SettingInfo s;
+  s.nameId = nameId;
+  s.type = SettingType::ENUM;
+  s.enumValues = std::move(values);
+  s.valueGetter = std::move(getter);
+  s.valueSetter = std::move(setter);
+  s.key = key;
+  s.category = category;
+  return s;
+}
+
+[[gnu::noinline]] SettingInfo SettingInfo::StaticDynamicEnum(StrId nameId, std::span<const StrId> values,
+                                                             std::function<uint8_t()> getter,
+                                                             std::function<void(uint8_t)> setter, const char* key,
+                                                             StrId category) {
+  SettingInfo s;
+  s.nameId = nameId;
+  s.type = SettingType::ENUM;
+  s.staticEnumValues = values;
+  s.valueGetter = std::move(getter);
+  s.valueSetter = std::move(setter);
+  s.key = key;
+  s.category = category;
+  return s;
+}
+
+[[gnu::noinline]] SettingInfo SettingInfo::DynamicString(StrId nameId, std::function<std::string()> getter,
+                                                         std::function<void(const std::string&)> setter,
+                                                         const char* key, StrId category) {
+  SettingInfo s;
+  s.nameId = nameId;
+  s.type = SettingType::STRING;
+  s.stringGetter = std::move(getter);
+  s.stringSetter = std::move(setter);
+  s.key = key;
+  s.category = category;
+  return s;
+}
+
+SettingInfo buildFontFamilySetting(const SdCardFontRegistry* registry) {
+  std::vector<std::string> allStringValues;
+  if (registry && registry->getFamilyCount() > 0) {
+    const auto& families = registry->getFamilies();
+    allStringValues.reserve(CrossPointSettings::BUILTIN_FONT_COUNT + families.size());
+    allStringValues.push_back(I18N.get(StrId::STR_NOTO_SANS));
+    std::transform(families.begin(), families.end(), std::back_inserter(allStringValues),
+                   [](const SdCardFontFamilyInfo& f) { return f.name; });
+  }
+
+  SettingInfo s;
+  s.nameId = StrId::STR_FONT_FAMILY;
+  s.type = SettingType::ENUM;
+  s.enumValues = {StrId::STR_NOTO_SANS};
+  s.enumStringValues = std::move(allStringValues);
+  s.key = "fontFamily";
+  s.category = StrId::STR_CAT_READER;
+  s.inTextSettings = true;
+
+  s.valueGetter = [registry]() -> uint8_t {
+    if (registry && SETTINGS.sdFontFamilyName[0] != '\0') {
+      const auto& families = registry->getFamilies();
+      for (size_t i = 0; i < families.size(); i++) {
+        if (families[i].name == SETTINGS.sdFontFamilyName) {
+          return static_cast<uint8_t>(CrossPointSettings::BUILTIN_FONT_COUNT + i);
+        }
+      }
+    }
+    return SETTINGS.fontFamily < CrossPointSettings::BUILTIN_FONT_COUNT ? SETTINGS.fontFamily : 0;
+  };
+
+  s.valueSetter = [registry](uint8_t v) {
+    if (v < CrossPointSettings::BUILTIN_FONT_COUNT) {
+      SETTINGS.fontFamily = v;
+      SETTINGS.sdFontFamilyName[0] = '\0';
+    } else if (registry) {
+      const size_t sdIdx = v - CrossPointSettings::BUILTIN_FONT_COUNT;
+      const auto& families = registry->getFamilies();
+      if (sdIdx < families.size()) {
+        strncpy(SETTINGS.sdFontFamilyName, families[sdIdx].name.c_str(), sizeof(SETTINGS.sdFontFamilyName) - 1);
+        SETTINGS.sdFontFamilyName[sizeof(SETTINGS.sdFontFamilyName) - 1] = '\0';
+      }
+    }
+  };
+
+  return s;
+}
+
+SettingInfo buildFontSizeSetting(const SdCardFontRegistry* registry) {
+  const std::vector<uint8_t> sizes = readerFontPointSizes(registry, SETTINGS.sdFontFamilyName);
+
+  std::vector<std::string> labels;
+  labels.reserve(sizes.size());
+  for (const uint8_t pt : sizes) {
+    labels.push_back(std::to_string(pt) + " pt");
+  }
+
+  SettingInfo s;
+  s.nameId = StrId::STR_FONT_SIZE;
+  s.type = SettingType::ENUM;
+  s.enumStringValues = std::move(labels);
+  s.key = "fontSize";
+  s.category = StrId::STR_CAT_READER;
+  s.inTextSettings = true;
+
+  s.valueGetter = [sizes]() -> uint8_t {
+    const uint8_t pt = snapToNearestPointSize(sizes, SETTINGS.fontPointSize);
+    for (int i = 0; i < static_cast<int>(sizes.size()); i++) {
+      if (sizes[i] == pt) return static_cast<uint8_t>(i);
+    }
+    return 0;
+  };
+
+  s.valueSetter = [sizes](uint8_t v) {
+    if (v < sizes.size()) SETTINGS.fontPointSize = sizes[v];
+  };
+
+  return s;
+}
+
+std::vector<StrId> buildLongPressMenuValues() {
+  std::vector<StrId> values = {StrId::STR_KOSYNC, StrId::STR_DISABLED, StrId::STR_BOOKMARK_OPTION,
+                               StrId::STR_DICTIONARY};
+  values.reserve(CrossPointSettings::LONG_PRESS_MENU_FUNCTION_COUNT);
+  if (BoardConfig::hasHomeKey()) values.push_back(StrId::STR_READER_MENU);
+  values.push_back(StrId::STR_SAVE_CLIPPING);
+  values.push_back(StrId::STR_FOOTNOTES);
+  return values;
+}
+
+uint8_t longPressMenuDisplayValue() {
+  const uint8_t raw = SETTINGS.longPressMenuFunction;
+  if (raw <= CrossPointSettings::LP_MENU_DICTIONARY) return raw;
+  if (raw == CrossPointSettings::LP_MENU_READER_MENU) {
+    return BoardConfig::hasHomeKey() ? CrossPointSettings::LP_MENU_READER_MENU : CrossPointSettings::LP_MENU_DISABLED;
+  }
+  if (raw < CrossPointSettings::LONG_PRESS_MENU_FUNCTION_COUNT) return BoardConfig::hasHomeKey() ? raw : raw - 1;
+  return CrossPointSettings::LP_MENU_DISABLED;
+}
+
+void setLongPressMenuFromDisplayValue(const uint8_t displayValue) {
+  if (displayValue <= CrossPointSettings::LP_MENU_DICTIONARY) {
+    SETTINGS.longPressMenuFunction = displayValue;
+  } else {
+    SETTINGS.longPressMenuFunction = BoardConfig::hasHomeKey() ? displayValue : displayValue + 1;
+  }
+}
+
+SettingInfo buildLongPressMenuSetting() {
+  return SettingInfo::DynamicEnum(StrId::STR_LONG_PRESS_MENU, buildLongPressMenuValues(), +longPressMenuDisplayValue,
+                                  +setLongPressMenuFromDisplayValue, "longPressMenuFunction", StrId::STR_CAT_CONTROLS);
+}
+
+namespace {
+// Non-inline helper so forEachBaseSetting does not inline SettingInfo teardown at every emit().
+[[gnu::noinline]] void emitSetting(SettingVisitor visit, void* context, SettingInfo& info) { visit(context, info); }
+}  // namespace
+
 void forEachBaseSetting(SettingVisitor visit, void* context) {
   // Load and save walk this list, so every condition here must be fixed before
   // settings load. Runtime probes belong in isHiddenOnDevice().
@@ -90,10 +325,17 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   static constexpr StrId PROGRESS_THICKNESS_VALUES[] = {StrId::STR_PROGRESS_BAR_THIN, StrId::STR_PROGRESS_BAR_MEDIUM,
                                                         StrId::STR_PROGRESS_BAR_THICK};
   static constexpr StrId XTC_STATUS_BAR_VALUES[] = {StrId::STR_HIDE, StrId::STR_BOTTOM, StrId::STR_TOP};
+  static constexpr StrId READING_GOAL_VALUES[] = {StrId::STR_STATE_OFF, StrId::STR_GOAL_10_MIN, StrId::STR_GOAL_20_MIN,
+                                                  StrId::STR_GOAL_30_MIN, StrId::STR_GOAL_45_MIN,
+                                                  StrId::STR_GOAL_60_MIN};
+  static constexpr StrId KEYBOARD_STYLE_VALUES[] = {StrId::STR_KB_STYLE_STANDARD, StrId::STR_KB_STYLE_HUFFMAN,
+                                                    StrId::STR_KB_STYLE_DPAD_QWERTY};
+  static constexpr StrId STATUS_BAR_BUTTON_HINTS_VALUES[] = {
+      StrId::STR_STATE_OFF, StrId::STR_STATUS_BAR_HINTS_INLINE, StrId::STR_STATUS_BAR_HINTS_ALIGNED};
   static constexpr StrId CLOCK_FORMAT_VALUES[] = {StrId::STR_CLOCK_FORMAT_24H, StrId::STR_CLOCK_FORMAT_12H};
   static constexpr StrId CLOCK_DST_VALUES[] = {StrId::STR_CLOCK_DST_AUTO, StrId::STR_STATE_ON, StrId::STR_STATE_OFF};
 
-  const auto emit = [visit, context](auto&& info) { visit(context, info); };
+  const auto emit = [visit, context](auto&& info) { emitSetting(visit, context, info); };
   // --- Display ---
   emit(SettingInfo::StaticEnum(StrId::STR_SLEEP_SCREEN, &CrossPointSettings::sleepScreen, SLEEP_SCREEN_VALUES,
                                "sleepScreen", StrId::STR_CAT_DISPLAY));
@@ -118,12 +360,12 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                                          StrId::STR_CAT_DISPLAY);
     // Keep it persisted, but do not offer it where the renderer ignores it.
     if (!CrossPointSettings::fadingFixSupported()) fadingFix.withWebHidden();
-    emit(fadingFix);
+    emit(std::move(fadingFix));
 
     auto fastUi = SettingInfo::Toggle(StrId::STR_FAST_UI_REFRESH, &CrossPointSettings::fastUiRefresh, "fastUiRefresh",
                                       StrId::STR_CAT_DISPLAY);
     if (!CrossPointSettings::fastUiRefreshSupported()) fastUi.withWebHidden();
-    emit(fastUi);
+    emit(std::move(fastUi));
   }
 #if FREEINK_CAP_FRONTLIGHT
   emit(SettingInfo::Toggle(StrId::STR_RESTORE_LIGHT_ON_WAKE, &CrossPointSettings::frontlightRestoreOnWake,
@@ -202,10 +444,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(SettingInfo::Toggle(StrId::STR_SAVE_VOCABULARY_LOOKUPS, &CrossPointSettings::vocabularyHistoryEnabled,
                            "vocabularyHistoryEnabled", StrId::STR_CAT_READER));
   // Labels follow readingstats::GOAL_MINUTES.
-  emit(SettingInfo::Enum(StrId::STR_READING_GOAL, &CrossPointSettings::readingGoal,
-                         {StrId::STR_STATE_OFF, StrId::STR_GOAL_10_MIN, StrId::STR_GOAL_20_MIN, StrId::STR_GOAL_30_MIN,
-                          StrId::STR_GOAL_45_MIN, StrId::STR_GOAL_60_MIN},
-                         "readingGoal", StrId::STR_CAT_READER));
+  emit(SettingInfo::StaticEnum(StrId::STR_READING_GOAL, &CrossPointSettings::readingGoal, READING_GOAL_VALUES,
+                               "readingGoal", StrId::STR_CAT_READER));
   // --- Controls ---
 #if FREEINK_CAP_HAPTIC
   emit(SettingInfo::StaticEnum(StrId::STR_VIBRATION, &CrossPointSettings::vibration, VIBRATION_VALUES, "vibration",
@@ -274,10 +514,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
 
   // --- System ---
   if (!BoardConfig::hasTouch()) {
-    emit(SettingInfo::Enum(StrId::STR_KEYBOARD_STYLE, &CrossPointSettings::keyboardStyle,
-                           {StrId::STR_KB_STYLE_STANDARD, StrId::STR_KB_STYLE_HUFFMAN,
-                            StrId::STR_KB_STYLE_DPAD_QWERTY},
-                           "keyboardStyle", StrId::STR_CAT_SYSTEM));
+    emit(SettingInfo::StaticEnum(StrId::STR_KEYBOARD_STYLE, &CrossPointSettings::keyboardStyle, KEYBOARD_STYLE_VALUES,
+                                 "keyboardStyle", StrId::STR_CAT_SYSTEM));
   }
   emit(SettingInfo::Value(
       StrId::STR_TIME_TO_SLEEP, &CrossPointSettings::sleepTimeoutMinutes,
@@ -302,8 +540,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   {
     auto hotspot = SettingInfo::String(StrId::STR_HOTSPOT_NAME, &SETTINGS.hotspotId[0], sizeof(SETTINGS.hotspotId),
                                        "hotspotId", StrId::STR_SETTINGS_NETWORK);
-    hotspot.stringGetter = [] { return std::string(hotspot_identity::id()); };
-    hotspot.stringSetter = [](const std::string& v) { hotspot_identity::setId(v); };
+    hotspot.stringGetter = +[]() -> std::string { return std::string(hotspot_identity::id()); };
+    hotspot.stringSetter = +[](const std::string& v) { hotspot_identity::setId(v); };
     emit(std::move(hotspot));
   }
 
@@ -326,108 +564,118 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                            StrId::STR_FRONTLIGHT));
 
   // --- KOReader Sync (web-only, uses KOReaderCredentialStore) ---
+  // Decay non-capturing lambdas to function pointers (+) so all entries share
+  // one std::function _Function_handler instantiation per signature.
   emit(SettingInfo::DynamicString(
-      StrId::STR_KOREADER_USERNAME, [] { return KOREADER_STORE.getUsername(); },
-      [](const std::string& v) {
+      StrId::STR_KOREADER_USERNAME, +[]() -> std::string { return KOREADER_STORE.getUsername(); },
+      +[](const std::string& v) {
         KOREADER_STORE.setCredentials(v, KOREADER_STORE.getPassword());
         KOREADER_STORE.saveToFile();
       },
       "koUsername", StrId::STR_KOREADER_SYNC));
   emit(SettingInfo::DynamicString(
-           StrId::STR_KOREADER_PASSWORD, [] { return KOREADER_STORE.getPassword(); },
-           [](const std::string& v) {
+           StrId::STR_KOREADER_PASSWORD, +[]() -> std::string { return KOREADER_STORE.getPassword(); },
+           +[](const std::string& v) {
              KOREADER_STORE.setCredentials(KOREADER_STORE.getUsername(), v);
              KOREADER_STORE.saveToFile();
            },
            "koPassword", StrId::STR_KOREADER_SYNC)
            .withObfuscated());
   emit(SettingInfo::DynamicString(
-      StrId::STR_SYNC_SERVER_URL, [] { return KOREADER_STORE.getServerUrl(); },
-      [](const std::string& v) {
+      StrId::STR_SYNC_SERVER_URL, +[]() -> std::string { return KOREADER_STORE.getServerUrl(); },
+      +[](const std::string& v) {
         KOREADER_STORE.setServerUrl(v);
         KOREADER_STORE.saveToFile();
       },
       "koServerUrl", StrId::STR_KOREADER_SYNC));
   emit(SettingInfo::DynamicString(
-      StrId::STR_KOREADER_CUSTOM_HEADER_1_NAME, [] { return KOREADER_STORE.getCustomHeaders()[0].name; },
-      [](const std::string& v) {
+      StrId::STR_KOREADER_CUSTOM_HEADER_1_NAME,
+      +[]() -> std::string { return KOREADER_STORE.getCustomHeaders()[0].name; },
+      +[](const std::string& v) {
         KOREADER_STORE.setCustomHeader(0, v, KOREADER_STORE.getCustomHeaders()[0].value);
         KOREADER_STORE.saveToFile();
       },
       "koHeader1Name", StrId::STR_KOREADER_SYNC));
   emit(SettingInfo::DynamicString(
-           StrId::STR_KOREADER_CUSTOM_HEADER_1_VALUE, [] { return KOREADER_STORE.getCustomHeaders()[0].value; },
-           [](const std::string& v) {
+           StrId::STR_KOREADER_CUSTOM_HEADER_1_VALUE,
+           +[]() -> std::string { return KOREADER_STORE.getCustomHeaders()[0].value; },
+           +[](const std::string& v) {
              KOREADER_STORE.setCustomHeader(0, KOREADER_STORE.getCustomHeaders()[0].name, v);
              KOREADER_STORE.saveToFile();
            },
            "koHeader1Value", StrId::STR_KOREADER_SYNC)
            .withObfuscated());
   emit(SettingInfo::DynamicString(
-      StrId::STR_KOREADER_CUSTOM_HEADER_2_NAME, [] { return KOREADER_STORE.getCustomHeaders()[1].name; },
-      [](const std::string& v) {
+      StrId::STR_KOREADER_CUSTOM_HEADER_2_NAME,
+      +[]() -> std::string { return KOREADER_STORE.getCustomHeaders()[1].name; },
+      +[](const std::string& v) {
         KOREADER_STORE.setCustomHeader(1, v, KOREADER_STORE.getCustomHeaders()[1].value);
         KOREADER_STORE.saveToFile();
       },
       "koHeader2Name", StrId::STR_KOREADER_SYNC));
   emit(SettingInfo::DynamicString(
-           StrId::STR_KOREADER_CUSTOM_HEADER_2_VALUE, [] { return KOREADER_STORE.getCustomHeaders()[1].value; },
-           [](const std::string& v) {
+           StrId::STR_KOREADER_CUSTOM_HEADER_2_VALUE,
+           +[]() -> std::string { return KOREADER_STORE.getCustomHeaders()[1].value; },
+           +[](const std::string& v) {
              KOREADER_STORE.setCustomHeader(1, KOREADER_STORE.getCustomHeaders()[1].name, v);
              KOREADER_STORE.saveToFile();
            },
            "koHeader2Value", StrId::STR_KOREADER_SYNC)
            .withObfuscated());
   emit(SettingInfo::StaticDynamicEnum(
-      StrId::STR_SERVER_TYPE, SERVER_TYPE_VALUES, [] { return static_cast<uint8_t>(KOREADER_STORE.getServerType()); },
-      [](uint8_t v) {
+      StrId::STR_SERVER_TYPE, SERVER_TYPE_VALUES,
+      +[]() -> uint8_t { return static_cast<uint8_t>(KOREADER_STORE.getServerType()); },
+      +[](uint8_t v) {
         KOREADER_STORE.setServerType(static_cast<KOReaderServerType>(v));
         KOREADER_STORE.saveToFile();
       },
       "koServerType", StrId::STR_KOREADER_SYNC));
   emit(SettingInfo::StaticDynamicEnum(
       StrId::STR_DOCUMENT_MATCHING, DOC_MATCH_VALUES,
-      [] { return static_cast<uint8_t>(KOREADER_STORE.getMatchMethod()); },
-      [](uint8_t v) {
+      +[]() -> uint8_t { return static_cast<uint8_t>(KOREADER_STORE.getMatchMethod()); },
+      +[](uint8_t v) {
         KOREADER_STORE.setMatchMethod(static_cast<DocumentMatchMethod>(v));
         KOREADER_STORE.saveToFile();
       },
       "koMatchMethod", StrId::STR_KOREADER_SYNC));
   emit(SettingInfo::StaticDynamicEnum(
-      StrId::STR_SEND_METADATA, OFF_ON_VALUES, [] { return static_cast<uint8_t>(KOREADER_STORE.getSendMetadata()); },
-      [](uint8_t v) {
+      StrId::STR_SEND_METADATA, OFF_ON_VALUES,
+      +[]() -> uint8_t { return static_cast<uint8_t>(KOREADER_STORE.getSendMetadata()); },
+      +[](uint8_t v) {
         KOREADER_STORE.setSendMetadata(v != 0);
         KOREADER_STORE.saveToFile();
       },
       "koSendMetadata", StrId::STR_KOREADER_SYNC));
   emit(SettingInfo::StaticDynamicEnum(
       StrId::STR_SYNC_BEHAVIOR, SYNC_BEHAVIOR_VALUES,
-      [] { return static_cast<uint8_t>(KOREADER_STORE.getSyncBehavior()); },
-      [](uint8_t v) {
+      +[]() -> uint8_t { return static_cast<uint8_t>(KOREADER_STORE.getSyncBehavior()); },
+      +[](uint8_t v) {
         KOREADER_STORE.setSyncBehavior(static_cast<KOReaderSyncBehavior>(v));
         KOREADER_STORE.saveToFile();
       },
       "koSyncBehavior", StrId::STR_KOREADER_SYNC));
   emit(SettingInfo::StaticDynamicEnum(
-      StrId::STR_SYNC_CLIPPINGS, OFF_ON_VALUES, [] { return static_cast<uint8_t>(KOREADER_STORE.getSyncClippings()); },
-      [](uint8_t v) {
+      StrId::STR_SYNC_CLIPPINGS, OFF_ON_VALUES,
+      +[]() -> uint8_t { return static_cast<uint8_t>(KOREADER_STORE.getSyncClippings()); },
+      +[](uint8_t v) {
         if (KOREADER_STORE.getSyncClippings() == (v != 0)) return;
         KOREADER_STORE.setSyncClippings(v != 0);
         KOREADER_STORE.saveToFile();
       },
       "koSyncClippings", StrId::STR_KOREADER_SYNC));
   emit(SettingInfo::StaticDynamicEnum(
-      StrId::STR_SYNC_ON_SLEEP, OFF_ON_VALUES, [] { return static_cast<uint8_t>(KOREADER_STORE.getSyncOnSleep()); },
-      [](uint8_t v) {
+      StrId::STR_SYNC_ON_SLEEP, OFF_ON_VALUES,
+      +[]() -> uint8_t { return static_cast<uint8_t>(KOREADER_STORE.getSyncOnSleep()); },
+      +[](uint8_t v) {
         if (KOREADER_STORE.getSyncOnSleep() == (v != 0)) return;
         KOREADER_STORE.setSyncOnSleep(v != 0);
         KOREADER_STORE.saveToFile();
       },
       "koSyncOnSleep", StrId::STR_KOREADER_SYNC));
   // --- Status Bar Settings (web-only, uses StatusBarSettingsActivity) ---
-  emit(SettingInfo::Enum(StrId::STR_STATUS_BAR_BUTTON_HINTS, &CrossPointSettings::statusBarButtonHints,
-                         {StrId::STR_STATE_OFF, StrId::STR_STATUS_BAR_HINTS_INLINE, StrId::STR_STATUS_BAR_HINTS_ALIGNED},
-                         "statusBarButtonHints", StrId::STR_CUSTOMISE_STATUS_BAR));
+  emit(SettingInfo::StaticEnum(StrId::STR_STATUS_BAR_BUTTON_HINTS, &CrossPointSettings::statusBarButtonHints,
+                               STATUS_BAR_BUTTON_HINTS_VALUES, "statusBarButtonHints",
+                               StrId::STR_CUSTOMISE_STATUS_BAR));
   emit(SettingInfo::Toggle(StrId::STR_CHAPTER_PAGE_COUNT, &CrossPointSettings::statusBarChapterPageCount,
                            "statusBarChapterPageCount", StrId::STR_CUSTOMISE_STATUS_BAR));
   emit(SettingInfo::Toggle(StrId::STR_BOOK_PROGRESS_PERCENTAGE, &CrossPointSettings::statusBarBookProgressPercentage,
@@ -479,4 +727,132 @@ size_t countBaseSettings() {
   size_t count = 0;
   forEachBaseSetting([](void* context, SettingInfo&) { ++*static_cast<size_t*>(context); }, &count);
   return count;
+}
+
+std::vector<ShortPowerButtonOption> shortPowerButtonOptions() {
+  std::vector<ShortPowerButtonOption> options = {{StrId::STR_IGNORE, CrossPointSettings::IGNORE},
+                                                 {StrId::STR_SLEEP, CrossPointSettings::SLEEP},
+                                                 {StrId::STR_PAGE_TURN, CrossPointSettings::PAGE_TURN},
+                                                 {StrId::STR_FORCE_REFRESH, CrossPointSettings::FORCE_REFRESH},
+                                                 {StrId::STR_FOOTNOTES, CrossPointSettings::FOOTNOTES}};
+  options.reserve(CrossPointSettings::SHORT_PWRBTN_COUNT);
+  if (BoardConfig::hasTouch()) {
+    options.push_back({StrId::STR_CONFIRM, CrossPointSettings::PWR_CONFIRM});
+  } else {
+    options.push_back({StrId::STR_BACK_HOME, CrossPointSettings::PWR_BACK_HOME});
+    options.push_back({StrId::STR_SAVE_CLIPPING, CrossPointSettings::CREATE_CLIPPING});
+  }
+  if (BoardConfig::hasTouch() && (!BoardConfig::hasHomeKey() || BoardConfig::isEegoA4())) {
+    options.push_back({StrId::STR_BOOKMARK_OPTION, CrossPointSettings::PWR_BOOKMARK});
+    options.push_back({StrId::STR_KOSYNC, CrossPointSettings::PWR_SYNC});
+    options.push_back({StrId::STR_READER_MENU, CrossPointSettings::PWR_READER_MENU});
+  }
+  return options;
+}
+
+std::vector<StrId> buildShortPowerButtonValues() {
+  std::vector<StrId> values;
+  for (const auto& option : shortPowerButtonOptions()) values.push_back(option.label);
+  return values;
+}
+
+uint8_t shortPowerButtonDisplayValue() {
+  const auto options = shortPowerButtonOptions();
+  for (size_t i = 0; i < options.size(); i++) {
+    if (options[i].value == SETTINGS.shortPwrBtn) return static_cast<uint8_t>(i);
+  }
+  return CrossPointSettings::IGNORE;
+}
+
+void setShortPowerButtonFromDisplayValue(const uint8_t displayValue) {
+  const auto options = shortPowerButtonOptions();
+  SETTINGS.shortPwrBtn = displayValue < options.size() ? options[displayValue].value : CrossPointSettings::IGNORE;
+}
+
+SettingInfo buildShortPowerButtonSetting() {
+  return SettingInfo::DynamicEnum(StrId::STR_SHORT_PWR_BTN, buildShortPowerButtonValues(),
+                                  +shortPowerButtonDisplayValue, +setShortPowerButtonFromDisplayValue, "shortPwrBtn",
+                                  StrId::STR_CAT_CONTROLS);
+}
+
+std::vector<ShortPowerButtonOption> doublePowerButtonOptions() {
+  auto options = shortPowerButtonOptions();
+  if (Frontlight.present()) options.push_back({StrId::STR_FRONTLIGHT, CrossPointSettings::PWR_FRONTLIGHT});
+  return options;
+}
+
+SettingInfo buildDoublePowerButtonSetting() {
+  std::vector<StrId> labels;
+  labels.reserve(CrossPointSettings::SHORT_PWRBTN_COUNT);
+  for (const auto& option : doublePowerButtonOptions()) labels.push_back(option.label);
+  return SettingInfo::DynamicEnum(
+      StrId::STR_POWER_DOUBLE_CLICK, std::move(labels),
+      +[]() -> uint8_t {
+        const auto options = doublePowerButtonOptions();
+        for (size_t i = 0; i < options.size(); ++i) {
+          if (options[i].value == SETTINGS.doublePwrBtn) return static_cast<uint8_t>(i);
+        }
+        return 0;
+      },
+      +[](uint8_t value) {
+        const auto options = doublePowerButtonOptions();
+        SETTINGS.doublePwrBtn = value < options.size() ? options[value].value : CrossPointSettings::IGNORE;
+      },
+      "doublePwrBtn", StrId::STR_CAT_CONTROLS);
+}
+
+std::vector<HomeThemeOption> homeThemeOptions() {
+  std::vector<HomeThemeOption> options = {
+      {StrId::STR_HUB_THEME, CrossPointSettings::HUB},
+      {StrId::STR_THEME_CLASSIC, CrossPointSettings::CLASSIC},
+      {StrId::STR_THEME_LYRA, CrossPointSettings::LYRA},
+      {StrId::STR_THEME_LYRA_EXTENDED, CrossPointSettings::LYRA_3_COVERS},
+      {StrId::STR_THEME_ROUNDEDRAFF, CrossPointSettings::ROUNDEDRAFF},
+  };
+  if (UITheme::supportsCoverGrid()) {
+    options.push_back({StrId::STR_THEME_COVER_GRID, CrossPointSettings::COVER_GRID});
+  }
+  return options;
+}
+
+SettingInfo buildFrontButtonPresetSetting() {
+  std::vector<StrId> labels = {
+      StrId::STR_FRONT_LAYOUT_LCBR, StrId::STR_FRONT_LAYOUT_LBCR, StrId::STR_FRONT_LAYOUT_BCLR,
+      StrId::STR_FRONT_LAYOUT_LRBC, StrId::STR_FRONT_LAYOUT_BCRL,
+  };
+  if (SETTINGS.frontButtonPresetIndex() == CrossPointSettings::PRESET_CUSTOM) {
+    labels.push_back(StrId::STR_FRONT_LAYOUT_CUSTOM);
+  }
+  return SettingInfo::DynamicEnum(
+      StrId::STR_FRONT_BTN_LAYOUT, std::move(labels), +[]() -> uint8_t { return SETTINGS.frontButtonPresetIndex(); },
+      +[](uint8_t value) { SETTINGS.applyFrontButtonPreset(value); }, "frontButtonPreset", StrId::STR_CAT_CONTROLS);
+}
+
+SettingInfo buildHomeThemeSetting() {
+  std::vector<StrId> labels;
+  const auto options = homeThemeOptions();
+  labels.reserve(options.size());
+  for (const auto& opt : options) labels.push_back(opt.label);
+  return SettingInfo::DynamicEnum(
+      StrId::STR_UI_THEME, std::move(labels),
+      +[]() -> uint8_t {
+        const auto opts = homeThemeOptions();
+        for (size_t i = 0; i < opts.size(); ++i) {
+          if (opts[i].value == SETTINGS.uiTheme) return static_cast<uint8_t>(i);
+        }
+        return 0;
+      },
+      +[](uint8_t value) {
+        const auto opts = homeThemeOptions();
+        SETTINGS.uiTheme = value < opts.size() ? opts[value].value : CrossPointSettings::HUB;
+      },
+      "uiTheme", StrId::STR_CAT_DISPLAY);
+}
+
+void buildFontOptions(SettingInfo& s, const SdCardFontRegistry* registry) {
+  if (s.nameId == StrId::STR_FONT_FAMILY && registry && registry->getFamilyCount() > 0) {
+    s = buildFontFamilySetting(registry);
+  } else if (s.nameId == StrId::STR_FONT_SIZE) {
+    s = buildFontSizeSetting(registry);
+  }
 }

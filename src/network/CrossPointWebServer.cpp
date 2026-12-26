@@ -1910,7 +1910,7 @@ void CrossPointWebServer::handleDelete() const {
   String failedItems;
 
   for (const auto& p : paths) {
-    auto itemPath = normalizeWebPath(p.as<String>());
+    auto itemPath = normalizeWebPath(String(p | ""));
 
     // Validate path
     if (itemPath.isEmpty() || itemPath == "/") {
@@ -2137,8 +2137,8 @@ void CrossPointWebServer::handlePostSettings() {
       return;
     }
     if (!doc[s.key].is<const char*>()) return;
-    const std::string val = doc[s.key].as<std::string>();
-    if (val.size() >= s.stringMaxLen || val.find('\0') != std::string::npos) {
+    const JsonString val = doc[s.key].as<JsonString>();
+    if (val.size() >= s.stringMaxLen || memchr(val.c_str(), '\0', val.size()) != nullptr) {
       validationError = String(I18N.get(s.nameId)) + ": at most " + String(s.stringMaxLen - 1) + " bytes, no NUL";
     }
   };
@@ -2227,7 +2227,8 @@ void CrossPointWebServer::handlePostSettings() {
           noteRejected(s.key);
           break;
         }
-        const std::string val = doc[s.key].as<std::string>();
+        const JsonString js = doc[s.key].as<JsonString>();
+        const std::string val(js.c_str(), js.size());
         if (s.stringSetter) {
           s.stringSetter(val);
           if (s.category != StrId::STR_KOREADER_SYNC) settingsModified = true;
@@ -2332,9 +2333,9 @@ void CrossPointWebServer::handlePostOpdsServer() {
   }
 
   OpdsServer opdsServer;
-  opdsServer.name = doc["name"] | std::string("");
-  opdsServer.url = doc["url"] | std::string("");
-  opdsServer.username = doc["username"] | std::string("");
+  opdsServer.name = doc["name"] | "";
+  opdsServer.url = doc["url"] | "";
+  opdsServer.username = doc["username"] | "";
 
   constexpr size_t MAX_OPDS_NAME_LEN = 64;
   constexpr size_t MAX_OPDS_URL_LEN = 220;
@@ -2345,8 +2346,8 @@ void CrossPointWebServer::handlePostOpdsServer() {
 
   // The password field is optional in the JSON payload. When absent (vs. present but empty),
   // we preserve the existing password — the web UI omits it when the user hasn't changed it.
-  bool hasPasswordField = doc["password"].is<const char*>() || doc["password"].is<std::string>();
-  std::string password = doc["password"] | std::string("");
+  bool hasPasswordField = doc["password"].is<const char*>();
+  std::string password = doc["password"] | "";
 
   if (opdsServer.name.size() > MAX_OPDS_NAME_LEN || opdsServer.url.size() > MAX_OPDS_URL_LEN ||
       opdsServer.username.size() > MAX_OPDS_USER_LEN || password.size() > MAX_OPDS_PASS_LEN) {
@@ -2365,9 +2366,9 @@ void CrossPointWebServer::handlePostOpdsServer() {
     size_t i = 0;
     for (JsonObjectConst h : doc["headers"].as<JsonArrayConst>()) {
       if (i >= OpdsServer::MAX_CUSTOM_HEADERS) break;
-      headerNames[i] = h["name"] | std::string("");
-      headerValueProvided[i] = h["value"].is<const char*>() || h["value"].is<std::string>();
-      headerValues[i] = h["value"] | std::string("");
+      headerNames[i] = h["name"] | "";
+      headerValueProvided[i] = h["value"].is<const char*>();
+      headerValues[i] = h["value"] | "";
       if (headerNames[i].size() > MAX_OPDS_HEADER_NAME_LEN || headerValues[i].size() > MAX_OPDS_HEADER_VAL_LEN) {
         server->send(400, "text/plain", "OPDS header field too long");
         return;
@@ -2510,7 +2511,7 @@ void CrossPointWebServer::handlePostWifiNetwork() {
     return;
   }
 
-  std::string ssid = doc["ssid"] | std::string("");
+  std::string ssid = doc["ssid"] | "";
   if (ssid.empty()) {
     server->send(400, "text/plain", "SSID is required");
     return;
@@ -2523,8 +2524,8 @@ void CrossPointWebServer::handlePostWifiNetwork() {
 
   // The password field is optional in the JSON payload. When absent (vs. present but empty),
   // preserve the existing password for updates. Empty passwords are valid for open networks.
-  bool hasPasswordField = doc["password"].is<const char*>() || doc["password"].is<std::string>();
-  std::string password = doc["password"] | std::string("");
+  bool hasPasswordField = doc["password"].is<const char*>();
+  std::string password = doc["password"] | "";
   constexpr size_t MAX_WIFI_PASSWORD_LEN = 64;
   if (password.size() > MAX_WIFI_PASSWORD_LEN) {
     server->send(400, "text/plain", "Password too long (max 64 bytes)");
@@ -2657,7 +2658,7 @@ bool CrossPointWebServer::readJsonBody(JsonDocument& out) const {
 
 void CrossPointWebServer::sendJson(const JsonDocument& doc) const {
   String out;
-  if (!out.reserve(measureJson(doc))) {
+  if (!out.reserve(PersistableStoreBase::measureJsonDoc(doc))) {
     LOG_ERR("WEB", "OOM: JSON response");
     server->send(503, "application/json", "{\"error\":\"out of memory\"}");
     return;
@@ -2694,7 +2695,7 @@ void CrossPointWebServer::handlePluginList() const {
       JsonDocument metadata;
       if (!PersistableStoreBase::parseJsonFiltered(metadata, raw.c_str(), raw.size(), filter)) return;
       for (const char* field : {"title", "version", "author", "mount"}) {
-        if (metadata[field].is<const char*>()) obj[field] = metadata[field].as<String>();
+        if (metadata[field].is<const char*>()) obj[field] = metadata[field].as<const char*>();
       }
     };
     if (e.hasManifest) readMetadata("manifest.json");
@@ -3491,7 +3492,7 @@ void CrossPointWebServer::handlePluginJobSubmit() {
   };
   if (!safeComponent(plugin) || !identifierSafe(action) || plugin.length() >= sizeof(PluginJob::plugin) ||
       action.length() >= sizeof(PluginJob::action) ||
-      (!req["args"].isNull() && measureJson(req["args"]) >= sizeof(PluginJob::args))) {
+      (!req["args"].isNull() && PersistableStoreBase::measureJsonVal(req["args"]) >= sizeof(PluginJob::args))) {
     server->send(400, "application/json", "{\"error\":\"bad plugin/action/args\"}");
     return;
   }
@@ -3562,7 +3563,7 @@ void CrossPointWebServer::handlePluginJobComplete() {
     job.updatedAt = millis();
     job.result[0] = '\0';
     if (!req["result"].isNull()) {
-      if (measureJson(req["result"]) >= sizeof(job.result)) {
+      if (PersistableStoreBase::measureJsonVal(req["result"]) >= sizeof(job.result)) {
         strcpy(job.result, "{\"error\":\"result too large\"}");
       } else {
         PersistableStoreBase::stringifyJsonToBuf(req["result"], job.result, sizeof(job.result));
@@ -4486,7 +4487,10 @@ void CrossPointWebServer::handlePostAppInstall() {
     manifestDoc.to<JsonObject>();
   }
 
-  const std::string rawId = doc["id"] | (manifestDoc["id"] | (doc["name"] | std::string("")));
+  const char* rawIdCStr = doc["id"].as<const char*>();
+  if (!rawIdCStr) rawIdCStr = manifestDoc["id"].as<const char*>();
+  if (!rawIdCStr) rawIdCStr = doc["name"].as<const char*>();
+  const std::string rawId = rawIdCStr ? rawIdCStr : "";
   if (rawId.empty()) {
     server->send(400, "application/json", "{\"error\":\"Missing app id or name\"}");
     return;
@@ -4573,7 +4577,7 @@ void CrossPointWebServer::handlePostAppConfig() {
     server->send(400, "application/json", "{\"error\":\"Invalid JSON\"}");
     return;
   }
-  const std::string id = doc["id"] | std::string("");
+  const std::string id = doc["id"] | "";
   if (id.empty()) {
     server->send(400, "application/json", "{\"error\":\"Missing id\"}");
     return;
@@ -4716,16 +4720,16 @@ void CrossPointWebServer::handlePostQrWallet() {
   }
 
   qrwallet::QrItem item;
-  item.id = doc["id"] | std::string("");
-  item.label = doc["label"] | std::string("");
-  item.category = doc["category"] | std::string("link");
-  item.payload = doc["payload"] | std::string("");
+  item.id = doc["id"] | "";
+  item.label = doc["label"] | "";
+  item.category = doc["category"] | "link";
+  item.payload = doc["payload"] | "";
   item.pinned = doc["pinned"] | false;
 
   if (item.payload.empty() && doc["ssid"].is<const char*>()) {
     const std::string ssid = doc["ssid"].as<const char*>();
-    const std::string pass = doc["password"] | std::string("");
-    const std::string auth = doc["auth"] | std::string("WPA");
+    const std::string pass = doc["password"] | "";
+    const std::string auth = doc["auth"] | "WPA";
     if (!ssid.empty()) {
       item.payload = qrwallet::formatWifiQrPayload(ssid, pass, auth);
       item.category = "wifi";
@@ -4802,8 +4806,8 @@ void CrossPointWebServer::handlePostTodos() {
     incoming.updatedAt = doc["updatedAt"] | 0LL;
     for (JsonObjectConst o : doc["items"].as<JsonArrayConst>()) {
       todo::TodoItem item;
-      item.id = o["id"] | std::string("");
-      item.text = o["text"] | std::string("");
+      item.id = o["id"] | "";
+      item.text = o["text"] | "";
       item.done = o["done"] | false;
       item.priority = static_cast<uint8_t>(std::clamp(o["priority"] | 0, 0, 1));
       item.updatedAt = o["updatedAt"] | incoming.updatedAt;

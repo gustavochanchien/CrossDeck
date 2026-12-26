@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include <BufferedFile.h>
+#include <CompactSort.h>
 #include <Epub.h>
 #include <FsHelpers.h>
 #include <HalStorage.h>
@@ -727,7 +728,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     if (!ioFailed) {
       if (n > 1) {
         delay(1);
-        std::sort(authorSort.get(), authorSort.get() + n, sortKeyLess);
+        compact::sort(authorSort.get(), authorSort.get() + n, sortKeyLess);
         delay(1);
       }
     }
@@ -895,7 +896,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
     }
     if (!ioFailed) {
       delay(1);
-      std::sort(authorSort.get(), authorSort.get() + n, sortKeyLess);
+      compact::sort(authorSort.get(), authorSort.get() + n, sortKeyLess);
       delay(1);
     }
   }
@@ -934,7 +935,7 @@ bool emitIndex(const char* folderStagePath, WalkState& st, const uint16_t* order
         // The shared read helper latched the failure; the emit fails below.
       } else {
         delay(1);
-        std::sort(arrivalOrder.get(), arrivalOrder.get() + n,
+        compact::sort(arrivalOrder.get(), arrivalOrder.get() + n,
                   [order, resolvedFirstSeen, mt = mtimes.get()](const uint16_t a, const uint16_t b) {
                     if (mt && mt[a] != mt[b]) return mt[a] < mt[b];
                     const uint16_t aSeen = resolvedFirstSeen[order[a]];
@@ -1190,7 +1191,7 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
         priorList[i].firstSeen = r.firstSeen;
         priorList[i].ordinalAndMatched = i;
       }
-      std::sort(priorList.get(), priorList.get() + priorCount, priorPathLess);
+      compact::sort(priorList.get(), priorList.get() + priorCount, priorPathLess);
     } else if (previous.ioFailed()) {
       LOG_ERR("LIBIDX", "cannot read previous index; rebuild deferred");
       return false;
@@ -1285,7 +1286,7 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
     return false;
   }
   if (st.books > 0) {
-    if (priorList) std::sort(priorList.get(), priorList.get() + priorCount, priorSizeLess);
+    if (priorList) compact::sort(priorList.get(), priorList.get() + priorCount, priorSizeLess);
     // A stage that cannot be read back fails the BUILD, it does not degrade.
     // The fallback would be firstSeen == 0 for every affected book — wrong in
     // "Recently added" today, and read back as prior truth by the next rebuild,
@@ -1412,7 +1413,7 @@ bool buildLibraryIndex(const char* rootPath, BuildStats& stats, const bool readM
         return false;
       }
       delay(1);
-      std::sort(keys.get(), keys.get() + st.books, sortKeyLess);
+      compact::sort(keys.get(), keys.get() + st.books, sortKeyLess);
       delay(1);
       for (uint16_t i = 0; i < st.books; i++) {
         serviceBuilder(serviceUnits);

@@ -13,6 +13,13 @@ bool PersistableStoreBase::parseJson(JsonDocument& doc, const char* data, const 
   return deserializeJson(doc, data, len) == DeserializationError::Ok;
 }
 
+bool PersistableStoreBase::parseJsonLimited(JsonDocument& doc, char* data, const size_t len,
+                                            const uint8_t nestingLimit) {
+  doc.clear();
+  if (!data || len == 0) return false;
+  return deserializeJson(doc, data, len, DeserializationOption::NestingLimit(nestingLimit)) == DeserializationError::Ok;
+}
+
 bool PersistableStoreBase::parseJsonFiltered(JsonDocument& doc, const char* data, const size_t len,
                                              const JsonDocument& filter) {
   doc.clear();
@@ -21,6 +28,8 @@ bool PersistableStoreBase::parseJsonFiltered(JsonDocument& doc, const char* data
 }
 
 size_t PersistableStoreBase::measureJsonDoc(const JsonDocument& doc) { return measureJson(doc); }
+
+size_t PersistableStoreBase::measureJsonVal(JsonVariantConst val) { return measureJson(val); }
 
 void PersistableStoreBase::stringifyJson(const JsonDocument& doc, std::string& out) {
   out.clear();
@@ -72,8 +81,7 @@ void PersistableStoreBase::preloadExistingObject(const char* path, JsonDocument&
   if (json.isEmpty() || json.length() > kMaxPreloadBytes) {
     return;
   }
-  const auto error = deserializeJson(doc, json);
-  if (error || !doc.is<JsonObject>()) {
+  if (!parseJson(doc, json.c_str(), json.length()) || !doc.is<JsonObject>()) {
     doc.clear();
   }
 }
@@ -97,8 +105,7 @@ PersistableStoreBase::ReadDocStatus PersistableStoreBase::readDocFromFileDetaile
     doc.clear();
     String json = Storage.readFile(targetPath);
     if (json.isEmpty()) return false;
-    auto error = deserializeJson(doc, json);
-    return !error;
+    return parseJson(doc, json.c_str(), json.length());
   };
 
   // Try live file twice (handles transient SD read glitches) before falling back to .bak.

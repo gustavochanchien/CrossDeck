@@ -1,6 +1,7 @@
 #include "Epub.h"
 
 #include <CacheIntegrity.h>
+#include <CompactSort.h>
 #include <Fb2.h>
 #include <FsHelpers.h>
 #include <GifImageLayout.h>
@@ -419,8 +420,8 @@ CssParser::ParseResult Epub::parseCssFiles(const CssParser::CacheStatus existing
       dedupEntries[i].pathHash = ZipFile::fnvHash64(cssFiles[i].data(), cssFiles[i].size());
       dedupEntries[i].cssIndex = i;
     }
-    std::sort(dedupEntries.get(), dedupEntries.get() + cssFiles.size(),
-              [](const CssDedupEntry& lhs, const CssDedupEntry& rhs) { return lhs.pathHash < rhs.pathHash; });
+    compact::sort(dedupEntries.get(), dedupEntries.get() + cssFiles.size(),
+                  [](const CssDedupEntry& lhs, const CssDedupEntry& rhs) { return lhs.pathHash < rhs.pathHash; });
 
     ZipFile(filepath).enumerateFileEntries([&](std::string_view entryPath, uint32_t crc32, uint32_t compressedSize) {
       if (!FsHelpers::hasCssExtension(entryPath)) {
@@ -439,8 +440,8 @@ CssParser::ParseResult Epub::parseCssFiles(const CssParser::CacheStatus existing
         }
       }
     });
-    std::sort(dedupEntries.get(), dedupEntries.get() + cssFiles.size(),
-              [](const CssDedupEntry& lhs, const CssDedupEntry& rhs) { return lhs.cssIndex < rhs.cssIndex; });
+    compact::sort(dedupEntries.get(), dedupEntries.get() + cssFiles.size(),
+                  [](const CssDedupEntry& lhs, const CssDedupEntry& rhs) { return lhs.cssIndex < rhs.cssIndex; });
   } else if (cssFiles.size() > 1 && !isUnpackedPackage()) {
     LOG_ERR("EBP", "Insufficient heap for CSS deduplication; parsing every stylesheet");
   }
