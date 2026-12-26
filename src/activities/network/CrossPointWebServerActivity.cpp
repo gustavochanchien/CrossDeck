@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <new>
 
 #include "MappedInputManager.h"
 #include "NetworkModeSelectionActivity.h"
@@ -19,14 +20,15 @@
 #include "activities/network/CalibreConnectActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/HotspotIdentity.h"
 #include "network/WebServerSecurity.h"
+#include "network/WsUploadProtocol.h"
 #include "util/PluginEvents.h"
 #include "util/QrUtils.h"
 #include "util/TaskWatchdog.h"
 
 namespace {
 // AP Mode configuration
-constexpr const char* AP_SSID = "CrossDeck-Hub";
 constexpr const char* AP_HOSTNAME = "crossdeck";
 constexpr uint8_t AP_CHANNEL = 1;
 constexpr uint8_t AP_MAX_CONNECTIONS = 4;
@@ -34,7 +36,7 @@ constexpr int QR_CODE_WIDTH = 198;
 constexpr int QR_CODE_HEIGHT = 198;
 
 std::string generateSessionApPassword() {
-  uint8_t rnd[8] = {};
+  uint8_t rnd[websec::HOTSPOT_PASSPHRASE_LEN] = {};
   esp_fill_random(rnd, sizeof(rnd));
   return websec::formatHotspotPassphrase(rnd);
 }
@@ -171,6 +173,9 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
 #if FREEINK_CAP_USB_MSC
   } else if (mode == NetworkMode::USB_DRIVE) {
     modeName = "USB Drive";
+#elif FREEINK_CAP_USB_SERIAL_TRANSFER
+  } else if (mode == NetworkMode::USB_SERIAL_TRANSFER) {
+    modeName = "USB Transfer";
 #endif
   }
   LOG_DBG("WEBACT", "Network mode selected: %s", modeName);
@@ -189,6 +194,17 @@ void CrossPointWebServerActivity::onNetworkModeSelected(const NetworkMode mode) 
 #if FREEINK_CAP_USB_MSC
   if (mode == NetworkMode::USB_DRIVE) {
     activityManager.goToUsbDrive();
+    return;
+  }
+#elif FREEINK_CAP_USB_SERIAL_TRANSFER
+  if (mode == NetworkMode::USB_SERIAL_TRANSFER) {
+    // Wi-Fi may still be STA if the user backed out of Join Network; turn it off
+    // so CrossPointWebServerActivity::onExit() does not trigger silentRestart().
+    if (WiFi.getMode() != WIFI_MODE_NULL) {
+      WiFi.disconnect(false);
+      WiFi.mode(WIFI_OFF);
+    }
+    activityManager.goToUsbSerialTransfer();
     return;
   }
 #endif
@@ -275,7 +291,9 @@ void CrossPointWebServerActivity::startAccessPoint() {
   // Start WPA2-PSK SoftAP with a fresh per-session random passphrase so nearby
   // passersby cannot silently join an open hotspot and access device APIs.
   apPassword = generateSessionApPassword();
-  const bool apStarted = WiFi.softAP(AP_SSID, apPassword.c_str(), AP_CHANNEL, false, AP_MAX_CONNECTIONS);
+  // "CrossDeck-<id>": a per-device id (Settings > Connectivity > Hotspot Name).
+  const std::string apSsid = hotspot_identity::ssid();
+  const bool apStarted = WiFi.softAP(apSsid.c_str(), apPassword.c_str(), AP_CHANNEL, false, AP_MAX_CONNECTIONS);
 
   if (!apStarted) {
     LOG_ERR("WEBACT", "ERROR: Failed to start Access Point!");
@@ -290,10 +308,10 @@ void CrossPointWebServerActivity::startAccessPoint() {
   char ipStr[16];
   snprintf(ipStr, sizeof(ipStr), "%d.%d.%d.%d", apIP[0], apIP[1], apIP[2], apIP[3]);
   connectedIP = ipStr;
-  connectedSSID = AP_SSID;
+  connectedSSID = apSsid;
 
   LOG_DBG("WEBACT", "Access Point started!");
-  LOG_DBG("WEBACT", "SSID: %s", AP_SSID);
+  LOG_DBG("WEBACT", "SSID: %s", apSsid.c_str());
   LOG_DBG("WEBACT", "IP: %s", connectedIP.c_str());
 
   // Start mDNS for hostname resolution
@@ -302,10 +320,14 @@ void CrossPointWebServerActivity::startAccessPoint() {
   // Start DNS server for captive portal behavior
   // This redirects all DNS queries to our IP, making any domain typed resolve to us
   stopDnsServer();
-  dnsServer = new DNSServer();
-  dnsServer->setErrorReplyCode(DNSReplyCode::NoError);
-  dnsServer->start(DNS_PORT, "*", apIP);
-  LOG_DBG("WEBACT", "DNS server started for captive portal");
+  dnsServer = new (std::nothrow) DNSServer();
+  if (dnsServer) {
+    dnsServer->setErrorReplyCode(DNSReplyCode::NoError);
+    dnsServer->start(DNS_PORT, "*", apIP);
+    LOG_DBG("WEBACT", "DNS server started for captive portal");
+  } else {
+    LOG_ERR("WEBACT", "OOM: DNSServer (captive portal redirect disabled)");
+  }
 
   LOG_DBG("WEBACT", "Free heap after AP start: %d bytes", ESP.getFreeHeap());
 
@@ -317,7 +339,12 @@ void CrossPointWebServerActivity::startWebServer() {
   LOG_DBG("WEBACT", "Starting web server...");
 
   // Create the web server instance
-  webServer.reset(new CrossPointWebServer());
+  webServer.reset(new (std::nothrow) CrossPointWebServer());
+  if (!webServer) {
+    LOG_ERR("WEBACT", "OOM: CrossPointWebServer");
+    onGoHome();
+    return;
+  }
   // An upload holds loop() inside handleClient(), so input is sampled on each received chunk instead. On a slow
   // link chunks come ~0.5 s apart, so a button found down gets a second sample past the SDK's 5 ms debounce.
   webServer->setUploadCancelCheck([this] {
@@ -334,6 +361,7 @@ void CrossPointWebServerActivity::startWebServer() {
 
   if (webServer->isRunning()) {
     state = WebServerActivityState::SERVER_RUNNING;
+    lastServerActivityMs = millis();
     LOG_DBG("WEBACT", "Web server started successfully");
     lastWifiBars = isApMode ? 0 : barsForRssi(WiFi.RSSI(), 0);
 
@@ -420,21 +448,30 @@ void CrossPointWebServerActivity::loop() {
       // Reset watchdog BEFORE processing - HTTP header parsing can be slow
       resetTaskWatchdogIfSubscribed();
 
-      // Process HTTP requests in tight loop for maximum throughput
-      // More iterations = more data processed per main loop cycle
+      // Process HTTP requests in tight loop while active; yield briefly when idle.
+      unsigned long lastInputPollMs = millis();
       constexpr int MAX_ITERATIONS = 500;
       for (int i = 0; i < MAX_ITERATIONS && webServer->isRunning(); i++) {
-        webServer->handleClient();
+        const bool hadActivity = webServer->handleClient();
         if (leaveRequested) {
           onGoHome();
           return;
+        }
+        const unsigned long now = millis();
+        if (hadActivity) {
+          lastServerActivityMs = now;
+        } else if (now - lastServerActivityMs >= 200) {
+          // Idle: yield briefly so the FreeRTOS idle task can sleep.
+          delay(3);
+          break;
         }
         // Reset watchdog every 32 iterations
         if ((i & 0x1F) == 0x1F) {
           resetTaskWatchdogIfSubscribed();
         }
-        // Yield and check for exit button every 64 iterations
-        if ((i & 0x3F) == 0x3F) {
+        // Poll exit input at ~66 Hz during active traffic.
+        if (now - lastInputPollMs >= 15) {
+          lastInputPollMs = now;
           yield();
           // Pump input inside this blocking loop so exit events remain responsive.
           mappedInput.update(true);
@@ -447,6 +484,18 @@ void CrossPointWebServerActivity::loop() {
         }
       }
       lastHandleClientTime = millis();
+
+      // Auto-exit File Transfer after sustained inactivity so a forgotten Wi-Fi
+      // session cannot drain the battery to 0%. Active uploads keep the timer
+      // refreshed and prevent auto-sleep.
+      if (wsupload::shouldAutoExitIdle(lastHandleClientTime, webServer->lastTransferActivityMs(),
+                                       webServer->hasActiveTransfer())) {
+        LOG_INF("WEBACT", "File transfer idle for %lu s; shutting down Wi-Fi",
+                wsupload::DEFAULT_IDLE_TIMEOUT_MS / 1000UL);
+        state = WebServerActivityState::SHUTTING_DOWN;
+        onGoHome();
+        return;
+      }
     }
 
     // Also check outside the request-processing loop.
@@ -510,29 +559,29 @@ void CrossPointWebServerActivity::renderServerRunning() const {
     const int labelX = metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing;
     renderer.drawText(UI_10_FONT_ID, labelX, startY + 68, connectedSSID.c_str());
     if (!apPassword.empty()) {
-      const std::string passLine = std::string("Pass: ") + apPassword;
-      renderer.drawText(UI_10_FONT_ID, labelX, startY + 96, passLine.c_str(), true, EpdFontFamily::BOLD);
+      renderer.drawText(UI_10_FONT_ID, labelX, startY + 94, "Pass:", true);
+      renderer.drawText(UI_10_FONT_ID, labelX, startY + 114, apPassword.c_str(), true, EpdFontFamily::BOLD);
     }
 
     startY += QR_CODE_HEIGHT + 2 * metrics.verticalSpacing;
 
-    // Show primary URL (hostname)
+    // Show primary URL (numeric IP first for Android/Windows reliability; mDNS secondary)
     renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, startY, tr(STR_OPEN_URL_HINT), true,
                       EpdFontFamily::BOLD);
     startY += height10 + metrics.verticalSpacing * 2;
 
-    std::string hostnameUrl = std::string("http://") + AP_HOSTNAME + ".local/";
-    std::string ipUrl = tr(STR_OR_HTTP_PREFIX) + connectedIP + "/";
+    std::string ipUrl = "http://" + connectedIP + "/";
+    std::string hostnameUrl = std::string(tr(STR_OR_HTTP_PREFIX)) + AP_HOSTNAME + ".local/";
 
-    // Show QR code for URL
+    // Show QR code for numeric IP URL
     const Rect qrBoundsUrl(metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
-    QrUtils::drawQrCode(renderer, qrBoundsUrl, hostnameUrl);
+    QrUtils::drawQrCode(renderer, qrBoundsUrl, ipUrl);
 
-    // Show IP address as fallback
+    // Show numeric IP prominently, mDNS hostname as secondary fallback
     renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing, startY + 80,
-                      hostnameUrl.c_str());
-    renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing, startY + 100,
                       ipUrl.c_str());
+    renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing, startY + 100,
+                      hostnameUrl.c_str());
   } else {
     startY += metrics.verticalSpacing * 2;
 

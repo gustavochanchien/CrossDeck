@@ -1,5 +1,7 @@
 #include "ActivityManager.h"
 
+#include "util/TaskWatchdog.h"
+
 #include <BlePageTurner.h>
 #include <BoardConfig.h>
 #include <FontCacheManager.h>
@@ -10,6 +12,7 @@
 #include <VectorFontSupport.h>
 
 #include <algorithm>
+#include <cstdio>
 
 #include "Activity.h"
 #include "CrossPointSettings.h"
@@ -29,15 +32,18 @@
 #include "library/LibraryListActivity.h"
 #include "network/CrossPointWebServerActivity.h"
 #include "network/UsbDriveActivity.h"
+#include "network/UsbSerialTransferActivity.h"
 #include "plugins/PluginCatalogActivity.h"
 #include "reader/ReaderActivity.h"
 #include "reader/RemoteTurnGate.h"
 #include "settings/OpdsServerListActivity.h"
 #include "settings/SettingsListActivity.h"
+#include "settings/SetupWizardActivity.h"
 #include "util/AppControls.h"
 #include "util/BmpViewerActivity.h"
 #include "util/FrontlightPanelActivity.h"
 #include "util/FullScreenMessageActivity.h"
+#include "util/BootDiag.h"
 
 static portMUX_TYPE activityManagerSpinlock = portMUX_INITIALIZER_UNLOCKED;
 
@@ -81,19 +87,47 @@ void ActivityManager::renderTaskTrampoline(void* param) {
 }
 
 void ActivityManager::renderTaskLoop() {
+  subscribeCurrentTaskToWatchdog();
   while (true) {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    // Bounded wait keeps the task watchdog fed while idle; a render that genuinely
+    // wedges past the 30 s timeout trips TWDT and reboots to the crash screen (BOOT-06).
+    const uint32_t notified = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(5000));
+    resetTaskWatchdogIfSubscribed();
+    if (notified == 0) {
+      // No render requested: the idle timeout, or requestDisplayMaintenance()'s nudge.
+      runRequestedDisplayMaintenance();
+      continue;
+    }
     // Acquire the lock before reading currentActivity to avoid a TOCTOU race
     // where the main task deletes the activity between the null-check and render().
     RenderLock lock;
     if (currentActivity) {
       HalPowerManager::Lock powerLock;  // Ensure we don't go into low-power mode while rendering
-      // Night mode is a global output polarity applied to every activity.
-      // The sleep screen forces normal polarity itself (SleepActivity).
-      display.setInverted(SETTINGS.screenInverted != 0);
+      // Night mode is a global output polarity applied to every activity,
+      // except screens that manage polarity themselves (e.g. SleepActivity).
+      if (!currentActivity->managesDisplayPolarity()) {
+        display.setInverted(SETTINGS.screenInverted != 0);
+      }
       const uint32_t renderingVisit = screenVisit;
+      const uint32_t prevFrameSeq = renderer.lastFrameBench().frameSeq;
+      char activityName[24];
+      snprintf(activityName, sizeof(activityName), "%s", currentActivity->name.c_str());
       currentActivity->render(std::move(lock));
+      resetTaskWatchdogIfSubscribed();
+      const auto& bench = renderer.lastFrameBench();
+      if (bench.frameSeq != prevFrameSeq) {
+        const char* modeStr = (bench.refreshMode == HalDisplay::FULL_REFRESH)   ? "FULL"
+                              : (bench.refreshMode == HalDisplay::HALF_REFRESH) ? "HALF"
+                              : bench.usedUltra                                 ? "ULTRA"
+                                                                                : "FAST";
+        LOG_INF("UIBENCH", "screen=%s eff=%u mode=%s tiles=%u draw_us=%lu epd_ms=%lu total_ms=%lu", activityName,
+                static_cast<unsigned>(SETTINGS.efficientMode != 0 ? 1 : 0), modeStr,
+                static_cast<unsigned>(bench.changedTiles), static_cast<unsigned long>(bench.drawUs),
+                static_cast<unsigned long>(bench.epdUs / 1000u),
+                static_cast<unsigned long>((bench.drawUs + bench.epdUs) / 1000u));
+      }
       paintedVisit.store(renderingVisit, std::memory_order_release);
+      anyFramePainted.store(true, std::memory_order_release);
     }
     // Notify any task blocked in requestUpdateAndWait() that the render is done.
     TaskHandle_t waiter = nullptr;
@@ -118,7 +152,7 @@ void ActivityManager::loop() {
     }
   }
 #endif
-  if (mappedInput.consumeSuppressedRelease()) return;
+  if (pendingAction != PendingAction::ReplaceForSleep && mappedInput.consumeSuppressedRelease()) return;
 
   if (currentActivity && currentActivity->requiresExclusiveStorageLoop()) {
     currentActivity->loop();
@@ -213,6 +247,8 @@ void ActivityManager::loop() {
         stackActivities.pop_back();
         mappedInput.setActiveControlScope(
             AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
+        BootDiag::noteScreen(currentActivity ? currentActivity->name.c_str() : "");
+        mappedInput.quarantineHeldButtons();
         LOG_DBG("ACT", "Popped from activity stack, new size = %zu", stackActivities.size());
         // Handle result if necessary
         if (currentActivity->resultHandler) {
@@ -227,6 +263,7 @@ void ActivityManager::loop() {
 
         // Request an update to ensure the popped activity gets re-rendered
         if (pendingAction == PendingAction::None) {
+          renderer.suppressFastUiForNextRefresh();
           requestUpdate();
         }
 
@@ -256,9 +293,18 @@ void ActivityManager::loop() {
       }
       ++screenVisit;
       pendingAction = PendingAction::None;
+      // Clear any stale render notification from the outgoing activity so
+      // renderTaskLoop cannot run render() on the new activity during onEnter().
+      requestedUpdate.store(false);
+      if (renderTaskHandle) {
+        ulTaskNotifyValueClear(renderTaskHandle, 0xFFFFFFFF);
+      }
       currentActivity = std::move(pendingActivity);
       mappedInput.setActiveControlScope(
           AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
+      renderer.suppressFastUiForNextRefresh();
+      BootDiag::noteScreen(currentActivity ? currentActivity->name.c_str() : "");
+      mappedInput.quarantineHeldButtons();
 
       lock.unlock();  // onEnter may acquire its own lock
       currentActivity->onEnter();
@@ -297,10 +343,23 @@ void ActivityManager::replaceActivity(std::unique_ptr<Activity>&& newActivity) {
     pendingActivity = std::move(newActivity);
     pendingAction = PendingAction::Replace;
   } else {
-    // No current activity, safe to launch immediately
-    currentActivity = std::move(newActivity);
-    mappedInput.setActiveControlScope(
-        AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
+    // No current activity (e.g. Pop on empty stack -> goHome): apply the same
+    // transition guards as the pending-Replace path so held buttons (like CrashActivity Back)
+    // cannot leak into the new screen and stale render notifications cannot race onEnter().
+    {
+      RenderLock lock;
+      ++screenVisit;
+      requestedUpdate.store(false);
+      if (renderTaskHandle) {
+        ulTaskNotifyValueClear(renderTaskHandle, 0xFFFFFFFF);
+      }
+      currentActivity = std::move(newActivity);
+      mappedInput.setActiveControlScope(
+          AppControlsStore::scopeForActivity(currentActivity ? currentActivity->name.c_str() : ""));
+      renderer.suppressFastUiForNextRefresh();
+      BootDiag::noteScreen(currentActivity ? currentActivity->name.c_str() : "");
+      mappedInput.quarantineHeldButtons();
+    }
     currentActivity->onEnter();
   }
 }
@@ -348,6 +407,19 @@ void ActivityManager::goToUsbDrive() {
   replaceActivity(std::move(activity));
 #else
   LOG_ERR("ACT", "USB Drive requested in a build without USB Drive capability");
+#endif
+}
+
+void ActivityManager::goToUsbSerialTransfer() {
+#if FREEINK_CAP_USB_SERIAL_TRANSFER
+  auto activity = makeUniqueNoThrow<UsbSerialTransferActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: USB Serial Transfer activity");
+    return;
+  }
+  replaceActivity(std::move(activity));
+#else
+  LOG_ERR("ACT", "USB Serial Transfer requested in a build without USB Serial Transfer capability");
 #endif
 }
 
@@ -427,10 +499,12 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
       initialMenuItem = HomeMenuItem::PLUGINS;
     } else if (activityName == "OpdsBookBrowser") {
       initialMenuItem = HomeMenuItem::OPDS_BROWSER;
-    } else if (activityName == "CrossPointWebServer") {
+    } else if (activityName == "CrossPointWebServer" || activityName == "UsbSerialTransfer") {
       initialMenuItem = HomeMenuItem::FILE_TRANSFER;
     } else if (activityName == "Settings" || activityName == "SettingsList") {
       initialMenuItem = HomeMenuItem::SETTINGS_MENU;
+    } else if (activityName == "AppDrawer") {
+      initialMenuItem = HomeMenuItem::APPS;
     }
   }
   // EEGO A4: after a gray reader page, a fast refresh leaves the page ghosting
@@ -439,6 +513,16 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
   replaceActivity(std::make_unique<HomeActivity>(renderer, mappedInput, initialMenuItem, cleanInitialRefresh));
 }
 void ActivityManager::goToCrashReport() { replaceActivity(std::make_unique<CrashActivity>(renderer, mappedInput)); }
+
+void ActivityManager::goToSetupWizard() {
+  auto activity = makeUniqueNoThrow<SetupWizardActivity>(renderer, mappedInput, /*firstBoot=*/true);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: SetupWizardActivity");
+    goHome();
+    return;
+  }
+  replaceActivity(std::move(activity));
+}
 
 void ActivityManager::pushActivity(std::unique_ptr<Activity>&& activity) {
   mappedInput.resetHomeButtonInput();
@@ -578,6 +662,30 @@ void ActivityManager::requestUpdateAndWait() {
 
   xTaskNotify(renderTaskHandle, 1, eIncrement);
   ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+}
+
+void ActivityManager::requestDisplayMaintenance() {
+  if (!renderTaskHandle) {
+    // No render task yet (before begin()): run it inline as before.
+    RenderLock lock(RenderLock::Mode::Try);
+    if (lock.ownsLock() && display.hasPendingMaintenance()) display.runMaintenance();
+    return;
+  }
+  displayMaintenanceRequested.store(true, std::memory_order_release);
+  // eNoAction wakes a waiting render task without counting as a render request,
+  // so its ulTaskNotifyTake() returns 0. A nudge sent while it is busy is lost,
+  // but the main loop asks again on every pass while maintenance is still pending.
+  xTaskNotify(renderTaskHandle, 0, eNoAction);
+}
+
+void ActivityManager::runRequestedDisplayMaintenance() {
+  if (!displayMaintenanceRequested.exchange(false, std::memory_order_acq_rel)) return;
+  RenderLock lock;
+  // Re-check under the lock: a paint since the request may have restarted the
+  // settle timer or already cleaned the panel.
+  if (!display.hasPendingMaintenance()) return;
+  HalPowerManager::Lock powerLock;  // Same as a render: no low-power mode mid-waveform
+  display.runMaintenance();
 }
 
 // RenderLock

@@ -7,26 +7,15 @@
 #include <cstdint>
 #include <string>
 
+#include "ProgressPersistence.h"
+
 namespace ProgressFile {
 
-// Writes `len` bytes of reader progress to `<cachePath>/progress.bin` without
-// ever leaving the canonical file half-written.
-//
-// The bytes go to a temporary `progress.bin.tmp` first; only once that is fully
-// written and closed is it renamed over progress.bin. An interrupted write
-// (power loss or a crash mid-SPI) therefore damages only the throwaway temp file.
-// Previously a truncate-in-place write that was cut short left progress.bin with
-// a broken FAT cluster chain that the firmware could neither rewrite nor clear,
-// stranding the book on an old page (issue #2275).
-//
-// This is crash-safe, not metadata-atomic: on FAT the replace is remove + rename,
-// two separate directory operations, so a crash between them can leave neither
-// file -- which simply reads as "no saved progress" on next launch, never a
-// corrupt or unclearable file. The point is that progress.bin is never torn.
-//
-// Note: this prevents corruption on a healthy card going forward. It cannot
-// repair an already-corrupted progress.bin -- removing the stale file may itself
-// fail at the FAT level, in which case recovery still requires fsck on a host.
+// Writes `len` bytes of reader progress to `<cachePath>/progress.bin` via a
+// temporary file and `Storage.replaceFile()` (which preserves `<dst>.bak` until
+// the new file is in place). An interrupted write or power cut between directory
+// operations therefore leaves either `progress.bin`, a complete `progress.bin.tmp`,
+// or `progress.bin.bak` recoverable by `readWithRecovery()`.
 //
 // Returns true only if the new progress.bin is fully in place.
 inline bool writeAtomic(const std::string& cachePath, const uint8_t* data, size_t len) {
@@ -43,22 +32,50 @@ inline bool writeAtomic(const std::string& cachePath, const uint8_t* data, size_
     if (written != len) {
       LOG_ERR("PRG", "Short write saving progress to %s: %u/%u bytes", tmpPath.c_str(), (unsigned)written,
               (unsigned)len);
+      f.close();
+      Storage.remove(tmpPath.c_str());
       return false;
     }
     f.flush();
-    // f (the temp file) is closed at scope exit (DESTRUCTOR_CLOSES_FILE=1) before
-    // the rename below -- SdFat must not rename a path that still has an open FsFile.
+    if (!f.close()) {
+      LOG_ERR("PRG", "Failed to close temp progress file: %s", tmpPath.c_str());
+      Storage.remove(tmpPath.c_str());
+      return false;
+    }
   }
 
-  // SdFat's rename does not overwrite an existing destination, so drop the old
-  // canonical file first. The brief window where neither file exists reads as
-  // "no saved progress" on next launch -- never a corrupt, unclearable file.
-  Storage.remove(finalPath.c_str());
-  if (!Storage.rename(tmpPath.c_str(), finalPath.c_str())) {
-    LOG_ERR("PRG", "Failed to rename temp progress into place: %s", finalPath.c_str());
+  if (!Storage.replaceFile(tmpPath.c_str(), finalPath.c_str())) {
+    LOG_ERR("PRG", "Failed to replace progress file: %s", finalPath.c_str());
+    if (Storage.exists(tmpPath.c_str())) {
+      Storage.remove(tmpPath.c_str());
+    }
     return false;
   }
   return true;
+}
+
+template <typename ValidLenFn>
+inline int readWithRecovery(const char* moduleName, const std::string& cachePath, uint8_t* data, size_t capacity,
+                            ValidLenFn isValidLen) {
+  struct HalProgressOps {
+    const char* module;
+    int readFile(const std::string& path, uint8_t* buf, size_t cap) const {
+      if (!Storage.exists(path.c_str())) return 0;
+      HalFile f;
+      if (!Storage.openFileForRead(module, path, f)) return 0;
+      const size_t fileSz = f.fileSize();
+      if (fileSz == 0 || fileSz > cap) return 0;
+      const int n = f.read(buf, fileSz);
+      return (n == static_cast<int>(fileSz)) ? n : 0;
+    }
+    bool exists(const std::string& path) const { return Storage.exists(path.c_str()); }
+    bool rename(const std::string& from, const std::string& to) const {
+      return Storage.rename(from.c_str(), to.c_str());
+    }
+    bool remove(const std::string& path) const { return Storage.remove(path.c_str()); }
+  } ops{moduleName};
+
+  return readerprogress::readWithRecovery(ops, cachePath, data, capacity, isValidLen);
 }
 
 }  // namespace ProgressFile

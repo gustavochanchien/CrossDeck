@@ -217,7 +217,8 @@ bool equalsLowerAscii(const std::string_view name, const std::string_view lower)
 
 bool isLibrarySkipped(const std::string_view path, bool isNormalizedPath = false) {
   // Library-only exclusions: these directories must remain accessible in file managers.
-  constexpr std::string_view ROOTS[] = {"fonts", "dictionaries", "plugins", "sleep", "sleep-overlay"};
+  constexpr std::string_view ROOTS[] = {"fonts",  "dictionaries", "plugins",    "sleep",
+                                        "sleep-overlay", "quotes", "flashcards", "games"};
   const std::string_view relativePath = isNormalizedPath ? path : normalizeLibraryRootAliases(path);
   const std::string_view name = relativePath.substr(0, relativePath.find('/'));
   for (const auto root : ROOTS) {
@@ -337,7 +338,8 @@ int findPrior(WalkState& st, const uint64_t pathHash) {
   const int priorIndex = findPrior(st, entry.pathHash);
 
   const bool isXtc = FsHelpers::hasXtcExtension(name);
-  const bool extractionExpected = st.readMetadata && (FsHelpers::hasEpubExtension(name) || isXtc);
+  const bool extractionExpected =
+      st.readMetadata && (FsHelpers::hasEpubExtension(name) || FsHelpers::hasFb2Extension(name) || isXtc);
   const uint8_t expectedStatus = extractionExpected ? CLIX_METADATA_EXTRACTED : CLIX_METADATA_NOT_ATTEMPTED;
   bool reuseMetadata = false;
   ClixRecord priorRecord{};
@@ -1102,7 +1104,8 @@ bool isLibraryBookFile(const std::string_view path) {
     start = slash + 1;
   }
   return FsHelpers::checkFileExtension(path, ".epub") || FsHelpers::checkFileExtension(path, ".txt") ||
-         FsHelpers::checkFileExtension(path, ".md") || FsHelpers::hasXtcExtension(path);
+         FsHelpers::checkFileExtension(path, ".md") || FsHelpers::hasFb2Extension(path) ||
+         FsHelpers::hasXtcExtension(path);
 }
 
 bool markLibraryIndexDirty() {

@@ -7,18 +7,27 @@
 
 #include "AppRegistry.h"
 #include "AppStore.h"
+#include "ListScrollHelper.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace apps {
 namespace {
 constexpr int OUTER_X = 32;
 constexpr int CARD_RADIUS = 10;
+
+void drawChevronTriangle(GfxRenderer& renderer, const int cx, const int cy, const bool down) {
+  const int xs[3] = {cx - 4, cx + 4, cx};
+  const int ys[3] = {down ? (cy - 3) : (cy + 3), down ? (cy - 3) : (cy + 3), down ? (cy + 3) : (cy - 3)};
+  renderer.fillPolygon(xs, ys, 3, true);
+}
 }  // namespace
 
 void AppManagerActivity::reload() {
   auto& reg = AppRegistry::instance();
   reg.reloadAll();
+  seenGeneration = reg.generation();
   allItems = reg.allApps();
   const int totalRows = static_cast<int>(allItems.size()) + 1;  // row 0 = Drawer Layout toggle
   if (selectedIdx >= totalRows) {
@@ -35,6 +44,14 @@ void AppManagerActivity::onEnter() {
 }
 
 void AppManagerActivity::loop() {
+  if (AppRegistry::instance().generation() != seenGeneration) {
+    auto& reg = AppRegistry::instance();
+    seenGeneration = reg.generation();
+    allItems = reg.allApps();
+    const int totalRows = static_cast<int>(allItems.size()) + 1;
+    if (selectedIdx >= totalRows) selectedIdx = std::max(0, totalRows - 1);
+    requestUpdate();
+  }
   if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
     if (!pendingDeleteId.empty()) {
       pendingDeleteId.clear();
@@ -159,30 +176,34 @@ void AppManagerActivity::render(RenderLock&&) {
   }
 
   const int totalRows = static_cast<int>(allItems.size()) + 1;
-  const int listBottom = safe.y + safe.height - metrics.buttonHintsHeight - 36;
+  const int safeBottom = safe.y + safe.height;
+  constexpr int SCROLLBAR_W = 5;
+  constexpr int SCROLLBAR_GAP = 6;
+  const int helpY = safeBottom - 24;
+  constexpr int FOOTER_H = 22;
+  const int footerY = helpY - FOOTER_H - 4;
+  const int listBottom = footerY - 6;
   const int rowH = 62;
   const int rowGap = 8;
-  const int maxVisible = std::max(1, (listBottom - listTop) / (rowH + rowGap));
-  const int startIdx = std::max(0, selectedIdx - maxVisible + 1);
+  const int maxVisible = std::max(1, (listBottom - listTop + rowGap) / (rowH + rowGap));
+  const int trackH = std::max(rowH, maxVisible * rowH + (maxVisible - 1) * rowGap);
+  const ListScrollMetrics scroll = computeRollingScrollMetrics(totalRows, selectedIdx, maxVisible, listTop, trackH);
+  const int listW = scroll.overflows ? (contentW - SCROLLBAR_W - SCROLLBAR_GAP) : contentW;
   const auto& reg = AppRegistry::instance();
 
   int y = listTop;
-  for (int row = startIdx; row < totalRows && row < startIdx + maxVisible; ++row) {
+  for (int row = scroll.startIdx; row < scroll.startIdx + scroll.visibleCount; ++row) {
     const bool selected = (row == selectedIdx);
-    if (selected) {
-      renderer.fillRoundedRect(safe.x + OUTER_X, y, contentW, rowH, CARD_RADIUS, Color::Black);
-    } else {
-      renderer.drawRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 2, CARD_RADIUS, true);
-    }
+    const bool fg = efficientui::drawSelectableCard(renderer, safe.x + OUTER_X, y, listW, rowH, CARD_RADIUS,
+                                                    selected, /*drawUnselectedBorder=*/true,
+                                                    /*unselectedBorderWidth=*/2);
 
     if (row == 0) {
-      renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, "Apps Drawer Layout", !selected,
-                        EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 36, "Switch between compact list & cards", !selected);
+      renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, "Apps Drawer Layout", fg, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 36, "Switch between compact list & cards", fg);
       const char* modeLbl = reg.isCompactDrawer() ? "LIST" : "GRID";
       const int mw = renderer.getTextWidth(SMALL_FONT_ID, modeLbl, EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + contentW - 14 - mw, y + 12, modeLbl, !selected,
-                        EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + listW - 14 - mw, y + 12, modeLbl, fg, EpdFontFamily::BOLD);
       y += rowH + rowGap;
       continue;
     }
@@ -194,13 +215,13 @@ void AppManagerActivity::render(RenderLock&&) {
 
     std::string title = app->name;
     if (pinned) title = "* " + title;
-    const std::string truncTitle = renderer.truncatedText(UI_10_FONT_ID, title.c_str(), contentW - 140, EpdFontFamily::BOLD);
-    renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, truncTitle.c_str(), !selected, EpdFontFamily::BOLD);
+    const std::string truncTitle = renderer.truncatedText(UI_10_FONT_ID, title.c_str(), listW - 140, EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, truncTitle.c_str(), fg, EpdFontFamily::BOLD);
 
     // Status pill on right
     const char* stateLabel = enabled ? "ON" : "HIDDEN";
     const int stW = renderer.getTextWidth(SMALL_FONT_ID, stateLabel, EpdFontFamily::BOLD);
-    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + contentW - 14 - stW, y + 12, stateLabel, !selected,
+    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + listW - 14 - stW, y + 12, stateLabel, fg,
                       EpdFontFamily::BOLD);
 
     std::string meta = (app->source == AppSource::Wasm) ? "WASM" : "Native";
@@ -211,15 +232,52 @@ void AppManagerActivity::render(RenderLock&&) {
       meta += app->version;
     }
     if (isWidget) meta += " · Widget";
-    const std::string truncMeta = renderer.truncatedText(SMALL_FONT_ID, meta.c_str(), contentW - 28);
-    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 36, truncMeta.c_str(), !selected);
+    const std::string truncMeta = renderer.truncatedText(SMALL_FONT_ID, meta.c_str(), listW - 28);
+    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 36, truncMeta.c_str(), fg);
 
     y += rowH + rowGap;
   }
 
+  if (scroll.overflows) {
+    const int trackX = safe.x + OUTER_X + contentW - SCROLLBAR_W;
+    renderer.drawRoundedRect(trackX, listTop, SCROLLBAR_W, trackH, 1, 2, true);
+    if (scroll.thumbH > 0) {
+      renderer.fillRoundedRect(trackX, scroll.thumbY, SCROLLBAR_W, scroll.thumbH, 2, Color::Black);
+    }
+
+    char moreBuf[48];
+    if (scroll.hiddenBelow > 0 && scroll.hiddenAbove > 0) {
+      std::snprintf(moreBuf, sizeof(moreBuf), "%d above · %d more below", scroll.hiddenAbove, scroll.hiddenBelow);
+    } else if (scroll.hiddenBelow > 0) {
+      std::snprintf(moreBuf, sizeof(moreBuf), "%d more below", scroll.hiddenBelow);
+    } else {
+      std::snprintf(moreBuf, sizeof(moreBuf), "%d above · End of list", scroll.hiddenAbove);
+    }
+    const auto style = (scroll.hiddenBelow > 0) ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    const int tw = renderer.getTextWidth(SMALL_FONT_ID, moreBuf, style);
+    const int pillW = std::min(contentW, tw + 44);
+    const int pillX = safe.x + OUTER_X + (contentW - pillW) / 2;
+    const int midY = footerY + FOOTER_H / 2;
+    renderer.drawRoundedRect(pillX, footerY, pillW, FOOTER_H, (scroll.hiddenBelow > 0) ? 2 : 1, 9, true);
+    renderer.drawText(SMALL_FONT_ID, pillX + (pillW - tw) / 2,
+                      footerY + std::max(1, (FOOTER_H - renderer.getLineHeight(SMALL_FONT_ID)) / 2), moreBuf, true,
+                      style);
+    if (scroll.hiddenAbove > 0 && scroll.hiddenBelow > 0) {
+      drawChevronTriangle(renderer, pillX + 12, midY, false);
+      drawChevronTriangle(renderer, pillX + pillW - 12, midY, true);
+    } else if (scroll.hiddenBelow > 0) {
+      drawChevronTriangle(renderer, pillX + 12, midY, true);
+      drawChevronTriangle(renderer, pillX + pillW - 12, midY, true);
+    } else {
+      drawChevronTriangle(renderer, pillX + 12, midY, false);
+      drawChevronTriangle(renderer, pillX + pillW - 12, midY, false);
+    }
+  }
+
   // Action help strip above bottom hints
   const char* sideHelp = "< Widget / Remove     > Pin to Top";
-  renderer.drawCenteredText(SMALL_FONT_ID, safe.y + safe.height - metrics.buttonHintsHeight - 26, sideHelp, true);
+  renderer.drawCenteredText(SMALL_FONT_ID, helpY, sideHelp, true);
+  (void)metrics;
 
   const auto hints = mappedInput.mapDirectionalMenuHints("Back", pendingDeleteId.empty() ? "Toggle" : "Delete", "Up",
                                                          "Down", "<", ">");

@@ -1,5 +1,7 @@
 #include "ZMachineActivity.h"
 
+#include "util/CompactSort.h"
+
 #include <GfxRenderer.h>
 #include <HalStorage.h>
 #include <Memory.h>
@@ -7,10 +9,12 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstring>
 
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 #include "util/StarterZ3Story.h"
 
 namespace apps {
@@ -21,6 +25,8 @@ constexpr const char* kSavesDir = "/.crossink/zmachine_saves";
 constexpr const char* kSeedMarker = "/.crossink/.games_seeded";
 constexpr const char* kStarterPath = "/games/Dont Panic.z3";
 constexpr size_t kMaxTranscriptLines = 180;
+constexpr uint32_t kVmSliceBudget = 5000;
+constexpr uint32_t kMaxTurnWorkBudget = 400000;
 
 constexpr const char* kQuickCommands[] = {
     "Type...",
@@ -67,11 +73,50 @@ void ZMachineActivity::ensureGamesSeeded() {
   Storage.ensureDirectoryExists(kGamesDir);
 
   if (!Storage.exists(kSeedMarker) && !Storage.exists(kStarterPath)) {
+    const std::string tmpPath = std::string(kStarterPath) + ".tmp";
     HalFile f;
-    if (Storage.openFileForWrite("ZMachine", kStarterPath, f)) {
-      f.write(zmachine::STARTER_Z3_STORY, zmachine::STARTER_Z3_SIZE);
+    if (Storage.openFileForWrite("ZMachine", tmpPath, f)) {
+      const size_t written = f.write(zmachine::STARTER_Z3_STORY, zmachine::STARTER_Z3_SIZE);
       f.close();
-      Storage.writeFile(kSeedMarker, String("1"));
+      if (written == zmachine::STARTER_Z3_SIZE && Storage.replaceFile(tmpPath.c_str(), kStarterPath)) {
+        Storage.writeFile(kSeedMarker, String("1"));
+      } else {
+        Storage.remove(tmpPath.c_str());
+      }
+    }
+    return;
+  }
+
+  // Non-destructively refresh an unmodified legacy starter story ("CrossInk Z-Machine v3")
+  // to the current CrossDeck branding without touching user-modified .z3 files.
+  if (Storage.exists(kStarterPath)) {
+    static constexpr size_t kLegacyBrandOffset = 0x0541;
+    static constexpr uint8_t kLegacyBrandBytes[17] = {
+        0x8e, 0x4e, 0x00, 0x13, 0xe5, 0x70, 0x92, 0x19, 0x0d,
+        0x3a, 0x6a, 0x03, 0x65, 0x2c, 0xbf, 0x94, 0xe5,
+    };
+    bool isLegacyBundled = false;
+    HalFile existing;
+    if (Storage.openFileForRead("ZMachine", kStarterPath, existing)) {
+      if (existing.size() == zmachine::STARTER_Z3_SIZE && existing.seek(kLegacyBrandOffset)) {
+        uint8_t probe[sizeof(kLegacyBrandBytes)] = {};
+        if (existing.read(probe, sizeof(probe)) == static_cast<int>(sizeof(probe)) &&
+            std::memcmp(probe, kLegacyBrandBytes, sizeof(probe)) == 0) {
+          isLegacyBundled = true;
+        }
+      }
+      existing.close();
+    }
+    if (isLegacyBundled) {
+      const std::string tmpPath = std::string(kStarterPath) + ".tmp";
+      HalFile f;
+      if (Storage.openFileForWrite("ZMachine", tmpPath, f)) {
+        const size_t written = f.write(zmachine::STARTER_Z3_STORY, zmachine::STARTER_Z3_SIZE);
+        f.close();
+        if (written != zmachine::STARTER_Z3_SIZE || !Storage.replaceFile(tmpPath.c_str(), kStarterPath)) {
+          Storage.remove(tmpPath.c_str());
+        }
+      }
     }
   }
 }
@@ -101,8 +146,8 @@ void ZMachineActivity::scanStories() {
     }
     stories.push_back(std::move(se));
   }
-  std::sort(stories.begin(), stories.end(),
-            [](const StoryEntry& a, const StoryEntry& b) { return a.title < b.title; });
+  compact::sort(stories.begin(), stories.end(),
+                [](const StoryEntry& a, const StoryEntry& b) { return a.title < b.title; });
   if (selectedStory >= static_cast<int>(stories.size())) {
     selectedStory = std::max(0, static_cast<int>(stories.size()) - 1);
   }
@@ -165,12 +210,43 @@ void ZMachineActivity::flushVmOutput() {
   }
 }
 
+void ZMachineActivity::stepVmSlice() {
+  if (vm.state() != zmachine::RunState::Running) return;
+  const bool hadOutput = !vm.outputBuffer().empty();
+  vm.stepUntilInput(kVmSliceBudget);
+  const uint32_t work = vm.lastStepWork();
+  turnWorkUsed += (work > 0) ? work : kVmSliceBudget;
+  const bool gotOutput = !vm.outputBuffer().empty() || hadOutput;
+  flushVmOutput();
+
+  if (vm.state() == zmachine::RunState::Running && turnWorkUsed >= kMaxTurnWorkBudget) {
+    vm.abortWithError("Story exceeded step budget (possible infinite loop)");
+  }
+
+  if (vm.state() != zmachine::RunState::Running) {
+    turnWorkUsed = 0;
+    workingBannerShown = false;
+    if (pendingSaveRefresh && activeStory >= 0 && activeStory < static_cast<int>(stories.size())) {
+      stories[static_cast<size_t>(activeStory)].hasSave =
+          Storage.exists(stories[static_cast<size_t>(activeStory)].savePath.c_str());
+    }
+    pendingSaveRefresh = false;
+    dirty = true;
+  } else if (!workingBannerShown || gotOutput) {
+    workingBannerShown = true;
+    dirty = true;
+  }
+}
+
 bool ZMachineActivity::openStory(const int idx) {
   if (idx < 0 || idx >= static_cast<int>(stories.size())) return false;
   activeStory = idx;
   transcript.clear();
   scrollFromBottom = 0;
   bannerMsg.clear();
+  turnWorkUsed = 0;
+  workingBannerShown = false;
+  pendingSaveRefresh = false;
   cmdIdx = 1;  // Default highlight to "look" or "light" (quick-tap ready)
 
   const auto& st = stories[static_cast<size_t>(idx)];
@@ -178,9 +254,8 @@ bool ZMachineActivity::openStory(const int idx) {
     bannerMsg = "Load error: " + vm.errorMessage();
     return false;
   }
-  vm.stepUntilInput();
-  flushVmOutput();
   mode = Mode::Playing;
+  stepVmSlice();
   dirty = true;
   return true;
 }
@@ -194,8 +269,9 @@ void ZMachineActivity::submitCommand(const std::string& cmd) {
   if (vm.state() == zmachine::RunState::WaitingChar) {
     const uint8_t ch = cmd.empty() ? static_cast<uint8_t>('\r') : static_cast<uint8_t>(cmd[0]);
     vm.submitChar(ch);
-    vm.stepUntilInput();
-    flushVmOutput();
+    turnWorkUsed = 0;
+    workingBannerShown = false;
+    stepVmSlice();
     dirty = true;
     return;
   }
@@ -208,11 +284,10 @@ void ZMachineActivity::submitCommand(const std::string& cmd) {
     appendWrappedText("> " + cmd);
   }
   if (vm.submitLine(cmd)) {
-    vm.stepUntilInput();
-    flushVmOutput();
-    if (toLowerCopy(cmd) == "save" && activeStory >= 0 && activeStory < static_cast<int>(stories.size())) {
-      stories[static_cast<size_t>(activeStory)].hasSave = Storage.exists(stories[static_cast<size_t>(activeStory)].savePath.c_str());
-    }
+    turnWorkUsed = 0;
+    workingBannerShown = false;
+    pendingSaveRefresh = (toLowerCopy(cmd) == "save");
+    stepVmSlice();
   }
   dirty = true;
 }
@@ -256,8 +331,8 @@ void ZMachineActivity::loop() {
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
   if (mode == Mode::StoryList) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      finishAfterBackPress();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      finish();
       return;
     }
     if (!stories.empty()) {
@@ -267,17 +342,30 @@ void ZMachineActivity::loop() {
       } else if (mappedInput.wasPressed(navDown)) {
         selectedStory = (selectedStory + 1) % static_cast<int>(stories.size());
         dirty = true;
-      } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
         openStory(selectedStory);
       }
     }
   } else {
-    // Playing mode
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    // Playing mode — always check Back first so long/looping stories can be exited immediately.
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       vm.close();
+      turnWorkUsed = 0;
+      workingBannerShown = false;
+      pendingSaveRefresh = false;
       scanStories();
       mode = Mode::StoryList;
       dirty = true;
+    } else if (vm.state() == zmachine::RunState::Running) {
+      if (mappedInput.wasPressed(navUp)) {
+        const int maxScroll = std::max(0, static_cast<int>(transcript.size()) - 10);
+        scrollFromBottom = std::min(maxScroll, scrollFromBottom + 6);
+        dirty = true;
+      } else if (mappedInput.wasPressed(navDown)) {
+        scrollFromBottom = std::max(0, scrollFromBottom - 6);
+        dirty = true;
+      }
+      stepVmSlice();
     } else if (mappedInput.wasPressed(navLeft)) {
       cmdIdx = (cmdIdx + kQuickCommandCount - 1) % kQuickCommandCount;
       dirty = true;
@@ -291,7 +379,7 @@ void ZMachineActivity::loop() {
     } else if (mappedInput.wasPressed(navDown)) {
       scrollFromBottom = std::max(0, scrollFromBottom - 6);
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (vm.state() == zmachine::RunState::Halted || vm.state() == zmachine::RunState::Error) {
         openStory(activeStory);
       } else if (cmdIdx == 0) {
@@ -329,21 +417,22 @@ void ZMachineActivity::renderStoryList() const {
       if (y + 66 > h - 105) break;
       const auto& st = stories[static_cast<size_t>(i)];
       const bool sel = (i == selectedStory);
-      renderer.fillRoundedRect(cardX, y, cardW, 60, 8, sel ? Color::Black : Color::White);
-      renderer.drawRoundedRect(cardX, y, cardW, 60, 2, 8, true);
+      const bool fg = efficientui::drawSelectableCard(renderer, cardX, y, cardW, 60, 8, sel,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2,
+                                                      /*fillUnselectedWhite=*/true);
 
       const std::string title = renderer.truncatedText(UI_12_FONT_ID, st.title.c_str(), cardW - 96, EpdFontFamily::BOLD);
-      renderer.drawText(UI_12_FONT_ID, cardX + 14, y + 10, title.c_str(), !sel, EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, cardX + 14, y + 10, title.c_str(), fg, EpdFontFamily::BOLD);
 
       char meta[64];
       std::snprintf(meta, sizeof(meta), "%s  ·  %u KB%s", st.ext.c_str(),
                     static_cast<unsigned>((st.sizeBytes + 512) / 1024), st.hasSave ? "  ·  Saved" : "");
-      renderer.drawText(SMALL_FONT_ID, cardX + 14, y + 36, meta, !sel);
+      renderer.drawText(SMALL_FONT_ID, cardX + 14, y + 36, meta, fg);
 
       // Right play pill
       const char* tag = "PLAY";
       const int tw = renderer.getTextWidth(SMALL_FONT_ID, tag, EpdFontFamily::BOLD);
-      renderer.drawText(SMALL_FONT_ID, cardX + cardW - tw - 16, y + 22, tag, !sel, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, cardX + cardW - tw - 16, y + 22, tag, fg, EpdFontFamily::BOLD);
 
       y += 68;
     }
@@ -418,7 +507,10 @@ void ZMachineActivity::renderPlaying() const {
   const int bw = w - 56;
   renderer.drawRoundedRect(bx, cmdBarY, bw, cmdBarH, 2, 8, true);
 
-  if (vm.state() == zmachine::RunState::Halted) {
+  if (vm.state() == zmachine::RunState::Running) {
+    renderer.drawCenteredText(UI_10_FONT_ID, cmdBarY + 12, "Working... (Back to cancel)", true,
+                              EpdFontFamily::BOLD);
+  } else if (vm.state() == zmachine::RunState::Halted) {
     renderer.drawCenteredText(UI_10_FONT_ID, cmdBarY + 12, "Story ended — press Select to restart", true,
                               EpdFontFamily::BOLD);
   } else if (vm.state() == zmachine::RunState::Error) {
@@ -444,8 +536,8 @@ void ZMachineActivity::renderPlaying() const {
     std::snprintf(activeLabel, sizeof(activeLabel), "> %s", curCmd);
     const int aw = renderer.getTextWidth(UI_10_FONT_ID, activeLabel, EpdFontFamily::BOLD) + 22;
     const int ax = bx + (bw - aw) / 2;
-    renderer.fillRoundedRect(ax, cmdBarY + 6, aw, cmdBarH - 12, 6, Color::Black);
-    renderer.drawText(UI_10_FONT_ID, ax + 11, cmdBarY + 11, activeLabel, false, EpdFontFamily::BOLD);
+    const bool pillFg = efficientui::drawSelectableKey(renderer, ax, cmdBarY + 6, aw, cmdBarH - 12, 6, true);
+    renderer.drawText(UI_10_FONT_ID, ax + 11, cmdBarY + 11, activeLabel, pillFg, EpdFontFamily::BOLD);
   }
 
   const auto hints = mappedInput.mapMenuHints("Menu", (cmdIdx == 0) ? "Type" : "Run", "Scroll-", "Scroll+", "<", ">");

@@ -869,118 +869,114 @@ std::string Dictionary::lowerCased(const std::string& word) {
   return out;
 }
 
-bool Dictionary::lookup(const char* word, std::string& definitionOut, std::string& matchedHeadwordOut,
-                        LookupResult* outResult) {
+bool Dictionary::probeExactOrSynonym(LookupSession& session, const std::string& target, DictEntryList& group,
+                                     std::string& matchedHeadwordOut, bool& groupFromSynonyms, bool& searchFailed) {
+  bool idxReadError = false;
+  locateAll(session, target.c_str(), group, &idxReadError);
+  searchFailed = searchFailed || idxReadError;
+  if (!group.empty() && !group.lowMemory()) {
+    matchedHeadwordOut = group.front().headword.get();
+    return true;
+  }
+  if (!group.lowMemory() && hasSyn) {
+    bool synonymReadError = false;
+    locateSynonyms(session, target.c_str(), group, &synonymReadError);
+    searchFailed = searchFailed || synonymReadError;
+    if (!group.empty() && !group.lowMemory()) {
+      groupFromSynonyms = true;
+      matchedHeadwordOut = target;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool Dictionary::probeWordInSession(LookupSession& session, const std::string& cleaned,
+                                    const bool allowElisionAndStems, DictEntryList& group,
+                                    std::string& matchedHeadwordOut, bool& groupFromSynonyms, bool& searchFailed) {
+  group.clear();
+  groupFromSynonyms = false;
+
+  // 1. Exact word / synonym match as written.
+  if (probeExactOrSynonym(session, cleaned, group, matchedHeadwordOut, groupFromSynonyms, searchFailed) ||
+      group.lowMemory()) {
+    return !group.empty();
+  }
+
+  // 2. Internal apostrophe normalization (U+2019 <-> ASCII '), preserving exact priority above.
+  const std::string altApos = dictsmart::alternateApostropheForm(cleaned);
+  if (!altApos.empty()) {
+    if (probeExactOrSynonym(session, altApos, group, matchedHeadwordOut, groupFromSynonyms, searchFailed) ||
+        group.lowMemory()) {
+      return !group.empty();
+    }
+  }
+
+  // 3. Unicode-lowercased retry (index compare folds ASCII only).
+  const std::string lowered = lowerCased(cleaned);
+  if (lowered != cleaned) {
+    if (probeExactOrSynonym(session, lowered, group, matchedHeadwordOut, groupFromSynonyms, searchFailed) ||
+        group.lowMemory()) {
+      return !group.empty();
+    }
+    const std::string loweredAlt = dictsmart::alternateApostropheForm(lowered);
+    if (!loweredAlt.empty()) {
+      if (probeExactOrSynonym(session, loweredAlt, group, matchedHeadwordOut, groupFromSynonyms, searchFailed) ||
+          group.lowMemory()) {
+        return !group.empty();
+      }
+    }
+  }
+
+  if (!allowElisionAndStems) return false;
+
+  // 4. Leading French/Italian elision prefix fallback (l', d', m', t', s', n', c', j', qu', un').
+  std::vector<std::string> elisions;
+  dictsmart::elisionVariants(cleaned, elisions);
+  for (const auto& base : elisions) {
+    if (probeExactOrSynonym(session, base, group, matchedHeadwordOut, groupFromSynonyms, searchFailed) ||
+        group.lowMemory()) {
+      return !group.empty();
+    }
+    const std::string loweredBase = lowerCased(base);
+    if (loweredBase != base) {
+      if (probeExactOrSynonym(session, loweredBase, group, matchedHeadwordOut, groupFromSynonyms, searchFailed) ||
+          group.lowMemory()) {
+        return !group.empty();
+      }
+    }
+  }
+
+  // 5. Mini suffix stem variants on the cleaned word (and elision-stripped base if present).
+  auto tryStems = [&](const std::string& stemInput) -> bool {
+    std::vector<std::string> variants;
+    stemVariants(stemInput, variants);
+    for (const auto& variant : variants) {
+      bool variantReadError = false;
+      locateAll(session, variant.c_str(), group, &variantReadError);
+      searchFailed = searchFailed || variantReadError;
+      if (group.lowMemory()) return false;
+      if (!group.empty()) {
+        matchedHeadwordOut = group.front().headword.get();
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (tryStems(cleaned) || group.lowMemory()) return !group.empty();
+  if (!altApos.empty() && (tryStems(altApos) || group.lowMemory())) return !group.empty();
+  for (const auto& base : elisions) {
+    if (tryStems(base) || group.lowMemory()) return !group.empty();
+  }
+  return false;
+}
+
+bool Dictionary::readGroupDefinitions(const DictEntryList& group, const bool groupFromSynonyms,
+                                      std::string& definitionOut, LookupResult* outResult) {
   const auto setResult = [outResult](LookupResult r) {
     if (outResult) *outResult = r;
   };
-  setResult(LookupResult::NotFound);
-  // cleanWord, its lowercase copy and three stem variants can retain six
-  // input-sized buffers, including growth of a concatenated variant. Keep the
-  // viewer intact on OOM.
-  const size_t wordBytes = word ? strlen(word) + 1 : 1;
-  const size_t workingBytes = 6 * wordBytes + 7 * sizeof(std::string) + DEFINITION_HEAP_HEADROOM_BYTES;
-  const auto heap = HalMemory::getDefaultHeap();
-  if (heap.freeBytes < workingBytes || heap.largestBlockBytes < 2 * wordBytes) {
-    LOG_ERR("DICT", "Low heap for lookup (%u byte working set)", static_cast<unsigned>(workingBytes));
-    setResult(LookupResult::LowMemory);
-    return false;
-  }
-  const std::string cleaned = cleanWord(word);
-  if (cleaned.empty() || !isOpen()) return false;
-  if (!entryList) {
-    LOG_ERR("DICT", "No entry list for the open dictionary");
-    setResult(LookupResult::ReadError);
-    return false;
-  }
-
-  // One set of open handles for the exact-match probe, the synonym probe and
-  // every stem variant, scoped so .idx/.qidx (and .syn/.sidx) close before
-  // readDefinition() opens the data file.
-  //
-  // The probe collects every entry the word maps to: the .idx can list one
-  // headword several times (one entry per part of speech) and a .syn can point
-  // at several headwords. All of them are shown, one label per entry.
-  DictEntryList& group = *entryList;
-  group.clear();
-  bool groupFromSynonyms = false;
-  bool searchFailed = false;
-  {
-    LookupSession session;
-    // Couldn't open .idx: the search never reached a verdict, so this is a read
-    // failure, not a miss.
-    if (!openSession(session)) {
-      setResult(LookupResult::ReadError);
-      return false;
-    }
-
-    bool idxReadError = false;
-    locateAll(session, cleaned.c_str(), group, &idxReadError);
-    searchFailed = idxReadError;
-    if (!group.empty() && !group.lowMemory()) matchedHeadwordOut = group.front().headword.get();
-
-    // Dictionary-authored synonyms (alternate spellings, irregular forms) take
-    // precedence over the English-only stemmer, and are language-agnostic.
-    if (group.empty() && !group.lowMemory() && hasSyn) {
-      bool synonymReadError = false;
-      locateSynonyms(session, cleaned.c_str(), group, &synonymReadError);
-      searchFailed = searchFailed || synonymReadError;
-      // A synonym maps to other headwords, so the title bar shows the word the
-      // reader looked up; the headword of each entry labels its definition.
-      if (!group.empty() && !group.lowMemory()) {
-        groupFromSynonyms = true;
-        matchedHeadwordOut = cleaned;
-      }
-    }
-
-    // The index compare folds ASCII only, so a capitalized Greek, Cyrillic or
-    // accented Latin word (the first word of a sentence) is retried in lowercase.
-    if (group.empty() && !group.lowMemory()) {
-      const std::string lowered = lowerCased(cleaned);
-      if (lowered != cleaned) {
-        bool loweredReadError = false;
-        locateAll(session, lowered.c_str(), group, &loweredReadError);
-        searchFailed = searchFailed || loweredReadError;
-        if (!group.empty() && !group.lowMemory()) {
-          matchedHeadwordOut = group.front().headword.get();
-        } else if (group.empty() && !group.lowMemory() && hasSyn) {
-          bool synonymReadError = false;
-          locateSynonyms(session, lowered.c_str(), group, &synonymReadError);
-          searchFailed = searchFailed || synonymReadError;
-          if (!group.empty() && !group.lowMemory()) {
-            groupFromSynonyms = true;
-            matchedHeadwordOut = lowered;
-          }
-        }
-      }
-    }
-
-    if (group.empty() && !group.lowMemory()) {
-      std::vector<std::string> variants;
-      stemVariants(cleaned, variants);
-      for (const auto& variant : variants) {
-        bool variantReadError = false;
-        locateAll(session, variant.c_str(), group, &variantReadError);
-        searchFailed = searchFailed || variantReadError;
-        if (group.lowMemory()) break;
-        if (!group.empty()) {
-          matchedHeadwordOut = group.front().headword.get();
-          break;
-        }
-      }
-    }
-  }
-  if (group.lowMemory()) {
-    setResult(LookupResult::LowMemory);
-    return false;
-  }
-  if (group.empty()) {
-    // A search that never reached a verdict (couldn't open or seek .idx) is a
-    // read failure, not a miss — reporting "Not found" is the bug this PR exists
-    // for. Otherwise the word is genuinely not in the dictionary.
-    if (searchFailed) setResult(LookupResult::ReadError);
-    return false;
-  }
 
   // Found in the index — propagate the precise failure reason from readDefinition
   // (decompression / low memory / read error) so the caller can name it.
@@ -1069,4 +1065,161 @@ bool Dictionary::lookup(const char* word, std::string& definitionOut, std::strin
     return true;
   }
   return false;
+}
+
+bool Dictionary::lookup(const char* word, std::string& definitionOut, std::string& matchedHeadwordOut,
+                        LookupResult* outResult) {
+  const auto setResult = [outResult](LookupResult r) {
+    if (outResult) *outResult = r;
+  };
+  setResult(LookupResult::NotFound);
+  // cleanWord, its lowercase copy and three stem variants can retain six
+  // input-sized buffers, including growth of a concatenated variant. Keep the
+  // viewer intact on OOM.
+  const size_t wordBytes = word ? strlen(word) + 1 : 1;
+  const size_t workingBytes = 6 * wordBytes + 7 * sizeof(std::string) + DEFINITION_HEAP_HEADROOM_BYTES;
+  const auto heap = HalMemory::getDefaultHeap();
+  if (heap.freeBytes < workingBytes || heap.largestBlockBytes < 2 * wordBytes) {
+    LOG_ERR("DICT", "Low heap for lookup (%u byte working set)", static_cast<unsigned>(workingBytes));
+    setResult(LookupResult::LowMemory);
+    return false;
+  }
+  const std::string cleaned = cleanWord(word);
+  if (cleaned.empty() || !isOpen()) return false;
+  if (!entryList) {
+    LOG_ERR("DICT", "No entry list for the open dictionary");
+    setResult(LookupResult::ReadError);
+    return false;
+  }
+
+  DictEntryList& group = *entryList;
+  group.clear();
+  bool groupFromSynonyms = false;
+  bool searchFailed = false;
+  {
+    LookupSession session;
+    if (!openSession(session)) {
+      setResult(LookupResult::ReadError);
+      return false;
+    }
+    probeWordInSession(session, cleaned, /*allowElisionAndStems=*/true, group, matchedHeadwordOut, groupFromSynonyms,
+                       searchFailed);
+  }
+  if (group.lowMemory()) {
+    setResult(LookupResult::LowMemory);
+    return false;
+  }
+  if (group.empty()) {
+    if (searchFailed) setResult(LookupResult::ReadError);
+    return false;
+  }
+  return readGroupDefinitions(group, groupFromSynonyms, definitionOut, outResult);
+}
+
+bool Dictionary::lookupWithContext(const char* word, const DictLookupContext& context, std::string& definitionOut,
+                                   std::string& matchedHeadwordOut, std::vector<LookupCandidate>& candidatesOut,
+                                   LookupResult* outResult) {
+  candidatesOut.clear();
+  if (context.empty()) {
+    return lookup(word, definitionOut, matchedHeadwordOut, outResult);
+  }
+
+  const auto setResult = [outResult](LookupResult r) {
+    if (outResult) *outResult = r;
+  };
+  setResult(LookupResult::NotFound);
+
+  const size_t wordBytes = word ? strlen(word) + 1 : 1;
+  const size_t workingBytes = 6 * wordBytes + 16 * sizeof(std::string) + DEFINITION_HEAP_HEADROOM_BYTES;
+  const auto heap = HalMemory::getDefaultHeap();
+  if (heap.freeBytes < workingBytes || heap.largestBlockBytes < 2 * wordBytes) {
+    LOG_ERR("DICT", "Low heap for context lookup (%u byte working set)", static_cast<unsigned>(workingBytes));
+    setResult(LookupResult::LowMemory);
+    return false;
+  }
+
+  const std::string cleaned = cleanWord(word);
+  if (cleaned.empty() || !isOpen()) return false;
+  if (!entryList) {
+    LOG_ERR("DICT", "No entry list for the open dictionary");
+    setResult(LookupResult::ReadError);
+    return false;
+  }
+
+  std::vector<std::string> probeList;
+  dictsmart::buildPhraseCandidates(cleaned, context, &Dictionary::cleanWord, probeList);
+  if (probeList.size() <= 1) {
+    return lookup(word, definitionOut, matchedHeadwordOut, outResult);
+  }
+
+  DictEntryList& group = *entryList;
+  group.clear();
+  bool groupFromSynonyms = false;
+  bool searchFailed = false;
+  bool groupHoldsPrimary = false;
+  {
+    LookupSession session;
+    if (!openSession(session)) {
+      setResult(LookupResult::ReadError);
+      return false;
+    }
+
+    for (const auto& candidate : probeList) {
+      const bool isPhrase = candidate.find(' ') != std::string::npos;
+      std::string hitHeadword;
+      bool hitFromSyn = false;
+      const bool hit = probeWordInSession(session, candidate, /*allowElisionAndStems=*/!isPhrase, group, hitHeadword,
+                                          hitFromSyn, searchFailed);
+      if (group.lowMemory()) break;
+      if (!hit || hitHeadword.empty()) {
+        // Missed probes cleared `group`, so primary entries must be reloaded if already matched.
+        if (!candidatesOut.empty()) groupHoldsPrimary = false;
+        continue;
+      }
+
+      bool duplicate = false;
+      for (const auto& existing : candidatesOut) {
+        if (existing.headword == hitHeadword || existing.query == candidate) {
+          duplicate = true;
+          break;
+        }
+      }
+      if (duplicate) {
+        if (!candidatesOut.empty()) groupHoldsPrimary = false;
+        continue;
+      }
+
+      if (candidatesOut.size() < MAX_SMART_CANDIDATES) {
+        const bool isFirst = candidatesOut.empty();
+        candidatesOut.push_back({candidate, hitHeadword});
+        if (isFirst) {
+          matchedHeadwordOut = hitHeadword;
+          groupFromSynonyms = hitFromSyn;
+          groupHoldsPrimary = true;
+        } else {
+          groupHoldsPrimary = false;
+        }
+      }
+    }
+
+    // Re-populate `group` for the primary winner when later probes reused `group`.
+    if (!group.lowMemory() && !candidatesOut.empty() && !groupHoldsPrimary) {
+      const std::string& primaryQuery = candidatesOut[0].query;
+      const bool primaryIsPhrase = primaryQuery.find(' ') != std::string::npos;
+      probeWordInSession(session, primaryQuery, /*allowElisionAndStems=*/!primaryIsPhrase, group, matchedHeadwordOut,
+                         groupFromSynonyms, searchFailed);
+    }
+  }
+
+  if (group.lowMemory()) {
+    candidatesOut.clear();
+    setResult(LookupResult::LowMemory);
+    return false;
+  }
+  if (candidatesOut.empty() || group.empty()) {
+    candidatesOut.clear();
+    if (searchFailed) setResult(LookupResult::ReadError);
+    return false;
+  }
+  return readGroupDefinitions(group, groupFromSynonyms, definitionOut, outResult);
 }

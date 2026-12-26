@@ -60,6 +60,15 @@ int main() {
     assert(computeIdleWaitMs(in) == 50);
   }
 
+  // Active polled sensor (e.g. tilt page turn IMU) stays capped at 50 ms (20 Hz)
+  {
+    IdleWaitInput in;
+    in.idleElapsedMs = 15000;
+    in.sleepTimeoutMs = 600000;
+    in.hasPolledSensor = true;
+    assert(computeIdleWaitMs(in) == 50);
+  }
+
   std::puts("IdleWaitPolicy host C++ tests PASSED");
   return 0;
 }

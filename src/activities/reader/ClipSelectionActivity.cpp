@@ -1,5 +1,7 @@
 #include "ClipSelectionActivity.h"
 
+#include "util/DictionarySmartLookup.h"
+
 #include <Arduino.h>
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
@@ -429,6 +431,38 @@ void ClipSelectionActivity::confirmSelection(const ClippingResult::Action action
   result.endWordIndex = words[last].pageWordIndex;
   result.wordCount = static_cast<uint16_t>(last - first + 1);
   result.cursorAtStart = selected < rangeStart;
+  if (action == ClippingResult::Action::Lookup && first == last && words) {
+    // Capture up to 2 neighboring words on each side within the same paragraph
+    // and clause so single-word lookups can automatically probe 2-3 word phrases.
+    DictLookupContext ctx;
+    if (!dictsmart::startsWithPhraseBoundary(words[first].text)) {
+      int prev = first;
+      for (int step = 0; step < 2; ++step) {
+        const int idx = prev - 1;
+        if (idx < 0 || words[prev].paragraphStart || !words[idx].text ||
+            dictsmart::endsWithPhraseBoundary(words[idx].text)) {
+          break;
+        }
+        ctx.before[step] = words[idx].text;
+        if (dictsmart::startsWithPhraseBoundary(words[idx].text)) break;
+        prev = idx;
+      }
+    }
+    if (!dictsmart::endsWithPhraseBoundary(words[last].text)) {
+      int prev = last;
+      for (int step = 0; step < 2; ++step) {
+        const int idx = prev + 1;
+        if (idx >= static_cast<int>(wordCount) || words[idx].paragraphStart || !words[idx].text ||
+            dictsmart::startsWithPhraseBoundary(words[idx].text)) {
+          break;
+        }
+        ctx.after[step] = words[idx].text;
+        if (dictsmart::endsWithPhraseBoundary(words[idx].text)) break;
+        prev = idx;
+      }
+    }
+    result.lookupContext = ctx.pack();
+  }
   result.startOffset = UINT32_MAX;
   result.endOffset = 0;
   for (int i = first; i <= last; ++i) {

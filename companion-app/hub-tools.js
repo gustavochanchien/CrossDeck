@@ -4,6 +4,18 @@
 //   3) Daily Quotes / Dictionary (/quotes SD folder) multi-file & rotation schedule manager
 
 export const TODO_STORAGE_KEY = 'crossink_todos_v1';
+export const TODO_TOMBSTONES_KEY = 'crossink_todo_tombstones_v1';
+export const MAX_TODO_ITEMS = 64;
+export const MAX_TODO_TEXT_LEN = 120;
+export const MAX_TODO_TOMBSTONES = 128;
+export const MAX_QR_ITEMS = 40;
+export const MAX_QR_PAYLOAD_BYTES = 512;
+
+const utf8Encoder = new TextEncoder();
+
+export function utf8ByteLength(str) {
+  return utf8Encoder.encode(String(str || '')).length;
+}
 
 function escapeWifiField(raw) {
   return String(raw || '').replace(/([\\;,:""])/g, '\\$1');
@@ -53,7 +65,20 @@ export function decodeQrFromImageData(rgba, width, height, jsQrFn) {
   return null;
 }
 
-export function mergeTodoItems(localItems = [], remoteItems = []) {
+export function mergeTodoState(
+  { items: localItems = [], deleted: localDeleted = {} } = {},
+  { items: remoteItems = [], deleted: remoteDeleted = {} } = {}
+) {
+  const deleted = {};
+  for (const src of [remoteDeleted, localDeleted]) {
+    if (!src || typeof src !== 'object') continue;
+    for (const [id, rawTs] of Object.entries(src)) {
+      const ts = Number(rawTs || 0);
+      if (!id || !Number.isFinite(ts) || ts <= 0) continue;
+      deleted[id] = Math.max(deleted[id] || 0, ts);
+    }
+  }
+
   const byId = new Map();
   const order = [];
   for (const item of [...remoteItems, ...localItems]) {
@@ -66,7 +91,14 @@ export function mergeTodoItems(localItems = [], remoteItems = []) {
       byId.set(item.id, { ...item });
     }
   }
-  const merged = order.map((id) => byId.get(id));
+
+  const merged = [];
+  for (const id of order) {
+    const item = byId.get(id);
+    const delTs = deleted[id] || 0;
+    if (delTs > 0 && delTs >= Number(item.updatedAt || 0)) continue;
+    merged.push(item);
+  }
   merged.sort((a, b) => {
     if (Boolean(a.done) !== Boolean(b.done)) return a.done ? 1 : -1;
     if (!a.done && Number(a.priority || 0) !== Number(b.priority || 0)) {
@@ -74,7 +106,19 @@ export function mergeTodoItems(localItems = [], remoteItems = []) {
     }
     return 0;
   });
-  return merged;
+
+  // Bound tombstone map to the newest MAX_TODO_TOMBSTONES entries.
+  const delEntries = Object.entries(deleted).sort((a, b) => b[1] - a[1]).slice(0, MAX_TODO_TOMBSTONES);
+  const trimmedDeleted = Object.fromEntries(delEntries);
+
+  return { items: merged.slice(0, MAX_TODO_ITEMS), deleted: trimmedDeleted };
+}
+
+export function mergeTodoItems(localItems = [], remoteItems = [], localDeleted = {}, remoteDeleted = {}) {
+  return mergeTodoState(
+    { items: localItems, deleted: localDeleted },
+    { items: remoteItems, deleted: remoteDeleted }
+  ).items;
 }
 
 function loadScriptOnce(src, globalCheck) {
@@ -106,9 +150,26 @@ function loadLocalTodos() {
   }
 }
 
-function saveLocalTodos(items) {
+function loadLocalTombstones() {
+  try {
+    const raw = localStorage.getItem(TODO_TOMBSTONES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveLocalTodos(items, tombstones = null) {
   try {
     localStorage.setItem(TODO_STORAGE_KEY, JSON.stringify(items));
+    if (tombstones && typeof tombstones === 'object') {
+      localStorage.setItem(TODO_TOMBSTONES_KEY, JSON.stringify(tombstones));
+    }
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new Event('crossink:todos-updated'));
+    }
   } catch (_) {}
 }
 
@@ -119,6 +180,7 @@ export function initHubTools({ showBanner, isConnected, uploadFile }) {
   // 1. To-Do List (Offline-first + Sync on Update)
   // =========================================================================
   let todos = loadLocalTodos();
+  let todoTombstones = loadLocalTombstones();
 
   function renderTodoList() {
     const listEl = $('todoListBox');
@@ -174,6 +236,8 @@ export function initHubTools({ showBanner, isConnected, uploadFile }) {
       delBtn.textContent = '×';
       delBtn.title = 'Delete task';
       delBtn.addEventListener('click', () => {
+        const now = Math.floor(Date.now() / 1000);
+        todoTombstones[item.id] = Math.max(now, Number(item.updatedAt || 0) + 1);
         todos = todos.filter((t) => t.id !== item.id);
         commitTodoUpdate(true);
       });
@@ -186,8 +250,10 @@ export function initHubTools({ showBanner, isConnected, uploadFile }) {
   }
 
   async function commitTodoUpdate(replaceAll) {
-    todos = mergeTodoItems(todos, []);
-    saveLocalTodos(todos);
+    const merged = mergeTodoState({ items: todos, deleted: todoTombstones }, {});
+    todos = merged.items;
+    todoTombstones = merged.deleted;
+    saveLocalTodos(todos, todoTombstones);
     renderTodoList();
 
     if (!isConnected()) return;
@@ -199,15 +265,22 @@ export function initHubTools({ showBanner, isConnected, uploadFile }) {
           replace: Boolean(replaceAll),
           updatedAt: Math.floor(Date.now() / 1000),
           items: todos,
+          deleted: todoTombstones,
         }),
       });
       if (res.ok) {
         const data = await res.json();
         if (Array.isArray(data.items)) {
           todos = data.items;
-          saveLocalTodos(todos);
+          if (data.deleted && typeof data.deleted === 'object') {
+            todoTombstones = data.deleted;
+          }
+          saveLocalTodos(todos, todoTombstones);
           renderTodoList();
         }
+      } else {
+        const errJson = await res.json().catch(() => ({}));
+        showBanner(errJson.error || `Could not sync to-dos (HTTP ${res.status})`, 'error');
       }
     } catch (_) {
       // Offline edit already saved to localStorage; will sync on reconnect.
@@ -215,6 +288,8 @@ export function initHubTools({ showBanner, isConnected, uploadFile }) {
   }
 
   async function syncTodosWithDevice() {
+    todos = loadLocalTodos();
+    todoTombstones = loadLocalTombstones();
     renderTodoList();
     if (!isConnected()) return;
     try {
@@ -222,16 +297,28 @@ export function initHubTools({ showBanner, isConnected, uploadFile }) {
       if (!res.ok) return;
       const remote = await res.json();
       const remoteItems = Array.isArray(remote.items) ? remote.items : [];
-      const merged = mergeTodoItems(todos, remoteItems);
-      const changed = JSON.stringify(merged) !== JSON.stringify(remoteItems);
-      todos = merged;
-      saveLocalTodos(todos);
+      const remoteDeleted = remote.deleted && typeof remote.deleted === 'object' ? remote.deleted : {};
+      const merged = mergeTodoState(
+        { items: todos, deleted: todoTombstones },
+        { items: remoteItems, deleted: remoteDeleted }
+      );
+      const changed =
+        JSON.stringify(merged.items) !== JSON.stringify(remoteItems) ||
+        JSON.stringify(merged.deleted) !== JSON.stringify(remoteDeleted);
+      todos = merged.items;
+      todoTombstones = merged.deleted;
+      saveLocalTodos(todos, todoTombstones);
       renderTodoList();
-      if (changed && todos.length > 0) {
+      if (changed) {
         await fetch('/api/todos', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ replace: false, updatedAt: Math.floor(Date.now() / 1000), items: todos }),
+          body: JSON.stringify({
+            replace: false,
+            updatedAt: Math.floor(Date.now() / 1000),
+            items: todos,
+            deleted: todoTombstones,
+          }),
         });
       }
     } catch (_) {}
@@ -242,10 +329,14 @@ export function initHubTools({ showBanner, isConnected, uploadFile }) {
     const prioCb = $('todoPriorityInput');
     const text = (input && input.value ? input.value : '').trim();
     if (!text) return;
+    if (todos.length >= MAX_TODO_ITEMS) {
+      showBanner(`To-do list is full (max ${MAX_TODO_ITEMS} items). Delete or clear completed tasks first.`, 'error');
+      return;
+    }
     const now = Math.floor(Date.now() / 1000);
     todos.push({
       id: `t_${now}_${Math.random().toString(36).slice(2, 7)}`,
-      text: text.slice(0, 120),
+      text: text.slice(0, MAX_TODO_TEXT_LEN),
       done: false,
       priority: prioCb && prioCb.checked ? 1 : 0,
       updatedAt: now,
@@ -266,6 +357,12 @@ export function initHubTools({ showBanner, isConnected, uploadFile }) {
   }
   if ($('clearDoneTodosBtn')) {
     $('clearDoneTodosBtn').addEventListener('click', () => {
+      const now = Math.floor(Date.now() / 1000);
+      for (const t of todos) {
+        if (t.done) {
+          todoTombstones[t.id] = Math.max(now, Number(t.updatedAt || 0) + 1);
+        }
+      }
       todos = todos.filter((t) => !t.done);
       commitTodoUpdate(true);
     });
@@ -420,8 +517,16 @@ export function initHubTools({ showBanner, isConnected, uploadFile }) {
         delBtn.className = 'btn btn-sm btn-danger';
         delBtn.textContent = 'Delete';
         delBtn.addEventListener('click', async () => {
-          await fetch(`/api/qr?id=${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-          refreshQrWallet();
+          try {
+            const delRes = await fetch(`/api/qr?id=${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+            if (!delRes.ok) {
+              const errJson = await delRes.json().catch(() => ({}));
+              throw new Error(errJson.error || `Delete failed (HTTP ${delRes.status})`);
+            }
+            refreshQrWallet();
+          } catch (err) {
+            showBanner(err.message || 'Could not delete QR code', 'error');
+          }
         });
         row.appendChild(main);
         row.appendChild(delBtn);
@@ -449,6 +554,10 @@ export function initHubTools({ showBanner, isConnected, uploadFile }) {
         (mode === 'wifi' ? `Wi-Fi: ${($('qrWifiSsidInput')?.value || '').trim()}` : 'Saved QR');
       if (!payload) {
         showBanner('Enter a link/text, Wi-Fi SSID, or scan a QR photo first.', 'error');
+        return;
+      }
+      if (utf8ByteLength(payload) > MAX_QR_PAYLOAD_BYTES) {
+        showBanner(`QR payload is too long (${utf8ByteLength(payload)} B; max ${MAX_QR_PAYLOAD_BYTES} B).`, 'error');
         return;
       }
       try {
@@ -562,7 +671,16 @@ export function initHubTools({ showBanner, isConnected, uploadFile }) {
       const res = await fetch('/api/quotes', { cache: 'no-store' });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       renderQuotesPanel(await res.json());
-    } catch (_) {}
+    } catch (err) {
+      const box = $('quotesCurrentBox');
+      if (box) {
+        box.textContent = '';
+        const msg = document.createElement('div');
+        msg.className = 'muted-center';
+        msg.textContent = err.message || 'Could not load /quotes files';
+        box.appendChild(msg);
+      }
+    }
   }
 
   async function saveQuotesConfig() {
@@ -588,8 +706,13 @@ export function initHubTools({ showBanner, isConnected, uploadFile }) {
   if ($('quotesNextBtn')) {
     $('quotesNextBtn').addEventListener('click', async () => {
       if (!isConnected()) return;
-      const res = await fetch('/api/quotes/next', { method: 'POST' });
-      if (res.ok) renderQuotesPanel(await res.json());
+      try {
+        const res = await fetch('/api/quotes/next', { method: 'POST' });
+        if (!res.ok) throw new Error(`Could not advance quote (HTTP ${res.status})`);
+        renderQuotesPanel(await res.json());
+      } catch (err) {
+        showBanner(err.message || 'Could not advance quote', 'error');
+      }
     });
   }
   if ($('quotesUploadInput') && typeof uploadFile === 'function') {

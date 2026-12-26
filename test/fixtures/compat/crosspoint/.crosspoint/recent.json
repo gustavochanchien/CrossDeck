@@ -1,0 +1,11 @@
+{
+  "upstreamSchemaVersion": 2,
+  "books": [
+    {
+      "path": "/Books/Moby Dick.epub",
+      "title": "Moby Dick",
+      "author": "Herman Melville",
+      "coverBmpPath": "/.crosspoint/epub_1234/cover.bmp"
+    }
+  ]
+}

@@ -67,11 +67,17 @@ class ActivityManager {
   // This variable must only be set by the main loop, to avoid race conditions
   std::atomic<bool> requestedUpdate{false};
 
+  // Set by requestDisplayMaintenance() from the main loop; consumed by the render task.
+  std::atomic<bool> displayMaintenanceRequested{false};
+  void runRequestedDisplayMaintenance();
+
   // Counts screen changes, so the Bluetooth page turner can tell one visit of a book from the next.
   // Written by the main loop under RenderLock; the render task captures it under that lock.
   uint32_t screenVisit = 0;
   // The screen visit whose frame the render task painted last.
   std::atomic<uint32_t> paintedVisit{0};
+  // Set once the render task has painted any activity frame since boot.
+  std::atomic<bool> anyFramePainted{false};
 
  public:
   explicit ActivityManager(GfxRenderer& renderer, MappedInputManager& mappedInput);
@@ -90,6 +96,7 @@ class ActivityManager {
   void goToAnki();
   void goToAppDrawer();
   void goToUsbDrive();
+  void goToUsbSerialTransfer();
   // openSection jumps straight into one group (End = the section list).
   void goToSettings(SettingsSection openSection = SettingsSection::End);
   void goToFileBrowser(std::string path = {});
@@ -101,6 +108,7 @@ class ActivityManager {
   void goToBoot();
   void goToFullScreenMessage(std::string message, EpdFontFamily::Style style = EpdFontFamily::REGULAR);
   void goToCrashReport();
+  void goToSetupWizard();
   void goHome(HomeMenuItem initialMenuItem = HomeMenuItem::NONE, bool cleanInitialRefresh = false);
 
   // This will move current activity to stack instead of deleting it
@@ -121,6 +129,9 @@ class ActivityManager {
   // Home is in front and has painted a frame of its own (not one left from the screen before).
   bool isForegroundHomeShown() const;
   uint32_t visit() const { return screenVisit; }
+  // True once any activity frame has reached the display since boot. The OTA
+  // health gate uses it as proof the new firmware can drive the UI.
+  bool hasPaintedFrame() const { return anyFramePainted.load(std::memory_order_acquire); }
   bool remoteTurn(bool forward, bool chapter);
   // A remote button mapped to the reader menu (true) or to a new clipping (false).
   bool remoteShortcut(bool readerMenu);
@@ -137,6 +148,11 @@ class ActivityManager {
   // Trigger a render and block until it completes.
   // Must NOT be called from the render task or while holding a RenderLock.
   void requestUpdateAndWait();
+
+  // Run the display's pending maintenance (HalDisplay::runMaintenance) on the
+  // render task, so its busy wait never stalls the caller's input polling.
+  // Main loop only. A pending render always goes first.
+  void requestDisplayMaintenance();
 };
 
 extern ActivityManager activityManager;  // singleton, to be defined in main.cpp

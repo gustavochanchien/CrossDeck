@@ -138,3 +138,13 @@ TEST(MidnightSleepSchedule, PreservesArmedTimerAcrossAbortedWake) {
   EXPECT_EQ(MidnightSleepSchedule::preserveTimerSeconds(token, false, true, target - 3600), 0U);
   EXPECT_EQ(MidnightSleepSchedule::preserveTimerSeconds(token, true, false, target - 3600), 0U);
 }
+
+TEST(MidnightSleepSchedule, DstAwareOffsetTargetsLocalMidnightNotOneAm) {
+  // During EDT (UTC-4, offsetQ = 48 - 16 = 32), 2026-07-15 22:00 local is 2026-07-16 02:00 UTC.
+  // Next local midnight + 30s is 2026-07-16 00:00:30 EDT = 2026-07-16 04:00:30 UTC (2h30s away).
+  const uint32_t nowEdt = mustEpoch(2026, 7, 16, 2, 0, 0);
+  const uint32_t expectedEdtMidnight = mustEpoch(2026, 7, 16, 4, 0, 30);
+  const uint32_t targetEdt = MidnightSleepSchedule::nextLocalMidnightTargetUtc(nowEdt, /*utcOffsetQ=*/32);
+  EXPECT_EQ(targetEdt, expectedEdtMidnight);
+  EXPECT_EQ(MidnightSleepSchedule::secondsUntilTarget(nowEdt, targetEdt), 2U * 3600U + 30U);
+}

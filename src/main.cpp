@@ -11,6 +11,7 @@
 #include <HalGPIO.h>
 #include <HalMemory.h>
 #include <HalPowerManager.h>
+#include <HalSerial.h>
 #include <HalStorage.h>
 #include <HalSystem.h>
 #include <HalTiltSensor.h>
@@ -49,6 +50,7 @@
 #include "MappedInputManager.h"
 #include "OpdsServerStore.h"
 #include "OpdsTokenStore.h"
+#include "PersistedStateReload.h"
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
 #include "WifiCredentialStore.h"
@@ -59,6 +61,11 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/CrossPointWebServer.h"
+#include "network/HotspotIdentity.h"
+#include "network/OtaHealthGate.h"
+#include "util/BootDiag.h"
+#include "util/EfficientUi.h"
+#include <HalEpdTrace.h>
 #include "network/WeatherSync.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/SyncEngine.h"
@@ -66,8 +73,10 @@
 #include "util/ButtonNavigator.h"
 #include "util/IdleWaitPolicy.h"
 #include "util/MidnightSleepSchedule.h"
+#include "util/MigrationBackup.h"
 #include "util/PluginEvents.h"
 #include "util/ScreenshotUtil.h"
+#include "util/SdSelfHeal.h"
 #include "util/SlideSwitch.h"
 #include "util/TaskWatchdog.h"
 #include "util/Timezones.h"
@@ -92,7 +101,25 @@ static unsigned long allowSleepAt = 0;
 
 RTC_NOINIT_ATTR MidnightSleepSchedule::WakeToken midnightWakeToken;
 
-static uint8_t activeUtcOffsetQ() {
+static uint8_t activeUtcOffsetQ(const time_t utcNow = 0) {
+  // Derive the live DST-aware offset from the system TZ rule when a valid epoch
+  // is available so midnight dashboard wakes land on 00:00 local time year-round.
+  if (utcNow >= static_cast<time_t>(MidnightSleepSchedule::kMinValidUtcEpoch)) {
+    struct tm loc = {};
+    if (localtime_r(&utcNow, &loc)) {
+      uint32_t localAsUtc = 0;
+      if (MidnightSleepSchedule::utcDateTimeToEpoch(
+              static_cast<uint16_t>(loc.tm_year + 1900), static_cast<uint8_t>(loc.tm_mon + 1),
+              static_cast<uint8_t>(loc.tm_mday), static_cast<uint8_t>(loc.tm_hour),
+              static_cast<uint8_t>(loc.tm_min), static_cast<uint8_t>(loc.tm_sec), localAsUtc)) {
+        const int64_t offsetSec = static_cast<int64_t>(localAsUtc) - static_cast<int64_t>(utcNow);
+        const int biased = 48 + static_cast<int>(offsetSec / 900);
+        if (biased >= 0 && biased <= 104) {
+          return static_cast<uint8_t>(biased);
+        }
+      }
+    }
+  }
   if (SETTINGS.clockTimezone != 255) {
     const size_t idx = timezones::activeIndex();
     if (idx < timezones::count()) {
@@ -118,7 +145,7 @@ static uint32_t armMidnightDashboardTimer(const bool isDashboardSleep) {
     midnightWakeToken.clear();
     return 0;
   }
-  const uint8_t offsetQ = activeUtcOffsetQ();
+  const uint8_t offsetQ = activeUtcOffsetQ(utcNow);
   const uint32_t nowU32 = static_cast<uint32_t>(utcNow);
   const uint32_t targetUtc = MidnightSleepSchedule::nextLocalMidnightTargetUtc(nowU32, offsetQ);
   const uint32_t waitSec = MidnightSleepSchedule::secondsUntilTarget(nowU32, targetUtc);
@@ -213,10 +240,14 @@ enum class BootResume : uint8_t {
 static bool deepSleepInProgress = false;
 static unsigned long lastInputTime = 0;
 
-static void runDisplayMaintenanceWhileAwake() {
-  if (!display.hasPendingMaintenance()) return;
-  RenderLock lock(RenderLock::Mode::Try);
-  if (lock.ownsLock()) display.runMaintenance();
+// Deferred panel upkeep, today only the X3 Turbo UI settle scrub (~340 ms busy
+// wait). It runs on the render task, not here: this loop is the only thing that
+// samples the X3's polled ADC buttons, so blocking it for the scrub delayed or
+// dropped presses. Skip it while input is arriving, since the paint that input
+// triggers either resets the settle timer or clears the ghost itself.
+static void runDisplayMaintenanceWhileAwake(const bool userInput) {
+  if (userInput || !display.hasPendingMaintenance() || gpio.rawInputActive()) return;
+  activityManager.requestDisplayMaintenance();
 }
 
 // Screens that block auto-sleep can hold one static image for as long as they
@@ -224,6 +255,7 @@ static void runDisplayMaintenanceWhileAwake() {
 // The EEGO A4 and Xteink X3 (UC8253) do this on every screen: parking the panel
 // charge pump after idle cuts static draw to ~0 mA without slowing rapid page turns.
 static void idleDisplayWhileAwake() {
+  if (HalSerial::isClaimed()) return;
   if (!BoardConfig::isEegoA4() && !gpio.deviceIsX3() &&
       (!activityManager.preventAutoSleep() || millis() - lastInputTime < 30000)) {
     return;
@@ -239,6 +271,10 @@ static void idleDisplayWhileAwake() {
 // carry the live state across the reboot instead of re-deriving it from
 // settings. Cleared with the magic in setup().
 static void armSilentReboot(const uint32_t target) {
+  // ESP.restart() goes back through the bootloader, which would roll back an
+  // update still on probation.
+  ota_health::confirmBeforeReset(activityManager.hasPaintedFrame());
+  BootDiag::markCleanShutdown(BootDiag::Shutdown::Restart);
   silentRebootTarget = target;
   silentRebootPayload = Frontlight.isOn() ? SILENT_REBOOT_LIGHT_ON : 0;
   if (mappedInputManager.suppressPowerAfterRestart()) silentRebootPayload |= SILENT_REBOOT_SUPPRESS_POWER;
@@ -649,7 +685,12 @@ static bool holdSleepWhileUsbPowered() {
 
 // Enter deep sleep mode
 void enterDeepSleep(bool fromTimeout = false) {
+  unsubscribeCurrentTaskFromWatchdog();
   HalPowerManager::Lock powerLock;  // Ensure we are at normal CPU frequency for sleep preparation
+  // Waking from deep sleep goes back through the bootloader, which would roll
+  // back an update still on probation.
+  ota_health::confirmBeforeReset(activityManager.hasPaintedFrame());
+  BootDiag::markCleanShutdown(fromTimeout ? BootDiag::Shutdown::IdleTimeout : BootDiag::Shutdown::PowerButton);
   APP_STATE.lastSleepFromReader = activityManager.isReaderActivity();
 
   // Light off first: plugin delivery and Sync On Sleep below can hold the device
@@ -763,11 +804,18 @@ void setup() {
 #endif
   Serial.begin(115200);
 #if LOG_SERIAL_HAS_TX_TIMEOUT
-  logSerial.setTxTimeoutMs(1);  // This is a load-bearing 1. Do not modify.
+  logSerial.setTxTimeoutMs(HalSerial::DEFAULT_LOG_TX_TIMEOUT_MS);  // Load-bearing 1 ms; see HalSerial.h.
 #endif
 #endif
 
   HalSystem::begin();
+  // Raise the task watchdog to its 30 s budget before setupDisplayAndFonts()
+  // starts the render task, which subscribes itself immediately. Otherwise
+  // setup()'s first render (a silent restart into the reader waits for it in
+  // requestUpdateAndWait()) runs under the 5 s sdkconfig default: a book's
+  // first page with a cover to decode takes about that long on the X3 and
+  // panicked with TASK_WDT. The main loop still subscribes at the end of setup().
+  configureTaskWatchdog(30000);
   // checkPanic() clears the watchdog capture marker after a successful SD
   // dump, so retain the boot classification for the later activity route.
   const bool rebootedFromPanic = HalSystem::isRebootFromPanic();
@@ -785,6 +833,9 @@ void setup() {
 
   gpio.begin();
   powerManager.begin();
+  // Before anything below can sleep or restart: note whether this boot is a
+  // new firmware image still on rollback probation.
+  ota_health::begin();
 
   // Board TX-power ceiling. It can only be set once WiFi has started, so it is
   // applied on every STA/AP start rather than at each place that brings WiFi up.
@@ -801,9 +852,8 @@ void setup() {
   const bool isDeepSleepReset = (esp_reset_reason() == ESP_RST_DEEPSLEEP);
   const bool isMidnightRefresh = isDeepSleepReset && (esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_TIMER) &&
                                  midnightWakeToken.isValid(true);
-  if (!isMidnightRefresh) {
-    midnightWakeToken.clear();
-  }
+  // Keep midnightWakeToken intact until we know this wake is accepted (a rejected
+  // power tap or USB-power sleep below preserves its remaining timer).
   // Sample the wake hold now — a click wake is released within milliseconds of
   // boot — but defer the sleep-or-boot decision until SETTINGS is loaded below:
   // click-to-wake is a setting, and an X4 battery power-off cuts all power, so
@@ -852,8 +902,16 @@ void setup() {
     activityManager.goToFullScreenMessage("SD card error", EpdFontFamily::BOLD);
     return;
   }
+  ota_health::noteStorageReady();
+  const auto sdHeal = sdselfheal::runBootSelfHeal();
 
   HalSystem::checkPanic();
+  // After checkPanic() so a crash dump lands first; before any setup-time sleep.
+  BootDiag::begin();
+
+  // Snapshot any pre-existing upstream CrossPoint / CrossInk metadata under
+  // /.crosspoint/ before APP_STATE or SETTINGS loads and upgrades shared files.
+  migrationBackup::ensurePreMigrationBackup();
 
   APP_STATE.loadFromFile();
   const bool isSleepWake = wakeupReason == HalGPIO::WakeupReason::PowerButton;
@@ -871,20 +929,9 @@ void setup() {
   if (gpio.hasTouch()) {
     SETTINGS.readerMenuStyle = CrossPointSettings::READER_MENU_TOOLBAR;
   }
-  SETTINGS.loadFromFile();
-  APP_CONTROLS.loadFromFile();
-  // Push the saved timezone's POSIX rule into the clock (migrating the legacy
-  // UTC-offset setting on first boot after the update).
-  timezones::applyToClock();
-  RECENT_BOOKS.loadFromFile();
-  I18N.setLanguage(static_cast<Language>(SETTINGS.language));
-  KOREADER_STORE.loadFromFile();
-  OPDS_STORE.loadFromFile();
-  OPDS_TOKENS.loadFromFile();
-  LCP_PASSPHRASES.loadFromFile();
-  UITheme::getInstance().reload();
+  reloadPersistedStores(/*reloadAppState=*/false);
+  hotspot_identity::ensureInitialized();
   ButtonNavigator::setMappedInputManager(mappedInputManager);
-  pluginevents::refreshSubscriptions();
   // Seed the system clock from the battery-backed RTC: on RTC boards it is the
   // only real clock across power-off, and time() is what plugin event
   // timestamps, TLS and file dates read. Placed before trustedtime::init(),
@@ -905,8 +952,10 @@ void setup() {
     HalPowerManager::Lock powerLock;
     const bool isDashboard = SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP;
     if (isDashboard) {
-      // Pull fresh weather & NTP before display/font setup so C3 keeps max TLS heap.
-      weather::tryDailyHomeWifiSync(false);
+      if (SETTINGS.weatherEnabled) {
+        // Pull fresh weather & NTP before display/font setup so C3 keeps max TLS heap.
+        weather::tryDailyHomeWifiSync(false);
+      }
       trustedtime::note();
       setupDisplayAndFonts(false);
       {
@@ -924,6 +973,20 @@ void setup() {
 
   bleturner::begin(pageturner::host, SETTINGS.ble);
 
+  const auto sleepPreservingMidnightTimer = [isDeepSleepReset]() {
+    time_t rtcNow = 0;
+    const bool haveRtc = halClock.isAvailable() && halClock.utcNow(rtcNow) &&
+                         rtcNow >= static_cast<time_t>(MidnightSleepSchedule::kMinValidUtcEpoch);
+    const uint32_t preservedSec = MidnightSleepSchedule::preserveTimerSeconds(
+        midnightWakeToken, isDeepSleepReset, haveRtc, haveRtc ? static_cast<uint32_t>(rtcNow) : 0u);
+    if (preservedSec == 0) {
+      midnightWakeToken.clear();
+    }
+    Storage.prepareForDeepSleep();
+    halTiltSensor.deepSleep();
+    powerManager.startDeepSleep(gpio, false, preservedSec);
+  };
+
   switch (wakeupReason) {
     case HalGPIO::WakeupReason::PowerButton:
       // With Short Power Button Press = Sleep, a single click wakes on any
@@ -932,13 +995,11 @@ void setup() {
       if (!wakeHoldVerified && SETTINGS.shortPwrBtn != CrossPointSettings::SHORT_PWRBTN::SLEEP &&
           !(FREEINK_DEVICE_PICCO && gpio.isUsbConnected())) {
         LOG_DBG("MAIN", "Power-button wake not held through verification, sleeping");
-        Storage.prepareForDeepSleep();
-        powerManager.startDeepSleep(gpio);
+        sleepPreservingMidnightTimer();
       }
       if (!eegoWakeHeld && SETTINGS.shortPwrBtn != CrossPointSettings::SHORT_PWRBTN::SLEEP) {
         LOG_DBG("MAIN", "Power-button wake released before %lu ms, sleeping", EEGO_WAKE_HOLD_MS);
-        Storage.prepareForDeepSleep();
-        powerManager.startDeepSleep(gpio);
+        sleepPreservingMidnightTimer();
       }
       break;
     case HalGPIO::WakeupReason::AfterUSBPower:
@@ -957,8 +1018,7 @@ void setup() {
       // loop (or sleep right after a flash).
       break;
 #else
-      Storage.prepareForDeepSleep();
-      powerManager.startDeepSleep(gpio);
+      sleepPreservingMidnightTimer();
       break;
 #endif
     case HalGPIO::WakeupReason::AfterFlash:
@@ -967,6 +1027,9 @@ void setup() {
     default:
       break;
   }
+
+  // Wake was accepted: clear any previous sleep's midnight wake token.
+  midnightWakeToken.clear();
 
   // Restore the light only after accepting the wake, so rejected wakes stay dark.
   // Brightness and warmth are always restored. A normal wake starts with the
@@ -1003,6 +1066,16 @@ void setup() {
   bool needsWakeRefresh = false;
 
   setupDisplayAndFonts(resume != BootResume::Splash);
+
+  if (!isMidnightRefresh && resume != BootResume::Silent) {
+    if (sdHeal.readOnlyOrWriteFailed) {
+      GUI.drawPopup(renderer, "SD card is read-only — settings cannot be saved");
+      delay(2200);
+    } else if (sdHeal.repairedCrossPoint || sdHeal.repairedCrossInk) {
+      GUI.drawPopup(renderer, "Repaired SD data folder");
+      delay(1400);
+    }
+  }
 
   switch (resume) {
     case BootResume::Silent:
@@ -1060,6 +1133,10 @@ void setup() {
     // through to the sleep-wake "resume reader" logic, which fires on stale
     // openEpubPath + lastSleepFromReader from a prior session.
     activityManager.goHome();
+  } else if (SETTINGS.setupCompleted == 0) {
+    // First-boot setup on a fresh SD card (or explicitly reset in settings.json):
+    // let the user pick language, controls, keyboard style, and display mode before Home.
+    activityManager.goToSetupWizard();
   } else if (APP_STATE.openEpubPath.empty() || !APP_STATE.lastSleepFromReader ||
              (!isSharedBackPower && mappedInputManager.isPressed(MappedInputManager::Button::Back)) ||
              APP_STATE.readerActivityLoadCount > 0) {
@@ -1091,6 +1168,44 @@ void setup() {
 
   mappedInputManager.beginPowerInput(!isSilentReboot || suppressRestartPower, mappedInputManager.isPowerHeld());
   allowSleepAt = millis() + (isSilentReboot ? 0 : 2000);
+  // Subscribe the main loop to the 30 s task watchdog (configured at the top of
+  // setup()) so a genuinely wedged loop reboots to the crash screen instead of
+  // hanging indefinitely (BOOT-06).
+  subscribeCurrentTaskToWatchdog();
+}
+
+void reloadPersistedStores(const bool reloadAppState) {
+  const auto migration = migrationBackup::ensurePreMigrationBackup();
+  if (reloadAppState) {
+    APP_STATE.loadFromFile();
+  }
+  SETTINGS.loadFromFile();
+  if (SETTINGS.loadFailed()) {
+    // Preserve the unreadable settings file for recovery instead of treating
+    // this boot as a fresh first boot and launching the Setup Wizard over it.
+    constexpr const char* kCorruptSettingsPath = "/.crosspoint/settings.json.corrupt";
+    Storage.remove(kCorruptSettingsPath);
+    if (Storage.rename(CrossPointSettings::getFilePath(), kCorruptSettingsPath)) {
+      LOG_ERR("MAIN", "Unreadable settings.json preserved at %s; using defaults for this session", kCorruptSettingsPath);
+    }
+    SETTINGS.setupCompleted = 1;
+  } else if (!migration.hasExistingSettingsJson && migration.hasExistingCrossPointMetadata) {
+    // Existing CrossPoint/fork SD card with recents/state/stats but no settings.json:
+    // skip the first-boot wizard so the user lands directly on Home with their library.
+    SETTINGS.setupCompleted = 1;
+  }
+  APP_CONTROLS.loadFromFile();
+  // Push the saved timezone's POSIX rule into the clock (migrating the legacy
+  // UTC-offset setting on first boot after the update).
+  timezones::applyToClock();
+  RECENT_BOOKS.loadFromFile();
+  I18N.setLanguage(static_cast<Language>(SETTINGS.language));
+  KOREADER_STORE.loadFromFile();
+  OPDS_STORE.loadFromFile();
+  OPDS_TOKENS.loadFromFile();
+  LCP_PASSPHRASES.loadFromFile();
+  UITheme::getInstance().reload();
+  pluginevents::refreshSubscriptions();
 }
 
 #ifdef CROSSPOINT_SERIAL_TEST_HOOKS
@@ -1103,12 +1218,14 @@ static bool parseSerialNumber(const char* start, const char* end, long& value) {
 #endif
 
 void loop() {
+  resetTaskWatchdogIfSubscribed();
   static unsigned long maxLoopDuration = 0;
   const unsigned long loopStartTime = millis();
   static unsigned long lastMemPrint = 0;
 
   gpio.setSharedConfirmPowerShortPressEmitsPower(SETTINGS.shortPwrBtn == CrossPointSettings::SHORT_PWRBTN::SLEEP);
   mappedInputManager.update();
+  ota_health::tick(activityManager.hasPaintedFrame());
 
   // Bluetooth page turner, before the USB drive's early return: a card handed to USB stops the radio
   // before anything else.
@@ -1159,7 +1276,8 @@ void loop() {
   renderer.setFadingFix(SETTINGS.fadingFix && CrossPointSettings::fadingFixSupported());
 
   // The ROM console does not depend on Arduino USB CDC's connection state.
-  if ((Serial || FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF) && millis() - lastMemPrint >= 10000) {
+  if (!HalSerial::isClaimed() && (Serial || FREEINK_LOG_TRANSPORT == FREEINK_LOG_TRANSPORT_ROM_PRINTF) &&
+      millis() - lastMemPrint >= 10000) {
     const auto heap = HalMemory::getInternalHeap();
     LOG_INF("MEM", "Free: %zu bytes, Total: %zu bytes, Min Free: %zu bytes, MaxAlloc: %zu bytes", heap.freeBytes,
             heap.totalBytes, heap.minFreeBytes, heap.largestBlockBytes);
@@ -1171,14 +1289,40 @@ void loop() {
     lastMemPrint = millis();
   }
 
-  // Handle incoming serial commands,
-  // nb: we use logSerial from logging to avoid deprecation warnings
-  if (logSerial.available() > 0) {
-    String line = logSerial.readStringUntil('\n');
-    if (line.startsWith("CMD:")) {
-      String cmd = line.substring(4);
+  // Handle incoming serial commands (skipped while binary USB-Serial transfer owns the port).
+  // Non-blocking bounded line reader: never blocks loop() waiting for '\n' or grows unbounded heap.
+  if (!HalSerial::isClaimed() && logSerial.available() > 0) {
+    static char serialCmdBuf[96];
+    static size_t serialCmdLen = 0;
+    static bool serialCmdDrop = false;
+    bool lineReady = false;
+    while (logSerial.available() > 0) {
+      const int ch = logSerial.read();
+      if (ch < 0) break;
+      if (ch == '\n') {
+        if (!serialCmdDrop && serialCmdLen > 0) {
+          serialCmdBuf[serialCmdLen] = '\0';
+          lineReady = true;
+        }
+        serialCmdLen = 0;
+        serialCmdDrop = false;
+        if (lineReady) break;
+        continue;
+      }
+      if (ch == '\r') continue;
+      if (serialCmdDrop) continue;
+      if (serialCmdLen + 1 < sizeof(serialCmdBuf)) {
+        serialCmdBuf[serialCmdLen++] = static_cast<char>(ch);
+      } else {
+        serialCmdDrop = true;
+        serialCmdLen = 0;
+      }
+    }
+    if (lineReady && strncmp(serialCmdBuf, "CMD:", 4) == 0) {
+      String cmd(serialCmdBuf + 4);
       cmd.trim();
       if (cmd == "SCREENSHOT") {
+        RenderLock lock;
         const uint32_t bufferSize = display.getBufferSize();
         logSerial.printf("SCREENSHOT_START:%d\n", bufferSize);
         uint8_t* buf = display.getFrameBuffer();
@@ -1306,10 +1450,18 @@ void loop() {
   const bool userInput = gpio.wasAnyPressed() || gpio.wasAnyReleased() || gpio.wasTouchActivity() ||
                          halTiltSensor.hadActivity() || remoteActed;
   if (userInput) lastInputTime = millis();
+  static int8_t lastWantFastUi = -1;
   if (!activityManager.controlsFastUiMode()) {
-    display.setFastUiMode(SETTINGS.fastUiRefresh != 0 && CrossPointSettings::fastUiRefreshSupported());
+    const bool wantFastUi = efficientui::fastUiLutEnabled();
+    if (lastWantFastUi != static_cast<int8_t>(wantFastUi ? 1 : 0)) {
+      lastWantFastUi = static_cast<int8_t>(wantFastUi ? 1 : 0);
+      display.setFastUiMode(wantFastUi);
+      renderer.setAdaptiveFastUi(wantFastUi);
+    }
+  } else {
+    lastWantFastUi = -1;
   }
-  runDisplayMaintenanceWhileAwake();
+  runDisplayMaintenanceWhileAwake(userInput);
   idleDisplayWhileAwake();
   if (userInput || activityManager.preventAutoSleep() || debugWifiConnecting ||
       (debugWebServer && debugWebServer->isRunning())) {
@@ -1425,13 +1577,15 @@ void loop() {
   // flash, the AA pass re-running, and a frontlight dip under the refresh
   // load); the reader's status bar picks the charging state up on the next
   // page turn instead.
-  if (gpio.wasUsbStateChanged() && !activityManager.isReaderActivity()) {
+  if (gpio.wasUsbStateChanged() && !activityManager.isReaderActivity() && !HalSerial::isClaimed()) {
     activityManager.requestUpdate();
   }
 
   const unsigned long activityStartTime = millis();
   activityManager.loop();
   const unsigned long activityDuration = millis() - activityStartTime;
+  BootDiag::tick();
+  HalEpdTrace::flush();
   // Time blocked in the activity (e.g. a synchronous download) is not idle
   // time, so it is not counted toward auto-sleep.
   lastActivityTime += activityDuration;
@@ -1448,7 +1602,8 @@ void loop() {
   {
     RenderLock lock(RenderLock::Mode::Try);
     if (!lock.ownsLock()) {
-      // Let rendering advance without treating lock contention as idle.
+      // Let rendering advance without treating active render work as idle time.
+      lastActivityTime = millis();
       delay(10);
       return;
     }
@@ -1472,12 +1627,15 @@ void loop() {
       idleIn.idleElapsedMs = static_cast<uint32_t>(idleElapsedMs);
       idleIn.sleepTimeoutMs = static_cast<uint32_t>(sleepTimeoutMs);
       idleIn.minPollDelayMs = 10;
+      idleIn.earlyIdleWindowMs = HalPowerManager::IDLE_POWER_SAVING_MS + 2500;
       idleIn.hasPolledTouch = BoardConfig::hasTouch();
+      idleIn.hasPolledSensor = halTiltSensor.isAwake();
       const uint32_t waitMs = idlepolicy::computeIdleWaitMs(idleIn);
       // Adaptive ADC poll backoff: 10 ms early idle, 25 ms once settled idle.
       const uint32_t sliceMs = (idleElapsedMs >= HalPowerManager::IDLE_POWER_SAVING_MS + 2500) ? 25u : 10u;
       const unsigned long idleStart = millis();
       while (millis() - idleStart < waitMs) {
+        resetTaskWatchdogIfSubscribed();
         const unsigned long elapsed = millis() - idleStart;
         const unsigned long remaining = waitMs - elapsed;
         delay(remaining < sliceMs ? remaining : sliceMs);

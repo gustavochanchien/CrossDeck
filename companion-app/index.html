@@ -33,20 +33,20 @@
   </header>
 
   <main class="container">
-    <nav class="tabs" aria-label="Views">
-      <button id="tabSend" class="tab-btn active" type="button">Send</button>
-      <button id="tabApps" class="tab-btn" type="button">Apps</button>
-      <button id="tabTools" class="tab-btn" type="button">Tools</button>
-      <button id="tabAnki" class="tab-btn" type="button">Anki</button>
-      <button id="tabSync" class="tab-btn" type="button">Weather</button>
-      <button id="tabDevice" class="tab-btn" type="button">Files</button>
+    <nav class="tabs" role="tablist" aria-label="Views">
+      <button id="tabSend" class="tab-btn active" type="button" role="tab" aria-selected="true">Send</button>
+      <button id="tabApps" class="tab-btn" type="button" role="tab" aria-selected="false">Apps</button>
+      <button id="tabTools" class="tab-btn" type="button" role="tab" aria-selected="false">Tools</button>
+      <button id="tabAnki" class="tab-btn" type="button" role="tab" aria-selected="false">Anki</button>
+      <button id="tabSync" class="tab-btn" type="button" role="tab" aria-selected="false">Weather</button>
+      <button id="tabDevice" class="tab-btn" type="button" role="tab" aria-selected="false">Files</button>
     </nav>
 
     <div id="offlineBanner" class="banner error offline-notice hidden" role="alert">
       <div class="offline-notice-copy">
         <strong>Device Offline</strong>
         <span id="offlineBannerMsg"></span>
-        <span id="offlineHotspotHint" class="offline-notice-sub">Wi-Fi Hotspot: <code>CrossPoint-Reader</code> (scan QR or enter on-screen WPA2 password)</span>
+        <span id="offlineHotspotHint" class="offline-notice-sub">Wi-Fi Hotspot: <code>CrossDeck-XXXX</code> (scan QR or enter on-screen WPA2 password)</span>
       </div>
       <div class="offline-notice-actions">
         <a id="openHotspotBtn" class="btn btn-sm btn-primary hidden" href="http://192.168.4.1/">Open X3 Hotspot</a>
@@ -61,7 +61,7 @@
     <section id="viewSend" class="view-section">
       <!-- File Picker -->
       <div id="pickerWrap">
-        <label id="dropzone" class="dropzone" for="fileInput">
+        <label id="dropzone" class="dropzone" for="fileInput" tabindex="0" role="button" aria-label="Pick Book, PDF, Manga, or Photo">
           <div class="dropzone-icon" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
@@ -269,6 +269,16 @@
               <span class="switch-track"></span>
             </label>
           </div>
+          <div class="field-row">
+            <div>
+              <div class="field-label">Preserve KOReader Sync ID</div>
+              <div class="field-sub">Writes a tiny .meta.json sidecar with the original KoSync partial-MD5</div>
+            </div>
+            <label class="switch">
+              <input id="epubPreserveKosyncToggle" type="checkbox" checked>
+              <span class="switch-track"></span>
+            </label>
+          </div>
           <div class="field-group">
             <div class="field-row">
               <label class="field-label" for="epubQualityRange">Image Quality</label>
@@ -437,7 +447,7 @@
           <h3 class="card-title">14-Day Weather &amp; Clock Sync</h3>
         </div>
         <p class="field-sub" style="margin-bottom:12px;">
-          Fetch a 14-day Open-Meteo forecast while your phone is online, then connect to your X3 Hotspot to push it (plus exact clock time). Your X3 will also auto-refresh max once/day when home Wi-Fi is saved.
+          Fetch a 14-day Open-Meteo forecast while your phone is online, then connect to your X3 Hotspot to push it (plus exact clock time). Enable <strong>Settings &rarr; Connectivity &rarr; Weather</strong> on your device for weather sync and daily home Wi-Fi auto-refresh (clock sync always works).
         </p>
         <div class="two-col">
           <div class="field-group">
@@ -672,6 +682,6 @@
     </section>
   </main>
 
-  <script type="module" src="/app/app.js?v=6"></script>
+  <script type="module" src="/app/app.js?v=7"></script>
 </body>
 </html>

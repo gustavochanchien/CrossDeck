@@ -13,13 +13,14 @@
 #include "HapticFeedback.h"
 #include "MappedInputManager.h"
 #include "activities/ActivityManager.h"
+#include "util/HoldGestures.h"
 
 namespace ReaderUtils {
 
 constexpr unsigned long GO_HOME_MS = 1000;
 constexpr unsigned long GO_BACK_OR_HOME_MS = GO_HOME_MS;
 constexpr unsigned long SKIP_HOLD_MS = 700;
-constexpr unsigned long BOOKMARK_HOLD_MS = 400;
+constexpr unsigned long BOOKMARK_HOLD_MS = hold_gestures::SHORT_MS;
 constexpr unsigned long BOOKMARK_MESSAGE_DURATION_MS = 2500;
 
 inline bool gestureAllowsSwipe(const uint8_t gesture) {
@@ -200,6 +201,19 @@ inline void displayWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntil
   if (pagesUntilFullRefresh <= 1) {
     pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
   } else {
+    pagesUntilFullRefresh--;
+  }
+}
+
+// Clean-first-load B&W refresh cycle for dense-ink pages (e.g. zoomed manga):
+// scheduled cleanup turns run HALF_REFRESH, while normal turns use a
+// non-flashing full-pixel scrub on X3 UC8253 (FAST_REFRESH elsewhere).
+inline void displayScrubWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntilFullRefresh) {
+  if (pagesUntilFullRefresh <= 1) {
+    renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+    pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+  } else {
+    renderer.displayBufferScrub();
     pagesUntilFullRefresh--;
   }
 }

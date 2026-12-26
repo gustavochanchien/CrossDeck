@@ -16,6 +16,7 @@
 #include <I18n.h>
 #include <Memory.h>
 #include <PNGdec.h>
+#include <Txt.h>
 #include <Xtc.h>
 
 #include <algorithm>
@@ -29,6 +30,7 @@
 #include "CrossPointSettings.h"
 #include "CrossPointState.h"
 #include "RecentBooksStore.h"
+#include "activities/RenderLock.h"
 #include "activities/reader/ReaderUtils.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -37,25 +39,37 @@
 #include "util/AnkiStore.h"
 #include "util/BookProgress.h"
 #include "util/DailySnippetStore.h"
+#include "util/ReadingStats.h"
+#include "util/SleepImageInstaller.h"
 #include "util/WeatherStore.h"
 
 namespace {
-// Metalio: B/W sleep images use the full 0xF7 waveform instead of HALF (two
-// 0xFC partials), matching the clean pass before absolute gray below.
+// The clean pass every sleep screen paints with. Default HALF: the stock
+// single pass, not the multi-flash GC waveform (#2471's blinking complaint).
+// On X4-class panels HALF is the "warmed" OTP pass that can stop a shade below
+// white, leaving faint residue of the previous screen (its battery indicator,
+// the last page), so Settings > Display > Sleep Screen Refresh > Complete opts
+// into FULL, the panel's own complete waveform. Metalio: B/W sleep images
+// always use the full 0xF7 waveform instead of HALF (two 0xFC partials),
+// matching the clean pass before absolute gray below.
+HalDisplay::RefreshMode sleepCleanMode() {
 #if FREEINK_DEVICE_METALIO_EINK4
-constexpr auto kSleepClean = HalDisplay::FULL_REFRESH;
+  return HalDisplay::FULL_REFRESH;
 #else
-constexpr auto kSleepClean = HalDisplay::HALF_REFRESH;
+  // The X3 HAL already turns HALF into a resynced full-bank clean, so the
+  // setting is hidden (and ignored) there; see sleepScreenRefreshSupported().
+  return CrossPointSettings::sleepScreenRefreshSupported() &&
+                 SETTINGS.sleepScreenRefresh == CrossPointSettings::SLEEP_REFRESH_COMPLETE
+             ? HalDisplay::FULL_REFRESH
+             : HalDisplay::HALF_REFRESH;
 #endif
+}
 
 // The absolute gray paint has no base pass. On Metalio the prior screen shows
-// through it after the panel sits unpowered, so clean with 0xF7 first.
+// through it after the panel sits unpowered, so clean with 0xF7 first; a
+// Complete sleep refresh asks for the same clean on other panels.
 void cleanBeforeAbsoluteGray(GfxRenderer& renderer) {
-#if FREEINK_DEVICE_METALIO_EINK4
-  renderer.displayBuffer(HalDisplay::FULL_REFRESH);
-#else
-  (void)renderer;
-#endif
+  if (sleepCleanMode() == HalDisplay::FULL_REFRESH) renderer.displayBuffer(HalDisplay::FULL_REFRESH);
 }
 
 HalDisplay::GrayscaleMode sleepGrayscaleMode(const GfxRenderer& renderer) {
@@ -427,7 +441,7 @@ AlphaOverlayResult tryRenderTransparentOverlayBmp(HalFile& file, GfxRenderer& re
   const bool absolute = renderer.grayscaleCapabilities(sleepGrayscaleMode(renderer)).supported();
   const BwFrameKeeper bwFrame(renderer, !absolute);
   if (!bwFrame.ready()) {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
     return AlphaOverlayResult::Rendered;
   }
   if (absolute) {
@@ -739,6 +753,7 @@ void releaseSdFontCachesForDecode(const GfxRenderer& renderer) {
 
 void SleepActivity::onEnter() {
   Activity::onEnter();
+  RenderLock lock;
 
   const bool renderQuickResume =
       SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::QUICK_RESUME ||
@@ -839,8 +854,27 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
     bool ok = Storage.openFileForWrite("SLP", tmpPath, out) &&
               BmpToBmpConverter::bmpFileToBmpStream(file, out, crop, thresholds);
     if (out.isOpen()) ok = out.close() && ok;
-    ok = ok && Storage.rename(tmpPath.c_str(), cachePath.c_str());
-    if (!ok) Storage.remove(tmpPath.c_str());
+    ok = ok && Storage.replaceFile(tmpPath.c_str(), cachePath.c_str());
+    if (!ok) {
+      Storage.remove(tmpPath.c_str());
+    } else {
+      // Evict stale converted sleep images so source edits do not accumulate forever.
+      constexpr size_t MAX_CACHED_SLEEP_IMAGES = 8;
+      auto entries = Storage.listFiles("/.crosspoint", 64);
+      std::vector<std::string> staleSleep;
+      for (const auto& name : entries) {
+        const std::string s(name.c_str());
+        if (s.rfind("sleep_", 0) == 0 && s.size() > 10 && s.compare(s.size() - 4, 4, ".bmp") == 0) {
+          const std::string full = "/.crosspoint/" + s;
+          if (full != cachePath) staleSleep.push_back(full);
+        }
+      }
+      if (staleSleep.size() >= MAX_CACHED_SLEEP_IMAGES) {
+        for (const auto& oldPath : staleSleep) {
+          Storage.remove(oldPath.c_str());
+        }
+      }
+    }
   }
   HalFile cached;
   if (Storage.openFileForRead("SLP", cachePath, cached)) {
@@ -862,7 +896,9 @@ bool SleepActivity::renderCustomSleepBmp(const std::string& path) const {
 
 void SleepActivity::renderCustomSleepScreen() const {
   // /sleep.bmp on the SD root takes priority over both custom sleep directories.
-  if (renderCustomSleepBmp("/sleep.bmp")) return;
+  // Installs publish it through replaceFile(); restore it if a swap was cut short.
+  SleepImageInstaller::recoverInterruptedInstall();
+  if (renderCustomSleepBmp(SleepImageInstaller::INSTALLED_IMAGE_PATH)) return;
 
   std::string selectedPath;
   selectRandomSleepFile("/.sleep", "/sleep", SleepRecentKind::Standard, selectedPath);
@@ -874,9 +910,9 @@ void SleepActivity::renderCustomSleepScreen() const {
   renderDefaultSleepScreen();
 }
 
-// Sleep screens paint with kSleepClean: HALF, not
-// the multi-flash GC waveform (0xF7) that FULL_REFRESH selects (#2471's blinking
-// complaint), except on Metalio.
+// Sleep screens paint with sleepCleanMode(): HALF by default, not the
+// multi-flash GC waveform (0xF7) that FULL_REFRESH selects (#2471's blinking
+// complaint), unless Complete is chosen or the board is Metalio.
 void SleepActivity::renderDefaultSleepScreen() const {
   if (SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::TRANSPARENT_CUSTOM &&
       SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::COVER_TRANSPARENT) {
@@ -896,7 +932,7 @@ void SleepActivity::renderDefaultSleepScreen() const {
     renderer.invertScreen();
   }
 
-  renderer.displayBuffer(kSleepClean);
+  renderer.displayBuffer(sleepCleanMode());
 }
 
 void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool preserveBackground) const {
@@ -923,7 +959,7 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool pre
                                                        CrossPointSettings::SLEEP_SCREEN_COVER_FILTER::NO_FILTER);
 
   if (!renderer.drawBitmap(bitmap, x, y, pageWidth, pageHeight, cropX, cropY, preserveBackground)) {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
     return;
   }
 
@@ -945,7 +981,7 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool pre
   const bool absolute = hasGreyscale && renderer.grayscaleCapabilities(sleepGrayscaleMode(renderer)).supported();
   const BwFrameKeeper bwFrame(renderer, hasGreyscale && !absolute);
   if (!bwFrame.ready()) {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
     return;
   }
   if (absolute) {
@@ -962,7 +998,7 @@ void SleepActivity::renderBitmapSleepScreen(const Bitmap& bitmap, const bool pre
     // the differential nudge then lands unevenly (blotchy noise in gray areas).
     renderer.displayGrayscaleBase(HalDisplay::HALF_REFRESH);
   } else {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
   }
 
   if (hasGreyscale) {
@@ -1040,7 +1076,7 @@ bool SleepActivity::renderTransparentOverlayPng(const std::string& path) const {
   const bool absolute = renderer.grayscaleCapabilities(sleepGrayscaleMode(renderer)).supported();
   const BwFrameKeeper bwFrame(renderer, !absolute);
   if (!bwFrame.ready()) {
-    renderer.displayBuffer(kSleepClean);
+    renderer.displayBuffer(sleepCleanMode());
     return true;
   }
   if (absolute) {
@@ -1195,10 +1231,29 @@ void SleepActivity::renderLastScreenSleepScreen() const {
 
 void SleepActivity::renderBlankSleepScreen() const {
   renderer.clearScreen();
-  renderer.displayBuffer(kSleepClean);
+  renderer.displayBuffer(sleepCleanMode());
 }
 
 namespace {
+// One line of the daily reading goal, right-aligned between left and right,
+// when a goal is set and the clock is known. The log is streamed on the heap.
+void drawReadingGoalGlance(const GfxRenderer& renderer, const int left, const int right, const int y) {
+  if (SETTINGS.readingGoal == 0) return;
+  const auto summary = makeUniqueNoThrow<readingstats::Summary>();
+  if (!summary || !readingstats::loadFromSd(*summary) || !summary->clockKnown) return;
+  const unsigned today = summary->todaySeconds / 60;
+  const unsigned goal = summary->goalMinutes;
+  char glance[64];
+  snprintf(glance, sizeof(glance), tr(STR_STATS_GLANCE_FORMAT), today, goal,
+           static_cast<unsigned>(summary->currentStreak));
+  int width = renderer.getTextWidth(SMALL_FONT_ID, glance);
+  if (left + width > right) {
+    snprintf(glance, sizeof(glance), tr(STR_STATS_GLANCE_SHORT_FORMAT), today, goal);
+    width = renderer.getTextWidth(SMALL_FONT_ID, glance);
+  }
+  if (left + width <= right) renderer.drawText(SMALL_FONT_ID, right - width, y, glance, true);
+}
+
 void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentBookPath, const bool isMidnightRefresh) {
   const int screenW = renderer.getScreenWidth();
   const int screenH = renderer.getScreenHeight();
@@ -1247,111 +1302,116 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
   renderer.drawLine(mx, curY, mx + contentW, curY, fg);
   curY += 12;
 
-  // --- 2. Weather Card ---
-  const int weatherH = std::clamp((screenH * 22) / 100, 158, 184);
-  const Rect weatherRect{mx, curY, contentW, weatherH};
-  renderer.fillRoundedRect(weatherRect.x, weatherRect.y, weatherRect.width, weatherRect.height, 12, bgCol);
-  renderer.drawRoundedRect(weatherRect.x, weatherRect.y, weatherRect.width, weatherRect.height, 2, 12, fg);
+  const bool weatherEnabled = SETTINGS.weatherEnabled != 0;
 
-  const weather::ResolvedWeather w = weather::resolveNow();
-  const int wx = weatherRect.x + 14;
-  const int ww = weatherRect.width - 28;
-  int wy = weatherRect.y + 10;
+  // --- 2. Weather Card (opt-in via Settings -> Connectivity -> Weather) ---
+  if (weatherEnabled) {
+    const int weatherH = std::clamp((screenH * 22) / 100, 158, 184);
+    const Rect weatherRect{mx, curY, contentW, weatherH};
+    renderer.fillRoundedRect(weatherRect.x, weatherRect.y, weatherRect.width, weatherRect.height, 12, bgCol);
+    renderer.drawRoundedRect(weatherRect.x, weatherRect.y, weatherRect.width, weatherRect.height, 2, 12, fg);
 
-  if (w.freshness == weather::Freshness::LiveToday || w.freshness == weather::Freshness::CachedDay) {
-    char locHdr[48];
-    if (w.location[0] != '\0') {
-      std::snprintf(locHdr, sizeof(locHdr), "WEATHER  ·  %s", w.location);
+    const weather::ResolvedWeather w = weather::resolveNow();
+    const int wx = weatherRect.x + 14;
+    const int ww = weatherRect.width - 28;
+    int wy = weatherRect.y + 10;
+
+    if (w.freshness == weather::Freshness::LiveToday || w.freshness == weather::Freshness::CachedDay) {
+      char locHdr[48];
+      if (w.location[0] != '\0') {
+        std::snprintf(locHdr, sizeof(locHdr), "WEATHER  ·  %s", w.location);
+      } else {
+        std::snprintf(locHdr, sizeof(locHdr), "WEATHER");
+      }
+      const std::string clippedLoc = renderer.truncatedText(SMALL_FONT_ID, locHdr, ww - 110);
+      renderer.drawText(SMALL_FONT_ID, wx, wy, clippedLoc.c_str(), fg);
+
+      char freshTag[32];
+      if (w.freshness == weather::Freshness::LiveToday) {
+        std::snprintf(freshTag, sizeof(freshTag), "Today");
+      } else {
+        std::snprintf(freshTag, sizeof(freshTag), "%ud offline cache", static_cast<unsigned>(w.cacheAgeDays));
+      }
+      const int fw = renderer.getTextWidth(SMALL_FONT_ID, freshTag);
+      renderer.drawText(SMALL_FONT_ID, wx + ww - fw, wy, freshTag, fg);
+
+      const int midY = wy + smallH + 8;
+      const int iconS = 44;
+      weather::drawIcon(renderer, wx + 2, midY, iconS, w.code, false);
+
+      const char unitCh = w.useCelsius ? 'C' : 'F';
+      char tempMain[48];
+      std::snprintf(tempMain, sizeof(tempMain), "%d°%c  %s", static_cast<int>(w.displayTemp), unitCh,
+                    weather::codeLabel(w.code));
+      renderer.drawText(UI_12_FONT_ID, wx + iconS + 16, midY + 2, tempMain, fg, EpdFontFamily::BOLD);
+
+      char hiLoBuf[56];
+      std::snprintf(hiLoBuf, sizeof(hiLoBuf), "High %d°%c  ·  Low %d°%c  ·  Rain %u%%", static_cast<int>(w.tempHi),
+                    unitCh, static_cast<int>(w.tempLo), unitCh, static_cast<unsigned>(w.precipPct));
+      renderer.drawText(UI_10_FONT_ID, wx + iconS + 16, midY + ui12H + 4, hiLoBuf, fg);
+
+      std::string envLine;
+      char envPart[32];
+      if (w.aqi >= 0) {
+        std::snprintf(envPart, sizeof(envPart), "AQI %d %s", static_cast<int>(w.aqi), weather::aqiCategoryLabel(w.aqi));
+        envLine += envPart;
+      }
+      if (w.uvMax >= 0) {
+        if (!envLine.empty()) envLine += "  ·  ";
+        std::snprintf(envPart, sizeof(envPart), "UV %d %s", static_cast<int>(w.uvMax),
+                      weather::uvCategoryLabel(w.uvMax));
+        envLine += envPart;
+      }
+      if (w.pollenLevel > 0) {
+        if (!envLine.empty()) envLine += "  ·  ";
+        std::snprintf(envPart, sizeof(envPart), "Pollen %s", weather::pollenLevelLabel(w.pollenLevel));
+        envLine += envPart;
+      }
+      if (!envLine.empty()) {
+        const int envY = midY + ui12H + ui10H + 8;
+        const std::string clippedEnv = renderer.truncatedText(SMALL_FONT_ID, envLine.c_str(), ww - iconS - 16);
+        renderer.drawText(SMALL_FONT_ID, wx + iconS + 16, envY, clippedEnv.c_str(), fg);
+      }
+
+      if (w.outlookCount > 0) {
+        const int stripY = weatherRect.y + weatherRect.height - smallH - 18;
+        renderer.drawLine(wx, stripY - 6, wx + ww, stripY - 6, fg);
+        const int colW = ww / std::max<int>(1, w.outlookCount);
+        for (uint8_t i = 0; i < w.outlookCount; ++i) {
+          const auto& d = w.outlook[i];
+          const int colX = wx + i * colW;
+          if (i > 0) renderer.drawLine(colX - 4, stripY - 3, colX - 4, stripY + smallH + 3, fg);
+          char dayLine[40];
+          std::snprintf(dayLine, sizeof(dayLine), "%s %d/%d° %s", weather::shortWeekdayFromYmd(d.date),
+                        static_cast<int>(d.tempHi), static_cast<int>(d.tempLo), weather::shortCodeLabel(d.code));
+          const std::string clipped = renderer.truncatedText(SMALL_FONT_ID, dayLine, colW - 6);
+          renderer.drawText(SMALL_FONT_ID, colX + 2, stripY, clipped.c_str(), fg);
+        }
+      }
     } else {
-      std::snprintf(locHdr, sizeof(locHdr), "WEATHER");
-    }
-    const std::string clippedLoc = renderer.truncatedText(SMALL_FONT_ID, locHdr, ww - 110);
-    renderer.drawText(SMALL_FONT_ID, wx, wy, clippedLoc.c_str(), fg);
-
-    char freshTag[32];
-    if (w.freshness == weather::Freshness::LiveToday) {
-      std::snprintf(freshTag, sizeof(freshTag), "Today");
-    } else {
-      std::snprintf(freshTag, sizeof(freshTag), "%ud offline cache", static_cast<unsigned>(w.cacheAgeDays));
-    }
-    const int fw = renderer.getTextWidth(SMALL_FONT_ID, freshTag);
-    renderer.drawText(SMALL_FONT_ID, wx + ww - fw, wy, freshTag, fg);
-
-    const int midY = wy + smallH + 8;
-    const int iconS = 44;
-    weather::drawIcon(renderer, wx + 2, midY, iconS, w.code, false);
-
-    const char unitCh = w.useCelsius ? 'C' : 'F';
-    char tempMain[48];
-    std::snprintf(tempMain, sizeof(tempMain), "%d°%c  %s", static_cast<int>(w.displayTemp), unitCh,
-                  weather::codeLabel(w.code));
-    renderer.drawText(UI_12_FONT_ID, wx + iconS + 16, midY + 2, tempMain, fg, EpdFontFamily::BOLD);
-
-    char hiLoBuf[56];
-    std::snprintf(hiLoBuf, sizeof(hiLoBuf), "High %d°%c  ·  Low %d°%c  ·  Rain %u%%", static_cast<int>(w.tempHi),
-                  unitCh, static_cast<int>(w.tempLo), unitCh, static_cast<unsigned>(w.precipPct));
-    renderer.drawText(UI_10_FONT_ID, wx + iconS + 16, midY + ui12H + 4, hiLoBuf, fg);
-
-    std::string envLine;
-    char envPart[32];
-    if (w.aqi >= 0) {
-      std::snprintf(envPart, sizeof(envPart), "AQI %d %s", static_cast<int>(w.aqi), weather::aqiCategoryLabel(w.aqi));
-      envLine += envPart;
-    }
-    if (w.uvMax >= 0) {
-      if (!envLine.empty()) envLine += "  ·  ";
-      std::snprintf(envPart, sizeof(envPart), "UV %d %s", static_cast<int>(w.uvMax),
-                    weather::uvCategoryLabel(w.uvMax));
-      envLine += envPart;
-    }
-    if (w.pollenLevel > 0) {
-      if (!envLine.empty()) envLine += "  ·  ";
-      std::snprintf(envPart, sizeof(envPart), "Pollen %s", weather::pollenLevelLabel(w.pollenLevel));
-      envLine += envPart;
-    }
-    if (!envLine.empty()) {
-      const int envY = midY + ui12H + ui10H + 8;
-      const std::string clippedEnv = renderer.truncatedText(SMALL_FONT_ID, envLine.c_str(), ww - iconS - 16);
-      renderer.drawText(SMALL_FONT_ID, wx + iconS + 16, envY, clippedEnv.c_str(), fg);
-    }
-
-    if (w.outlookCount > 0) {
-      const int stripY = weatherRect.y + weatherRect.height - smallH - 18;
-      renderer.drawLine(wx, stripY - 6, wx + ww, stripY - 6, fg);
-      const int colW = ww / std::max<int>(1, w.outlookCount);
-      for (uint8_t i = 0; i < w.outlookCount; ++i) {
-        const auto& d = w.outlook[i];
-        const int colX = wx + i * colW;
-        if (i > 0) renderer.drawLine(colX - 4, stripY - 3, colX - 4, stripY + smallH + 3, fg);
-        char dayLine[40];
-        std::snprintf(dayLine, sizeof(dayLine), "%s %d/%d° %s", weather::shortWeekdayFromYmd(d.date),
-                      static_cast<int>(d.tempHi), static_cast<int>(d.tempLo), weather::shortCodeLabel(d.code));
-        const std::string clipped = renderer.truncatedText(SMALL_FONT_ID, dayLine, colW - 6);
-        renderer.drawText(SMALL_FONT_ID, colX + 2, stripY, clipped.c_str(), fg);
+      renderer.drawText(SMALL_FONT_ID, wx, wy, "WEATHER", fg);
+      const char* title =
+          (w.freshness == weather::Freshness::Expired) ? "14-day weather cache expired" : "Weather not synced yet";
+      const char* sub = "Connect to App or Wi-Fi to pull a 14-day forecast.";
+      const int tw = renderer.getTextWidth(UI_12_FONT_ID, title, EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, weatherRect.x + std::max(14, (weatherRect.width - tw) / 2),
+                        weatherRect.y + weatherRect.height / 2 - ui12H - 4, title, fg, EpdFontFamily::BOLD);
+      const auto subLines = renderer.wrappedText(UI_10_FONT_ID, sub, ww, 2);
+      int subY = weatherRect.y + weatherRect.height / 2 + 6;
+      for (const auto& ln : subLines) {
+        const int lw = renderer.getTextWidth(UI_10_FONT_ID, ln.c_str());
+        renderer.drawText(UI_10_FONT_ID, weatherRect.x + std::max(14, (weatherRect.width - lw) / 2), subY, ln.c_str(),
+                          fg);
+        subY += ui10H + 2;
       }
     }
-  } else {
-    renderer.drawText(SMALL_FONT_ID, wx, wy, "WEATHER", fg);
-    const char* title =
-        (w.freshness == weather::Freshness::Expired) ? "14-day weather cache expired" : "Weather not synced yet";
-    const char* sub = "Connect to App or Wi-Fi to pull a 14-day forecast.";
-    const int tw = renderer.getTextWidth(UI_12_FONT_ID, title, EpdFontFamily::BOLD);
-    renderer.drawText(UI_12_FONT_ID, weatherRect.x + std::max(14, (weatherRect.width - tw) / 2),
-                      weatherRect.y + weatherRect.height / 2 - ui12H - 4, title, fg, EpdFontFamily::BOLD);
-    const auto subLines = renderer.wrappedText(UI_10_FONT_ID, sub, ww, 2);
-    int subY = weatherRect.y + weatherRect.height / 2 + 6;
-    for (const auto& ln : subLines) {
-      const int lw = renderer.getTextWidth(UI_10_FONT_ID, ln.c_str());
-      renderer.drawText(UI_10_FONT_ID, weatherRect.x + std::max(14, (weatherRect.width - lw) / 2), subY, ln.c_str(),
-                        fg);
-      subY += ui10H + 2;
-    }
+
+    curY = weatherRect.y + weatherRect.height + 12;
   }
 
-  curY = weatherRect.y + weatherRect.height + 12;
-
   // --- 3. Currently Reading Card ---
-  const int bookH = std::clamp((screenH * 22) / 100, 152, 180);
+  const int bookH =
+      weatherEnabled ? std::clamp((screenH * 22) / 100, 152, 180) : std::clamp((screenH * 28) / 100, 134, 224);
   const Rect bookRect{mx, curY, contentW, bookH};
   renderer.fillRoundedRect(bookRect.x, bookRect.y, bookRect.width, bookRect.height, 12, bgCol);
   renderer.drawRoundedRect(bookRect.x, bookRect.y, bookRect.width, bookRect.height, 1, 12, fg);
@@ -1373,13 +1433,43 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
   const int by = bookRect.y + 12;
   const int bw = bookRect.width - 28;
   const int bh = bookRect.height - 24;
+  int labelEnd = bx;  // right end of the card label, where the goal glance may start
 
   if (activeBook) {
     const int covH = bh;
     const int covW = std::min((bw * 28) / 100, (covH * 2) / 3);
     const Rect covRect{bx, by, covW, covH};
     bool covDrawn = false;
-    const std::string thumbPath = UITheme::getCoverThumbPath(activeBook->coverBmpPath, covRect.height);
+    std::string thumbPath = UITheme::getCoverThumbPath(activeBook->coverBmpPath, covRect.height);
+    if (thumbPath.empty() || !Storage.exists(thumbPath.c_str())) {
+      if (FsHelpers::hasXtcExtension(activeBook->path)) {
+        auto xtc = makeUniqueNoThrow<Xtc>(activeBook->path, "/.crosspoint");
+        if (xtc) {
+          const std::string target = xtc->getThumbBmpPath(covRect.height);
+          if (Storage.exists(target.c_str()) || (xtc->load() && xtc->generateThumbBmp(covRect.height))) {
+            thumbPath = target;
+          }
+        }
+      } else if (FsHelpers::hasReflowableBookExtension(activeBook->path)) {
+        auto epub = makeUniqueNoThrow<Epub>(activeBook->path, "/.crosspoint");
+        if (epub) {
+          const std::string target = epub->getThumbBmpPath(covRect.height);
+          if (Storage.exists(target.c_str())) {
+            thumbPath = target;
+          } else if (Txt::isTxtOrMd(activeBook->path)) {
+            const auto companion = Txt::findCompanionCoverImage(activeBook->path);
+            if (!companion.empty()) {
+              epub->setupCacheDir();
+              if (Txt::convertCoverImageToBmp(companion, target, covRect.height)) {
+                thumbPath = target;
+              }
+            }
+          } else if (epub->generateThumbBmpFromSource(covRect.height)) {
+            thumbPath = target;
+          }
+        }
+      }
+    }
     if (!thumbPath.empty() && Storage.exists(thumbPath.c_str())) {
       HalFile f;
       if (Storage.openFileForRead("SLP", thumbPath.c_str(), f)) {
@@ -1407,6 +1497,7 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
     const int tw = std::max(80, bx + bw - tx);
     int ty = by;
     renderer.drawText(SMALL_FONT_ID, tx, ty, "CURRENTLY READING", fg);
+    labelEnd = tx + renderer.getTextWidth(SMALL_FONT_ID, "CURRENTLY READING");
     ty += smallH + 6;
 
     const auto titleLines = renderer.wrappedText(UI_12_FONT_ID, activeBook->title.c_str(), tw, 2, EpdFontFamily::BOLD);
@@ -1434,14 +1525,18 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
     renderer.drawText(SMALL_FONT_ID, tx + barW + 8, barY - (smallH - barH) / 2, pctBuf, fg);
   } else {
     renderer.drawText(SMALL_FONT_ID, bx, by, "READING", fg);
+    labelEnd = bx + renderer.getTextWidth(SMALL_FONT_ID, "READING");
     renderer.drawText(UI_12_FONT_ID, bx, by + smallH + 14, "No book open yet", fg, EpdFontFamily::BOLD);
     renderer.drawText(UI_10_FONT_ID, bx, by + smallH + ui12H + 26, "Open Library or Hotspot to start reading", fg);
   }
 
+  drawReadingGoalGlance(renderer, labelEnd + 12, bx + bw, by);
+
   curY = bookRect.y + bookRect.height + 12;
 
   // --- 4. Anki Progress Card ---
-  const int ankiH = std::clamp((screenH * 17) / 100, 118, 138);
+  const int ankiH =
+      weatherEnabled ? std::clamp((screenH * 17) / 100, 118, 138) : std::clamp((screenH * 20) / 100, 118, 160);
   const Rect ankiRect{mx, curY, contentW, ankiH};
   renderer.fillRoundedRect(ankiRect.x, ankiRect.y, ankiRect.width, ankiRect.height, 12, bgCol);
   renderer.drawRoundedRect(ankiRect.x, ankiRect.y, ankiRect.width, ankiRect.height, 1, 12, fg);
@@ -1590,7 +1685,7 @@ void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentB
     renderer.drawText(SMALL_FONT_ID, fx, footRect.y + footRect.height - smallH - 10, metaFoot, fg);
   }
 
-  renderer.displayBuffer(kSleepClean);
+  renderer.displayBuffer(sleepCleanMode());
 }
 }  // namespace
 

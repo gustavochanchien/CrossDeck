@@ -1,0 +1,27 @@
+{
+  "sleepScreen": 3,
+  "sleepTimeout": 2,
+  "lineSpacing": 1,
+  "fontSize": 2,
+  "uiTheme": 99,
+  "language": "DE",
+  "sdFontFamilyName": "NotoSerif",
+  "dictionaryName": "en-en",
+  "frontButtonBack": 0,
+  "frontButtonConfirm": 1,
+  "frontButtonLeft": 2,
+  "frontButtonRight": 3,
+  "upstreamOnlyFlag": true,
+  "upstreamProfile": {
+    "name": "crosspoint-2.x",
+    "customMargin": 18
+  },
+  "forkCustomList": [1, 2, 3],
+  "blePageTurnerEnabled": 0,
+  "bleRemotes": [
+    {
+      "addr": "aa:bb:cc:dd:ee:ff",
+      "binds": [1]
+    }
+  ]
+}

@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 
+#include "CollapsibleToc.h"
 #include "activities/UiListActivity.h"
 
 class EpubReaderChapterSelectionActivity final : public UiListActivity {
@@ -23,12 +24,15 @@ class EpubReaderChapterSelectionActivity final : public UiListActivity {
   freeink::ui::ListItem windowItems[TOC_WINDOW];
   int windowStart = -1;
   int windowCount = 0;
+  epubtoc::CollapsibleToc tocTree;
   void refreshTocWindow(int start);
+  void invalidateTocWindow();
 
-  // Total TOC items count
-  int listCount() const override { return epub ? epub->getTocItemsCount() : 0; }
+  // Visible TOC items count
+  int listCount() const override { return epub ? tocTree.visibleCount() : 0; }
   void buildScreen(UiScreen& screen) override;
   void activateIndex(int index) override;
+  void onRowLongPress(int index) override;
   // Back cancels with a result and Confirm activates on RELEASE here, and a
   // missing epub swallows everything past Back.
   bool handleButtons() override;
@@ -39,4 +43,5 @@ class EpubReaderChapterSelectionActivity final : public UiListActivity {
   explicit EpubReaderChapterSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                               const std::shared_ptr<Epub>& epub, int currentTocIndex);
   void onEnter() override;
+  void onExit() override;
 };

@@ -7,7 +7,46 @@
 #include <cstring>
 #include <limits>
 
+bool PersistableStoreBase::parseJson(JsonDocument& doc, const char* data, const size_t len) {
+  doc.clear();
+  if (!data || len == 0) return false;
+  return deserializeJson(doc, data, len) == DeserializationError::Ok;
+}
+
+bool PersistableStoreBase::parseJsonFiltered(JsonDocument& doc, const char* data, const size_t len,
+                                             const JsonDocument& filter) {
+  doc.clear();
+  if (!data || len == 0) return false;
+  return deserializeJson(doc, data, len, DeserializationOption::Filter(filter)) == DeserializationError::Ok;
+}
+
+size_t PersistableStoreBase::measureJsonDoc(const JsonDocument& doc) { return measureJson(doc); }
+
+void PersistableStoreBase::stringifyJson(const JsonDocument& doc, std::string& out) {
+  out.clear();
+  serializeJson(doc, out);
+}
+
+void PersistableStoreBase::stringifyJson(const JsonDocument& doc, String& out) {
+  out = "";
+  serializeJson(doc, out);
+}
+
+size_t PersistableStoreBase::stringifyJsonToBuf(JsonVariantConst val, char* out, const size_t size) {
+  return serializeJson(val, out, size);
+}
+
+#if defined(ESP_PLATFORM)
+size_t PersistableStoreBase::stringifyJsonToPrint(const JsonDocument& doc, Print& out) {
+  return serializeJson(doc, out);
+}
+#endif
+
 bool PersistableStoreBase::writeDocToFile(const char* path, const JsonDocument& doc) {
+  if (doc.overflowed()) {
+    LOG_ERR("PERSIST", "JSON document overflowed writing %s", path);
+    return false;
+  }
   Storage.mkdir("/.crosspoint");
   String json;
   serializeJson(doc, json);
@@ -23,21 +62,64 @@ bool PersistableStoreBase::writeDocToFile(const char* path, const JsonDocument& 
   return true;
 }
 
-bool PersistableStoreBase::readDocFromFile(const char* path, JsonDocument& doc) {
-  if (!Storage.exists(path)) {
-    return false;  // Expected on first boot — not an error.
+void PersistableStoreBase::preloadExistingObject(const char* path, JsonDocument& doc) {
+  doc.clear();
+  if (!path || path[0] == '\0' || !Storage.exists(path)) {
+    return;
   }
+  constexpr size_t kMaxPreloadBytes = 16 * 1024;
   String json = Storage.readFile(path);
-  if (json.isEmpty()) {
-    LOG_ERR("PERSIST", "Failed to read %s (empty)", path);
-    return false;
+  if (json.isEmpty() || json.length() > kMaxPreloadBytes) {
+    return;
   }
-  auto error = deserializeJson(doc, json);
-  if (error) {
-    LOG_ERR("PERSIST", "JSON parse error in %s: %s", path, error.c_str());
-    return false;
+  const auto error = deserializeJson(doc, json);
+  if (error || !doc.is<JsonObject>()) {
+    doc.clear();
   }
-  return true;
+}
+
+PersistableStoreBase::ReadDocStatus PersistableStoreBase::readDocFromFileDetailed(const char* path,
+                                                                                  JsonDocument& doc) {
+  const std::string backupPath = std::string(path) + ".bak";
+  const bool liveExists = Storage.exists(path);
+  const bool bakExists = Storage.exists(backupPath.c_str());
+
+  if (!liveExists && !bakExists) {
+    return ReadDocStatus::Missing;  // Expected on first boot — not an error.
+  }
+  if (!liveExists && bakExists) {
+    if (Storage.rename(backupPath.c_str(), path)) {
+      LOG_INF("PERSIST", "Recovered %s from backup", path);
+    }
+  }
+
+  auto tryReadAndParse = [&](const char* targetPath) -> bool {
+    doc.clear();
+    String json = Storage.readFile(targetPath);
+    if (json.isEmpty()) return false;
+    auto error = deserializeJson(doc, json);
+    return !error;
+  };
+
+  // Try live file twice (handles transient SD read glitches) before falling back to .bak.
+  if (tryReadAndParse(path) || tryReadAndParse(path)) {
+    if (liveExists && bakExists) {
+      Storage.remove(backupPath.c_str());
+    }
+    return ReadDocStatus::Ok;
+  }
+
+  if (bakExists && Storage.exists(backupPath.c_str()) && tryReadAndParse(backupPath.c_str())) {
+    LOG_INF("PERSIST", "Live %s unreadable; fell back to valid .bak", path);
+    return ReadDocStatus::Ok;
+  }
+
+  LOG_ERR("PERSIST", "Failed to read or parse %s", path);
+  return ReadDocStatus::Failed;
+}
+
+bool PersistableStoreBase::readDocFromFile(const char* path, JsonDocument& doc) {
+  return readDocFromFileDetailed(path, doc) == ReadDocStatus::Ok;
 }
 
 std::string PersistableStoreBase::extractPassword(JsonVariantConst doc, bool& needsResave) {
@@ -50,10 +132,15 @@ std::string PersistableStoreBase::extractPassword(JsonVariantConst doc, bool& ne
   valid = true;
   bool ok = false;
   bool tooLong = false;
-  std::string pass = obfuscation::deobfuscateFromBase64(doc["password_obf"] | "", maxLength, &ok, &tooLong);
+  const char* obf = doc["password_obf"] | "";
+  std::string pass = obfuscation::deobfuscateFromBase64(obf, maxLength, &ok, &tooLong);
   if (tooLong) {
     valid = false;
     return "";
+  }
+  if (ok && obf[0] != '\0' && !obfuscation::isCurrentFormat(obf)) {
+    // One-time upgrade from legacy MAC-XOR obfuscation to DeviceSecret v2 format.
+    needsResave = true;
   }
   if (!ok) {
     // Deobfuscation failed — fall back to legacy plaintext password.

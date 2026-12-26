@@ -82,7 +82,7 @@ class MappedInputManager {
     return gpio.wasReleased(HalGPIO::BTN_POWER) && powerButtonInput.wasShortReleased();
   }
   bool powerSleepRequested() const { return powerButtonInput.shouldSleep(); }
-  bool wasPowerReleaseConsumed() const { return powerButtonInput.wasReleaseConsumed(); }
+  bool wasPowerReleaseConsumed() const { return powerButtonInput.wasReleaseConsumed() && !powerSleepFrame; }
   void consumePowerGesture() const {
     powerButtonInput.consume();
     resetPowerButtonInput();
@@ -101,6 +101,11 @@ class MappedInputManager {
   bool usesHorizontalSideButtonsInMenus() const;
   Button menuButton(Button button) const;
   void suppressNextBackRelease() const { suppressNextRelease(Button::Back); }
+  // Called on every screen change: buttons still held belong to the screen
+  // that just closed, so their releases are swallowed instead of reaching the
+  // new screen. Lets press-acting and release-acting screens sit next to each
+  // other without a launch press "bleeding through" (issue #37).
+  void quarantineHeldButtons() const;
   bool consumeSuppressedRelease() const;
   bool isPressed(Button button) const;
   bool hasTouch() const;
@@ -172,6 +177,8 @@ class MappedInputManager {
                               const char* up, const char* down) const;
   // Raw front button indices from left to right on the device.
   static std::array<uint8_t, 4> frontButtonsInPhysicalOrder();
+  // Effective front button hardware indices (honoring global + per-app overrides).
+  void effectiveFrontButtons(uint8_t& back, uint8_t& confirm, uint8_t& left, uint8_t& right) const;
   // Returns the raw front button index that was pressed this frame (or -1 if none).
   int getPressedFrontButton() const;
 
@@ -190,7 +197,6 @@ class MappedInputManager {
 
   Button mapScreenDirection(Button button) const;
   bool areSidePageButtonsSwapped() const;
-  void effectiveFrontButtons(uint8_t& back, uint8_t& confirm, uint8_t& left, uint8_t& right) const;
   Labels mapFrontLabels(const char* back, const char* confirm, const char* left, const char* right) const;
   bool mapButton(Button button, bool (HalGPIO::*fn)(uint8_t) const) const;
   // SDK edge classification (fui::edgeSwipe) + the shared decode/held-time

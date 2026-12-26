@@ -75,8 +75,12 @@ class KOReaderCredentialStore : public PersistableStore<KOReaderCredentialStore>
   // Get MD5 hash of password for API authentication
   std::string getMd5Password() const;
 
-  // HTTP Basic Authorization header value for servers that check Basic auth
+  // HTTP Basic Authorization header value for servers that check Basic auth.
+  // Only sent over verified HTTPS connections (never plain http://).
   std::string getBasicAuthorization() const;
+
+  // True when `url` begins with an https:// scheme (case-insensitive).
+  static bool isHttpsUrl(const std::string& url);
 
   // Check if credentials are set
   bool hasCredentials() const;
@@ -85,7 +89,7 @@ class KOReaderCredentialStore : public PersistableStore<KOReaderCredentialStore>
   void setServerUrl(const std::string& url);
   const std::string& getServerUrl() const { return serverUrl; }
 
-  // Get base URL for API calls (with http:// normalization if no protocol, falls back to default)
+  // Get base URL for API calls (defaults scheme-less URLs to https://, falls back to default)
   std::string getBaseUrl() const;
 
   // Server protocol/capability profile.

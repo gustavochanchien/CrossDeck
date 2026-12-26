@@ -136,7 +136,17 @@ void HalGPIO::update() {
   const uint8_t pageButtons = inputMgr.capacitivePageButtonMask();
   capacitivePagePressed = (pageButtons & ~previousCapacitivePageButtons) != 0;
   previousCapacitivePageButtons = pageButtons;
-  const bool connected = isUsbConnected();
+  bool connected = cachedUsbConnected.load(std::memory_order_relaxed);
+  if (hasDigitalUsbDetect()) {
+    connected = isUsbConnected();
+  } else {
+    const unsigned long now = millis();
+    if (!usbPollSeeded || (now - lastUsbPollMs) >= USB_POLL_INTERVAL_MS) {
+      connected = isUsbConnected();
+      lastUsbPollMs = now;
+      usbPollSeeded = true;
+    }
+  }
   usbStateChanged = (connected != lastUsbConnected);
   lastUsbConnected = connected;
 }
@@ -244,7 +254,16 @@ bool HalGPIO::isTouchHeldAt(float& nx, float& ny) const {
   return inputMgr.isTouchHeldAt(nx, ny);
 }
 
-bool HalGPIO::wasTouchLongPress(float& nx, float& ny) const { return inputMgr.wasTouchLongPress(nx, ny); }
+bool HalGPIO::wasTouchLongPress(float& nx, float& ny) const {
+#ifdef CROSSPOINT_SERIAL_TEST_HOOKS
+  if (tapPhase == 2 && tapHoldMs >= 500) {
+    nx = tapNx;
+    ny = tapNy;
+    return true;
+  }
+#endif
+  return inputMgr.wasTouchLongPress(nx, ny);
+}
 
 void HalGPIO::suppressTouchContact() { inputMgr.suppressTouchContact(); }
 
@@ -303,23 +322,35 @@ bool HalGPIO::verifyPowerButtonWakeup() {
   return heldAtFirstSample && inputMgr.isPowerButtonPhysicallyPressed();
 }
 
+bool HalGPIO::hasDigitalUsbDetect() const { return !deviceIsX3() && BoardConfig::ACTIVE.usbDetect >= 0; }
+
 bool HalGPIO::isUsbConnected() const {
-  if (!deviceIsX3() && BoardConfig::ACTIVE.usbDetect >= 0) {
+  bool connected = false;
+  if (hasDigitalUsbDetect()) {
+    connected = digitalRead(BoardConfig::ACTIVE.usbDetect) == (BoardConfig::ACTIVE.usbDetectActiveHigh ? HIGH : LOW);
+  } else {
+    // X3 uses GPIO20 for I2C, not USB detection. Boards without a digital
+    // USB-detect line (e.g. Sticky, whose PWR_IN_VOLT is an analog
+    // divider): infer external power from charging state instead. BatteryMonitor
+    // picks the board's best source — charger IC status, gauge Current() sign, or
+    // a /STAT pin — and reports false on boards with no battery telemetry at all.
+    // A charger IC that reports its input rail (BQ25896, SGM41562, M5 PMIC)
+    // answers directly; otherwise infer from charging state, where charge
+    // termination at 100% reads as "not connected".
+    static const BatteryMonitor battery;
+    bool known = false;
+    const bool present = battery.isExternalPowerPresent(&known);
+    connected = known ? present : battery.isCharging();
+  }
+  cachedUsbConnected.store(connected, std::memory_order_relaxed);
+  return connected;
+}
+
+bool HalGPIO::isUsbConnectedCached() const {
+  if (hasDigitalUsbDetect()) {
     return digitalRead(BoardConfig::ACTIVE.usbDetect) == (BoardConfig::ACTIVE.usbDetectActiveHigh ? HIGH : LOW);
   }
-  // X3 uses GPIO20 for I2C, not USB detection. Boards without a digital
-  // USB-detect line (e.g. Sticky, whose PWR_IN_VOLT is an analog
-  // divider): infer external power from charging state instead. BatteryMonitor
-  // picks the board's best source — charger IC status, gauge Current() sign, or
-  // a /STAT pin — and reports false on boards with no battery telemetry at all.
-  // A charger IC that reports its input rail (BQ25896, SGM41562, M5 PMIC)
-  // answers directly; otherwise infer from charging state, where charge
-  // termination at 100% reads as "not connected".
-  static const BatteryMonitor battery;
-  bool known = false;
-  const bool present = battery.isExternalPowerPresent(&known);
-  if (known) return present;
-  return battery.isCharging();
+  return cachedUsbConnected.load(std::memory_order_relaxed);
 }
 
 bool HalGPIO::coldBootImpliesPowerButton() const {

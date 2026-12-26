@@ -1300,7 +1300,7 @@ async function convertEpubFile(file, progressCallback) {
   // Initialize logging
   clearLog();
   showLog();
-  log(`<strong>${file.name}</strong> <span class="log-detail">(${formatBytes(originalSize)})</span>`, '', 'INFO');
+  logRich(file.name, '(' + formatBytes(originalSize) + ')', '', 'INFO', true);
   log(`Quality: ${JPEG_QUALITY}% | Overlap: ${OVERLAP_PERCENT}% | Rotation: ${HANDEDNESS === 'right' ? 'CW' : 'CCW'} | Grayscale: ${ENABLE_GRAYSCALE ? 'ON' : 'OFF'} | Auto-crop: ${ENABLE_AUTO_CROP ? 'ON' : 'OFF'}`, '', 'INFO');
 
   const zip = await JSZip.loadAsync(file);
@@ -1594,7 +1594,7 @@ async function convertEpubFile(file, progressCallback) {
       if (!ff.count) return m;
       removedFontFaceRules += ff.count;
       removedFontBytes += new TextEncoder().encode(css).length - new TextEncoder().encode(ff.css).length;
-      logFix('@font-face', `${ff.count} rule(s) removed from ${escapeHtml(xhtmlPath.split('/').pop())}`);
+      logFix('@font-face', `${ff.count} rule(s) removed from ${xhtmlPath.split('/').pop()}`);
       return open + ff.css + close;
     });
 
@@ -1634,7 +1634,7 @@ async function convertEpubFile(file, progressCallback) {
       const fontData = await fileObj.async('arraybuffer');
       removedFontCount++;
       removedFontBytes += fontData.byteLength;
-      log(`${escapeHtml(path.split('/').pop())} <span class="log-detail">(${formatBytes(fontData.byteLength)})</span>`, 'success', 'REMOVE');
+      logRich(path.split('/').pop(), '(' + formatBytes(fontData.byteLength) + ')', 'success', 'REMOVE', false);
       continue;
     }
 
@@ -1649,7 +1649,7 @@ async function convertEpubFile(file, progressCallback) {
       if (ff.count) {
         removedFontFaceRules += ff.count;
         removedFontBytes += Math.max(0, new TextEncoder().encode(t).length - new TextEncoder().encode(ff.css).length);
-        logFix('@font-face', `${ff.count} rule(s) removed from ${escapeHtml(path.split('/').pop())}`);
+        logFix('@font-face', `${ff.count} rule(s) removed from ${path.split('/').pop()}`);
       }
       t = ff.css;
       data = new TextEncoder().encode(t);

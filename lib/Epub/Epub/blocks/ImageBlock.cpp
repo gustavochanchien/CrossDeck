@@ -1,5 +1,6 @@
 #include "ImageBlock.h"
 
+#include <BufferedFile.h>
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <ImageOpsConfig.h>
@@ -50,19 +51,23 @@ std::string getCachePath(const std::string& imagePath) {
 
 bool readValidCacheHeader(HalFile& cacheFile, const int expectedWidth, const int expectedHeight, uint16_t& cachedWidth,
                           uint16_t& cachedHeight) {
+  if (expectedWidth <= 0 || expectedHeight <= 0) {
+    return false;
+  }
   if (cacheFile.read(&cachedWidth, 2) != 2 || cacheFile.read(&cachedHeight, 2) != 2) {
     return false;
   }
 
-  const int widthDiff = abs(cachedWidth - expectedWidth);
-  const int heightDiff = abs(cachedHeight - expectedHeight);
-  if (widthDiff > 1 || heightDiff > 1) {
+  // Exact match required: rejecting 0-width/height avoids division by zero in
+  // rowsPerRead, and rejecting +1 width/height prevents a tampered .pxc cache
+  // from writing 1 pixel past the validated layout/framebuffer bounds.
+  if (cachedWidth == 0 || cachedHeight == 0 || cachedWidth != expectedWidth || cachedHeight != expectedHeight) {
     return false;
   }
 
   const size_t bytesPerRow = (cachedWidth + 3) / 4;
   const size_t expectedSize = 4 + bytesPerRow * cachedHeight;
-  return cacheFile.size() >= expectedSize;
+  return bytesPerRow > 0 && cacheFile.size() >= expectedSize;
 }
 
 // Suppress repeated failures across the BW/grayscale passes of one page render.
@@ -277,6 +282,9 @@ bool renderFromCache(GfxRenderer& renderer, const std::string& cachePath, int x,
   LOG_DBG("IMG", "Loading from cache: %s (%dx%d)", cachePath.c_str(), cachedWidth, cachedHeight);
 
   const int bytesPerRow = (cachedWidth + 3) / 4;  // 2 bits per pixel, 4 pixels per byte
+  if (bytesPerRow <= 0) {
+    return false;
+  }
 
   // First pass of a page render: try to pull the payload into the RAM slot so
   // the remaining ~12 passes skip SD entirely. Only an EMPTY slot is claimed:
@@ -507,21 +515,21 @@ void ImageBlock::render(GfxRenderer& renderer, const int x, const int y) {
   LOG_DBG("IMG", "Decode successful");
 }
 
-bool ImageBlock::serialize(HalFile& file) {
-  serialization::writeString(file, imagePath);
-  serialization::writeString(file, srcPath);
-  serialization::writePod(file, width);
-  serialization::writePod(file, height);
-  return true;
+bool ImageBlock::serialize(serialization::BufferedFileWriter& out) {
+  serialization::writeString(out, imagePath);
+  serialization::writeString(out, srcPath);
+  serialization::writePod(out, width);
+  serialization::writePod(out, height);
+  return out.ok();
 }
 
-std::unique_ptr<ImageBlock> ImageBlock::deserialize(HalFile& file) {
+std::unique_ptr<ImageBlock> ImageBlock::deserialize(serialization::BufferedFileReader& in) {
   std::string path;
   std::string src;
-  serialization::readString(file, path);
-  serialization::readString(file, src);
-  int16_t w, h;
-  serialization::readPod(file, w);
-  serialization::readPod(file, h);
+  int16_t w = 0, h = 0;
+  if (!serialization::readString(in, path, 2048) || !serialization::readString(in, src, 2048) ||
+      !serialization::tryReadPod(in, w) || !serialization::tryReadPod(in, h)) {
+    return nullptr;
+  }
   return std::unique_ptr<ImageBlock>(new (std::nothrow) ImageBlock(path, src, w, h));
 }

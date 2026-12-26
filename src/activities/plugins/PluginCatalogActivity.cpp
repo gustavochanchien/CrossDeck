@@ -1,5 +1,7 @@
 #include "PluginCatalogActivity.h"
 
+#include "util/CompactSort.h"
+
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <FreeInkUIIcon.h>
@@ -11,6 +13,7 @@
 #include <Logging.h>
 #include <MD5Builder.h>
 #include <Memory.h>
+#include <PersistableStore.h>
 #include <SecureHttpClient.h>
 #include <WiFi.h>
 #include <XmlListParser.h>
@@ -43,6 +46,7 @@
 #include "util/QrUtils.h"
 #include "util/StringUtils.h"
 #include "util/UrlUtils.h"
+#include "util/HoldGestures.h"
 
 namespace fui = freeink::ui;
 
@@ -69,7 +73,7 @@ constexpr size_t MAX_BROWSE_LIST_INDEX_RESPONSE = 16 * 1024;
 constexpr size_t MAX_BROWSE_LISTS = 64;
 constexpr size_t MAX_ITEM_DETAILS_RESPONSE = 24 * 1024;
 constexpr int MAX_PAGE_SIZE = 16;
-constexpr unsigned long PLUGIN_UNINSTALL_HOLD_MS = 1000;
+constexpr unsigned long PLUGIN_UNINSTALL_HOLD_MS = hold_gestures::LONG_MS;
 
 // JsonListParser has six generic field slots. The compatibility and details
 // passes store other fields in the slots they do not need.
@@ -209,7 +213,7 @@ std::string httpFailureDetail(const int status, const String& body) {
   filter["error"] = true;
   filter["message"] = true;
   JsonDocument doc;
-  if (deserializeJson(doc, body, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return detail;
+  if (!PersistableStoreBase::parseJsonFiltered(doc, body.c_str(), body.length(), filter)) return detail;
   const char* reason = doc["error"] | "";
   if (*reason == '\0') reason = doc["message"] | "";
   // Room for one short sentence on the error screen. Copy only that much (the
@@ -260,7 +264,7 @@ void readPluginMetadata(const std::string& path, PluginRef& ref, const bool clas
     filter["events"] = true;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, raw, DeserializationOption::Filter(filter)) != DeserializationError::Ok) return;
+  if (!PersistableStoreBase::parseJsonFiltered(doc, raw.c_str(), raw.size(), filter)) return;
   if (doc["title"].is<const char*>()) ref.title = doc["title"].as<const char*>();
   if (doc["description"].is<const char*>()) ref.description = doc["description"].as<const char*>();
   if (ref.pickerValue.empty()) {
@@ -288,7 +292,7 @@ bool catalogItemHasUpdate(const std::string& id, const std::string& version) {
   filter["version"] = true;
   JsonDocument doc;
   std::string installed;
-  if (deserializeJson(doc, raw, DeserializationOption::Filter(filter)) == DeserializationError::Ok)
+  if (PersistableStoreBase::parseJsonFiltered(doc, raw.c_str(), raw.size(), filter))
     installed = doc["version"] | "";
   return PluginLocations::isNewerVersion(version, installed);
 }
@@ -316,7 +320,7 @@ std::vector<PluginRef> discoverPlugins(const std::vector<PluginLocations::Entry>
     }
     plugins.push_back(std::move(ref));
   }
-  std::sort(plugins.begin(), plugins.end(), [](const PluginRef& lhs, const PluginRef& rhs) {
+  compact::sort(plugins.begin(), plugins.end(), [](const PluginRef& lhs, const PluginRef& rhs) {
     const bool lhsHub = lhs.name == "pluginhub";
     const bool rhsHub = rhs.name == "pluginhub";
     if (lhsHub != rhsHub) return lhsHub;
@@ -330,7 +334,7 @@ bool PluginCatalogActivity::loadManifest() {
   std::string raw;
   if (!Storage.readFileToString("PCAT", manifestPath, MAX_MANIFEST_SIZE, raw)) return false;
   JsonDocument doc;
-  if (deserializeJson(doc, raw) != DeserializationError::Ok) return false;
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size())) return false;
 
   const std::string pluginDir = manifestPath.substr(0, manifestPath.rfind('/'));
   manifest.tokenFile = pluginhttp::inPluginDir(pluginDir, doc["token"]["file"] | "");
@@ -464,7 +468,7 @@ bool PluginCatalogActivity::loadBrowseListIndex(int& status) {
   }
 
   JsonDocument doc;
-  if (deserializeJson(doc, response) != DeserializationError::Ok) {
+  if (!PersistableStoreBase::parseJson(doc, response.c_str(), response.length())) {
     LOG_ERR("PCAT", "browse list index parse failed: %s", url.c_str());
     return false;
   }
@@ -932,7 +936,7 @@ bool PluginCatalogActivity::parseXmlList() {
   }
 
   // Folders first, then files, each alphabetical — matches how file managers list.
-  std::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+  compact::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
     if (a.isDir != b.isDir) return a.isDir;
     return strcasecmp(a.title.c_str(), b.title.c_str()) < 0;
   });
@@ -1207,7 +1211,7 @@ void PluginCatalogActivity::computeInstallStatus() {
     }
     JsonDocument doc;
     std::string installed;
-    if (deserializeJson(doc, raw, DeserializationOption::Filter(filter)) == DeserializationError::Ok) {
+    if (PersistableStoreBase::parseJsonFiltered(doc, raw.c_str(), raw.size(), filter)) {
       installed = doc["version"] | "";
     }
     item.status =
@@ -1221,7 +1225,7 @@ void PluginCatalogActivity::beginAuth() {
   String response;
   const int status = apiRequest(substitutedRequest(manifest.authReq), response);
   JsonDocument doc;
-  if (status < 200 || status >= 300 || deserializeJson(doc, response) != DeserializationError::Ok) {
+  if (status < 200 || status >= 300 || !PersistableStoreBase::parseJson(doc, response.c_str(), response.length())) {
     fail(StrId::STR_PLUGIN_AUTH_FAILED);
     return;
   }
@@ -1260,7 +1264,7 @@ void PluginCatalogActivity::pollAuth() {
   if (status < 0) return;  // transient transport failure: keep polling
 
   JsonDocument doc;
-  if (deserializeJson(doc, response) == DeserializationError::Ok) {
+  if (PersistableStoreBase::parseJson(doc, response.c_str(), response.length())) {
     const JsonVariantConst root = doc.as<JsonVariantConst>();
     const std::string newToken = variantToString(resolvePath(root, manifest.authTokenPath));
     if (!newToken.empty()) {
@@ -1436,7 +1440,7 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBook(const Item& it
       return HttpDownloader::HTTP_ERROR;
     }
     JsonDocument doc;
-    if (deserializeJson(doc, response) != DeserializationError::Ok) {
+    if (!PersistableStoreBase::parseJson(doc, response.c_str(), response.length())) {
       return HttpDownloader::HTTP_ERROR;
     }
     fileUrl = variantToString(resolvePath(doc.as<JsonVariantConst>(), manifest.dlUrlPath));

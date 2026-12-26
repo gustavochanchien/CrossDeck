@@ -5,9 +5,13 @@
 #include <HiddenItems.h>
 #include <LibraryBuilder.h>
 #include <Logging.h>
+#include <Memory.h>
+#include <WiFi.h>
 
 #include "ClippingStore.h"
 #include "ProtectedPaths.h"
+#include "WebDavPathUtils.h"
+#include "WebServerSecurity.h"
 #include "util/BookCacheUtils.h"
 #include "util/TaskWatchdog.h"
 
@@ -41,14 +45,35 @@ bool WebDAVHandler::canHandle(WebServer& server, HTTPMethod method, const String
   }
 }
 
+bool WebDAVHandler::isRequestAllowed(WebServer& server, const String& uri) const {
+  const String host = server.header("Host");
+  const String origin = server.header("Origin");
+  const String referer = server.header("Referer");
+  const String secFetchSite = server.header("Sec-Fetch-Site");
+  const String secFetchMode = server.header("Sec-Fetch-Mode");
+  const HTTPMethod method = server.method();
+  const bool isSafeRead = (method == HTTP_GET || method == HTTP_HEAD || method == HTTP_OPTIONS);
+  const String localIp = _apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+  const char* localHostname = WiFi.getHostname();
+  return websec::evaluateRequestSecurity(host.c_str(), origin.c_str(), referer.c_str(), secFetchSite.c_str(),
+                                         secFetchMode.c_str(), isSafeRead, uri.c_str(), localIp.c_str(),
+                                         localHostname) == websec::RequestDecision::Allowed;
+}
+
 bool WebDAVHandler::canRaw(WebServer& server, const String& uri) {
-  (void)uri;
-  return server.method() == HTTP_PUT;
+  return server.method() == HTTP_PUT && isRequestAllowed(server, uri);
 }
 
 void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
-  (void)uri;
   if (raw.status == RAW_START) {
+    if (_putFile) _putFile.close();
+    _putOk = false;
+    _putExisted = false;
+    _putPath = "";
+    if (!isRequestAllowed(server, uri)) {
+      LOG_ERR("DAV", "PUT rejected by origin/host policy before body write");
+      return;
+    }
     _putPath = getRequestPath(server);
     if (isProtectedPath(_putPath)) {
       _putOk = false;
@@ -65,7 +90,6 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
       }
     }
 
-    if (_putFile) _putFile.close();
     _putExisted = Storage.exists(_putPath.c_str());
 
     if (_putExisted) {
@@ -96,16 +120,22 @@ void WebDAVHandler::raw(WebServer& server, const String& uri, HTTPRaw& raw) {
   } else if (raw.status == RAW_END) {
     // close() writes the final size: a failed close must not replace the original.
     if (_putFile && !_putFile.close()) _putOk = false;
-    if (_putOk) {
+    if (!_putPath.isEmpty()) {
       String tempPath = _putPath + ".davtmp";
-      _putOk = Storage.replaceFile(tempPath.c_str(), _putPath.c_str());
+      if (_putOk) {
+        _putOk = Storage.replaceFile(tempPath.c_str(), _putPath.c_str());
+      } else {
+        Storage.remove(tempPath.c_str());
+      }
     }
     LOG_DBG("DAV", "PUT END: %u bytes, ok=%d", raw.totalSize, _putOk);
 
   } else if (raw.status == RAW_ABORTED) {
     if (_putFile) _putFile.close();
-    String tempPath = _putPath + ".davtmp";
-    Storage.remove(tempPath.c_str());
+    if (!_putPath.isEmpty()) {
+      String tempPath = _putPath + ".davtmp";
+      Storage.remove(tempPath.c_str());
+    }
     _putOk = false;
   }
 }
@@ -227,16 +257,8 @@ void WebDAVHandler::handlePropfind(WebServer& s) {
       file.getName(name, sizeof(name));
       String fileName(name);
 
-      // Skip hidden/protected items
-      bool shouldHide = fileName.startsWith(".");
-      if (!shouldHide) {
-        for (const auto* item : FsHelpers::HIDDEN_ITEMS) {
-          if (fileName.equals(item)) {
-            shouldHide = true;
-            break;
-          }
-        }
-      }
+      // Skip hidden/protected items (case-insensitive on FAT32)
+      const bool shouldHide = protectedpaths::isHiddenSegment(fileName.c_str(), fileName.length());
 
       if (!shouldHide) {
         String childPath = path;
@@ -528,13 +550,44 @@ void WebDAVHandler::handleMove(WebServer& s) {
     return;
   }
 
-  if (srcPath == dstPath) {
-    s.send(204);
+  if (webdav::isSubtreePath(srcPath.c_str(), dstPath.c_str())) {
+    s.send(403, "text/plain", "Cannot move folder into its own subtree");
     return;
   }
 
   if (!Storage.exists(srcPath.c_str())) {
     s.send(404, "text/plain", "Source not found");
+    return;
+  }
+
+  // Detect same-entry moves on FAT32 (case-only or trailing-dot/space variants)
+  // BEFORE checking dstExists or deleting anything (L-29, NET-05).
+  if (webdav::isSameFatPath(srcPath.c_str(), dstPath.c_str())) {
+    if (webdav::isSameTrimmedCaseSensitive(srcPath.c_str(), dstPath.c_str())) {
+      s.send(204);
+      return;
+    }
+    // Case-only rename on FAT32: rename via a temporary sibling so the entry is
+    // never deleted and its long-filename case updates cleanly.
+    const std::string trimmedDst = webdav::canonicalizeFatPath(dstPath.c_str(), false);
+    String tmpPath = srcPath + ".davren";
+    if (Storage.exists(tmpPath.c_str())) {
+      tmpPath = srcPath + ".dr2";
+    }
+    clearBookCache(srcPath.c_str());
+    bool renamed = false;
+    if (Storage.rename(srcPath.c_str(), tmpPath.c_str())) {
+      renamed = ClippingStore::moveBook(tmpPath.c_str(), trimmedDst);
+      if (!renamed) {
+        Storage.rename(tmpPath.c_str(), srcPath.c_str());
+      }
+    }
+    if (renamed) {
+      sleepImageChanged(trimmedDst.c_str());
+      s.send(204);
+    } else {
+      s.send(500, "text/plain", "Move failed");
+    }
     return;
   }
 
@@ -554,13 +607,26 @@ void WebDAVHandler::handleMove(WebServer& s) {
     return;
   }
 
-  if (dstExists && !removeBookFile(dstPath.c_str())) {
-    s.send(500, "text/plain", "Failed to remove destination");
-    return;
+  // Stage any overwritten destination aside until moveBook succeeds so a failed
+  // move never loses the existing destination file.
+  String backupPath;
+  if (dstExists) {
+    backupPath = dstPath + ".davold";
+    if (Storage.exists(backupPath.c_str())) {
+      Storage.remove(backupPath.c_str());
+    }
+    if (!Storage.rename(dstPath.c_str(), backupPath.c_str())) {
+      if (!removeBookFile(dstPath.c_str())) {
+        s.send(500, "text/plain", "Failed to remove destination");
+        return;
+      }
+      backupPath = "";
+    }
   }
 
   HalFile file = Storage.open(srcPath.c_str());
   if (!file) {
+    if (!backupPath.isEmpty()) Storage.rename(backupPath.c_str(), dstPath.c_str());
     s.send(500, "text/plain", "Failed to open source");
     return;
   }
@@ -570,9 +636,11 @@ void WebDAVHandler::handleMove(WebServer& s) {
   const bool success = ClippingStore::moveBook(srcPath.c_str(), dstPath.c_str());
 
   if (success) {
+    if (!backupPath.isEmpty()) removeBookFile(backupPath.c_str());
     if (!dstExists) sleepImageChanged(dstPath.c_str());
     s.send(dstExists ? 204 : 201);
   } else {
+    if (!backupPath.isEmpty()) Storage.rename(backupPath.c_str(), dstPath.c_str());
     s.send(500, "text/plain", "Move failed");
   }
 }
@@ -596,13 +664,15 @@ void WebDAVHandler::handleCopy(WebServer& s) {
     return;
   }
 
-  if (srcPath == dstPath) {
-    s.send(204);
+  if (!Storage.exists(srcPath.c_str())) {
+    s.send(404, "text/plain", "Source not found");
     return;
   }
 
-  if (!Storage.exists(srcPath.c_str())) {
-    s.send(404, "text/plain", "Source not found");
+  // Copying a file onto a case-only or trailing-dot variant of itself is a no-op
+  // on FAT32; never delete the destination first (NET-05).
+  if (webdav::isSameFatPath(srcPath.c_str(), dstPath.c_str())) {
+    s.send(204);
     return;
   }
 
@@ -636,23 +706,27 @@ void WebDAVHandler::handleCopy(WebServer& s) {
     return;
   }
 
-  if (dstExists) {
-    Storage.remove(dstPath.c_str());
-  }
-
+  // Stream into a temp file and atomically replace on success so a failed copy
+  // never destroys an existing destination.
+  const String tempPath = dstPath + ".davtmp";
+  Storage.remove(tempPath.c_str());
   HalFile dstFile;
-  if (!Storage.openFileForWrite("DAV", dstPath, dstFile)) {
+  if (!Storage.openFileForWrite("DAV", tempPath, dstFile)) {
     srcFile.close();
     s.send(500, "text/plain", "Failed to create destination");
     return;
   }
 
-  // Streaming copy with 4KB buffer on stack
-  uint8_t buf[4096];
+  // Heap-allocated 4 KB streaming buffer (keeps WebServer task stack small; falls back to 256 B on low heap).
+  constexpr size_t HEAP_COPY_BUF_SIZE = 4096;
+  auto heapBuf = makeUniqueNoThrow<uint8_t[]>(HEAP_COPY_BUF_SIZE);
+  uint8_t fallbackBuf[256];
+  uint8_t* const buf = heapBuf ? heapBuf.get() : fallbackBuf;
+  const size_t bufSize = heapBuf ? HEAP_COPY_BUF_SIZE : sizeof(fallbackBuf);
   bool copyOk = true;
   while (srcFile.available()) {
     resetTaskWatchdogIfSubscribed();
-    int bytesRead = srcFile.read(buf, sizeof(buf));
+    int bytesRead = srcFile.read(buf, bufSize);
     if (bytesRead <= 0) {
       copyOk = bytesRead == 0;
       break;
@@ -665,7 +739,14 @@ void WebDAVHandler::handleCopy(WebServer& s) {
   }
 
   srcFile.close();
-  dstFile.close();
+  if (!dstFile.close()) copyOk = false;
+
+  if (copyOk && !Storage.replaceFile(tempPath.c_str(), dstPath.c_str())) {
+    copyOk = false;
+  }
+  if (!copyOk) {
+    Storage.remove(tempPath.c_str());
+  }
 
   if (copyOk) {
     sleepImageChanged(dstPath.c_str());
@@ -794,37 +875,7 @@ void WebDAVHandler::urlEncodePath(const String& path, String& out) const {
 }
 
 bool WebDAVHandler::isProtectedPath(const String& path) const {
-  // Covers the credential stores' 8.3 aliases, which no segment check can map.
-  if (protectedpaths::isSensitivePath(path.c_str())) return true;
-
-  // Check every segment of the path, not just the last one.
-  // This prevents access to e.g. /.hidden/somefile or /System Volume Information/foo
-  int start = 0;
-  while (start < (int)path.length()) {
-    if (path.charAt(start) == '/') {
-      start++;
-      continue;
-    }
-    int end = path.indexOf('/', start);
-    if (end == -1) end = path.length();
-
-    // SdFat skips leading spaces and drops trailing dots and spaces when it
-    // opens a name, so check the name it would actually open.
-    int first = start;
-    int last = end;
-    while (first < last && path.charAt(first) == ' ') first++;
-    if (path.charAt(first) == '.') return true;
-    while (last > first && (path.charAt(last - 1) == '.' || path.charAt(last - 1) == ' ')) last--;
-    String segment = path.substring(first, last);
-
-    for (const auto* item : FsHelpers::HIDDEN_ITEMS) {
-      if (segment.equals(item)) return true;
-    }
-
-    start = end + 1;
-  }
-
-  return false;
+  return protectedpaths::isProtectedUserPath(path.c_str());
 }
 
 int WebDAVHandler::getDepth(WebServer& s) const {
@@ -843,6 +894,7 @@ bool WebDAVHandler::getOverwrite(WebServer& s) const {
 
 String WebDAVHandler::getMimeType(const String& path) {
   if (FsHelpers::hasEpubExtension(path)) return "application/epub+zip";
+  if (FsHelpers::hasFb2Extension(path)) return "application/x-fictionbook+xml";
   if (FsHelpers::checkFileExtension(path, ".pdf")) return "application/pdf";
   if (FsHelpers::hasTxtExtension(path)) return "text/plain";
   if (FsHelpers::checkFileExtension(path, ".html") || FsHelpers::checkFileExtension(path, ".htm")) return "text/html";

@@ -31,17 +31,44 @@ bool isBookCacheDirectoryName(const char* name) {
   constexpr char EPUB_PREFIX[] = "epub_";
   constexpr char TXT_PREFIX[] = "txt_";
   constexpr char XTC_PREFIX[] = "xtc_";
+  constexpr char FB2_PREFIX[] = "fb2_";
 
   return strncmp(name, EPUB_PREFIX, std::size(EPUB_PREFIX) - 1) == 0 ||
          strncmp(name, TXT_PREFIX, std::size(TXT_PREFIX) - 1) == 0 ||
-         strncmp(name, XTC_PREFIX, std::size(XTC_PREFIX) - 1) == 0;
+         strncmp(name, XTC_PREFIX, std::size(XTC_PREFIX) - 1) == 0 ||
+         strncmp(name, FB2_PREFIX, std::size(FB2_PREFIX) - 1) == 0;
 }
 
 void clearBookCache(const std::string& path) {
   const std::string cachePath = getBookCachePath(path);
-  if (cachePath.empty()) return;
-  if (Storage.exists(cachePath.c_str()) && !Storage.removeDir(cachePath.c_str())) {
+  if (!cachePath.empty() && Storage.exists(cachePath.c_str()) && !Storage.removeDir(cachePath.c_str())) {
     LOG_ERR("BookCache", "Failed to clear cache: %s", cachePath.c_str());
+  }
+  // EPUB cache directories embed file size + mtime: epub_<hash>_<size>_<mtime>.
+  // When a book is replaced in place, clearBookCache() runs after the swap, so
+  // also remove any older epub_<hash>_* sibling directories to prevent cache leaks.
+  if (FsHelpers::hasReflowableBookExtension(path) && !FsHelpers::hasFb2Extension(path)) {
+    const std::string prefix = "epub_" + std::to_string(std::hash<std::string>{}(path)) + "_";
+    auto dir = Storage.open("/.crosspoint");
+    if (dir && dir.isDirectory()) {
+      std::vector<std::string> stale;
+      char name[96];
+      for (auto entry = dir.openNextFile(); entry; entry = dir.openNextFile()) {
+        name[0] = '\0';
+        const bool isDir = entry.isDirectory();
+        entry.getName(name, sizeof(name));
+        entry.close();
+        if (isDir && strncmp(name, prefix.c_str(), prefix.size()) == 0) {
+          stale.emplace_back(std::string("/.crosspoint/") + name);
+        }
+      }
+      dir.close();
+      for (const auto& s : stale) {
+        if (!Storage.removeDir(s.c_str())) {
+          LOG_ERR("BookCache", "Failed to clear stale EPUB cache: %s", s.c_str());
+        }
+      }
+    }
   }
   LOG_DBG("BookCache", "Done checking metadata cache for: %s", path.c_str());
 }
@@ -71,6 +98,7 @@ void sleepImageChanged(const char* path) {
 bool removeBookFile(const std::string& path) {
   const std::string cachePath = getBookCachePath(path);
   if (!Storage.remove(path.c_str())) return false;
+  Storage.remove((path + ".meta.json").c_str());
   sleepImageChanged(path.c_str());
   if (!cachePath.empty() && Storage.exists(cachePath.c_str()) && !Storage.removeDir(cachePath.c_str())) {
     LOG_ERR("BookCache", "Failed to clear cache after deleting book: %s", cachePath.c_str());

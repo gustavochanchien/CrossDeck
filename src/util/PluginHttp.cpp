@@ -3,6 +3,7 @@
 #include <HalStorage.h>
 #include <Logging.h>
 #include <SecureHttpClient.h>
+#include <TlsTrust.h>
 
 #include <algorithm>
 #include <cctype>
@@ -24,9 +25,7 @@ freeink::SecureHttpClient* openClient(freeink::SecureHttpClient* session, freein
                                       const std::function<bool()>& shouldAbort = nullptr) {
   freeink::SecureHttpClient& http = session ? *session : tmp;
   http.setUserAgent("CrossPoint");
-  // Same trust posture as every other SecureNet consumer: no CA bundle ships
-  // with the transport, so verification is skipped; traffic stays encrypted.
-  http.setInsecure();
+  tlstrust::configureClient(http);
   http.setTimeout(30000);
   if (!http.begin(pluginhttp::escapeUrl(url))) return nullptr;
   // Handshake first: the client's copy of a large header (a session cookie can

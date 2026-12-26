@@ -222,3 +222,54 @@ TEST(LibraryIndexFile, RejectsFolderRecordBeyondFolderBlob) {
   std::string path;
   EXPECT_FALSE(index.readPath(record, path));
 }
+
+TEST(LibraryIndexFile, ReadsAllFolderPathsAndValidatesBounds) {
+  library::ClixHeader header{};
+  std::memcpy(header.magic, library::CLIX_MAGIC, sizeof(header.magic));
+  header.formatVersion = library::CLIX_FORMAT_VERSION;
+  header.foldVersion = library::CLIX_FOLD_VERSION;
+  header.bookCount = 1;
+  header.folderCount = 3;
+  // Folder 0: "/", Folder 1: "/Books", Folder 2: "/Manga/Dorohedoro"
+  const std::string f0 = "/";
+  const std::string f1 = "/Books";
+  const std::string f2 = "/Manga/Dorohedoro";
+  std::vector<uint8_t> folders;
+  for (const auto& f : {f0, f1, f2}) {
+    folders.push_back(static_cast<uint8_t>(f.size()));
+    folders.insert(folders.end(), f.begin(), f.end());
+  }
+  const auto blob = makeBlob(42, {'x', 0, 0, 0});
+  library::layoutSections(header, static_cast<uint32_t>(folders.size()), static_cast<uint32_t>(blob.size()));
+  std::vector<uint8_t> bytes(header.selfSize, 0);
+  std::memcpy(bytes.data(), &header, sizeof(header));
+  std::memcpy(bytes.data() + header.folderStart, folders.data(), folders.size());
+  std::memcpy(bytes.data() + header.nameStart, blob.data(), blob.size());
+  Storage.setFile("/library.clx", bytes);
+
+  library::LibraryIndexFile index;
+  ASSERT_TRUE(index.open("/library.clx"));
+  EXPECT_EQ(index.folderCount(), 3u);
+
+  std::string single;
+  ASSERT_TRUE(index.readFolderPath(0, single));
+  EXPECT_EQ(single, "/");
+  ASSERT_TRUE(index.readFolderPath(2, single));
+  EXPECT_EQ(single, "/Manga/Dorohedoro");
+  EXPECT_FALSE(index.readFolderPath(3, single));
+
+  std::vector<std::string> all;
+  ASSERT_TRUE(index.readAllFolderPaths(all));
+  ASSERT_EQ(all.size(), 3u);
+  EXPECT_EQ(all[0], "/");
+  EXPECT_EQ(all[1], "/Books");
+  EXPECT_EQ(all[2], "/Manga/Dorohedoro");
+  index.close();
+
+  // Corrupt folder 2 length to overflow folder section.
+  bytes[header.folderStart + 1 + f0.size() + 1 + f1.size()] = 250;
+  Storage.setFile("/library.clx", std::move(bytes));
+  ASSERT_TRUE(index.open("/library.clx"));
+  EXPECT_FALSE(index.readAllFolderPaths(all));
+  EXPECT_TRUE(all.empty());
+}

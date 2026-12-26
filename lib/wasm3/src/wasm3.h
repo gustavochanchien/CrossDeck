@@ -274,6 +274,8 @@ d_m3ErrorConst  (trapStackOverflow,             "[trap] stack overflow")
 //-------------------------------------------------------------------------------------------------------------------------------
 //  functions
 //-------------------------------------------------------------------------------------------------------------------------------
+    typedef M3Result    (* M3YieldCallback)         (void * i_userdata);
+    void                m3_SetYieldCallback         (M3YieldCallback i_callback, void * i_userdata);
     M3Result            m3_Yield                    (void);
 
     // o_function is valid during the lifetime of the originating runtime

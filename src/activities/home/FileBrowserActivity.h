@@ -13,19 +13,39 @@ class FileBrowserActivity final : public UiListActivity {
   enum class Mode { Books, PickFirmware };
 
  private:
-  // File actions
+  // File actions. The hold menu lists only the actions that apply to the
+  // selected entry, so its rows map back through this id.
+  enum class EntryAction : uint8_t { Open, Sort, Delete, Rename, Move, Favorite, SleepImage };
+  static constexpr int MAX_ENTRY_ACTIONS = 7;
   bool removeDirFile(const std::string& fullPath);
+  void countFolderEntries(const std::string& fullPath, size_t& totalItems, size_t& hiddenItems, bool& capped) const;
+  void showFailurePopup(const char* message, bool reloadList = false);
   void showEntryActions();
+  void showSortMenu();
+  void runEntryAction(EntryAction action);
   void startRename();
   void renameSelectedFile(const std::string& oldPath, const std::string& oldEntry, const std::string& newStem,
                           const std::string& extension);
   void deleteSelected();
+  // Picks a folder (FolderPickerActivity) and moves the selected file there,
+  // carrying its caches, progress, bookmarks, and clippings like Rename does.
+  void startMove();
+  void moveSelectedFile(const std::string& oldPath, const std::string& destinationDirectory);
+  // Stars or unstars the selected book in FavoriteBooksStore and says which.
+  void toggleFavoriteSelected();
+  // Converts the selected JPEG/PNG (or copies a BMP) to /sleep.bmp after a confirmation.
+  void startSetSleepImage();
+  void installSleepImage(const std::string& fullPath);
+  // basepath + "/" + entry, for the selected row.
+  std::string selectedPath() const;
 
   Mode mode = Mode::Books;
 
   // Files state
   std::string basepath = "/";
   std::vector<std::string> files;
+  size_t totalMatchingEntries = 0;
+  bool listingTruncated = false;
   std::unique_ptr<char[]> fileNameBuffer;
   OptionPopup optionPopup;
 
@@ -37,7 +57,7 @@ class FileBrowserActivity final : public UiListActivity {
   // when the contiguous blocks no longer fit). The label/value strings for
   // the row being laid out live in these scratch buffers; the provider
   // contract only needs them valid until the next provideRow() call.
-  static constexpr size_t ROW_NAME_BUF_SIZE = 512;  // NAME_BUFFER_SIZE + "[]" + terminator slack
+  static constexpr size_t ROW_NAME_BUF_SIZE = 776;  // MAX_FAT_UTF8_NAME_BUF (768) + "[]" + terminator slack
   char rowNameBuf[ROW_NAME_BUF_SIZE]{};
   char rowExtBuf[16]{};
   static void provideRow(void* ctx, uint16_t index, freeink::ui::ListItem& item);

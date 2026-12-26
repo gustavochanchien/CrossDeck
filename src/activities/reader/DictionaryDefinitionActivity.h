@@ -27,6 +27,7 @@ class DictionaryDefinitionActivity final : public Activity {
         htmlDefinition(htmlDefinition) {}
 
   bool enableLookup(Dictionary& dictionary, std::string&& query);
+  void setCandidates(std::vector<Dictionary::LookupCandidate>&& nextCandidates);
 
   void onEnter() override;
   void onExit() override;
@@ -103,10 +104,20 @@ class DictionaryDefinitionActivity final : public Activity {
   void navigateDefinition(bool back);
   bool restoreCurrentDefinition(bool styled);
   void showMessage(StrId message);
+  bool hasCandidateBar() const;
+  int candidateBarTop() const;
+  int candidateBarHeight() const;
+  void drawCandidateBar(int x, int y, int width);
+  bool switchCandidate(size_t nextIndex);
+  bool handleCandidateInput();
 
   Definition content;
   const bool htmlDefinition;
   std::unique_ptr<LookupState> lookup;
+  std::vector<Dictionary::LookupCandidate> candidates;
+  size_t candidateIndex = 0;
+  std::array<Rect, Dictionary::MAX_SMART_CANDIDATES> candidatePillRects{};
+  size_t candidatePillCount = 0;
   StrId message = StrId::STR_DICT_NOT_FOUND;
   unsigned long messageTime = 0;
   bool messageVisible = false;

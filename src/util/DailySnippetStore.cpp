@@ -1,8 +1,11 @@
 #include "DailySnippetStore.h"
 
+#include "CompactSort.h"
+
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <PersistableStore.h>
 
 #include <algorithm>
 #include <cctype>
@@ -266,12 +269,12 @@ bool parseSnippetLine(const std::string& rawLine, const bool isCsv, const bool i
   if (isJsonl) {
     if (trimmed[0] != '{') return false;
     JsonDocument doc;
-    if (deserializeJson(doc, trimmed.c_str(), trimmed.size()) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+    if (!PersistableStoreBase::parseJson(doc, trimmed.c_str(), trimmed.size()) || !doc.is<JsonObject>()) {
       return false;
     }
-    outTitle = doc["title"] | (doc["word"] | (doc["term"] | std::string("")));
-    outBody = doc["body"] | (doc["definition"] | (doc["quote"] | (doc["text"] | std::string(""))));
-    outAttribution = doc["attribution"] | (doc["author"] | std::string(""));
+    outTitle = doc["title"] | (doc["word"] | (doc["term"] | ""));
+    outBody = doc["body"] | (doc["definition"] | (doc["quote"] | (doc["text"] | "")));
+    outAttribution = doc["attribution"] | (doc["author"] | "");
     return !outBody.empty();
   }
 
@@ -403,7 +406,7 @@ bool loadConfig(DailyConfig& out) {
     return false;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, raw.c_str(), raw.size()) != DeserializationError::Ok || !doc.is<JsonObject>()) {
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size()) || !doc.is<JsonObject>()) {
     return false;
   }
   if (doc["cadence"].is<const char*>()) {
@@ -437,8 +440,12 @@ bool saveConfig(const DailyConfig& cfg) {
   doc["sleepCount"] = cfg.sleepRotationCount;
   JsonArray arr = doc["enabledFiles"].to<JsonArray>();
   for (const auto& f : cfg.enabledFiles) arr.add(f);
+  if (doc.overflowed()) return false;
+  const size_t expectedLen = PersistableStoreBase::measureJsonDoc(doc);
+  if (expectedLen == 0 || expectedLen > 4096) return false;
   String encoded;
-  serializeJson(doc, encoded);
+  PersistableStoreBase::stringifyJson(doc, encoded);
+  if (encoded.length() != expectedLen) return false;
   return Storage.writeFile(DAILY_CONFIG_FILE, encoded);
 }
 
@@ -488,8 +495,8 @@ bool listSourceFiles(std::vector<QuoteSourceFile>& out, const DailyConfig* cfgOv
   }
   dir.close();
 
-  std::sort(out.begin(), out.end(),
-            [](const QuoteSourceFile& a, const QuoteSourceFile& b) { return a.label < b.label; });
+  compact::sort(out.begin(), out.end(),
+                [](const QuoteSourceFile& a, const QuoteSourceFile& b) { return a.label < b.label; });
   return true;
 }
 
@@ -529,7 +536,10 @@ bool resolveCurrentSnippet(const bool isSleepTrigger, DailySnippet& out) {
   ensureSeeded();
 
   DailyConfig cfg;
-  loadConfig(cfg);
+  const std::string cfgBak = std::string(DAILY_CONFIG_FILE) + ".bak";
+  const bool cfgPresent = Storage.exists(DAILY_CONFIG_FILE) || Storage.exists(cfgBak.c_str());
+  const bool cfgLoaded = loadConfig(cfg);
+  const bool canSaveCfg = cfgLoaded || !cfgPresent;
 
   std::vector<QuoteSourceFile> files;
   if (!listSourceFiles(files, &cfg) || files.empty()) return false;
@@ -551,7 +561,7 @@ bool resolveCurrentSnippet(const bool isSleepTrigger, DailySnippet& out) {
   }
 
   const bool ok = pickByCursor(files, cfg.cursor, out);
-  if (cfgDirty) {
+  if (cfgDirty && canSaveCfg) {
     saveConfig(cfg);
   }
   return ok;
@@ -561,7 +571,10 @@ bool stepSnippet(const int delta, DailySnippet& out) {
   out = DailySnippet{};
   ensureSeeded();
   DailyConfig cfg;
-  loadConfig(cfg);
+  const std::string cfgBak = std::string(DAILY_CONFIG_FILE) + ".bak";
+  const bool cfgPresent = Storage.exists(DAILY_CONFIG_FILE) || Storage.exists(cfgBak.c_str());
+  const bool cfgLoaded = loadConfig(cfg);
+  const bool canSaveCfg = cfgLoaded || !cfgPresent;
 
   std::vector<QuoteSourceFile> files;
   if (!listSourceFiles(files, &cfg) || files.empty()) return false;
@@ -570,7 +583,9 @@ bool stepSnippet(const int delta, DailySnippet& out) {
   if (cfg.cadence != RotationCadence::EverySleep) {
     cfg.lastBucket = currentTimeBucket(cfg.cadence);
   }
-  saveConfig(cfg);
+  if (canSaveCfg) {
+    saveConfig(cfg);
+  }
   return pickByCursor(files, cfg.cursor, out);
 }
 

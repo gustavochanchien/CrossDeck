@@ -139,16 +139,23 @@ int RoundedRaffTheme::getMenuRowHeight(const GfxRenderer& renderer) const {
   return renderer.getLineHeight(kTitleFontId) + 20;  // 10px top + 10px bottom
 }
 
+menufit::Rows RoundedRaffTheme::menuRows(const GfxRenderer& renderer, const Rect rect, const int count) const {
+  return menufit::fit(rect.y, rect.height, count, getMenuRowHeight(renderer), kSelectableRowGap,
+                      renderer.getLineHeight(kTitleFontId) + 8);
+}
+
 void RoundedRaffTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
                                       const std::function<std::string(int index)>& buttonLabel,
                                       const std::function<UIIcon(int index)>& rowIcon) const {
   (void)rowIcon;
   const int sidePadding = RoundedRaffMetrics::values.contentSidePadding;
   const int rowX = rect.x + sidePadding;
-  const int rowHeight = getMenuRowHeight(renderer);  // shared with HomeActivity's touch grid
+  const menufit::Rows rows = menuRows(renderer, rect, buttonCount);  // shared with HomeActivity's touch grid
+  const int rowHeight = rows.rowHeight;
   const int rowGap = kSelectableRowGap;
-  const int rowStep = rowHeight + rowGap;
-  const int pageItems = std::max(1, rect.height / rowStep);
+  const int rowStep = rows.pitch;
+  // Pages only when even the shrunk rows cannot fit; the last row needs no trailing gap.
+  const int pageItems = std::max(1, (rect.height + rowGap) / rowStep);
   const int safeSelectedIndex = std::max(0, selectedIndex);
   const int pageStartIndex = (safeSelectedIndex / pageItems) * pageItems;
   const int menuTop = rect.y;
@@ -165,14 +172,18 @@ void RoundedRaffTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int butt
     const int rowWidth = std::min(
         menuMaxWidth, renderer.getTextWidth(kTitleFontId, truncatedLabel.c_str(), EpdFontFamily::BOLD) + kRowPaddingX);
     const bool isSelected = selectedIndex == i;
-    renderer.fillRoundedRect(rowX, rowY, rowWidth, rowHeight, kMenuRadius, isSelected ? Color::Black : Color::White);
+    const bool invertPill = isSelected && SETTINGS.efficientMode == 0;
+    if (SETTINGS.efficientMode != 0) {
+      if (isSelected) {
+        renderer.drawRect(rowX, rowY, rowWidth, rowHeight, 3, true);
+        renderer.fillRect(rowX + 3, rowY + 3, 5, rowHeight - 6, true);
+      }
+    } else {
+      renderer.fillRoundedRect(rowX, rowY, rowWidth, rowHeight, kMenuRadius, isSelected ? Color::Black : Color::White);
+    }
     const int textY = rowY + (rowHeight - textLineHeight) / 2;
     const int textX = rowX + kInteractiveInsetX;
-    if (selectedIndex == i) {
-      renderer.drawText(kTitleFontId, textX, textY, truncatedLabel.c_str(), false, EpdFontFamily::BOLD);
-    } else {
-      renderer.drawText(kTitleFontId, textX, textY, truncatedLabel.c_str(), true, EpdFontFamily::BOLD);
-    }
+    renderer.drawText(kTitleFontId, textX, textY, truncatedLabel.c_str(), !invertPill, EpdFontFamily::BOLD);
   }
 
   drawScrollBar(renderer, rect, buttonCount, pageStartIndex, pageItems);
@@ -215,13 +226,6 @@ void RoundedRaffTheme::drawButtonHints(GfxRenderer& renderer, const char* btn1, 
   const int hintY = pageHeight - hintHeight - bottomMargin;
   const int textY = hintY + (hintHeight - renderer.getLineHeight(kGuideFontId)) / 2;
 
-  if (renderer.getRenderMode() != GfxRenderer::BW && !renderer.grayPlanesAreAbsolute()) {
-    renderer.fillRect(sidePadding, hintY, groupWidth, hintHeight, true);
-    renderer.fillRect(sidePadding + groupWidth + groupGap, hintY, groupWidth, hintHeight, true);
-    renderer.setOrientation(origOrientation);
-    return;
-  }
-
   const bool backDisabled = (btn1 == nullptr || btn1[0] == '\0');
   const int leftGroupX = sidePadding;
   const int rightGroupX = leftGroupX + groupWidth + groupGap;
@@ -230,30 +234,50 @@ void RoundedRaffTheme::drawButtonHints(GfxRenderer& renderer, const char* btn1, 
   const std::string selectText = (btn2 && btn2[0] != '\0') ? std::string(btn2) : "";
   const std::string upText = (btn3 && btn3[0] != '\0') ? std::string(btn3) : "";
   const std::string downText = (btn4 && btn4[0] != '\0') ? std::string(btn4) : "";
+  const bool hasLeftGroup = !backDisabled || !selectText.empty();
+  const bool hasRightGroup = !upText.empty() || !downText.empty();
 
-  // Ensure button hints always "win" visually even if other elements accidentally render into this area.
-  renderer.fillRect(leftGroupX, hintY, groupWidth, hintHeight, false);
-  renderer.fillRect(rightGroupX, hintY, groupWidth, hintHeight, false);
+  if (renderer.getRenderMode() != GfxRenderer::BW && !renderer.grayPlanesAreAbsolute()) {
+    if (hasLeftGroup) {
+      renderer.fillRect(sidePadding, hintY, groupWidth, hintHeight, true);
+    }
+    if (hasRightGroup) {
+      renderer.fillRect(sidePadding + groupWidth + groupGap, hintY, groupWidth, hintHeight, true);
+    }
+    renderer.setOrientation(origOrientation);
+    return;
+  }
 
-  renderer.drawRoundedRect(leftGroupX, hintY, groupWidth, hintHeight, 2, kBottomRadius, true);
-  const int selectWidth = renderer.getTextWidth(kGuideFontId, selectText.c_str(), EpdFontFamily::REGULAR);
-  const int downWidth = renderer.getTextWidth(kGuideFontId, downText.c_str(), EpdFontFamily::REGULAR);
   constexpr int innerEdgePadding = 16;
 
-  const int backX = leftGroupX + innerEdgePadding;
-  const int selectX = leftGroupX + groupWidth - innerEdgePadding - selectWidth;
-  const int upX = rightGroupX + innerEdgePadding;
-  const int downX = rightGroupX + groupWidth - innerEdgePadding - downWidth;
-
-  if (!backDisabled) {
-    renderer.drawText(kGuideFontId, backX, textY, backLabel.c_str(), true, EpdFontFamily::REGULAR);
+  if (hasLeftGroup) {
+    // Ensure button hints always "win" visually even if other elements accidentally render into this area.
+    renderer.fillRect(leftGroupX, hintY, groupWidth, hintHeight, false);
+    renderer.drawRoundedRect(leftGroupX, hintY, groupWidth, hintHeight, 2, kBottomRadius, true);
+    const int selectWidth = renderer.getTextWidth(kGuideFontId, selectText.c_str(), EpdFontFamily::REGULAR);
+    const int backX = leftGroupX + innerEdgePadding;
+    const int selectX = leftGroupX + groupWidth - innerEdgePadding - selectWidth;
+    if (!backDisabled) {
+      renderer.drawText(kGuideFontId, backX, textY, backLabel.c_str(), true, EpdFontFamily::REGULAR);
+    }
+    if (!selectText.empty()) {
+      renderer.drawText(kGuideFontId, selectX, textY, selectText.c_str(), true, EpdFontFamily::REGULAR);
+    }
   }
-  renderer.drawText(kGuideFontId, selectX, textY, selectText.c_str(), true, EpdFontFamily::REGULAR);
 
-  renderer.drawRoundedRect(rightGroupX, hintY, groupWidth, hintHeight, 2, kBottomRadius, true);
-
-  renderer.drawText(kGuideFontId, upX, textY, upText.c_str(), true, EpdFontFamily::REGULAR);
-  renderer.drawText(kGuideFontId, downX, textY, downText.c_str(), true, EpdFontFamily::REGULAR);
+  if (hasRightGroup) {
+    renderer.fillRect(rightGroupX, hintY, groupWidth, hintHeight, false);
+    renderer.drawRoundedRect(rightGroupX, hintY, groupWidth, hintHeight, 2, kBottomRadius, true);
+    const int downWidth = renderer.getTextWidth(kGuideFontId, downText.c_str(), EpdFontFamily::REGULAR);
+    const int upX = rightGroupX + innerEdgePadding;
+    const int downX = rightGroupX + groupWidth - innerEdgePadding - downWidth;
+    if (!upText.empty()) {
+      renderer.drawText(kGuideFontId, upX, textY, upText.c_str(), true, EpdFontFamily::REGULAR);
+    }
+    if (!downText.empty()) {
+      renderer.drawText(kGuideFontId, downX, textY, downText.c_str(), true, EpdFontFamily::REGULAR);
+    }
+  }
 
   renderer.setOrientation(origOrientation);
 }

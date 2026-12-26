@@ -2,6 +2,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -18,7 +20,8 @@ class Print {
 };
 
 // In-memory read-only file. Records every read offset so tests can prove
-// which regions of the archive a lookup touched.
+// which regions of the archive a lookup touched. Reads starting at or past
+// failReadsFrom return -1, like an SD card with a bad region.
 class HalFile : public Print {
   friend class HalStorage;
 
@@ -40,6 +43,14 @@ class HalFile : public Print {
   int read(void* dst, size_t len) {
     if (!data) return -1;
     readOffsets.push_back(pos);
+    if (pos >= failReadsFrom) {
+      // A loop that ignores the error would retry forever; fail loudly instead.
+      if (++failedReads > 10000) {
+        std::fprintf(stderr, "reader kept reading after %d I/O errors\n", failedReads);
+        std::abort();
+      }
+      return -1;
+    }
     const size_t remaining = data->size() - pos;
     const size_t count = len < remaining ? len : remaining;
     std::memcpy(dst, data->data() + pos, count);
@@ -57,6 +68,8 @@ class HalFile : public Print {
   explicit operator bool() const { return isOpen(); }
 
   static inline std::vector<size_t> readOffsets;
+  static inline size_t failReadsFrom = SIZE_MAX;
+  static inline int failedReads = 0;
 
  private:
   const std::vector<uint8_t>* data = nullptr;
@@ -83,6 +96,8 @@ class HalStorage {
     fileData = std::move(bytes);
     openCount = 0;
     HalFile::readOffsets.clear();
+    HalFile::failReadsFrom = SIZE_MAX;
+    HalFile::failedReads = 0;
   }
 
   int openCount = 0;

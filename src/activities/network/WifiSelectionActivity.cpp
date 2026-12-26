@@ -1,5 +1,7 @@
 #include "WifiSelectionActivity.h"
 
+#include "util/CompactSort.h"
+
 #include <GfxRenderer.h>
 #include <HalClock.h>
 #include <I18n.h>
@@ -249,7 +251,7 @@ void WifiSelectionActivity::processWifiScanResults() {
   }
 
   // Sort: saved-password networks first, then by signal strength (strongest first)
-  std::sort(networks.begin(), networks.end(), [](const WifiNetworkInfo& a, const WifiNetworkInfo& b) {
+  compact::sort(networks.begin(), networks.end(), [](const WifiNetworkInfo& a, const WifiNetworkInfo& b) {
     if (a.hasSavedPassword != b.hasSavedPassword) {
       return a.hasSavedPassword;
     }
@@ -1042,12 +1044,19 @@ void WifiSelectionActivity::buildPromptDialog(UiScreen& screen) {
 
 void WifiSelectionActivity::renderNetworkList(const Rect* screen, const ThemeMetrics* metrics) {
   renderUi();
-  if (networks.empty() && !mappedInput.hasTouch()) {
-    // Below the centered "no networks" line the app drew. Touch boards get an
-    // on-screen Retry button from the screen builder instead of this hint.
+  if (networks.empty()) {
     const auto height = renderer.getLineHeight(UI_10_FONT_ID);
+    const auto smallHeight = renderer.getLineHeight(SMALL_FONT_ID);
     const auto top = screen->y + (screen->height - height) / 2;
-    UITheme::drawCenteredText(renderer, *screen, SMALL_FONT_ID, top + height + 10, tr(STR_PRESS_OK_SCAN));
+    if (!mappedInput.hasTouch()) {
+      // Below the centered "no networks" line the app drew. Touch boards get an
+      // on-screen Retry button from the screen builder instead of this hint.
+      UITheme::drawCenteredText(renderer, *screen, SMALL_FONT_ID, top + height + 10, tr(STR_PRESS_OK_SCAN));
+      UITheme::drawCenteredText(renderer, *screen, SMALL_FONT_ID, top + height + smallHeight + 18,
+                                tr(STR_WIFI_24GHZ_HINT));
+    } else {
+      UITheme::drawCenteredText(renderer, *screen, SMALL_FONT_ID, top + height + 10, tr(STR_WIFI_24GHZ_HINT));
+    }
   }
 
   GUI.drawHelpText(renderer,
@@ -1077,6 +1086,7 @@ void WifiSelectionActivity::renderConnecting(const Rect* screen, const ThemeMetr
     const char* statusText = autoConnecting ? tr(STR_FINDING_SAVED_WIFI) : tr(STR_SCANNING);
     const Rect statusBounds{statusX, screen->y, statusWidth, screen->height};
     UITheme::drawCenteredWrappedText(renderer, statusBounds, UI_10_FONT_ID, statusText, MAX_STATUS_LINES);
+    UITheme::drawCenteredText(renderer, *screen, SMALL_FONT_ID, top + height + 12, tr(STR_WIFI_24GHZ_HINT));
     if (autoConnecting) {
       const auto labels = mappedInput.mapLabels(tr(STR_CANCEL), tr(STR_SHOW_NETWORKS), "", "");
       GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

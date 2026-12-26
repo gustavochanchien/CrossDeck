@@ -1,4 +1,5 @@
 #include "ClippingStore.h"
+#include "network/WebDavPathUtils.h"
 
 #include <HalStorage.h>
 #include <Logging.h>
@@ -665,6 +666,10 @@ bool ClippingStore::deleteForFilePath(const std::string& filePath, const std::st
 
 bool ClippingStore::moveBook(const std::string& from, const std::string& to) {
   if (from == to) return true;
+  if (webdav::isSubtreePath(from.c_str(), to.c_str())) {
+    LOG_ERR("CLIP", "Refusing to move directory into its own subtree: %s -> %s", from.c_str(), to.c_str());
+    return false;
+  }
   if (Storage.exists(to.c_str())) return false;
   bool directory = false;
   {

@@ -2,7 +2,7 @@ name: CrossDeck CI
 
 on:
   push:
-    branches: [main, scott/rebase-crosspoint]
+    branches: [main, staging, scott/rebase-crosspoint]
   pull_request:
 
 concurrency:
@@ -40,25 +40,70 @@ jobs:
           python3 test/scripts/test_idle_wait_deadline.py
           python3 test/scripts/test_web_settings_streaming.py
           python3 test/scripts/test_button_layout_feature.py
+          python3 test/scripts/test_input_contract.py
+          python3 test/scripts/test_custom_keyboards.py
           python3 test/scripts/test_status_bar_layout.py
           python3 test/scripts/test_sd_persistence_policy.py
+          python3 test/scripts/test_firmware_size_check.py
           python3 test/test_button_remap_release.py
           python3 test/test_side_button_orientation.py
+          python3 test/test_patch_qrcode.py
+          python3 test/test_patch_animatedgif.py
+          python3 test/test_trusted_time.py
+          python3 test/test_release_license.py
+          python3 test/test_confirmation_translations.py
+          python3 test/test_translation_spacing.py
+          python3 test/test_dictionary_setting_name.py
+          python3 test/test_selection_buttons.py
+          python3 test/scripts/test_validate_i18n.py
 
       - name: Run security hardening audit (ASan/UBSan + static invariants)
         run: python3 test/scripts/test_security_hardening.py
 
-      - name: Run streaming WebP decoder & Neko-Lite manga tests (ASan/UBSan)
+      - name: Run audit regression script tests (file safety, images, Free Books, Home, weather)
+        run: |
+          python3 test/scripts/test_bounded_file_list.py
+          python3 test/scripts/test_sd_self_heal.py
+          python3 test/scripts/test_kosync_sidecar.py
+          python3 test/scripts/test_ws_upload_resume.py
+          python3 test/scripts/test_touch_word_guard.py
+          python3 test/scripts/test_file_browser_sort.py
+          python3 test/scripts/test_separate_margins.py
+          python3 test/scripts/test_collapsible_toc.py
+          python3 test/scripts/test_footnote_preview.py
+          python3 test/scripts/test_dictionary_smart_lookup.py
+          python3 test/scripts/test_file_browser_safety.py
+          python3 test/scripts/test_webdav_move_safety.py
+          python3 test/scripts/test_image_edge_cases.py
+          python3 test/scripts/test_free_books.py
+          python3 test/scripts/test_free_books_download.py
+          python3 test/scripts/test_deck_home_file_transfer.py
+          python3 test/scripts/test_weather_opt_in.py
+          # I18nKeys.h is generated (gitignored); the firmware build normally creates it.
+          python3 scripts/gen_i18n.py lib/I18n/translations lib/I18n/
+          python3 test/scripts/test_efficient_mode.py
+
+      - name: Validate translations & built-in UI font glyph coverage
+        run: python3 scripts/validate_i18n.py
+
+      - name: Run streaming WebP, progressive JPEG & Neko-Lite manga tests (ASan/UBSan)
         run: |
           python3 test/scripts/test_webp_decoder.py
+          python3 test/scripts/test_progressive_jpeg_decoder.py
           python3 test/scripts/test_neko_lite.py
+          python3 test/scripts/test_neko_lite_download.py
+          python3 test/scripts/test_usb_serial_transfer.py
 
       - name: Run Companion PWA & Web Flasher tests
         run: |
           python3 firebase/prepare_hosting.py
           node test/scripts/test_companion_anki_weather.mjs
+          node test/scripts/test_companion_sw.mjs
+          node test/scripts/test_companion_uploader.mjs
           node test/scripts/test_web_flasher.mjs
           node test/scripts/test_sd_manager.mjs
+          node test/scripts/test_portal_xss.mjs
+          node test/scripts/test_usb_serial_js.mjs
           python3 scripts/build_flasher_pages.py --out /tmp/crossdeck-flasher-site --offline
 
   unit-tests:
@@ -87,7 +132,19 @@ jobs:
         run: cmake --build build/test
 
       - name: Run tests
-        run: ctest --test-dir build/test --output-on-failure -j
+        run: ctest --test-dir build/test --output-on-failure -LE fuzz -j
+
+      - name: Run ZIP/XTC format fuzzer (ASan/UBSan, fixed seed, 20k cases)
+        timeout-minutes: 5
+        run: ctest --test-dir build/test --output-on-failure -L fuzz
+
+      - name: Upload fuzzer reproducer
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: format-fuzz-reproducer
+          path: build/test/format_fuzz/artifacts/
+          if-no-files-found: ignore
 
   build:
     name: Build Firmware (${{ matrix.env }})
@@ -98,6 +155,10 @@ jobs:
         include:
           - env: default
             asset: crossdeck-x3-x4.bin
+          - env: x4pro
+            asset: crossdeck-x4pro.bin
+          - env: sticky
+            asset: crossdeck-sticky.bin
     steps:
       - uses: actions/checkout@v6
         with:
@@ -141,6 +202,13 @@ jobs:
           set -euo pipefail
           pio run -e ${{ matrix.env }} | tee pio-${{ matrix.env }}.log
 
+      - name: Run host tests that need PlatformIO libraries (ArduinoJson, QRCode)
+        if: matrix.env == 'default'
+        run: |
+          python3 test/scripts/test_saved_data_recovery.py
+          python3 test/scripts/test_backwards_compat.py
+          python3 test/scripts/test_qr_encoding_asan.py
+
       - name: Firmware size summary
         run: |
           set -euo pipefail
@@ -149,7 +217,7 @@ jobs:
           {
             echo "## CrossDeck \`${{ matrix.env }}\` build stats"
             echo "- Binary size: \`${SIZE}\` bytes"
-            grep -E "RAM:\s|Flash:\s" "pio-${{ matrix.env }}.log" | while read -r line; do echo "- ${line}"; done
+            grep -E "Firmware image fits OTA app partition|RAM:\s|Flash:\s" "pio-${{ matrix.env }}.log" | while read -r line; do echo "- ${line}"; done
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload firmware artifact

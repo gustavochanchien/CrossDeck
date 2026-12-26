@@ -3,8 +3,13 @@
 import assert from "node:assert/strict";
 import {
   BACKUP_FORMAT,
+  BACKUP_FORMAT_V1,
+  BACKUP_FORMAT_V2,
+  BrowserFsAdapter,
+  CorruptStoreError,
   CrossDeckSdStore,
   FRONT_BUTTON_PRESETS,
+  MAX_QR_ITEMS,
   MemoryDirectoryAdapter,
   WASM_MAX_BYTES,
   WASM_MAX_KV_BYTES,
@@ -171,4 +176,205 @@ assert.equal(demoSummary.openTodos, 2);
 assert.equal(demoSummary.qrCount, 2);
 assert.equal(demoSummary.ankiDeckCount, 1);
 console.log("PASS: Interactive Demo SD store initialization");
+
+// 8. Audit #78: Corrupt JSON protection (refuse overwrite, preserve raw file, allow opt-in backup)
+{
+  const corruptFs = new MemoryDirectoryAdapter("Corrupt-SD");
+  const corruptStore = new CrossDeckSdStore(corruptFs);
+  await corruptFs.writeText("/.crossink/todos.json", "{ broken json");
+  await corruptFs.writeText("/.crosspoint/settings.json", "{ broken settings");
+
+  const loadedTodos = await corruptStore.loadTodos();
+  assert.equal(loadedTodos.corrupt, true);
+  assert.equal(loadedTodos.items.length, 0);
+  await assert.rejects(() => corruptStore.saveTodos([{ id: "t1", text: "New task", done: false }]), CorruptStoreError);
+  assert.equal(await corruptFs.readText("/.crossink/todos.json"), "{ broken json");
+
+  const loadedSettings2 = await corruptStore.loadSettings();
+  assert.equal(loadedSettings2.corrupt, true);
+  await assert.rejects(() => corruptStore.saveSettings({ uiTheme: 1 }), CorruptStoreError);
+  assert.equal(await corruptFs.readText("/.crosspoint/settings.json"), "{ broken settings");
+
+  // Explicit forceBackupAndReplace preserves .bak copy before writing
+  await corruptStore.saveTodos([{ id: "t1", text: "Recovered", done: false }], { forceBackupAndReplace: true });
+  assert.equal(await corruptFs.readText("/.crossink/todos.json.bak"), "{ broken json");
+  assert.equal((await corruptStore.loadTodos()).items.length, 1);
+}
+console.log("PASS: Corrupt JSON files refuse overwrite and support .bak recovery");
+
+// 9. Audit #78: QR wallet 40-item firmware parity & no silent truncation
+{
+  assert.equal(MAX_QR_ITEMS, 40);
+  const qrFs = new MemoryDirectoryAdapter("QR-SD");
+  const qrStore = new CrossDeckSdStore(qrFs);
+  const fortyItems = Array.from({ length: 40 }, (_, i) => ({
+    id: `qr_${i}`,
+    label: `Pass ${i}`,
+    category: "text",
+    payload: `payload-${i}`,
+    pinned: i === 0,
+  }));
+  await qrStore.saveQrWallet(fortyItems);
+  const loaded40 = await qrStore.loadQrWallet();
+  assert.equal(loaded40.length, 40);
+
+  // Editing an item at 40 keeps all 40
+  loaded40[39].pinned = true;
+  await qrStore.saveQrWallet(loaded40);
+  assert.equal((await qrStore.loadQrWallet()).length, 40);
+
+  // Attempting to add a 41st item rejects instead of silently truncating
+  await assert.rejects(
+    () => qrStore.saveQrWallet([...loaded40, { id: "qr_40", label: "Overflow", category: "text", payload: "x" }]),
+    /40 items/
+  );
+  assert.equal((await qrStore.loadQrWallet()).length, 40);
+}
+console.log("PASS: QR wallet supports 40 items and rejects overflow without truncation");
+
+// 10. Audit #78: Exact dirPath app uninstall & BrowserFsAdapter non-NotFound error propagation
+{
+  const appFs = new MemoryDirectoryAdapter("Apps-SD");
+  const appStore = new CrossDeckSdStore(appFs);
+  await appFs.ensureDir("/.crossink/apps/My App!");
+  await appFs.writeBytes("/.crossink/apps/My App!/app.wasm", validWasm);
+  await appFs.writeText("/.crossink/apps/My App!/app.json", JSON.stringify({ name: "My App" }));
+  await appFs.ensureDir("/.crossink/apps/my_app");
+  await appFs.writeBytes("/.crossink/apps/my_app/app.wasm", validWasm);
+  await appFs.writeText("/.crossink/apps/my_app/app.json", JSON.stringify({ name: "Sanitized Sibling" }));
+
+  const removed = await appStore.uninstallWasmApp("/.crossink/apps/My App!");
+  assert.equal(removed, true);
+  assert.equal(await appFs.exists("/.crossink/apps/My App!"), false);
+  assert.equal(await appFs.exists("/.crossink/apps/my_app"), true);
+
+  const permErr = Object.assign(new Error("Permission revoked"), { name: "NotAllowedError" });
+  const fakeRoot = {
+    name: "Ejected",
+    async getDirectoryHandle() {
+      throw permErr;
+    },
+  };
+  const browserAdapter = new BrowserFsAdapter(fakeRoot);
+  await assert.rejects(() => browserAdapter.readBytes("/.crosspoint/settings.json"), /Permission revoked/);
+}
+console.log("PASS: Exact dirPath uninstall and non-NotFound error propagation");
+
+// 11. Audit #78: opds.json excluded from no-credentials backup & atomic pre-write restore validation
+{
+  const bFs = new MemoryDirectoryAdapter("Backup-SD");
+  const bStore = new CrossDeckSdStore(bFs);
+  await bStore.writeJson("/.crosspoint/settings.json", { uiTheme: 5 });
+  await bStore.writeJson("/.crosspoint/opds.json", { servers: [{ url: "https://opds.example", password: "secret" }] });
+
+  const noCreds = await bStore.exportBackup({ includeCredentials: false });
+  assert.equal(noCreds.files["/.crosspoint/opds.json"], undefined);
+  const withCreds = await bStore.exportBackup({ includeCredentials: true });
+  assert.ok(withCreds.files["/.crosspoint/opds.json"]);
+
+  // Restore with one valid file and one disallowed path must reject BEFORE writing the first file
+  const targetFs = new MemoryDirectoryAdapter("Restore-Target");
+  const targetStore = new CrossDeckSdStore(targetFs);
+  await assert.rejects(
+    () =>
+      targetStore.restoreBackup({
+        format: BACKUP_FORMAT,
+        files: {
+          "/.crosspoint/settings.json": { encoding: "utf8", data: '{"uiTheme":2}' },
+          "/.crosspoint/unlisted_arbitrary.bin": { encoding: "utf8", data: "nope" },
+        },
+        wasmApps: [],
+      }),
+    /unsafe path/
+  );
+  assert.equal(await targetFs.exists("/.crosspoint/settings.json"), false);
+}
+console.log("PASS: opds.json credential exclusion and pre-write restore validation");
+
+// 12. Issue #63: Lossless Backup v2 (bookmarks, clippings, reading_sessions.jsonl, progress.bin,
+//     *.meta.json sidecars, SD plugins w/ token exclusion, category toggles, and v1 compatibility)
+{
+  const v2Fs = new MemoryDirectoryAdapter("Lossless-V2-SD");
+  const v2Store = new CrossDeckSdStore(v2Fs);
+  await v2Store.writeJson("/.crosspoint/settings.json", { uiTheme: 5, fontSize: 16 });
+  await v2Store.writeJson("/.crosspoint/favorites.json", { books: [{ path: "/Books/Dune.epub", title: "Dune" }] });
+  await v2Fs.writeText("/.crosspoint/reading_sessions.jsonl", '{"doc":"0123456789abcdef0123456789abcdef","secs":600}\n');
+  await v2Fs.writeText("/.crosspoint/bookmarks/dune.json", '{"bookmarks":[12,45]}');
+  await v2Fs.writeText("/.crosspoint/clippings/dune.json", '{"clippings":[{"text":"Fear is the mind-killer"}]}');
+  const progressBytes = new Uint8Array([0x03, 0x00, 0x11, 0x00, 0x20, 0x00]);
+  await v2Fs.writeBytes("/.crosspoint/epub_12345/progress.bin", progressBytes);
+  await v2Fs.writeText("/Books/Dune.epub.meta.json", '{"kosync_doc_id":"0123456789abcdef0123456789abcdef"}');
+  await v2Fs.writeText("/.crosspoint/plugins/sync/plugin.lua", "return { name = 'sync' }");
+  await v2Fs.writeText("/.crosspoint/plugins/sync/auth_token.json", '{"token":"top-secret"}');
+  await v2Fs.writeText("/plugins/custom/config.json", '{"enabled":true}');
+  await v2Fs.writeText("/.crosspoint/lcp_passphrases.json", '{"entries":[]}');
+
+  const expNoCreds = await v2Store.exportBackup({ includeCredentials: false });
+  assert.equal(expNoCreds.format, BACKUP_FORMAT_V2);
+  assert.ok(expNoCreds.files["/.crosspoint/favorites.json"]);
+  assert.ok(expNoCreds.files["/.crosspoint/reading_sessions.jsonl"]);
+  assert.ok(expNoCreds.files["/.crosspoint/bookmarks/dune.json"]);
+  assert.ok(expNoCreds.files["/.crosspoint/clippings/dune.json"]);
+  assert.equal(expNoCreds.files["/.crosspoint/epub_12345/progress.bin"]?.encoding, "base64");
+  assert.ok(expNoCreds.files["/Books/Dune.epub.meta.json"]);
+  assert.ok(expNoCreds.files["/.crosspoint/plugins/sync/plugin.lua"]);
+  assert.ok(expNoCreds.files["/plugins/custom/config.json"]);
+  assert.equal(expNoCreds.files["/.crosspoint/plugins/sync/auth_token.json"], undefined);
+  assert.equal(expNoCreds.files["/.crosspoint/lcp_passphrases.json"], undefined);
+
+  const summary = v2Store.inspectBackup(expNoCreds);
+  assert.equal(summary.format, BACKUP_FORMAT_V2);
+  assert.equal(summary.categories.bookmarks, 1);
+  assert.equal(summary.categories.clippings, 1);
+  assert.equal(summary.categories.readingSessions, 1);
+  assert.equal(summary.categories.progress, 1);
+  assert.equal(summary.categories.sidecars, 1);
+  assert.equal(summary.categories.plugins, 2);
+  assert.equal(summary.categories.credentials, 0);
+
+  // Restore onto a fresh FAT32 SD card and verify lossless byte-for-byte round-trip
+  const freshV2Fs = new MemoryDirectoryAdapter("Fresh-V2-SD");
+  const freshV2Store = new CrossDeckSdStore(freshV2Fs);
+  const resV2 = await freshV2Store.restoreBackup(expNoCreds);
+  assert.equal(resV2.format, BACKUP_FORMAT_V2);
+  assert.deepEqual(await freshV2Fs.readBytes("/.crosspoint/epub_12345/progress.bin"), progressBytes);
+  assert.equal(await freshV2Fs.readText("/Books/Dune.epub.meta.json"), '{"kosync_doc_id":"0123456789abcdef0123456789abcdef"}');
+  assert.equal(await freshV2Fs.readText("/.crosspoint/plugins/sync/plugin.lua"), "return { name = 'sync' }");
+  assert.equal(await freshV2Fs.exists("/.crosspoint/plugins/sync/auth_token.json"), false);
+
+  // With includeCredentials: true, plugin token and lcp_passphrases are included
+  const expWithCreds = await v2Store.exportBackup({ includeCredentials: true });
+  assert.ok(expWithCreds.files["/.crosspoint/plugins/sync/auth_token.json"]);
+  assert.ok(expWithCreds.files["/.crosspoint/lcp_passphrases.json"]);
+  assert.equal(v2Store.inspectBackup(expWithCreds).categories.credentials, 2);
+
+  // Category toggles exclude disabled groups
+  const coreOnly = await v2Store.exportBackup({
+    includeCore: true,
+    includeReadingHistory: false,
+    includeProgress: false,
+    includeWasmApps: false,
+    includePlugins: false,
+    includeCredentials: false,
+  });
+  assert.equal(coreOnly.files["/.crosspoint/bookmarks/dune.json"], undefined);
+  assert.equal(coreOnly.files["/.crosspoint/plugins/sync/plugin.lua"], undefined);
+  assert.ok(coreOnly.files["/.crosspoint/settings.json"]);
+
+  // Legacy v1 archives remain 100% restorable
+  const v1Archive = {
+    format: BACKUP_FORMAT_V1,
+    exportedAt: "2026-12-01T00:00:00.000Z",
+    includeCredentials: false,
+    files: { "/.crosspoint/settings.json": { encoding: "utf8", data: '{"uiTheme":1}' } },
+    wasmApps: [],
+  };
+  const v1Fs = new MemoryDirectoryAdapter("V1-Target");
+  const v1Store = new CrossDeckSdStore(v1Fs);
+  const v1Res = await v1Store.restoreBackup(v1Archive);
+  assert.equal(v1Res.format, BACKUP_FORMAT_V1);
+  assert.equal(v1Res.restoredFiles, 1);
+  assert.equal((await v1Store.loadSettings()).data.uiTheme, 1);
+}
+console.log("PASS: Lossless Backup v2 export/restore, token exclusion, toggles, and v1 backward compatibility");
 console.log("ALL CrossDeck SD Manager tests PASSED.");

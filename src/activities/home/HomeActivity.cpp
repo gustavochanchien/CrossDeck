@@ -29,10 +29,11 @@
 #include "fontIds.h"
 #include "network/WeatherSync.h"
 #include "util/BookProgress.h"
+#include "util/EfficientUi.h"
 #include "util/TodoStore.h"
 
 int HomeActivity::getMenuItemCount() const {
-  int count = 4;  // File Browser, Library, File transfer, Settings
+  int count = 5;  // File Browser, Library, Apps, File transfer, Settings
   if (!recentBooks.empty()) {
     count += recentBooks.size();
   }
@@ -76,7 +77,7 @@ void HomeActivity::fillCoverGridFromLibrary() {
   }
   auto& index = reader->index;
   auto& record = reader->record;
-  if (!index.open(library::libraryIndexPath())) {
+  if (library::isLibraryIndexDirty() || !index.open(library::libraryIndexPath())) {
     index.close();
     GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
     library::BuildStats stats;
@@ -109,6 +110,8 @@ static std::vector<std::string> gridCoverFailures;
 static bool gridCoverFailed(const std::string& path) {
   return std::find(gridCoverFailures.begin(), gridCoverFailures.end(), path) != gridCoverFailures.end();
 }
+
+void HomeActivity::clearCoverFailureCache() { gridCoverFailures.clear(); }
 
 void HomeActivity::resolveGridCoverPaths() {
   for (auto& book : recentBooks) {
@@ -214,48 +217,95 @@ bool HomeActivity::loadRecentCovers(int coverHeight) {
       if (showingLoading) GUI.fillPopupProgress(renderer, popupRect, progress * 100 / recentBooks.size());
       continue;
     }
+    if (gridCoverFailed(book.path)) {
+      book.coverBmpPath.clear();
+      progress++;
+      continue;
+    }
+
+    const bool wasEmptyCoverPath = book.coverBmpPath.empty();
+    if (wasEmptyCoverPath) {
+      if (FsHelpers::hasReflowableBookExtension(book.path)) {
+        auto epub = makeUniqueNoThrow<Epub>(book.path, "/.crosspoint");
+        if (epub) book.coverBmpPath = epub->getThumbBmpPath();
+      } else if (FsHelpers::hasXtcExtension(book.path)) {
+        auto xtc = makeUniqueNoThrow<Xtc>(book.path, "/.crosspoint");
+        if (xtc) book.coverBmpPath = xtc->getThumbBmpPath();
+      }
+    }
+
     if (!book.coverBmpPath.empty()) {
       std::string coverPath = UITheme::getCoverThumbPath(book.coverBmpPath, thumbHeight);
-      if (!Storage.exists(coverPath.c_str())) {
+      if (Storage.exists(coverPath.c_str())) {
+        if (wasEmptyCoverPath) {
+          RECENT_BOOKS.updateBook(book.path, book.title, book.author, book.coverBmpPath);
+        }
+      } else {
         // If epub/txt/md, try to load the metadata for title/author and cover
         if (FsHelpers::hasReflowableBookExtension(book.path)) {
-          Epub epub(book.path, "/.crosspoint");
-          // Skip loading css since we only need metadata here
-          const bool cacheLoaded = epub.load(false, true);
+          auto epub = makeUniqueNoThrow<Epub>(book.path, "/.crosspoint");
+          if (epub) {
+            const bool isTextBook = Txt::isTxtOrMd(book.path);
+            const auto companionCover = isTextBook ? Txt::findCompanionCoverImage(book.path) : std::string();
+            if (isTextBook && companionCover.empty()) {
+              gridCoverFailures.push_back(book.path);
+              book.coverBmpPath.clear();
+            } else {
+              // Skip loading css since we only need metadata here
+              const bool cacheLoaded = !isTextBook && epub->load(false, true);
 
-          // Try to generate thumbnail image for Continue Reading card
-          if (!showingLoading) {
-            showingLoading = true;
-            popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+              // Try to generate thumbnail image for Continue Reading card
+              if (!showingLoading) {
+                showingLoading = true;
+                popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
+              }
+              GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
+              bool success = false;
+              if (isTextBook) {
+                epub->setupCacheDir();
+                success = Txt::convertCoverImageToBmp(companionCover, coverPath, thumbHeight);
+              } else {
+                // Without a book cache (e.g. after "Delete Book Cache") there is no cached metadata,
+                // so read the cover location straight from the EPUB.
+                success = cacheLoaded ? epub->generateThumbBmp(thumbHeight)
+                                      : epub->generateThumbBmpFromSource(thumbHeight);
+              }
+              if (success) {
+                if (wasEmptyCoverPath) {
+                  RECENT_BOOKS.updateBook(book.path, book.title, book.author, book.coverBmpPath);
+                }
+              } else {
+                gridCoverFailures.push_back(book.path);
+                book.coverBmpPath.clear();
+              }
+              coverRendered = false;
+              if (!hubHomeUi) requestUpdate();
+            }
           }
-          GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
-          // Without a book cache (e.g. after "Delete Book Cache") there is no cached metadata,
-          // so read the cover location straight from the EPUB.
-          bool success =
-              cacheLoaded ? epub.generateThumbBmp(thumbHeight) : epub.generateThumbBmpFromSource(thumbHeight);
-          if (!success) {
-            RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
-            book.coverBmpPath = "";
-          }
-          coverRendered = false;
-          requestUpdate();
         } else if (FsHelpers::hasXtcExtension(book.path)) {
           // Handle XTC file
-          Xtc xtc(book.path, "/.crosspoint");
-          if (xtc.load()) {
+          auto xtc = makeUniqueNoThrow<Xtc>(book.path, "/.crosspoint");
+          if (xtc && xtc->load()) {
             // Try to generate thumbnail image for Continue Reading card
             if (!showingLoading) {
               showingLoading = true;
               popupRect = GUI.drawPopup(renderer, tr(STR_LOADING_POPUP));
             }
             GUI.fillPopupProgress(renderer, popupRect, 10 + progress * (90 / recentBooks.size()));
-            bool success = xtc.generateThumbBmp(thumbHeight);
-            if (!success) {
-              RECENT_BOOKS.updateBook(book.path, book.title, book.author, "");
-              book.coverBmpPath = "";
+            const bool success = xtc->generateThumbBmp(thumbHeight);
+            if (success) {
+              if (wasEmptyCoverPath) {
+                RECENT_BOOKS.updateBook(book.path, book.title, book.author, book.coverBmpPath);
+              }
+            } else {
+              gridCoverFailures.push_back(book.path);
+              book.coverBmpPath.clear();
             }
             coverRendered = false;
-            requestUpdate();
+            if (!hubHomeUi) requestUpdate();
+          } else {
+            gridCoverFailures.push_back(book.path);
+            book.coverBmpPath.clear();
           }
         }
       }
@@ -295,11 +345,12 @@ void HomeActivity::onEnter() {
     hubEnabledAppCount = static_cast<uint16_t>(apps::AppRegistry::instance().enabledCount());
     hubAnkiSummary = anki::loadSummary();
     hubOpenTodoCount = todo::loadSummary().openCount;
-    weather::WeatherData wd;
-    if (weather::load(wd)) {
-      hubWeather = weather::resolveForData(wd);
-    } else {
-      hubWeather = {};
+    hubWeather = {};
+    if (SETTINGS.weatherEnabled) {
+      weather::WeatherData wd;
+      if (weather::load(wd)) {
+        hubWeather = weather::resolveForData(wd);
+      }
     }
     hubSdTotalBytes = Storage.sdTotalBytes();
     hubSdUsedBytes = 0;  // Avoid 4.7s FAT32 full-card scan blocking Home boot; HubHomeUi shows "<N> GB SD" instantaneously.
@@ -388,7 +439,7 @@ void HomeActivity::loop() {
   if (hubHomeUi) {
     if (!hubWifiSyncTried && firstRenderDone) {
       hubWifiSyncTried = true;
-      if (weather::tryDailyHomeWifiSync(false)) {
+      if (SETTINGS.weatherEnabled && weather::tryDailyHomeWifiSync(false)) {
         weather::WeatherData wd;
         if (weather::load(wd)) {
           hubWeather = weather::resolveForData(wd);
@@ -414,8 +465,8 @@ void HomeActivity::loop() {
         case HubHomeUi::TileAction::Apps:
           activityManager.goToAppDrawer();
           break;
-        case HubHomeUi::TileAction::Hotspot:
-          activityManager.goToHotspot();
+        case HubHomeUi::TileAction::FileTransfer:
+          onFileTransferOpen();
           break;
         case HubHomeUi::TileAction::Files:
           onFileBrowserOpen();
@@ -559,6 +610,9 @@ void HomeActivity::loop() {
       case HomeMenuItem::LIBRARY:
         onLibraryOpen();
         break;
+      case HomeMenuItem::APPS:
+        onAppsOpen();
+        break;
       case HomeMenuItem::PLUGINS:
         onPluginsOpen();
         break;
@@ -690,15 +744,14 @@ void HomeActivity::loop() {
     return;
   }
 
-  const int menuTop = metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset;
   const int renderedMenuCount =
       menuCount - (metrics.homeContinueReadingInMenu ? 0 : static_cast<int>(recentBooks.size()));
   int menuRow = -1;
-  // Row height from the theme, not the metrics table: RoundedRaff draws
-  // font-derived rows and the touch grid must match the visuals exactly.
-  const int menuRowHeight = GUI.getMenuRowHeight(renderer);
-  const auto menuTouch = mappedInput.rowTouch(menuRow, menuTop, menuRowHeight + metrics.menuSpacing, renderedMenuCount,
-                                              0, INT32_MAX, menuRowHeight);
+  // The theme's own row layout, the one drawButtonMenu draws (RoundedRaff's
+  // font-derived rows, rows shrunk to fit), so the touch bands match exactly.
+  const menufit::Rows rows = GUI.menuRows(renderer, listMenuRect(content), renderedMenuCount);
+  const auto menuTouch =
+      mappedInput.rowTouch(menuRow, rows.top, rows.pitch, renderedMenuCount, 0, INT32_MAX, rows.rowHeight);
   if (menuTouch != MappedInputManager::RowTouch::None) {
     const int touchedIndex =
         metrics.homeContinueReadingInMenu ? menuRow : menuRow + static_cast<int>(recentBooks.size());
@@ -723,16 +776,17 @@ void HomeActivity::loop() {
 void HomeActivity::render(RenderLock&&) {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const auto pageWidth = renderer.getScreenWidth();
-  const auto pageHeight = renderer.getScreenHeight();
   // Content columns clear the bezel insets on rounded panels. The header
   // self-insets in drawHeader, so only the cover/menu need it here.
   const Rect content = UITheme::getInstance().getContentArea(renderer);
 
   renderer.clearScreen();
   if (hubHomeUi) {
+    hubHomeUi->computeLayout();
     if (!recentsLoaded && !recentsLoading && !recentBooks.empty()) {
       recentsLoading = true;
       loadRecentCovers(hubHomeUi->heroCoverHeight());
+      hubHomeUi->invalidateCoverCache();
       renderer.clearScreen();
     }
     HubHomeUi::State st;
@@ -743,6 +797,7 @@ void HomeActivity::render(RenderLock&&) {
     st.ankiSummary = hubAnkiSummary;
     st.enabledAppCount = hubEnabledAppCount;
     st.openTodoCount = hubOpenTodoCount;
+    st.weatherEnabled = SETTINGS.weatherEnabled != 0;
     st.weather = hubWeather;
     st.sdTotalBytes = hubSdTotalBytes;
     st.sdUsedBytes = hubSdUsedBytes;
@@ -752,8 +807,7 @@ void HomeActivity::render(RenderLock&&) {
                                                            tr(STR_DIR_UP), tr(STR_DIR_DOWN), tr(STR_DIR_LEFT),
                                                            tr(STR_DIR_RIGHT));
     GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
-    renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH
-                                                                   : HalDisplay::FAST_REFRESH);
+    renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
     firstRenderDone = true;
     return;
   }
@@ -790,8 +844,7 @@ void HomeActivity::render(RenderLock&&) {
         requestUpdate();
       }
     }
-    renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH
-                                                                   : HalDisplay::FAST_REFRESH);
+    renderer.displayBuffer(cleanInitialRefresh && !firstRenderDone ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH);
     firstRenderDone = true;
     return;
   }
@@ -823,14 +876,14 @@ void HomeActivity::render(RenderLock&&) {
                           recentBooks, selectorIndex, coverRendered, coverBufferStored, bufferRestored,
                           std::bind(&HomeActivity::storeCoverBuffer, this), continueReadingProgress);
 
-  // Build menu items dynamically
-  std::vector<const char*> menuItems = {tr(STR_BROWSE_FILES), tr(STR_LIBRARY), tr(STR_FILE_TRANSFER),
+  // Build menu items dynamically (same order as indexToMenuItem)
+  std::vector<const char*> menuItems = {tr(STR_BROWSE_FILES), tr(STR_LIBRARY), tr(STR_APPS), tr(STR_FILE_TRANSFER),
                                         tr(STR_SETTINGS_TITLE)};
-  std::vector<UIIcon> menuIcons = {Folder, Library, Transfer, Settings};
+  std::vector<UIIcon> menuIcons = {Folder, Library, Apps, Transfer, Settings};
 
   if (slotItem() != HomeMenuItem::NONE) {
-    menuItems.insert(menuItems.begin() + 2, hasPlugins ? tr(STR_PLUGINS) : tr(STR_OPDS_BROWSER));
-    menuIcons.insert(menuIcons.begin() + 2, hasPlugins ? Plugins : Book);
+    menuItems.insert(menuItems.begin() + 3, hasPlugins ? tr(STR_PLUGINS) : tr(STR_OPDS_BROWSER));
+    menuIcons.insert(menuIcons.begin() + 3, hasPlugins ? Plugins : Book);
   }
 
   if (metrics.homeContinueReadingInMenu && !recentBooks.empty()) {
@@ -840,11 +893,7 @@ void HomeActivity::render(RenderLock&&) {
   }
 
   GUI.drawButtonMenu(
-      renderer,
-      Rect{content.x, metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset, content.width,
-           pageHeight - (metrics.headerHeight + metrics.homeTopPadding + metrics.verticalSpacing +
-                         metrics.homeMenuTopOffset + metrics.buttonHintsHeight)},
-      static_cast<int>(menuItems.size()),
+      renderer, listMenuRect(content), static_cast<int>(menuItems.size()),
       metrics.homeContinueReadingInMenu ? selectorIndex : selectorIndex - recentBooks.size(),
       [&menuItems](int index) { return std::string(menuItems[index]); },
       [&menuIcons](int index) { return menuIcons[index]; });
@@ -872,6 +921,17 @@ void HomeActivity::onLibraryOpen() { activityManager.goToLibrary(); }
 void HomeActivity::onSettingsOpen() { activityManager.goToSettings(); }
 
 void HomeActivity::onFileTransferOpen() { activityManager.goToFileTransfer(); }
+
+void HomeActivity::onAppsOpen() { activityManager.goToAppDrawer(); }
+
+Rect HomeActivity::listMenuRect(const Rect& content) const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  // A small gap keeps the last row off the button hints when rows are shrunk to fit.
+  constexpr int kGapAboveHints = 4;
+  const int top = metrics.homeTopPadding + metrics.homeCoverTileHeight + metrics.homeMenuTopOffset;
+  const int bottom = renderer.getScreenHeight() - metrics.buttonHintsHeight - kGapAboveHints;
+  return Rect{content.x, top, content.width, std::max(0, bottom - top)};
+}
 
 void HomeActivity::onOpdsBrowserOpen() { activityManager.goToBrowser(); }
 

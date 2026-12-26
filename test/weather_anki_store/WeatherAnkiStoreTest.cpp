@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "network/StatusJson.h"
 #include "util/AnkiStore.h"
 #include "util/BeginnerHanziBitmaps.h"
 #include "util/DailySnippetStore.h"
@@ -24,6 +25,7 @@ class WeatherAnkiStoreTest : public testing::Test {
   void SetUp() override {
     fake_storage::clear();
     SETTINGS.clockUtcOffsetQ = 48;  // UTC+0
+    SETTINGS.weatherEnabled = 1;    // Existing weather tests exercise the opted-in path
     halClock.available = true;
     halClock.year = 2026;
     halClock.month = 12;
@@ -404,6 +406,29 @@ TEST_F(WeatherAnkiStoreTest, SeedsDefaultBeginnerChineseAndSyncsSdFlashcardsFold
   EXPECT_EQ(decks.size(), 1u);
 }
 
+TEST_F(WeatherAnkiStoreTest, AutoFetchRespectsOptInSetting) {
+  EXPECT_FALSE(weather::hasCachedFileOnDisk());
+  weather::WeatherData empty;
+  SETTINGS.weatherEnabled = 0;
+  EXPECT_FALSE(weather::shouldAutoFetchToday(empty));
+
+  weather::WeatherData stale;
+  std::strcpy(stale.location, "Boston");
+  stale.lat = 42.36;
+  stale.lon = -71.06;
+  stale.hasCoords = true;
+  const std::string json = buildOpenMeteoPayload(7);
+  ASSERT_TRUE(weather::parseOpenMeteoJson(json.c_str(), json.size(), "2026-12-07", 1796655600, stale));
+  ASSERT_TRUE(weather::save(stale));
+  EXPECT_TRUE(weather::hasCachedFileOnDisk());
+  halClock.day = 12;  // Next calendar day
+  EXPECT_FALSE(weather::shouldAutoFetchToday(stale));
+
+  SETTINGS.weatherEnabled = 1;
+  EXPECT_TRUE(weather::shouldAutoFetchToday(empty));
+  EXPECT_TRUE(weather::shouldAutoFetchToday(stale));
+}
+
 TEST_F(WeatherAnkiStoreTest, ParsesWeatherAqiUvAndPollen) {
   weather::WeatherData data;
   data.hasCoords = true;
@@ -515,6 +540,223 @@ TEST_F(WeatherAnkiStoreTest, QrWalletAndTodoSyncMerge) {
   EXPECT_NE(qrText.find("[!] Ship Phase 2"), std::string::npos);
   EXPECT_EQ(qrText.find("Buy milk"), std::string::npos);
   EXPECT_EQ(todo::clearCompleted(), 1u);
+}
+
+TEST_F(WeatherAnkiStoreTest, StatusJsonCopiesScopedWeatherAndParsesBackCleanly) {
+  JsonDocument statusDoc;
+  statusDoc["version"] = "2.1.0";
+  statusDoc["ip"] = "192.168.4.1";
+  statusDoc["mode"] = "AP";
+  {
+    const anki::Summary summary = {2, 10, 3, 4, 1, 20, 5, "Beginner Chinese"};
+    statusjson::appendAnki(statusDoc, summary);
+
+    weather::ResolvedWeather rw;
+    std::snprintf(rw.location, sizeof(rw.location), "%s", "Boston, MA");
+    rw.freshness = weather::Freshness::LiveToday;
+    const weather::ResolvedWeather constRw = rw;
+    statusjson::appendWeather(statusDoc, constRw);
+  }
+  // Overwrite stack memory before serializing to expose any dangling pointers.
+  volatile char stackClobber[256];
+  std::memset(const_cast<char*>(stackClobber), '\x01', sizeof(stackClobber));
+  (void)stackClobber[0];
+
+  std::string serialized;
+  serializeJson(statusDoc, serialized);
+
+  JsonDocument parsed;
+  ASSERT_EQ(deserializeJson(parsed, serialized), DeserializationError::Ok) << "Corrupt /api/status JSON: " << serialized;
+  EXPECT_STREQ(parsed["weatherLocation"] | "", "Boston, MA");
+  EXPECT_EQ(parsed["weatherFreshness"] | 0, static_cast<int>(weather::Freshness::LiveToday));
+  EXPECT_EQ(parsed["ankiDecks"] | 0, 2);
+  EXPECT_EQ(parsed["ankiStreak"] | 0, 5);
+}
+
+TEST_F(WeatherAnkiStoreTest, WeatherToJsonCopiesScopedConstWeatherData) {
+  JsonDocument weatherDoc;
+  {
+    weather::WeatherData data;
+    std::snprintf(data.location, sizeof(data.location), "%s", "Tokyo");
+    std::snprintf(data.fetchedDay, sizeof(data.fetchedDay), "%s", "2026-12-13");
+    data.dayCount = 1;
+    std::snprintf(data.days[0].date, sizeof(data.days[0].date), "%s", "2026-12-13");
+    data.days[0].tempHi = 54;
+    data.days[0].tempLo = 41;
+    const weather::WeatherData constData = data;
+    weather::toJson(constData, weatherDoc);
+  }
+  volatile char stackClobber[256];
+  std::memset(const_cast<char*>(stackClobber), '\x02', sizeof(stackClobber));
+  (void)stackClobber[0];
+
+  std::string serialized;
+  serializeJson(weatherDoc, serialized);
+
+  JsonDocument parsed;
+  ASSERT_EQ(deserializeJson(parsed, serialized), DeserializationError::Ok) << "Corrupt weather JSON: " << serialized;
+  EXPECT_STREQ(parsed["location"] | "", "Tokyo");
+  EXPECT_STREQ(parsed["fetchedDay"] | "", "2026-12-13");
+  EXPECT_STREQ(parsed["days"][0]["d"] | "", "2026-12-13");
+}
+
+TEST_F(WeatherAnkiStoreTest, LongCardLinesAndUnparsableLinesSurviveReview) {
+  // Build a ~3 KB UTF-8 CJK card (over the old 1536-byte cap, within the new 4096-byte cap)
+  std::string longCjk;
+  for (int i = 0; i < 480; ++i) longCjk += "漢";  // 1440 UTF-8 bytes
+  std::string longBack;
+  for (int i = 0; i < 480; ++i) longBack += "字";  // 1440 UTF-8 bytes
+
+  const std::string card1 =
+      "{\"id\":1,\"cid\":77001,\"f\":\"Short Q\",\"b\":\"Short A\",\"due\":0,\"ivl\":0,\"ease\":250,\"reps\":0,\"lapses\":0}\n";
+  const std::string card2 =
+      "{\"id\":2,\"cid\":77002,\"f\":\"" + longCjk + "\",\"b\":\"" + longBack +
+      "\",\"due\":0,\"ivl\":0,\"ease\":250,\"reps\":0,\"lapses\":0}\n";
+  ASSERT_GT(card2.size(), 2900u);
+  ASSERT_LT(card2.size(), anki::MAX_CARD_LINE_BYTES);
+
+  // Also include a >4.5 KB raw line and an unparsable raw line directly in the deck file
+  const std::string hugeRaw = "{\"id\":3,\"f\":\"" + std::string(4600, 'x') + "\",\"b\":\"y\"}\n";
+  const std::string badRaw = "{corrupt json line that must not be deleted\n";
+
+  Storage.ensureDirectoryExists("/.crossink");
+  Storage.ensureDirectoryExists(anki::ANKI_DIR);
+  const std::string deckPath = anki::deckFilePath("long_cjk");
+  ASSERT_TRUE(Storage.writeFile(deckPath.c_str(), String((card1 + card2 + hugeRaw + badRaw).c_str())));
+
+  anki::DeckInfo info;
+  size_t skipped = 0;
+  ASSERT_TRUE(anki::recountDeck("long_cjk", "Long CJK", &info, &skipped));
+  EXPECT_EQ(info.total, 2);    // card1 + 3 KB card2 both parse cleanly!
+  EXPECT_EQ(skipped, 2u);      // hugeRaw + badRaw reported as skipped
+
+  std::vector<anki::Card> q;
+  ASSERT_TRUE(anki::loadSessionQueue("long_cjk", q));
+  ASSERT_EQ(q.size(), 2u);
+  EXPECT_EQ(q[1].front, longCjk);
+
+  // Batch-review card 1 twice (Again then Good) in a single atomic rewrite
+  const int32_t today = anki::currentEpochDay();
+  const anki::Card againCard = anki::computeNextSchedule(q[0], anki::Rating::Again, today);
+  const anki::Card goodCard = anki::computeNextSchedule(againCard, anki::Rating::Good, today);
+  std::vector<anki::ReviewUpdate> batch = {
+      anki::ReviewUpdate{againCard, anki::Rating::Again},
+      anki::ReviewUpdate{goodCard, anki::Rating::Good},
+  };
+  ASSERT_TRUE(anki::recordReviews("long_cjk", "Long CJK", batch));
+
+  // Verify the 3 KB card, the >4.5 KB line, AND the unparsable line all survived intact!
+  std::string rawAfter;
+  ASSERT_TRUE(Storage.readFileToString("TEST", deckPath.c_str(), 16384, rawAfter));
+  EXPECT_NE(rawAfter.find(longCjk), std::string::npos);
+  EXPECT_NE(rawAfter.find(longBack), std::string::npos);
+  EXPECT_NE(rawAfter.find(std::string(4600, 'x')), std::string::npos);
+  EXPECT_NE(rawAfter.find("{corrupt json line that must not be deleted"), std::string::npos);
+
+  // Verify card 2 is still counted & loadable, and stats recorded both reviews
+  ASSERT_TRUE(anki::recountDeck("long_cjk", "Long CJK", &info, &skipped));
+  EXPECT_EQ(info.total, 2);
+  EXPECT_EQ(info.newCount, 1);  // card 1 scheduled for tomorrow, card 2 still new
+  EXPECT_EQ(skipped, 2u);
+
+  anki::Stats st;
+  ASSERT_TRUE(anki::loadStats(st));
+  EXPECT_EQ(st.doneToday, 2);
+  EXPECT_EQ(st.totalReviews, 2u);
+}
+
+TEST_F(WeatherAnkiStoreTest, ChunkedUploadIsAtomicAndEnforcesLimits) {
+  const std::string v1 =
+      "{\"id\":1,\"f\":\"Old Q1\",\"b\":\"Old A1\",\"due\":0,\"ivl\":0,\"ease\":250,\"reps\":0,\"lapses\":0}\n"
+      "{\"id\":2,\"f\":\"Old Q2\",\"b\":\"Old A2\",\"due\":0,\"ivl\":0,\"ease\":250,\"reps\":0,\"lapses\":0}\n";
+  anki::DeckInfo info;
+  ASSERT_EQ(anki::uploadDeckChunk("atomic_deck", "Atomic Deck", v1, false, true, &info),
+            anki::ChunkUploadResult::Ok);
+  EXPECT_EQ(info.total, 2);
+
+  // Start a multi-chunk replacement; second chunk never arrives!
+  const std::string v2Chunk0 =
+      "{\"id\":1,\"f\":\"New Q1\",\"b\":\"New A1\",\"due\":0,\"ivl\":0,\"ease\":250,\"reps\":0,\"lapses\":0}\n";
+  ASSERT_EQ(anki::uploadDeckChunk("atomic_deck", "Atomic Deck", v2Chunk0, false, false, nullptr),
+            anki::ChunkUploadResult::Ok);
+
+  // Live deck MUST still contain v1 untouched!
+  std::vector<anki::Card> q;
+  ASSERT_TRUE(anki::loadSessionQueue("atomic_deck", q));
+  ASSERT_EQ(q.size(), 2u);
+  EXPECT_EQ(q[0].front, "Old Q1");
+  EXPECT_EQ(q[1].front, "Old Q2");
+
+  // Over-long card line is rejected and leaves v1 untouched
+  const std::string tooLongLine = "{\"id\":1,\"f\":\"" + std::string(anki::MAX_CARD_LINE_BYTES + 16, 'a') + "\",\"b\":\"b\"}\n";
+  EXPECT_EQ(anki::uploadDeckChunk("atomic_deck", "Atomic Deck", tooLongLine, true, true, nullptr),
+            anki::ChunkUploadResult::LineTooLong);
+  EXPECT_FALSE(Storage.exists(anki::deckPartFilePath("atomic_deck").c_str()));
+
+  // Overflowing 512 KB on a later chunk returns DeckTooLarge, removes .part, and leaves v1 untouched
+  std::string bigChunk(60000, ' ');
+  bigChunk.clear();
+  while (bigChunk.size() < 55000) {
+    bigChunk += "{\"id\":9,\"f\":\"pad\",\"b\":\"0123456789abcdef0123456789abcdef\"}\n";
+  }
+  ASSERT_EQ(anki::uploadDeckChunk("atomic_deck", "Atomic Deck", bigChunk, false, false, nullptr),
+            anki::ChunkUploadResult::Ok);
+  anki::ChunkUploadResult overflowRes = anki::ChunkUploadResult::Ok;
+  for (int i = 0; i < 12 && overflowRes == anki::ChunkUploadResult::Ok; ++i) {
+    overflowRes = anki::uploadDeckChunk("atomic_deck", "Atomic Deck", bigChunk, true, false, nullptr);
+  }
+  EXPECT_EQ(overflowRes, anki::ChunkUploadResult::DeckTooLarge);
+  EXPECT_FALSE(Storage.exists(anki::deckPartFilePath("atomic_deck").c_str()));
+
+  q.clear();
+  ASSERT_TRUE(anki::loadSessionQueue("atomic_deck", q));
+  ASSERT_EQ(q.size(), 2u);
+  EXPECT_EQ(q[0].front, "Old Q1");
+
+  // Valid 2-chunk upload atomically replaces v1 on finalize=true
+  const std::string v2Chunk1 =
+      "{\"id\":2,\"f\":\"New Q2\",\"b\":\"New A2\",\"due\":0,\"ivl\":0,\"ease\":250,\"reps\":0,\"lapses\":0}\n"
+      "{\"id\":3,\"f\":\"New Q3\",\"b\":\"New A3\",\"due\":0,\"ivl\":0,\"ease\":250,\"reps\":0,\"lapses\":0}\n";
+  ASSERT_EQ(anki::uploadDeckChunk("atomic_deck", "Atomic Deck", v2Chunk0, false, false, nullptr),
+            anki::ChunkUploadResult::Ok);
+  ASSERT_EQ(anki::uploadDeckChunk("atomic_deck", "Atomic Deck", v2Chunk1, true, true, &info),
+            anki::ChunkUploadResult::Ok);
+  EXPECT_EQ(info.total, 3);
+  EXPECT_FALSE(Storage.exists(anki::deckPartFilePath("atomic_deck").c_str()));
+
+  q.clear();
+  ASSERT_TRUE(anki::loadSessionQueue("atomic_deck", q));
+  ASSERT_EQ(q.size(), 3u);
+  EXPECT_EQ(q[0].front, "New Q1");
+  EXPECT_EQ(q[2].front, "New Q3");
+}
+
+TEST_F(WeatherAnkiStoreTest, NonLatinAndLongDeckIdsAreUniqueAndIdempotent) {
+  const std::string jp = anki::sanitizeDeckId("日本語::語彙");
+  const std::string ru = anki::sanitizeDeckId("Русский язык");
+  const std::string long1 = anki::sanitizeDeckId("Medical_Terminology_Chapter_01_Anatomy");
+  const std::string long2 = anki::sanitizeDeckId("Medical_Terminology_Chapter_01_Physiology");
+
+  EXPECT_NE(jp, "deck");
+  EXPECT_NE(ru, "deck");
+  EXPECT_NE(jp, ru);
+  EXPECT_NE(long1, long2);
+  EXPECT_LE(jp.size(), 32u);
+  EXPECT_LE(ru.size(), 32u);
+  EXPECT_LE(long1.size(), 32u);
+  EXPECT_LE(long2.size(), 32u);
+
+  // Exact bit-for-bit parity with companion-app/anki-tools.js sanitizeDeckId()
+  EXPECT_EQ(jp, "deck_9fa0329e");
+  EXPECT_EQ(ru, "deck_a7aacf5b");
+  EXPECT_EQ(anki::sanitizeDeckId("JLPT::日本語::N5"), "jlpt_n5_ffaacda8");
+  EXPECT_EQ(long1, "medical_terminology_cha_141843da");
+
+  // Re-sanitizing an already generated ID must be 100% idempotent
+  EXPECT_EQ(anki::sanitizeDeckId(jp), jp);
+  EXPECT_EQ(anki::sanitizeDeckId(ru), ru);
+  EXPECT_EQ(anki::sanitizeDeckId(long1), long1);
+  EXPECT_EQ(anki::sanitizeDeckId(long2), long2);
 }
 
 }  // namespace

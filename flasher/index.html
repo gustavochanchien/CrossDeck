@@ -3,8 +3,40 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CrossDeck Web Studio — Flasher &amp; SD Manager</title>
-  <meta name="description" content="Flash CrossDeck over USB-C and manage microSD apps, KV data, button layouts, flashcards, to-dos, books, and portable backups locally in your browser." />
+  <title>CrossDeck Web Studio — Xteink &amp; ESP32 E-Ink OS Flasher &amp; SD Manager</title>
+  <meta name="description" content="Flash CrossDeck — the open-source pocket E-Ink OS for Xteink X3, X4, and ESP32 e-readers — over USB-C and manage microSD WASM apps, Anki flashcards, button layouts, books, and portable backups locally in your browser." />
+  <meta name="author" content="Gustavo Chanchien" />
+  <link rel="canonical" href="https://gustavochanchien.github.io/CrossDeck/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="CrossDeck" />
+  <meta property="og:title" content="CrossDeck Web Studio — Xteink &amp; ESP32 E-Ink OS Flasher &amp; SD Manager" />
+  <meta property="og:description" content="Open-source pocket E-Ink OS for Xteink &amp; ESP32 e-readers. Flash firmware over USB-C and manage WASM apps, Anki flashcards, and microSD data locally in your browser." />
+  <meta property="og:url" content="https://gustavochanchien.github.io/CrossDeck/" />
+  <meta property="og:image" content="https://gustavochanchien.github.io/CrossDeck/icon-512.png" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="CrossDeck Web Studio — Xteink &amp; ESP32 E-Ink OS" />
+  <meta name="twitter:description" content="Flash CrossDeck over USB-C and manage microSD WASM apps, Anki flashcards, button layouts, and books for Xteink &amp; ESP32 e-readers." />
+  <meta name="twitter:image" content="https://gustavochanchien.github.io/CrossDeck/icon-512.png" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "CrossDeck",
+    "alternateName": "CrossDeck Pocket E-Ink OS",
+    "applicationCategory": "UtilitiesApplication",
+    "operatingSystem": "ESP32-C3, ESP32-S3, Web",
+    "url": "https://gustavochanchien.github.io/CrossDeck/",
+    "codeRepository": "https://github.com/gustavochanchien/CrossDeck",
+    "license": "https://opensource.org/licenses/MIT",
+    "description": "Open-source pocket E-Ink OS and WebSerial Flasher for Xteink X3, Xteink X4, and ESP32 e-readers featuring EPUB reading, native Anki flashcards, a 14-day weather dashboard, sandboxed WebAssembly apps, ESP-NOW P2P games, and an offline Companion PWA.",
+    "author": {
+      "@type": "Person",
+      "name": "Gustavo Chanchien",
+      "url": "https://gustavochanchien.github.io/",
+      "sameAs": "https://github.com/gustavochanchien"
+    }
+  }
+  </script>
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="stylesheet" href="./style.css" />
 </head>
@@ -246,24 +278,43 @@
     <div id="workspaceManager" class="manager-shell hidden">
       <div id="fsApiWarning" class="notice warn hidden" role="alert">
         <div>
-          <strong>Direct SD folder access requires Chrome, Edge, or Brave on desktop.</strong>
-          You can still explore the interface with <strong>Try Demo SD</strong>, or use your reader's wireless <strong>CrossDeck-Hub</strong> hotspot.
+          <strong>USB-C transfer and direct SD folder access require Chrome, Edge, or Brave on desktop.</strong>
+          You can still explore with <strong>Try Demo SD</strong>, use <code>scripts/crossdeck_usb_mount.py</code> over USB-C, or use your reader's wireless <strong>CrossDeck-XXXX</strong> hotspot.
         </div>
       </div>
+
+      <!-- Transfer Progress Bar & Status Banner (visible in both onboarding and connected views) -->
+      <div id="sdProgressWrap" class="progress-wrap sd-progress hidden" aria-live="polite">
+        <div class="progress-meta">
+          <span id="sdProgressLabel">Transferring…</span>
+          <span id="sdProgressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="sdProgressFill" class="progress-fill"></div>
+        </div>
+      </div>
+
+      <div id="sdBanner" class="notice hidden" role="status"></div>
 
       <!-- Empty / Onboarding State (Shown when no SD card is open) -->
       <section id="sdEmptyPrompt" class="empty-stage">
         <img class="empty-icon" src="./icon.svg" alt="" aria-hidden="true" />
-        <h1>Open your CrossDeck microSD card</h1>
+        <h1>Manage your CrossDeck reader over USB-C or SD</h1>
         <p class="empty-copy">
-          Manage WASM apps, KV data, button layouts, Hub data, books, and portable backups right in your browser.
-          Everything runs locally — nothing is ever uploaded.
+          Plug in your Xteink X3 / X4 over USB-C (no SD ejection needed) or open a microSD folder to drag-and-drop
+          books, folders, WASM apps, settings, Hub data, and backups locally in your browser.
         </p>
         <div class="empty-actions">
-          <button id="sdOpenHeroBtn" class="btn btn-primary" type="button">Open SD Card Folder</button>
-          <button id="sdDemoHeroBtn" class="btn" type="button">Try Demo SD</button>
+          <button id="sdUsbHeroBtn" class="btn btn-primary" type="button">Connect via USB-C</button>
+          <button id="sdOpenHeroBtn" class="btn" type="button">Open SD Card Folder</button>
+          <button id="sdDemoHeroBtn" class="btn btn-ghost" type="button">Try Demo SD</button>
         </div>
+        <p class="empty-subhint">
+          On Xteink X3 / X4, open <strong>File Transfer &rarr; USB Transfer</strong> and connect a USB-C <strong>data</strong> cable
+          (ESP32-S3 USB Drive devices can use <strong>Open SD Card Folder</strong>).
+        </p>
         <div class="empty-status">
+          <span id="usbSupportPill" class="status-chip">Checking USB-C…</span>
           <span id="fsSupportPill" class="status-chip">Checking SD Access…</span>
         </div>
         <div class="empty-pillars">
@@ -293,18 +344,17 @@
           <div class="sd-source">
             <span id="sdConnDot" class="dot connected"></span>
             <strong id="sdConnHeadline">SD Card Connected</strong>
+            <span id="sdUsbBadge" class="tag accent hidden">USB-C</span>
             <span id="sdDemoBadge" class="tag accent hidden">Demo</span>
             <span id="sdConnDetail" class="sd-sub-inline"></span>
           </div>
           <div class="action-group">
+            <button id="sdUsbBtn" class="btn btn-sm btn-ghost" type="button">Connect USB-C</button>
             <button id="sdOpenBtn" class="btn btn-sm btn-ghost" type="button">Switch Folder</button>
             <button id="sdRefreshBtn" class="btn btn-sm btn-ghost" type="button">Refresh</button>
             <button id="sdCloseBtn" class="btn btn-sm btn-ghost" type="button">Close</button>
           </div>
         </div>
-
-        <!-- Dismissible Feedback Banner -->
-        <div id="sdBanner" class="notice hidden" role="status"></div>
 
         <!-- Sidebar + Focused Content Split -->
         <div class="sd-layout">
@@ -647,14 +697,20 @@
             <section id="sdPanel_files" class="pane hidden">
               <div class="pane-head">
                 <div>
-                  <h2>Books</h2>
-                  <p>EPUB, XTC/XTCH, TXT, and Markdown files ready to read.</p>
+                  <h2>Books &amp; Manga</h2>
+                  <p>Drag and drop EPUB, XTC/XTCH, TXT, FB2, or entire book/series folders into <code>/Books/</code>.</p>
                 </div>
                 <div class="action-group">
                   <span class="path-tag">/Books/</span>
-                  <label class="btn btn-sm btn-primary" for="booksUploadInput">+ Add Books</label>
-                  <input id="booksUploadInput" class="hidden" type="file" multiple accept=".epub,.xtc,.xtch,.txt,.md" />
+                  <label class="btn btn-sm btn-primary" for="booksUploadInput">+ Add Files</label>
+                  <input id="booksUploadInput" class="hidden" type="file" multiple accept=".epub,.xtc,.xtch,.txt,.md,.fb2,.bmp,.png,.jpg,.jpeg" />
+                  <label class="btn btn-sm" for="booksFolderInput">+ Add Folder</label>
+                  <input id="booksFolderInput" class="hidden" type="file" webkitdirectory directory multiple />
                 </div>
+              </div>
+              <div id="booksDropzone" class="dropzone sd-dropzone" tabindex="0" role="button" aria-label="Drop books or folders to copy to /Books/">
+                <strong>Drop books or folders here</strong>
+                <span>Supports multiple files and nested folders &middot; atomic CRC32 writes over USB-C</span>
               </div>
               <div id="booksFilesList" class="flat-list"></div>
 
@@ -693,14 +749,36 @@
             <section id="sdPanel_system" class="pane hidden">
               <div class="pane-head">
                 <div>
-                  <h2>Portable SD Backup</h2>
-                  <p>Export settings, button layouts, WASM apps + KV data, to-dos, QR wallet, and Anki decks into one JSON file.</p>
+                  <h2>Portable SD Backup (v2)</h2>
+                  <p>Losslessly export settings, bookmarks, clippings, reading sessions, per-book progress, SD plugins, WASM apps + KV data, and Hub stores into one portable JSON archive (backward-compatible with v1).</p>
                 </div>
               </div>
-              <label class="check-row" style="margin-bottom: 14px;">
-                <input id="backupIncludeCreds" type="checkbox" />
-                <span>Include Wi-Fi, KOReader &amp; OPDS token files (off by default)</span>
-              </label>
+              <div style="display: grid; gap: 6px; margin-bottom: 14px;">
+                <label class="check-row">
+                  <input id="backupIncludeCore" type="checkbox" checked />
+                  <span>Core Settings, Favorites, Recents, Hub &amp; Anki Data</span>
+                </label>
+                <label class="check-row">
+                  <input id="backupIncludeHistory" type="checkbox" checked />
+                  <span>Bookmarks, Clippings &amp; Reading Sessions (<code>/.crosspoint/bookmarks</code>, <code>clippings</code>, <code>reading_sessions.jsonl</code>)</span>
+                </label>
+                <label class="check-row">
+                  <input id="backupIncludeProgress" type="checkbox" checked />
+                  <span>Per-Book Progress &amp; Sidecars (<code>progress.bin</code>, <code>*.meta.json</code>)</span>
+                </label>
+                <label class="check-row">
+                  <input id="backupIncludeWasm" type="checkbox" checked />
+                  <span>WASM Apps &amp; KV Data (<code>/.crossink/apps</code>)</span>
+                </label>
+                <label class="check-row">
+                  <input id="backupIncludePlugins" type="checkbox" checked />
+                  <span>CrossPoint SD Plugins (<code>/.crosspoint/plugins</code>, <code>/plugins</code>; auth tokens excluded unless credentials checked)</span>
+                </label>
+                <label class="check-row">
+                  <input id="backupIncludeCreds" type="checkbox" />
+                  <span>Include Wi-Fi, KOReader, OPDS, LCP &amp; plugin token credentials (off by default)</span>
+                </label>
+              </div>
               <div class="action-group">
                 <button id="exportBackupBtn" class="btn btn-primary" type="button">Export Backup (.json)</button>
                 <label class="btn" for="restoreBackupJsonInput">Restore Backup (.json)</label>

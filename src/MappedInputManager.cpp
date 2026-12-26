@@ -115,7 +115,7 @@ void MappedInputManager::update(const bool deferHomeButtonAction) const {
     }
   }
   if (deferHomeButtonAction) {
-    deferredPowerSleepFrame = deferredPowerSleepFrame || powerSleepFrame;
+    deferredPowerSleepFrame = deferredPowerSleepFrame || powerSleepFrame || powerButtonInput.shouldSleep();
   } else {
     powerSleepFrame = powerSleepFrame || deferredPowerSleepFrame;
     deferredPowerSleepFrame = false;
@@ -514,6 +514,17 @@ bool MappedInputManager::wasLongPressed(const Button button, const unsigned long
     HalHaptics::longPress(SETTINGS.vibration == CrossPointSettings::VIBRATION_TOUCH_PAGE, SETTINGS.hapticIntensity);
   }
   return true;
+}
+
+void MappedInputManager::quarantineHeldButtons() const {
+  // Physical keys only: Power has its own click classifier, and the Screen*
+  // values are orientation aliases of these.
+  static constexpr Button kGuarded[] = {Button::Back,     Button::Confirm,     Button::Left,    Button::Right,
+                                        Button::Up,       Button::Down,        Button::PageBack, Button::PageForward,
+                                        Button::NavNext,  Button::NavPrevious};
+  for (const Button button : kGuarded) {
+    if (mapButton(button, &HalGPIO::isPressed)) suppressNextRelease(button);
+  }
 }
 
 void MappedInputManager::suppressNextRelease(const Button button) const {

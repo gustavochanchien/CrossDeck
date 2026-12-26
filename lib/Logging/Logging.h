@@ -40,6 +40,10 @@ static HardwareSerial& logSerial = Serial;
 #endif
 
 void logPrintf(const char* level, const char* origin, const char* format, ...);
+// Temporarily suppress serial/ROM log output while binary USB-Serial file
+// transfer owns the CDC port. Entries still go to the RTC crash ring buffer.
+void setSerialLogSuspended(bool suspended);
+bool isSerialLogSuspended();
 
 #ifdef ENABLE_SERIAL_LOG
 #if LOG_LEVEL >= 0

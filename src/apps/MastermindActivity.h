@@ -57,8 +57,7 @@ class MastermindActivity final : public Activity {
   bool gotPeerSecret = false;
   mastermind::Code peerSecret = {0, 0, 0, 0};
   int peerGuesses = 0;
-  uint8_t peerResult = 0;  // 0=playing, 1=won, 2=lost
-
+  uint8_t peerResult = 0;  // 0=playing, 1=won, 2=lost, 3=disconnected
   bool dirty = true;
 };
 

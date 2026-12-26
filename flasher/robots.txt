@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://gustavochanchien.github.io/CrossDeck/sitemap.xml

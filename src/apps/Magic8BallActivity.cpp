@@ -72,15 +72,15 @@ void Magic8BallActivity::triggerShake() {
 }
 
 void Magic8BallActivity::loop() {
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-    finishAfterBackPress();
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    finish();
     return;
   }
 
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
   const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
 
-  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm) || mappedInput.wasPressed(navRight)) {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasPressed(navRight)) {
     triggerShake();
     return;
   }

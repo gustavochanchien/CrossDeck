@@ -4,9 +4,10 @@
 #include <cmath>
 #include <string>
 
+#include "apps/BenchmarkSuite.h"
 #include "apps/CalcEngine.h"
-#include "apps/FluidEngine.h"
 #include "apps/GridNav.h"
+#include "apps/ListScrollHelper.h"
 #include "apps/MinesweeperGame.h"
 #include "util/StarterZ3Story.h"
 #include "util/ZMachine.h"
@@ -121,6 +122,8 @@ TEST(ZMachineTest, StarterDontPanicFullPlaythroughAndSaveRestore) {
   ASSERT_EQ(vm.stepUntilInput(), zmachine::RunState::WaitingLine) << vm.errorMessage();
   std::string out = vm.outputBuffer();
   EXPECT_NE(out.find("DON'T PANIC"), std::string::npos) << out;
+  EXPECT_NE(out.find("CrossDeck Z-Machine v3"), std::string::npos) << out;
+  EXPECT_EQ(out.find("CrossInk"), std::string::npos) << out;
   EXPECT_NE(out.find("pitch dark"), std::string::npos) << out;
   vm.clearOutputBuffer();
 
@@ -180,6 +183,86 @@ TEST(ZMachineTest, StarterDontPanicFullPlaythroughAndSaveRestore) {
   EXPECT_EQ(vm2.readStatusBar().location, "Dark Bedroom");
 }
 
+namespace {
+
+std::vector<uint8_t> makeMinimalZ3Story(const std::vector<uint8_t>& code) {
+  constexpr uint16_t kCodeAddr = 0x0080;
+  std::vector<uint8_t> story(kCodeAddr + code.size(), 0);
+  story[0x00] = 3;  // Version 3
+  // High memory & static memory start at kCodeAddr
+  story[0x04] = static_cast<uint8_t>(kCodeAddr >> 8);
+  story[0x05] = static_cast<uint8_t>(kCodeAddr & 0xFF);
+  story[0x06] = static_cast<uint8_t>(kCodeAddr >> 8);  // Initial PC
+  story[0x07] = static_cast<uint8_t>(kCodeAddr & 0xFF);
+  story[0x0C] = 0x00;  // Globals at 0x0040
+  story[0x0D] = 0x40;
+  story[0x0E] = static_cast<uint8_t>(kCodeAddr >> 8);
+  story[0x0F] = static_cast<uint8_t>(kCodeAddr & 0xFF);
+  for (size_t i = 0; i < code.size(); ++i) story[kCodeAddr + i] = code[i];
+  return story;
+}
+
+}  // namespace
+
+TEST(ZMachineTest, TruncatedUnterminatedZStringDoesNotHangOrOom) {
+  // 0OP opcode 2 (print = 0xB2) followed by Z-string words WITHOUT the 0x8000 end bit, truncated at EOF.
+  std::vector<uint8_t> code = {0xB2, 0x19, 0xA6, 0x19, 0xA6};
+  const auto story = makeMinimalZ3Story(code);
+
+  zmachine::ZMachine vm;
+  ASSERT_TRUE(vm.loadFromMemory(story.data(), story.size()));
+  const auto st = vm.stepUntilInput(5000);
+  EXPECT_EQ(st, zmachine::RunState::Error);
+  EXPECT_LE(vm.outputBuffer().size(), 16u * 1024u);
+}
+
+TEST(ZMachineTest, PrintTableMassiveDimensionsAreBounded) {
+  // VAR opcode 30 (print_table = 0xFE), types: large, large, large, omitted = 0b00_00_00_11 = 0x03
+  // addr = 0x0000, w = 65535, h = 65535, followed by quit (0xBA).
+  std::vector<uint8_t> code = {0xFE, 0x03, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xBA};
+  const auto story = makeMinimalZ3Story(code);
+
+  zmachine::ZMachine vm;
+  ASSERT_TRUE(vm.loadFromMemory(story.data(), story.size()));
+  const auto st = vm.stepUntilInput(5000);
+  EXPECT_EQ(st, zmachine::RunState::Halted);
+  EXPECT_LE(vm.outputBuffer().size(), 16u * 1024u);
+}
+
+TEST(ZMachineTest, LongRunningTurnCompletesAcrossMultipleSlices) {
+  // Loop 30,000 times using global 0 (var 0x10):
+  //   dec_chk (2OP opcode 4, small+small = 0x04): var=0x10, value=0x00, branch-if-less to quit (+4)
+  //   jump (1OP opcode 12, large = 0x8C): offset -5 (0xFFFB) back to dec_chk
+  //   quit (0OP opcode 10 = 0xBA)
+  // First store 30000 (0x7530) into global 0: store (2OP opcode 13, small+large = 0x2D? Use 2OP var form 0xCD:
+  // types small(01), large(00), omitted(11), omitted(11) = 0x4F, var=0x10, val=0x7530)
+  std::vector<uint8_t> code = {
+      0xCD, 0x4F, 0x10, 0x75, 0x30,  // store global0, 30000 (offset 0..4)
+      0x04, 0x10, 0x00, 0xC5,        // dec_chk global0, 0 -> if < 0 branch +5 (to offset 12 = quit) (offset 5..8)
+      0x8C, 0xFF, 0xFA,              // jump -6 (from PC=12: 12 - 6 - 2? wait: PC after op is 12, 12 + (-5) - 2 = 5)
+      0xBA,                          // quit (offset 12)
+  };
+  // Check jump math: at offset 9, op=0x8C, operand=2 bytes -> pc becomes 12.
+  // Target = 12 + offset - 2 = 5 => offset = -5 = 0xFFFB.
+  code[10] = 0xFF;
+  code[11] = 0xFB;
+  // Check branch math: at offset 5, dec_chk (0x04, 0x10, 0x00, 0xC5) -> pc becomes 9.
+  // 0xC5 => branch on true, 1-byte offset = 5 => target = 9 + 5 - 2 = 12 (quit)!
+  const auto story = makeMinimalZ3Story(code);
+
+  zmachine::ZMachine vm;
+  ASSERT_TRUE(vm.loadFromMemory(story.data(), story.size()));
+  // Single 5,000-step slice must pause cleanly in Running state (not abandoned!)
+  EXPECT_EQ(vm.stepUntilInput(5000), zmachine::RunState::Running);
+  int slices = 1;
+  while (vm.state() == zmachine::RunState::Running && slices < 30) {
+    vm.stepUntilInput(5000);
+    ++slices;
+  }
+  EXPECT_EQ(vm.state(), zmachine::RunState::Halted);
+  EXPECT_GT(slices, 10);
+}
+
 TEST(GridNavTest, WrapsRowsOnLeftRightAndColumnsOnUpDown) {
   int c = 3, r = 0;  // top-right of 4x3 grid
   apps::GridNav::stepRight(c, r, 4, 3);
@@ -217,75 +300,129 @@ TEST(GridNavTest, WrapsRowsOnLeftRightAndColumnsOnUpDown) {
   EXPECT_EQ(r, 2);
 }
 
-TEST(FluidEngineTest, FixedPoint400ParticlesSettleAndStayInBounds) {
-  fluid::FluidEngine eng;
-  eng.configure(440, 500, 400, 3);
-  eng.resetParticles();
-  ASSERT_EQ(eng.count(), 400);
+TEST(ListScrollHelperTest, PagedScrollReportsOverflowAboveBelowAndThumbBounds) {
+  // Fits on a single page -> no overflow indicator
+  const auto fits = apps::computePagedScrollMetrics(8, 2, 12, 100, 500);
+  EXPECT_FALSE(fits.overflows);
+  EXPECT_EQ(fits.startIdx, 0);
+  EXPECT_EQ(fits.visibleCount, 8);
+  EXPECT_EQ(fits.hiddenAbove, 0);
+  EXPECT_EQ(fits.hiddenBelow, 0);
+  EXPECT_EQ(fits.curPage, 1);
+  EXPECT_EQ(fits.numPages, 1);
 
-  long initialSumY = 0;
-  for (int i = 0; i < eng.count(); ++i) initialSumY += eng.particlePxY(i);
+  // Page 1 of 2 (15 items, 12 per page): 3 more below, thumb starts at trackTop
+  const auto p1 = apps::computePagedScrollMetrics(15, 0, 12, 100, 600);
+  EXPECT_TRUE(p1.overflows);
+  EXPECT_EQ(p1.startIdx, 0);
+  EXPECT_EQ(p1.visibleCount, 12);
+  EXPECT_EQ(p1.hiddenAbove, 0);
+  EXPECT_EQ(p1.hiddenBelow, 3);
+  EXPECT_EQ(p1.curPage, 1);
+  EXPECT_EQ(p1.numPages, 2);
+  EXPECT_EQ(p1.thumbY, 100);
+  EXPECT_EQ(p1.thumbH, 480);  // 12/15 of 600
 
-  // Simulate 30 substeps under downward gravity with central baffle
-  for (int s = 0; s < 30; ++s) {
-    eng.step(0, 256, true);
-  }
+  // Page 2 of 2: 12 above, 0 below, thumb sits flush at track bottom
+  const auto p2 = apps::computePagedScrollMetrics(15, 13, 12, 100, 600);
+  EXPECT_TRUE(p2.overflows);
+  EXPECT_EQ(p2.startIdx, 12);
+  EXPECT_EQ(p2.visibleCount, 3);
+  EXPECT_EQ(p2.hiddenAbove, 12);
+  EXPECT_EQ(p2.hiddenBelow, 0);
+  EXPECT_EQ(p2.curPage, 2);
+  EXPECT_EQ(p2.numPages, 2);
+  EXPECT_EQ(p2.thumbH, 120);  // 3/15 of 600
+  EXPECT_EQ(p2.thumbY + p2.thumbH, 700);
 
-  long finalSumY = 0;
-  for (int i = 0; i < eng.count(); ++i) {
-    const int x = eng.particlePxX(i);
-    const int y = eng.particlePxY(i);
-    EXPECT_GE(x, 0);
-    EXPECT_LE(x, eng.width());
-    EXPECT_GE(y, 0);
-    EXPECT_LE(y, eng.height());
-    finalSumY += y;
-  }
-  // Particles must visibly fall downward under gravity
-  EXPECT_GT(finalSumY, initialSumY);
+  // Middle page of 3 (25 items, 10 per page)
+  const auto mid = apps::computePagedScrollMetrics(25, 14, 10, 50, 500);
+  EXPECT_EQ(mid.hiddenAbove, 10);
+  EXPECT_EQ(mid.hiddenBelow, 5);
+  EXPECT_EQ(mid.curPage, 2);
+  EXPECT_EQ(mid.numPages, 3);
+  EXPECT_GE(mid.thumbY, 50);
+  EXPECT_LE(mid.thumbY + mid.thumbH, 550);
 }
 
-TEST(FluidEngineTest, AllPresetsSettleCalmlyWithoutPopcornBouncing) {
-  constexpr int presets[4][2] = {{96, 7}, {180, 5}, {280, 4}, {400, 3}};
-  for (const auto& preset : presets) {
-    fluid::FluidEngine eng;
-    eng.configure(440, 500, preset[0], preset[1]);
-    eng.resetParticles();
+TEST(ListScrollHelperTest, RollingScrollTracksHiddenAboveAndBelow) {
+  // At top of 15 items with 8 visible -> 0 above, 7 below
+  const auto top = apps::computeRollingScrollMetrics(15, 0, 8, 80, 480);
+  EXPECT_TRUE(top.overflows);
+  EXPECT_EQ(top.startIdx, 0);
+  EXPECT_EQ(top.visibleCount, 8);
+  EXPECT_EQ(top.hiddenAbove, 0);
+  EXPECT_EQ(top.hiddenBelow, 7);
+  EXPECT_EQ(top.thumbY, 80);
 
-    // Verify per-frame (2-substep) travel stays smooth & bounded (no teleportation)
-    int prevX[fluid::FluidEngine::MAX_PARTICLES]{};
-    int prevY[fluid::FluidEngine::MAX_PARTICLES]{};
-    for (int i = 0; i < eng.count(); ++i) {
-      prevX[i] = eng.particlePxX(i);
-      prevY[i] = eng.particlePxY(i);
-    }
+  // Scrolled halfway -> both above and below non-zero
+  const auto mid = apps::computeRollingScrollMetrics(15, 10, 8, 80, 480);
+  EXPECT_EQ(mid.startIdx, 3);
+  EXPECT_EQ(mid.hiddenAbove, 3);
+  EXPECT_EQ(mid.hiddenBelow, 4);
+  EXPECT_GT(mid.thumbY, 80);
+  EXPECT_LT(mid.thumbY + mid.thumbH, 560);
 
-    int maxFrameJumpPx = 0;
-    for (int frame = 0; frame < 85; ++frame) {
-      eng.step(0, 256, true);
-      eng.step(0, 256, true);
-      for (int i = 0; i < eng.count(); ++i) {
-        const int x = eng.particlePxX(i);
-        const int y = eng.particlePxY(i);
-        const int dx = std::abs(x - prevX[i]);
-        const int dy = std::abs(y - prevY[i]);
-        maxFrameJumpPx = std::max(maxFrameJumpPx, std::max(dx, dy));
-        prevX[i] = x;
-        prevY[i] = y;
+  // At bottom -> 7 above, 0 below, thumb flush with bottom
+  const auto bot = apps::computeRollingScrollMetrics(15, 14, 8, 80, 480);
+  EXPECT_EQ(bot.startIdx, 7);
+  EXPECT_EQ(bot.hiddenAbove, 7);
+  EXPECT_EQ(bot.hiddenBelow, 0);
+  EXPECT_EQ(bot.thumbY + bot.thumbH, 560);
+}
+
+TEST(BenchmarkSuiteTest, TimingStatsBayerAndDiagnostics) {
+  bench::TimingStats st;
+  EXPECT_EQ(st.avgMs(), 0u);
+  EXPECT_EQ(st.hzTenths(), 0u);
+
+  st.record(80);
+  st.record(100);
+  st.record(90);
+  EXPECT_EQ(st.count, 3u);
+  EXPECT_EQ(st.minMs, 80u);
+  EXPECT_EQ(st.maxMs, 100u);
+  EXPECT_EQ(st.avgMs(), 90u);
+  EXPECT_EQ(st.hzTenths(), 111u);  // 11.1 Hz
+
+  // 4x4 Bayer matrix density must exactly match darkness 0..16 over a 4x4 tile
+  for (int d = 0; d <= 16; ++d) {
+    int blackPixels = 0;
+    for (int y = 0; y < 4; ++y) {
+      for (int x = 0; x < 4; ++x) {
+        if (bench::bayer4x4Black(x, y, d)) ++blackPixels;
       }
     }
-    EXPECT_LE(maxFrameJumpPx, 20);
-
-    // After settling (170 substeps), average particle speed must decay cleanly (no popcorn oscillation)
-    long speedSumQ4 = 0;
-    for (int i = 0; i < eng.count(); ++i) {
-      speedSumQ4 += std::abs(eng.particleVxQ4(i)) + std::abs(eng.particleVyQ4(i));
-      EXPECT_GE(eng.particlePxX(i), 0);
-      EXPECT_LE(eng.particlePxX(i), eng.width());
-      EXPECT_GE(eng.particlePxY(i), 0);
-      EXPECT_LE(eng.particlePxY(i), eng.height());
-    }
-    const long avgSpeedQ4 = speedSumQ4 / eng.count();
-    EXPECT_LT(avgSpeedQ4, 16);  // < 1.0 px/substep mean speed when settled
+    EXPECT_EQ(blackPixels, d) << "Bayer 4x4 density mismatch for level " << d;
   }
+
+  EXPECT_EQ(bench::gradientToGray4(0, 100), 0u);
+  EXPECT_EQ(bench::gradientToGray4(99, 100), 3u);
+  EXPECT_EQ(bench::gradientToBayer16(0, 100), 0);
+  EXPECT_EQ(bench::gradientToBayer16(99, 100), 16);
+
+  EXPECT_EQ(bench::fragmentationPct(100000, 100000), 0u);
+  EXPECT_EQ(bench::fragmentationPct(100000, 60000), 40u);
+  EXPECT_EQ(bench::fragmentationPct(0, 0), 100u);
+  EXPECT_EQ(bench::throughputKbps(16384, 16000), 1000u);
+  EXPECT_EQ(bench::drawMpixTenths(400000, 4000), 1000u);  // 100.0 MP/s
+
+  // Diagnostic report verdicts
+  bench::DiagReport rep;
+  EXPECT_STREQ(rep.overallVerdict(), "READY TO RUN");
+  rep.hasRun = true;
+  rep.displayStatus = bench::CheckStatus::Pass;
+  rep.heapStatus = bench::DiagReport::evaluateHeap(120 * 1024, 80 * 1024);
+  rep.sdStatus = bench::CheckStatus::Pass;
+  rep.powerStatus = bench::DiagReport::evaluatePower(65, false);
+  rep.rtcStatus = bench::CheckStatus::Pass;
+  rep.imuStatus = bench::DiagReport::evaluateImuMagnitudeMilliG(1005);
+  EXPECT_STREQ(rep.overallVerdict(), "ALL CHECKS PASSED");
+
+  rep.heapStatus = bench::DiagReport::evaluateHeap(32 * 1024, 14 * 1024);
+  EXPECT_EQ(rep.heapStatus, bench::CheckStatus::Warn);
+  EXPECT_STREQ(rep.overallVerdict(), "PASS WITH WARNINGS");
+
+  rep.sdStatus = bench::CheckStatus::Fail;
+  EXPECT_STREQ(rep.overallVerdict(), "FAILURES DETECTED");
 }

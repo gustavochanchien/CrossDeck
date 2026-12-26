@@ -41,6 +41,16 @@ bool isXmlWhitespace(const char c) { return c == ' ' || c == '\t' || c == '\r' |
 // far below this anyway, so overflow is clamped, not fatal.
 constexpr size_t MAX_METADATA_TEXT = 512;
 constexpr size_t MAX_COLLECTION_CANDIDATES = 8;
+constexpr size_t MAX_MANIFEST_ATTR = 1024;
+constexpr size_t MAX_MANIFEST_ITEMS = 8192;
+constexpr size_t MAX_CSS_FILES = 64;
+
+std::string boundedAttrValue(const XML_Char* value, const size_t limit = MAX_MANIFEST_ATTR) {
+  if (!value) return {};
+  size_t length = 0;
+  while (length < limit && value[length] != '\0') ++length;
+  return std::string(value, length);
+}
 
 void appendMetadataText(std::string& out, const XML_Char* text, const int len, bool& spacePending,
                         bool* separatorPending = nullptr) {
@@ -233,6 +243,15 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
   }
 
   if (self->state == IN_PACKAGE && xmlLocalNameEquals(name, "manifest")) {
+    // OPF allows a single <manifest>. Ignore any duplicate <manifest> so we never
+    // truncate .items.bin while itemIndex still holds offsets from the first one.
+    if (self->manifestSeen) {
+      LOG_ERR("COF", "Ignoring duplicate <manifest> element");
+      return;
+    }
+    self->manifestSeen = true;
+    self->itemIndex.clear();
+    self->useItemIndex = false;
     self->state = IN_MANIFEST;
     if (self->cache && !Storage.openFileForWrite("COF", self->cachePath + itemCacheFile, self->tempItemStore)) {
       LOG_ERR("COF", "Couldn't open temp items file for writing. This is probably going to be a fatal error.");
@@ -315,18 +334,18 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
 
     for (int i = 0; atts[i]; i += 2) {
       if (strcmp(atts[i], "id") == 0) {
-        itemId = atts[i + 1];
+        itemId = boundedAttrValue(atts[i + 1]);
       } else if (strcmp(atts[i], "href") == 0) {
-        href = FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(self->baseContentPath + atts[i + 1]));
+        href = FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(self->baseContentPath + boundedAttrValue(atts[i + 1])));
       } else if (strcmp(atts[i], "media-type") == 0) {
-        mediaType = atts[i + 1];
+        mediaType = boundedAttrValue(atts[i + 1], 256);
       } else if (strcmp(atts[i], "properties") == 0) {
-        properties = atts[i + 1];
+        properties = boundedAttrValue(atts[i + 1], 256);
       }
     }
 
-    // Record index entry for fast lookup later
-    if (self->tempItemStore) {
+    // Record index entry for fast lookup later (bounded to protect tight C3 heap)
+    if (self->tempItemStore && self->itemIndex.size() < MAX_MANIFEST_ITEMS) {
       ItemIndexEntry entry;
       entry.idHash = fnvHash(itemId);
       entry.idLen = static_cast<uint16_t>(itemId.size());
@@ -358,8 +377,8 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
       }
     }
 
-    // Collect CSS files
-    if (mediaType == MEDIA_TYPE_CSS) {
+    // Collect CSS files (bounded)
+    if (mediaType == MEDIA_TYPE_CSS && self->cssFiles.size() < MAX_CSS_FILES) {
       self->cssFiles.push_back(href);
     }
 
@@ -388,11 +407,11 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
     if (self->state == IN_SPINE && xmlLocalNameEquals(name, "itemref")) {
       for (int i = 0; atts[i]; i += 2) {
         if (strcmp(atts[i], "idref") == 0) {
-          const std::string idref = atts[i + 1];
+          const std::string idref = boundedAttrValue(atts[i + 1]);
           std::string href;
           bool found = false;
 
-          if (self->useItemIndex) {
+          if (self->useItemIndex && self->tempItemStore) {
             // Fast path: binary search
             uint32_t targetHash = fnvHash(idref);
             uint16_t targetLen = static_cast<uint16_t>(idref.size());
@@ -405,24 +424,27 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
 
             // Check for match (may need to check a few due to hash collisions)
             while (it != self->itemIndex.end() && it->idHash == targetHash) {
-              self->tempItemStore.seek(it->fileOffset);
+              if (!self->tempItemStore.seek(it->fileOffset)) break;
               std::string itemId;
-              serialization::readString(self->tempItemStore, itemId);
+              if (!serialization::readString(self->tempItemStore, itemId, MAX_MANIFEST_ATTR)) break;
               if (itemId == idref) {
-                serialization::readString(self->tempItemStore, href);
-                found = true;
+                if (serialization::readString(self->tempItemStore, href, MAX_MANIFEST_ATTR * 2)) {
+                  found = true;
+                }
                 break;
               }
               ++it;
             }
-          } else {
+          } else if (self->tempItemStore) {
             // Fallback linear scan, only reached when the index is empty (no manifest
             // items). The fast binary-search path above is used for all real manifests.
             self->tempItemStore.seek(0);
             std::string itemId;
             while (self->tempItemStore.available()) {
-              serialization::readString(self->tempItemStore, itemId);
-              serialization::readString(self->tempItemStore, href);
+              if (!serialization::readString(self->tempItemStore, itemId, MAX_MANIFEST_ATTR) ||
+                  !serialization::readString(self->tempItemStore, href, MAX_MANIFEST_ATTR * 2)) {
+                break;
+              }
               if (itemId == idref) {
                 found = true;
                 break;
@@ -444,9 +466,10 @@ void XMLCALL ContentOpfParser::startElement(void* userData, const XML_Char* name
     std::string guideHref;
     for (int i = 0; atts[i]; i += 2) {
       if (strcmp(atts[i], "type") == 0) {
-        type = atts[i + 1];
+        type = boundedAttrValue(atts[i + 1], 128);
       } else if (strcmp(atts[i], "href") == 0) {
-        guideHref = FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(self->baseContentPath + atts[i + 1]));
+        guideHref =
+            FsHelpers::normalisePath(FsHelpers::decodeUriEscapes(self->baseContentPath + boundedAttrValue(atts[i + 1])));
       }
     }
     if (!guideHref.empty()) {

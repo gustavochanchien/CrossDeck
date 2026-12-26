@@ -103,12 +103,18 @@ def clear_reviews_on_x3(host: str | None, sd_dir: Path | None):
         http_req(host, "/api/anki/reviews", "DELETE")
 
 
+def _atomic_write_text(path: Path, text: str) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)
+
+
 def upload_deck_to_x3(host: str | None, sd_dir: Path | None, deck_id: str, deck_name: str, cards: list[dict]):
     lines = [json.dumps(c, ensure_ascii=False) + "\n" for c in cards]
     if sd_dir:
         anki_dir = sd_dir / ".crossink" / "anki"
         anki_dir.mkdir(parents=True, exist_ok=True)
-        (anki_dir / f"deck_{deck_id}.jsonl").write_text("".join(lines), encoding="utf-8")
+        _atomic_write_text(anki_dir / f"deck_{deck_id}.jsonl", "".join(lines))
         decks_path = anki_dir / "decks.json"
         decks = json.loads(decks_path.read_text("utf-8")) if decks_path.exists() else []
         today = int(time.time() // 86400)
@@ -116,7 +122,7 @@ def upload_deck_to_x3(host: str | None, sd_dir: Path | None, deck_id: str, deck_
         new_cnt = sum(1 for c in cards if c["due"] == 0)
         entry = {"id": deck_id, "name": deck_name, "total": len(cards), "due": due, "newCount": new_cnt}
         decks = [d for d in decks if d.get("id") != deck_id] + [entry]
-        decks_path.write_text(json.dumps(decks), encoding="utf-8")
+        _atomic_write_text(decks_path, json.dumps(decks))
         return
 
     # Chunk into <=14KB segments so ESP32-C3 RAM stays comfortable
@@ -143,7 +149,8 @@ def upload_deck_to_x3(host: str | None, sd_dir: Path | None, deck_id: str, deck_
 
 
 def sync_clock_to_x3(host: str):
-    offset_min = -int(time.timezone if time.daylight == 0 else time.altzone) // 60
+    # tm_gmtoff reflects the active DST/standard local offset accurately year-round.
+    offset_min = int(time.localtime().tm_gmtoff) // 60
     payload = json.dumps({"epoch": int(time.time()), "utcOffsetMin": offset_min}).encode("utf-8")
     try:
         http_req(host, "/api/time", "POST", payload)
@@ -182,9 +189,17 @@ def main():
             answered.append({"cardId": cid, "ease": rating})
 
     if answered:
-        anki_invoke("answerCards", {"answers": answered})
-        clear_reviews_on_x3(host, args.sd)
-        print(f"    Applied {len(answered)} X3 reviews to Anki Desktop and cleared X3 review log.")
+        results = anki_invoke("answerCards", {"answers": answered})
+        all_ok = isinstance(results, list) and len(results) == len(answered) and all(bool(x) for x in results)
+        if all_ok:
+            clear_reviews_on_x3(host, args.sd)
+            print(f"    Applied {len(answered)} X3 reviews to Anki Desktop and cleared X3 review log.")
+        else:
+            ok_cnt = sum(1 for x in (results or []) if x) if isinstance(results, list) else 0
+            print(
+                f"    WARNING: Only {ok_cnt}/{len(answered)} reviews accepted by AnkiConnect; "
+                "keeping X3 review log intact."
+            )
     else:
         print("    No pending Anki-linked reviews on X3.")
 

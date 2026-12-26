@@ -5,10 +5,12 @@
 // ip4_addr.h unless seen first. Pin this order; clang-format would otherwise sort
 // the local header last and break the build.
 #include "HttpDownloader.h"
+#include <Arduino.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <ReleaseJsonParser.h>
 #include <esp_ota_ops.h>
+#include <mbedtls/sha256.h>
 // clang-format on
 
 #include <algorithm>
@@ -17,13 +19,30 @@
 
 #include "FirmwareBoardTag.h"
 #include "FirmwareFlasher.h"
+#include "OtaRelease.h"
 
 namespace {
-constexpr char latestReleaseUrl[] = "https://api.github.com/repos/crosspoint-reader/crosspoint-reader/releases/latest";
+
+// Same floor the other TLS screens use (HttpDownloader.h). Below it the TLS
+// session or its record buffer can fail mid-transfer, and with -fno-exceptions
+// an interior allocation failure aborts the device instead of returning.
+bool hasTlsHeadroom(const char* step) {
+  const uint32_t freeHeap = ESP.getFreeHeap();
+  const uint32_t maxAlloc = ESP.getMaxAllocHeap();
+  if (freeHeap >= HttpDownloader::MIN_TLS_FREE_HEAP && maxAlloc >= HttpDownloader::MIN_TLS_MAX_ALLOC) return true;
+  LOG_ERR("OTA", "%s: low heap for TLS (free %u, max block %u; need %u / %u)", step, static_cast<unsigned>(freeHeap),
+          static_cast<unsigned>(maxAlloc), static_cast<unsigned>(HttpDownloader::MIN_TLS_FREE_HEAP),
+          static_cast<unsigned>(HttpDownloader::MIN_TLS_MAX_ALLOC));
+  return false;
+}
+
 }  // namespace
 
 OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   LOG_DBG("OTA", "Checking for update (current: %s)", CROSSPOINT_VERSION);
+  updateAvailable = false;
+  hasExpectedSha256 = false;
+  if (!hasTlsHeadroom("check")) return LOW_MEMORY_ERROR;
 
   // Stream the ~32KB release JSON straight into the parser as it arrives.
   // Buffering the whole body in a std::string would add a growing allocation
@@ -38,23 +57,23 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   }
   ReleaseJsonParser& releaseParser = *releaseParserPtr;
   releaseParser.setFirmwareAssetName("");
-  // Each board updates from crosspoint-<version>-<device>.bin. The combined
-  // C3 image uses x3-x4; other asset suffixes match their firmware board tag.
-  const bool isX4 = board_tag::boardNameLen() == 2 && memcmp(board_tag::boardName(), "x4", 2) == 0;
-  char assetSuffix[20] = "-x3-x4";
-  if (!isX4) {
-    snprintf(assetSuffix, sizeof(assetSuffix), "-%.*s", static_cast<int>(board_tag::boardNameLen()),
-             board_tag::boardName());
-  }
+  // Each board updates from the asset release.yml publishes for it,
+  // crossdeck-<board>-v<version>.bin (see OtaRelease.h). The asset name needs
+  // the tag, so feed byte-by-byte until tag_name arrives; GitHub sends it
+  // before the assets array.
   char assetName[48] = {};
   bool assetNameSet = false;
-  const bool ok = HttpDownloader::fetchUrl(latestReleaseUrl, [&](const uint8_t* data, size_t len) {
+  const bool ok = HttpDownloader::fetchUrl(ota_release::kLatestReleaseUrl, [&](const uint8_t* data, size_t len) {
     size_t offset = 0;
     while (!assetNameSet && offset < len) {
       releaseParser.feed(reinterpret_cast<const char*>(data + offset), 1);
       offset++;
       if (releaseParser.foundTag()) {
-        snprintf(assetName, sizeof(assetName), "crosspoint-%s%s.bin", releaseParser.getTagName(), assetSuffix);
+        if (!ota_release::firmwareAssetName(assetName, sizeof(assetName), board_tag::boardName(),
+                                            board_tag::boardNameLen(), releaseParser.getTagName())) {
+          LOG_ERR("OTA", "Cannot build asset name for tag %s", releaseParser.getTagName());
+        }
+        // An empty name matches no asset, which reports NO_UPDATE below.
         releaseParser.setFirmwareAssetName(assetName);
         assetNameSet = true;
       }
@@ -80,58 +99,30 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
     return NO_UPDATE;
   }
 
-  latestVersion = releaseParser.getTagName();
+  // Release tags are "v<version>"; CROSSPOINT_VERSION has no prefix. Store the
+  // bare number so the confirmation screen shows both the same way.
+  latestVersion = ota_release::stripTagPrefix(releaseParser.getTagName());
   otaUrl = releaseParser.getFirmwareUrl();
   otaSize = releaseParser.getFirmwareSize();
   totalSize = otaSize;
+  if (!ota_release::isAllowedOtaUrl(otaUrl.c_str())) {
+    LOG_ERR("OTA", "Rejected OTA asset URL outside GitHub allow-list: %s", otaUrl.c_str());
+    return VERIFY_ERROR;
+  }
+  hasExpectedSha256 = ota_release::parseSha256Digest(releaseParser.getFirmwareDigest(), expectedSha256);
+  if (!hasExpectedSha256) {
+    LOG_ERR("OTA", "Release asset is missing a valid sha256 digest; refusing unverified update");
+    return VERIFY_ERROR;
+  }
   updateAvailable = true;
 
-  LOG_DBG("OTA", "Found update: tag=%s size=%zu", latestVersion.c_str(), otaSize);
+  LOG_DBG("OTA", "Found update: version=%s size=%zu", latestVersion.c_str(), otaSize);
   LOG_DBG("OTA", "Firmware URL: %s", otaUrl.c_str());
   return OK;
 }
 
 bool OtaUpdater::isUpdateNewer() const {
-  if (!updateAvailable || latestVersion.empty() || latestVersion == CROSSPOINT_VERSION) {
-    return false;
-  }
-
-  int currentMajor, currentMinor, currentPatch;
-  int latestMajor, latestMinor, latestPatch;
-
-  const auto currentVersion = CROSSPOINT_VERSION;
-
-  // semantic version check (only match on 3 segments)
-  sscanf(latestVersion.c_str(), "%d.%d.%d", &latestMajor, &latestMinor, &latestPatch);
-  sscanf(currentVersion, "%d.%d.%d", &currentMajor, &currentMinor, &currentPatch);
-
-  /*
-   * Compare major versions.
-   * If they differ, return true if latest major version greater than current major version
-   * otherwise return false.
-   */
-  if (latestMajor != currentMajor) return latestMajor > currentMajor;
-
-  /*
-   * Compare minor versions.
-   * If they differ, return true if latest minor version greater than current minor version
-   * otherwise return false.
-   */
-  if (latestMinor != currentMinor) return latestMinor > currentMinor;
-
-  /*
-   * Check patch versions.
-   */
-  if (latestPatch != currentPatch) return latestPatch > currentPatch;
-
-  // If we reach here, it means all segments are equal.
-  // One final check, if we're on an RC build (contains "-rc"), we should consider the latest version as newer even if
-  // the segments are equal, since RC builds are pre-release versions.
-  if (strstr(currentVersion, "-rc") != nullptr) {
-    return true;
-  }
-
-  return false;
+  return updateAvailable && ota_release::isNewer(latestVersion.c_str(), CROSSPOINT_VERSION);
 }
 
 const std::string& OtaUpdater::getLatestVersion() const { return latestVersion; }
@@ -140,6 +131,11 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   if (!isUpdateNewer()) {
     return UPDATE_OLDER_ERROR;
   }
+  if (!ota_release::isAllowedOtaUrl(otaUrl.c_str()) || !hasExpectedSha256) {
+    LOG_ERR("OTA", "Refusing install: unverified OTA URL or missing sha256 digest");
+    return VERIFY_ERROR;
+  }
+  if (!hasTlsHeadroom("install")) return LOW_MEMORY_ERROR;
 
   // esp_https_ota is hardwired to esp-tls/mbedTLS, whose precompiled build on this
   // package can't negotiate TLS 1.3 (see SecureClient.h). Drive the OTA partition
@@ -174,6 +170,12 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   // the inactive OTA slot, but esp_ota_abort() below means it never becomes
   // the boot target.
   board_tag::Scanner tagScanner;
+  // Hash every byte written to flash. The downloader resumes a dropped
+  // transfer with a Range request, so the sink still sees each byte once and
+  // in order, and the running hash stays valid across resumes.
+  mbedtls_sha256_context shaCtx;
+  mbedtls_sha256_init(&shaCtx);
+  mbedtls_sha256_starts(&shaCtx, /*is224=*/0);
   const bool fetchOk = HttpDownloader::fetchUrl(otaUrl, [&](const uint8_t* data, size_t len) {
     if (hdrLen < sizeof(hdr)) {
       const size_t take = std::min(len, sizeof(hdr) - hdrLen);
@@ -200,6 +202,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
       flashOk = false;
       return false;  // abort the transfer
     }
+    mbedtls_sha256_update(&shaCtx, data, len);
     processedSize += len;
     // Fire the callback only on whole-percent change. Per-chunk updates wake the
     // render task, whose framebuffer work contends with TLS on the internal arena,
@@ -214,6 +217,10 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     return true;
   });
 
+  uint8_t actualSha256[32];
+  mbedtls_sha256_finish(&shaCtx, actualSha256);
+  mbedtls_sha256_free(&shaCtx);
+
   if (wrongChip || tagScanner.mismatch()) {
     LOG_ERR("OTA", "Firmware install aborted: wrong device");
     esp_ota_abort(otaHandle);
@@ -224,6 +231,19 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
     LOG_ERR("OTA", "Firmware install failed (%s)", flashOk ? "download" : "flash write");
     esp_ota_abort(otaHandle);
     return flashOk ? HTTP_ERROR : INTERNAL_UPDATE_ERROR;
+  }
+
+  // Verify before esp_ota_end()/set_boot_partition: until then the new image
+  // sits in the inactive slot and can never boot, so a mismatch costs nothing.
+  if (otaSize > 0 && processedSize != otaSize) {
+    LOG_ERR("OTA", "verify:size got %zu bytes, release lists %zu", processedSize, otaSize);
+    esp_ota_abort(otaHandle);
+    return VERIFY_ERROR;
+  }
+  if (!hasExpectedSha256 || memcmp(actualSha256, expectedSha256, sizeof(actualSha256)) != 0) {
+    LOG_ERR("OTA", "verify:sha256 download does not match the published digest");
+    esp_ota_abort(otaHandle);
+    return VERIFY_ERROR;
   }
 
   esp_err = esp_ota_end(otaHandle);  // verifies the written image

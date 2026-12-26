@@ -86,7 +86,9 @@ bool HalClock::getDateTime(uint16_t& year, uint8_t& month, uint8_t& day, uint8_t
 }
 
 bool HalClock::setUtcEpoch(const time_t utc) {
-  if (utc < 1704067200) return false;
+  constexpr int64_t MIN_EPOCH = 1704067200LL;  // 2024-01-01 UTC
+  constexpr int64_t MAX_EPOCH = 4102444800LL;  // 2100-01-01 UTC
+  if (static_cast<int64_t>(utc) < MIN_EPOCH || static_cast<int64_t>(utc) > MAX_EPOCH) return false;
   struct timeval tv = {};
   tv.tv_sec = utc;
   settimeofday(&tv, nullptr);

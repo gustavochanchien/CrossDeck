@@ -357,3 +357,77 @@ class FloydSteinbergDitherer {
   int16_t* errorNextRow = nullptr;
   const bool originalThresholds;
 };
+
+// 1-bit serpentine Floyd-Steinberg error diffusion (100% error conservation).
+// Unlike Atkinson (which drops 25% of quantization error and washes out thin
+// manga lines / light screentones), full error diffusion preserves fine ink
+// strokes and produces accurate 2x->1x grayscale density when downsampled.
+class FloydSteinberg1BitDitherer {
+ public:
+  explicit FloydSteinberg1BitDitherer(int width) {
+    if (width <= 0) return;
+    const size_t candidateRowSize = static_cast<size_t>(width) + 2;
+    if (candidateRowSize > SIZE_MAX / (2 * sizeof(int16_t))) return;
+    rowSize = candidateRowSize;
+    errorRows = makeUniqueNoThrow<int16_t[]>(rowSize * 2);
+    if (!errorRows) return;
+    memset(errorRows.get(), 0, rowSize * 2 * sizeof(int16_t));
+    errorCurRow = errorRows.get();
+    errorNextRow = errorCurRow + rowSize;
+  }
+
+  bool isValid() const { return errorRows != nullptr; }
+
+  FloydSteinberg1BitDitherer(const FloydSteinberg1BitDitherer&) = delete;
+  FloydSteinberg1BitDitherer& operator=(const FloydSteinberg1BitDitherer&) = delete;
+
+  bool isReverseRow() const { return (rowCount & 1) != 0; }
+
+  uint8_t processPixel(int gray, int x) {
+    if (!isValid()) return gray < 128 ? 0 : 1;
+
+    int adjusted = gray + errorCurRow[x + 1];
+    if (adjusted < 0) adjusted = 0;
+    if (adjusted > 255) adjusted = 255;
+
+    const uint8_t quantized = (adjusted < 128) ? 0 : 1;
+    const int quantizedValue = quantized ? 255 : 0;
+    const int error = adjusted - quantizedValue;
+    if (error == 0) return quantized;
+
+    const int e7 = (error * 7) / 16;
+    const int e3 = (error * 3) / 16;
+    const int e5 = (error * 5) / 16;
+    const int e1 = error - e7 - e3 - e5;
+
+    if (!isReverseRow()) {
+      errorCurRow[x + 2] += static_cast<int16_t>(e7);
+      errorNextRow[x] += static_cast<int16_t>(e3);
+      errorNextRow[x + 1] += static_cast<int16_t>(e5);
+      errorNextRow[x + 2] += static_cast<int16_t>(e1);
+    } else {
+      errorCurRow[x] += static_cast<int16_t>(e7);
+      errorNextRow[x + 2] += static_cast<int16_t>(e3);
+      errorNextRow[x + 1] += static_cast<int16_t>(e5);
+      errorNextRow[x] += static_cast<int16_t>(e1);
+    }
+
+    return quantized;
+  }
+
+  void nextRow() {
+    if (!isValid()) return;
+    int16_t* temp = errorCurRow;
+    errorCurRow = errorNextRow;
+    errorNextRow = temp;
+    memset(errorNextRow, 0, rowSize * sizeof(int16_t));
+    rowCount++;
+  }
+
+ private:
+  int rowCount{0};
+  size_t rowSize{0};
+  std::unique_ptr<int16_t[]> errorRows;
+  int16_t* errorCurRow = nullptr;
+  int16_t* errorNextRow = nullptr;
+};

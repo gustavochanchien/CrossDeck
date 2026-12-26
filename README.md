@@ -2,10 +2,10 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/branding/crossdeck-banner-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="./assets/branding/crossdeck-banner-light.svg" />
-    <img alt="CrossDeck — Open-Source Pocket E-Ink OS" src="./assets/branding/crossdeck-banner-light.svg" width="680" />
+    <img alt="CrossDeck OS for E-Inks" src="./assets/branding/crossdeck-banner-light.svg" width="680" />
   </picture>
 
-  <br /><br />
+  <h1>CrossDeck OS for E-Inks</h1>
 
   <p>
     <a href="https://gustavochanchien.github.io/CrossDeck/"><img src="https://img.shields.io/badge/Web%20Flasher-Install%20via%20USB-4E7A64.svg?style=flat-square" alt="CrossDeck Web Flasher" /></a>
@@ -80,9 +80,9 @@
 - **Sync & Peripherals:** OPDS catalogs, KOReader progress sync, Calibre Wireless, WebDAV, and Bluetooth LE page-turner support.
 
 ### 🧭 Personal Hub & Daily Dashboard
-- **Hub Home Screen:** Clean 6-button navigation, compact app launcher, and **1-tap Hotspot** for instant wireless companion pairing.
-- **14-Day Offline Weather:** Cached Open-Meteo forecasts including **AQI, UV Index, and Pollen**, with automatic IP geolocation + timezone fallback on home Wi-Fi or instant handoff from the Companion PWA.
-- **Daily Dashboard Sleep Screen:** Wake-ready standby screen combining weather, Anki/to-do glance info, and daily quotes/vocabulary pulled from `/quotes` on your SD card (with automatic midnight RTC timer refresh).
+- **Deck Home Screen:** Clean 6-button navigation, compact app launcher, and **1-tap Hotspot** for instant wireless companion pairing.
+- **14-Day Offline Weather (Opt-In):** Enable in **Settings → Connectivity → Weather** for cached Open-Meteo forecasts including **AQI, UV Index, and Pollen**, with automatic IP geolocation + timezone fallback on home Wi-Fi or instant handoff from the Companion PWA.
+- **Daily Dashboard Sleep Screen:** Wake-ready standby screen combining optional weather, currently reading, Anki/to-do glance info, and daily quotes/vocabulary pulled from `/quotes` on your SD card (with automatic midnight RTC timer refresh).
 
 ### 🧠 Native Anki Flashcards
 - **Zero-Toolchain Study:** Drop `.apkg` SQLite decks (via Companion App) or plain `.tsv` / `.csv` / `.txt` / `.jsonl` files into `/flashcards` on your SD card — auto-synced on device.
@@ -96,13 +96,13 @@
 - See the full **[WASM App SDK Reference](./docs/WASM_APP_SDK.md)** and starter project in **[examples/wasm-hello-counter](./examples/wasm-hello-counter)**.
 
 ### 🛠️ Built-In Utilities & Offline Games
-- **Daily Tools:** Scientific **Calculator**, **To-Do List**, **QR Wallet** (with Companion `jsQR` cleaner for crisp scannable tickets/passes), and `/quotes` daily reader.
-- **Solo Games & Toys:** **Minesweeper**, **Z-Machine Interactive Fiction** (`.z3`/`.z5` text adventures), **400p Fixed-Point IMU Fluid Lab** (tilt-driven particle physics on e-ink!), and **Magic 8-Ball**.
+- **Daily Tools:** Scientific **Calculator**, **To-Do List**, **QR Wallet** (with Companion `jsQR` cleaner for crisp scannable tickets/passes), **Display Bench** (automated hardware diagnostic, waveform Hz sweep, 4-level grayscale & 16-step halftone color scales, dead-pixel/sharpness patterns, and live key/sensor tester), and `/quotes` daily reader.
+- **Solo Games & Toys:** **Minesweeper**, **Z-Machine Interactive Fiction** (`.z3`/`.z5` text adventures), and **Magic 8-Ball**.
 - **ESP-NOW P2P Multiplayer *(Zero Router / Zero Internet)*:** Direct device-to-device wireless play between two CrossDeck handhelds for **Chess**, **Battleship**, **Mastermind**, and **Tic-Tac-Toe**.
 
 ### ⚡ Hardware Efficiency & Speed Packs *(Inspired by Bo's InkBoy)*
 - **Speed Pack (E-Ink Waveform & Bus Optimizations):** Inspired by **Bo (*Bo Made It*)**'s high-refresh e-ink research on [**InkBoy**](https://github.com/kuslota/InkBoy) ([video breakdown](https://www.youtube.com/watch?v=XiZmM6hwwAU)):
-  - **Shortened 6-Frame Single-Phase Turbo UI LUT (`_ultra`):** Pure HOLD on unchanged pixels with direct single-phase BW/WB drive (**~80–95 ms** vs. ~260 ms standard fast refresh) when opt-in **Fast UI Refresh** is enabled in Display settings (also powering the tilt-driven IMU Fluid Lab).
+  - **Shortened 6-Frame Single-Phase Turbo UI LUT (`_ultra`):** Pure HOLD on unchanged pixels with direct single-phase BW/WB drive (**~80–95 ms** vs. ~260 ms standard fast refresh) when opt-in **Fast UI Refresh** is enabled in Display settings (benchmarkable live in **Display Bench**).
   - **Automatic Idle Settle:** Runs a clean half-refresh settle pass ~1.2 s after turbo updates so rapid menu navigation stays razor-sharp without constant full-screen flashes.
   - **16 MHz Display SPI & Partial-Window (`PTL`) Updates:** Cuts frame transfer latency across menus and interactive apps.
 - **Efficiency Pack (ESP32-C3 / X3):** Idle e-ink panel power-off (`POF`) to park the high-voltage booster while the screen is static, ISR-driven async UC8253 display waits, adaptive ADC button-poll backoff, deadline-driven idle wait, busy-wait CPU frequency scaling, and streaming `/api/settings` to eliminate C3 OOM crashes.
@@ -128,7 +128,7 @@
 
 ### Option A — 1-Click Browser Web Studio: Flasher + Apps & SD Data Manager *(Recommended)*
 
-Flash CrossDeck directly over USB-C **and** manage your SD card's WASM apps, per-app KV data, button layouts, flashcards, to-dos, books, Companion PWA, and portable backups right in **Google Chrome** or **Microsoft Edge**:
+Flash CrossDeck directly over USB-C **and** manage your SD card's WASM apps, per-app KV data, button layouts, flashcards, to-dos, books, Companion PWA, and portable backups right in **Google Chrome** or **Microsoft Edge**—either by opening your microSD card directly or connecting your Xteink X3/X4 over **USB-C** via **File Transfer -> USB Transfer** (no microSD ejection required; see [docs/usb-serial-transfer.md](./docs/usb-serial-transfer.md)):
 
 👉 **[Open CrossDeck Web Studio (Flasher & SD Manager)](https://gustavochanchien.github.io/CrossDeck/)**
 
@@ -228,7 +228,7 @@ Write sandboxed apps in **C, Rust, Zig, TinyGo, or AssemblyScript** targeting `w
 | [`src/`](./src) | Firmware entry point, Activities, Hub, Anki, Weather, Games, P2P, and `wasm3` App Platform |
 | [`lib/`](./lib) | Core libraries (`Epub`, `GfxRenderer`, `EpdFont`, `I18n`, `Xtc`, `Txt`, `Serialization`) |
 | [`freeink-sdk/`](./freeink-sdk) | Hardware abstraction & e-ink panel driver submodule (includes X3 Speed & Efficiency patches) |
-| [`flasher/`](./flasher) | Browser Web Studio (WebSerial Flasher + File System Access Apps & SD Data Manager, deployed to GitHub Pages) |
+| [`flasher/`](./flasher) | Browser Web Studio (WebSerial Flasher + USB-C / File System Access Apps & SD Data Manager, deployed to GitHub Pages) |
 | [`companion-app/`](./companion-app) | Offline-first Companion PWA (PDF/CBZ/EPUB/Anki/Weather/Apps/QR) |
 | [`firebase/`](./firebase) | Firebase Hosting staging & deploy scripts for HTTPS PWA distribution |
 | [`web/`](./web) | Built-in flash-served fallback web portal sources (`scripts/build_web.py`) |
@@ -251,4 +251,4 @@ See [SCOPE.md](./SCOPE.md) for CrossDeck's mission and [CONTRIBUTING.md](./CONTR
 
 ## License
 
-Released under the **[MIT License](./LICENSE)**.
+Maintained by [Gustavo Chanchien](https://github.com/gustavochanchien). Released under the **[MIT License](./LICENSE)**.

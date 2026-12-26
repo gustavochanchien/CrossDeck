@@ -15,6 +15,7 @@
 
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace {
 constexpr int OUTER_X = 34;
@@ -145,8 +146,26 @@ void AnkiActivity::onEnter() {
   mode = Mode::DeckList;
   selectedDeck = 0;
   partialFlipPending = false;
+  pendingReviews.clear();
   reloadDecks();
   requestUpdate();
+}
+
+void AnkiActivity::onExit() {
+  flushPendingReviews();
+  Activity::onExit();
+}
+
+void AnkiActivity::prepareForSleep() {
+  flushPendingReviews();
+}
+
+void AnkiActivity::flushPendingReviews() {
+  if (pendingReviews.empty() || activeDeck.id.empty()) return;
+  if (anki::recordReviews(activeDeck.id, activeDeck.name, pendingReviews)) {
+    pendingReviews.clear();
+    anki::loadStats(stats);
+  }
 }
 
 void AnkiActivity::reloadDecks() {
@@ -160,8 +179,10 @@ void AnkiActivity::reloadDecks() {
 
 void AnkiActivity::startDeck(const int index) {
   if (index < 0 || index >= static_cast<int>(decks.size())) return;
+  flushPendingReviews();
   activeDeck = decks[index];
   queue.clear();
+  pendingReviews.clear();
   anki::loadSessionQueue(activeDeck.id, queue);
   currentIndex = 0;
   answerRevealed = false;
@@ -175,8 +196,10 @@ void AnkiActivity::applyRating(const anki::Rating rating) {
   if (currentIndex >= queue.size()) return;
   const int32_t today = anki::currentEpochDay();
   const anki::Card updated = anki::computeNextSchedule(queue[currentIndex], rating, today);
-  anki::recordReview(activeDeck.id, activeDeck.name, updated, rating);
-  anki::loadStats(stats);
+  pendingReviews.push_back(anki::ReviewUpdate{updated, rating});
+  stats.doneToday = static_cast<uint16_t>(std::min<uint32_t>(65535u, stats.doneToday + 1u));
+  stats.totalReviews++;
+  if (stats.streakDays == 0) stats.streakDays = 1;
   sessionReviewed++;
 
   if (rating == anki::Rating::Again && queue.size() < anki::MAX_SESSION_CARDS + 10) {
@@ -189,8 +212,12 @@ void AnkiActivity::applyRating(const anki::Rating rating) {
   answerRevealed = false;
   partialFlipPending = false;
   if (currentIndex >= queue.size()) {
+    flushPendingReviews();
     reloadDecks();
     mode = Mode::SessionDone;
+  } else if (pendingReviews.size() >= 10) {
+    // Periodic checkpoint on long study sessions without rewriting on every single rating.
+    flushPendingReviews();
   }
   requestUpdate();
 }
@@ -257,6 +284,7 @@ void AnkiActivity::loop() {
   // Study mode
   if (!answerRevealed) {
     if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+      flushPendingReviews();
       reloadDecks();
       mode = Mode::DeckList;
       partialFlipPending = false;
@@ -281,6 +309,7 @@ void AnkiActivity::loop() {
     //   AltNext        -> Easy (NextChapter on 4+ button remotes)
     switch (mappedInput.remoteButton()) {
       case RemoteButton::Back:
+        flushPendingReviews();
         reloadDecks();
         mode = Mode::DeckList;
         partialFlipPending = false;
@@ -306,6 +335,7 @@ void AnkiActivity::loop() {
     // Physical side buttons exit cleanly back to Deck List while bottom 4 buttons map directly to Again / Hard / Good / Easy.
     if (mappedInput.wasPressed(MappedInputManager::Button::Up) ||
         mappedInput.wasPressed(MappedInputManager::Button::Down)) {
+      flushPendingReviews();
       reloadDecks();
       mode = Mode::DeckList;
       partialFlipPending = false;
@@ -440,19 +470,9 @@ void AnkiActivity::renderDeckList() {
     for (int i = startIdx; i < static_cast<int>(decks.size()) && (i - startIdx) < maxVisible; ++i) {
       const auto& d = decks[i];
       const bool sel = (i == selectedDeck);
-      renderer.fillRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 10, sel ? Color::Black : Color::White);
-      if (!sel) {
-        renderer.drawRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 1, 10, true);
-      }
-
-      const bool textFg = !sel;
-      const std::string title = renderer.truncatedText(UI_12_FONT_ID, d.name.c_str(), contentW - 150, EpdFontFamily::BOLD);
-      renderer.drawText(UI_12_FONT_ID, safe.x + OUTER_X + 14, y + 10, title.c_str(), textFg, EpdFontFamily::BOLD);
-
-      char sub[48];
-      snprintf(sub, sizeof(sub), "%u cards total", static_cast<unsigned>(d.total));
-      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 40, sub, textFg);
-
+      const bool textFg = efficientui::drawSelectableCard(renderer, safe.x + OUTER_X, y, contentW, rowH, 10, sel,
+                                                          /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/1,
+                                                          /*fillUnselectedWhite=*/true);
       char badge[40];
       if (d.due == 0 && d.newCount == 0) {
         snprintf(badge, sizeof(badge), "All caught up");
@@ -461,6 +481,15 @@ void AnkiActivity::renderDeckList() {
                  static_cast<unsigned>(d.newCount));
       }
       const int bw = renderer.getTextWidth(UI_10_FONT_ID, badge);
+      const int titleMaxW = std::max(40, contentW - 14 - 14 - 12 - bw);
+      const std::string title = renderer.truncatedText(UI_12_FONT_ID, d.name.c_str(), titleMaxW, EpdFontFamily::BOLD);
+      renderer.drawText(UI_12_FONT_ID, safe.x + OUTER_X + 14, y + 10, title.c_str(), textFg, EpdFontFamily::BOLD);
+
+      char sub[48];
+      snprintf(sub, sizeof(sub), "%u cards total", static_cast<unsigned>(d.total));
+      const std::string subTrunc = renderer.truncatedText(SMALL_FONT_ID, sub, titleMaxW);
+      renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 40, subTrunc.c_str(), textFg);
+
       renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + contentW - 14 - bw, y + 22, badge, textFg);
       y += rowH + rowGap;
     }
@@ -483,15 +512,15 @@ void AnkiActivity::renderStudyCard() {
   const int headerY = safe.y + 8;
 
   // Header: deck name + remaining count
-  const std::string deckTitle =
-      renderer.truncatedText(UI_10_FONT_ID, activeDeck.name.c_str(), contentW - 140, EpdFontFamily::BOLD);
-  renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X, headerY, deckTitle.c_str(), true, EpdFontFamily::BOLD);
-
   const size_t remaining = (currentIndex < queue.size()) ? (queue.size() - currentIndex) : 0;
   char remBuf[36];
   snprintf(remBuf, sizeof(remBuf), "%u left  %u/%u", static_cast<unsigned>(remaining),
            static_cast<unsigned>(stats.doneToday), static_cast<unsigned>(stats.dailyGoal));
   const int rw = renderer.getTextWidth(SMALL_FONT_ID, remBuf);
+  const std::string deckTitle =
+      renderer.truncatedText(UI_10_FONT_ID, activeDeck.name.c_str(), std::max(40, contentW - rw - 12),
+                             EpdFontFamily::BOLD);
+  renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X, headerY, deckTitle.c_str(), true, EpdFontFamily::BOLD);
   renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + contentW - rw, headerY + 3, remBuf, true);
 
   // Progress bar
@@ -508,8 +537,8 @@ void AnkiActivity::renderStudyCard() {
   const int cardH = std::max(160, cardBottom - cardTop);
   const Rect cardRect{safe.x + OUTER_X, cardTop, contentW, cardH};
 
-  renderer.fillRoundedRect(cardRect.x, cardRect.y, cardRect.width, cardRect.height, CARD_RADIUS, Color::White);
-  renderer.drawRoundedRect(cardRect.x, cardRect.y, cardRect.width, cardRect.height, 2, CARD_RADIUS, true);
+  efficientui::drawStaticCard(renderer, cardRect.x, cardRect.y, cardRect.width, cardRect.height, CARD_RADIUS, 2,
+                              /*fillWhite=*/true);
 
   const anki::Card& card = queue[currentIndex];
   const bool isCloze = (card.front.find("{{c") != std::string::npos);

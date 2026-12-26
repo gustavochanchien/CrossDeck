@@ -39,6 +39,7 @@ class CrossPointWebServer {
     String path = "/";
     size_t size = 0;
     bool success = false;
+    int errorStatus = 400;
     String error = "";
     // Overwriting an existing file: data goes to "<file>.part", which replaces
     // the file only after the whole upload is written.
@@ -61,11 +62,17 @@ class CrossPointWebServer {
   // Stop the web server
   void stop();
 
-  // Call this periodically to handle client requests
-  void handleClient();
+  // Call this periodically to handle client requests. Returns true if any HTTP/WS/discovery activity occurred.
+  bool handleClient();
 
   // Check if server is running
   bool isRunning() const { return running; }
+
+  // Timestamp (millis()) of the last HTTP or WebSocket client activity (excludes UDP discovery).
+  unsigned long lastTransferActivityMs() const { return lastTransferActivityMs_; }
+
+  // True while a file transfer (WebSocket, HTTP multipart, font, or plugin-fs) is actively writing.
+  bool hasActiveTransfer() const;
 
   WsUploadStatus getWsUploadStatus() const;
 
@@ -81,13 +88,18 @@ class CrossPointWebServer {
   uint16_t port = 80;
   uint16_t wsPort = 81;      // WebSocket port
   int discoverySocket = -1;  // UDP discovery, -1 when closed
+  unsigned long lastDiscoveryPollMs = 0;
+  unsigned long lastWsIdleCheckMs = 0;
+  unsigned long lastTransferActivityMs_ = 0;
   void openDiscoverySocket();
   void closeDiscoverySocket();
-  void answerDiscovery() const;
+  bool answerDiscovery() const;
   std::function<bool()> uploadCancelCheck;
   bool dropUploadIfCancelled() const;
 
   // WebSocket upload state
+  void configureWebSocketSecurity();
+  bool isRequestSecurityAllowed(WebServer& request, const char** reasonOut = nullptr) const;
   void onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* payload, size_t length);
   static void wsEventCallback(uint8_t num, WStype_t type, uint8_t* payload, size_t length);
   void abortWsUpload(const char* tag);

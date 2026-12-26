@@ -54,6 +54,9 @@ class HalTiltSensor {
   // True if an IMU is present on this device
   bool isAvailable() const { return _available; }
 
+  // True while tilt page-turn or an interactive app is actively polling the IMU
+  bool isAwake() const { return _available && (_isAwake || _appActive); }
+
   // Poll the accelerometer and update tilt gesture state.
   void update(const uint8_t mode, const uint8_t orientation, const bool inReader);
 
@@ -72,7 +75,7 @@ class HalTiltSensor {
   // Discard any pending tilt events (call when leaving reader or disabling tilt).
   void clearPendingEvents();
 
-  // Lazy IMU acquisition for interactive apps (Fluid Lab, Magic 8-Ball, WASM).
+  // Lazy IMU acquisition for interactive apps (Benchmark, Magic 8-Ball, WASM).
   bool acquireAppSensor();
   void releaseAppSensor();
   bool readAccel(float& ax, float& ay, float& az) const;

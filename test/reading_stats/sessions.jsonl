@@ -1,0 +1,18 @@
+{"doc":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","start":1685613600,"secs":3600,"tz":0,"from":0,"to":500,"pages":20,"title":"The Left Hand of Darkness","path":"/books/lefthand.epub"}
+not json at all
+{"doc":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","start":1795161600,"secs":1500,"tz":0,"from":0,"to":1000,"pages":30,"title":"Piranesi","path":"/books/piranesi.epub"}
+{"doc":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","start":1795248000,"secs":1500,"tz":0,"from":1000,"to":2000,"pages":30,"title":"Piranesi","path":"/books/piranesi.epub"}
+{"doc":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","start":1795334400,"secs":1500,"tz":0,"from":2000,"to":3000,"pages":30,"title":"Piranesi","path":"/books/piranesi.epub"}
+{"doc":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","start":1795420800,"secs":1500,"tz":0,"from":3000,"to":4000,"pages":30,"title":"Piranesi","path":"/books/piranesi.epub"}
+{"doc":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","start":1795507200,"secs":1500,"tz":0,"from":4000,"to":5000,"pages":30,"title":"Piranesi","path":"/books/piranesi.epub"}
+{"doc":"cccccccccccccccccccccccccccccccc","start":1796760000,"tz":0}
+{"secs":60,"start":1796760000}
+{"doc":"cccccccccccccccccccccccccccccccc","start":1796763600,"secs":600,"tz":0,"from":2000,"to":2300,"pages":8,"title":"Dune","path":"/books/dune.epub"}
+
+{"doc":"cccccccccccccccccccccccccccccccc","start":1796772600,"secs":900,"tz":60,"from":2300,"to":2700,"pages":12,"title":"Dune","path":"/books/dune.epub"}
+{"doc":"cccc
+{"doc":"cccccccccccccccccccccccccccccccc","start":1796871600,"secs":300,"tz":-300,"from":2700,"to":2800,"pages":4,"title":"Dune","path":"/books/dune.epub"}
+[1,2,3]
+{"doc":"cccccccccccccccccccccccccccccccc","start":1796886000,"secs":1200,"tz":0,"from":2800,"to":3200,"pages":15,"title":"Dune","path":"/read/dune.epub"}
+{"doc":"cccccccccccccccccccccccccccccccc","start":1796846400,"secs":999999999,"tz":0}
+{"doc":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","start":1796882400,"secs":240,"tz":0,"from":5000,"to":5100,"pages":3,"title":"Piranesi","path":"/books/piranesi.epub"}

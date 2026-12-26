@@ -70,14 +70,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
 
   enum STATUS_BAR_BUTTON_HINTS : uint8_t {
     STATUS_BAR_HINTS_OFF = 0,
-    STATUS_BAR_HINTS_INLINE = 1,   // Compact < o ↩ > hints squeezed into the single-row status bar
+    STATUS_BAR_HINTS_INLINE = 1,   // Compact < ≡ ↩ > hints squeezed into the single-row status bar
     STATUS_BAR_HINTS_ALIGNED = 2,  // Slim bottom strip aligned directly over the 4 physical front buttons
     STATUS_BAR_BUTTON_HINTS_COUNT
   };
 
   enum STATUS_BAR_PRESET : uint8_t {
-    STATUS_BAR_PRESET_STANDARD = 0,       // Battery + Chapter Title + Chapter Pages + Book %
-    STATUS_BAR_PRESET_BUTTON_GUIDES = 1,  // Battery + Chapter Title + Book % + Compact Button Guides
+    STATUS_BAR_PRESET_STANDARD = 0,       // Battery + Chapter Title + Chapter Pages + Book % (guides off)
+    STATUS_BAR_PRESET_BUTTON_GUIDES = 1,  // Battery + Chapter Title + Chapter Pages + Book % + Aligned Button Guides
     STATUS_BAR_PRESET_CLEAN = 2,          // Battery + Book % + Thin Book Progress Bar
     STATUS_BAR_PRESET_PROGRESS_ONLY = 3,  // Thin Book Progress Bar only
     STATUS_BAR_PRESET_HIDDEN = 4,         // Everything hidden
@@ -240,6 +240,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     LONG_PRESS_MENU_FUNCTION_COUNT
   };
 
+  // Keyboard input style on button-driven boards.
+  enum KEYBOARD_STYLE : uint8_t {
+    KEYBOARD_STANDARD = 0,
+    KEYBOARD_HUFFMAN = 1,
+    KEYBOARD_DPAD_QWERTY = 2,
+    KEYBOARD_STYLE_COUNT
+  };
+
   // Hide battery percentage
   enum HIDE_BATTERY_PERCENTAGE { HIDE_NEVER = 0, HIDE_READER = 1, HIDE_ALWAYS = 2, HIDE_BATTERY_PERCENTAGE_COUNT };
 
@@ -277,6 +285,20 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t hapticIntensity = HAPTIC_HIGH;
 
   enum TOUCH_READER_CONTROLS { TOUCH_READER_OFF = 0, TOUCH_READER_ON = 1, TOUCH_READER_CONTROLS_COUNT };
+
+  enum TOUCH_WORD_SELECTION {
+    TOUCH_WORD_OFF = 0,
+    TOUCH_WORD_LONG_PRESS = 1,
+    TOUCH_WORD_STANDARD = 2,
+    TOUCH_WORD_SELECTION_COUNT
+  };
+
+  enum TOUCH_PALM_MARGIN {
+    PALM_MARGIN_OFF = 0,
+    PALM_MARGIN_NARROW = 1,  // 12 px
+    PALM_MARGIN_WIDE = 2,    // 24 px
+    TOUCH_PALM_MARGIN_COUNT
+  };
 
   // Per-direction reader page-turn gestures. INVERTED_TAP is tap-only; either
   // direction set to it swaps both directions' shared tap zones (see
@@ -316,22 +338,25 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t statusBarProgressBarThickness = PROGRESS_BAR_NORMAL;
   uint8_t statusBarTitle = CHAPTER_TITLE;
   uint8_t statusBarBattery = 1;
-  uint8_t statusBarButtonHints = STATUS_BAR_HINTS_OFF;
+  uint8_t statusBarButtonHints = STATUS_BAR_HINTS_ALIGNED;
   uint8_t xtcStatusBarMode = XTC_STATUS_BAR_HIDE;
+  // Show physical button labels while reading manga / XTC pages (toggled in Neko-Lite or by holding Select).
+  uint8_t mangaReadingLabels = 1;
   // Clock display in status bar (any board whose RTC probe succeeds)
   uint8_t statusBarClock = STATUS_BAR_CLOCK_HIDE;
 
   uint8_t statusBarPresetIndex(
       const bool hasButtonHints = !BoardConfig::hasTouch() && BoardConfig::hasHorizontalKeys()) const {
-    const uint8_t effectiveHints = hasButtonHints ? statusBarButtonHints : STATUS_BAR_HINTS_OFF;
+    const uint8_t effectiveHints =
+        hasButtonHints ? statusBarButtonHints : static_cast<uint8_t>(STATUS_BAR_HINTS_OFF);
     if (statusBarChapterPageCount == 1 && statusBarBookProgressPercentage == 1 &&
         statusBarProgressBar == HIDE_PROGRESS && statusBarTitle == CHAPTER_TITLE && statusBarBattery == 1 &&
         effectiveHints == STATUS_BAR_HINTS_OFF) {
       return STATUS_BAR_PRESET_STANDARD;
     }
-    if (hasButtonHints && statusBarChapterPageCount == 0 && statusBarBookProgressPercentage == 1 &&
+    if (hasButtonHints && statusBarChapterPageCount == 1 && statusBarBookProgressPercentage == 1 &&
         statusBarProgressBar == HIDE_PROGRESS && statusBarTitle == CHAPTER_TITLE && statusBarBattery == 1 &&
-        effectiveHints == STATUS_BAR_HINTS_INLINE) {
+        effectiveHints == STATUS_BAR_HINTS_ALIGNED) {
       return STATUS_BAR_PRESET_BUTTON_GUIDES;
     }
     if (statusBarChapterPageCount == 0 && statusBarBookProgressPercentage == 1 &&
@@ -364,12 +389,12 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
         statusBarButtonHints = STATUS_BAR_HINTS_OFF;
         break;
       case STATUS_BAR_PRESET_BUTTON_GUIDES:
-        statusBarChapterPageCount = 0;
+        statusBarChapterPageCount = 1;
         statusBarBookProgressPercentage = 1;
         statusBarProgressBar = HIDE_PROGRESS;
         statusBarTitle = CHAPTER_TITLE;
         statusBarBattery = 1;
-        statusBarButtonHints = STATUS_BAR_HINTS_INLINE;
+        statusBarButtonHints = STATUS_BAR_HINTS_ALIGNED;
         break;
       case STATUS_BAR_PRESET_CLEAN:
         statusBarChapterPageCount = 0;
@@ -545,11 +570,17 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   static constexpr uint8_t SCREEN_MARGIN_MIN = 5;
   static constexpr uint8_t SCREEN_MARGIN_MAX = 40;
   static constexpr uint8_t SCREEN_MARGIN_STEP = 5;
-  uint8_t screenMargin = SCREEN_MARGIN_MIN;
+  uint8_t screenMargin = SCREEN_MARGIN_MIN;  // Legacy fallback synced with screenMarginHorizontal on save
+  uint8_t screenMarginHorizontal = SCREEN_MARGIN_MIN;
+  uint8_t screenMarginVertical = SCREEN_MARGIN_MIN;
   // OPDS download destination folder ("" = SD root). Global; edited from the
   // OPDS server list. Persisted via a category-less SettingInfo::String in
   // SettingsList.h, so it stays out of the on-device Settings screen.
   char opdsDownloadFolder[64] = "";
+  // Hotspot network name suffix: the hotspot is "CrossDeck-<hotspotId>". Empty
+  // until first use, when hotspot_identity generates a random one. Edited in
+  // Settings > Connectivity (Hotspot Name).
+  char hotspotId[16] = "";
   // On-disk filename format for OPDS downloads (0=Author-Title default, 1=Title-Author,
   // 2=Title, 3=server file name). See OpdsFilenameFormat. Persisted via a category-less SettingInfo::Enum,
   // edited from the OPDS server list; hidden from the on-device Settings screen.
@@ -574,6 +605,16 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Opt-in Fast UI Refresh (shortened single-phase Turbo UI LUT + idle settle on X3).
   uint8_t fastUiRefresh = 0;
   static bool fastUiRefreshSupported() { return BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3; }
+  // Opt-in Efficient Mode: low-ink outline/triangle UI indicators, cached Hub/app metadata,
+  // and zero-dither chrome. It does not engage the X3 Turbo UI waveform; only fastUiRefresh does
+  // (efficientui::fastUiLutEnabled()).
+  uint8_t efficientMode = 0;
+  // Keyboard input style (Standard / 4-Key Huffman / D-Pad QWERTY) on non-touch boards.
+  uint8_t keyboardStyle = KEYBOARD_STANDARD;
+  // First-boot on-device Setup Wizard completion flag (0 = run on first boot, 1 = completed).
+  // Persisted in /.crosspoint/settings.json on the SD card. Existing settings files without
+  // this key default to 1 on load so OTA updates do not interrupt existing setups.
+  uint8_t setupCompleted = 0;
   // Use book's embedded CSS styles for EPUB rendering (1 = enabled, 0 = disabled)
   uint8_t embeddedStyle = 1;
   // Book-embedded @font-face fonts (PublisherFonts); PSRAM boards only.
@@ -593,12 +634,19 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   char dictionaryName[128] = "";
   // Save successful dictionary lookups to vocabulary history (default off).
   uint8_t vocabularyHistoryEnabled = 0;
+  // Daily reading goal on the Reading Stats screen: index into
+  // readingstats::GOAL_MINUTES (Off, 10, 20, 30, 45, 60 minutes).
+  uint8_t readingGoal = 0;
   // Master switch for all SD-card plugin discovery/execution. New installs keep
   // this disabled; settings migration enables it when pre-existing plugin files
   // are found so a firmware update never silently disables an existing setup.
   uint8_t pluginsEnabled = 0;
   // User hid the Plugin Hub install row; cleared when plugins are turned back on.
   uint8_t pluginHubPromptHidden = 0;
+  // Opt-in 14-day weather sync and display on Hub Home & Daily Dashboard sleep
+  // screen (0 = off, 1 = on). Clean installs start off; settings migration
+  // enables it when /.crossink/weather.json already exists on the SD card.
+  uint8_t weatherEnabled = 0;
   // Show hidden files/directories (starting with '.') in the file browser (0 = hidden, 1 = show)
   uint8_t showHiddenFiles = 0;
   // Show each file's extension at the end of its row in the file browser (0 = hide, 1 = show)
@@ -620,6 +668,10 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t tiltPageTurn = TILT_OFF;
   // Master reader-touch toggle on boards with a touch controller.
   uint8_t touchReaderControls = TOUCH_READER_ON;
+  // Direct touch word-selection / clippings guard (TOUCH_WORD_SELECTION).
+  uint8_t touchWordSelection = TOUCH_WORD_STANDARD;
+  // Outer bezel palm-rejection margin for touch word selection (TOUCH_PALM_MARGIN).
+  uint8_t touchPalmMargin = PALM_MARGIN_OFF;
   // Which gestures turn the page in each direction (PAGE_TURN_GESTURE).
   uint8_t pageTurnGesture = SWIPE_ONLY;
   uint8_t previousPageGesture = SWIPE_ONLY;
@@ -655,6 +707,17 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   bleturner::Config ble;
   // Quick Resume: keep current content visible with moon icon instead of showing a static sleep screen.
   uint8_t quickResumeSleepScreen = QUICK_RESUME_NEVER;
+  // Sleep screen clean pass: FAST keeps the single-pass HALF clean; COMPLETE runs the panel's full
+  // waveform, which lands on clean white instead of leaving faint residue of the previous screen.
+  enum SLEEP_SCREEN_REFRESH { SLEEP_REFRESH_FAST = 0, SLEEP_REFRESH_COMPLETE = 1, SLEEP_SCREEN_REFRESH_COUNT };
+  uint8_t sleepScreenRefresh = SLEEP_REFRESH_FAST;
+  // Nothing to choose where HALF is already a full clean (the X3 HAL resyncs it into the full-bank
+  // waveform plus a settle pass) or where the sleep screen always runs FULL (Metalio).
+  static bool sleepScreenRefreshSupported() {
+    const auto board = BoardConfig::ACTIVE.board;
+    return board != BoardConfig::Board::XteinkX3 && board != BoardConfig::Board::XteinkX3Uc8279 &&
+           board != BoardConfig::Board::MetalioEInk4;
+  }
 
   static constexpr uint8_t MIN_SLEEP_TIMEOUT_MINUTES = 1;
   static constexpr uint8_t SLEEP_TIMEOUT_NEVER_MINUTES = 31;
@@ -734,6 +797,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // Unlocked for the same reason as statusBarSpec(); see the note above.
   ReaderRenderSpec readerRenderSpec(uint16_t viewportWidth, uint16_t viewportHeight) const;
 
+  static constexpr bool preserveUnknownKeys = true;
   static const char* getFilePath() { return "/.crosspoint/settings.json"; }
   void toJson(JsonDocument& doc) const;
   bool fromJson(JsonVariantConst doc);

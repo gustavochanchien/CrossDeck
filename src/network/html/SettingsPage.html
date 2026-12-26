@@ -370,6 +370,7 @@
     } catch (e) {
       console.error(e);
       showWebToast('Error: ' + e.message, true);
+      btn.disabled = false;
     }
 
     btn.textContent = 'Save Settings';
@@ -412,15 +413,18 @@
     '</div>';
   }
 
-  function renderWifiSection() {
+  function renderWifiSection(loadFailed) {
     const container = document.getElementById('wifi-container');
     let html = '<div class="card"><h2>Wi-Fi Networks</h2>';
 
-    if (wifiNetworks.length === 0) {
+    if (loadFailed) {
+      html += '<p style="color:var(--danger-color);text-align:center;">Failed to load Wi-Fi networks</p>';
+    } else if (wifiNetworks.length === 0) {
       html += '<p style="color:var(--label-color);text-align:center;">No Wi-Fi networks saved</p>';
     } else {
       wifiNetworks.forEach(function(net, idx) {
-        html += renderWifiNetwork(net, idx);
+        const devIdx = typeof net.index === 'number' ? net.index : idx;
+        html += renderWifiNetwork(net, devIdx);
       });
     }
 
@@ -435,9 +439,10 @@
       const resp = await fetch('/api/wifi');
       if (!resp.ok) throw new Error('Failed to load');
       wifiNetworks = await resp.json();
-      renderWifiSection();
+      renderWifiSection(false);
     } catch (e) {
       console.error('Wi-Fi load error:', e);
+      renderWifiSection(true);
     }
   }
 
@@ -602,7 +607,8 @@
       html += '<p style="color:var(--label-color);text-align:center;">No OPDS servers configured</p>';
     } else {
       opdsServers.forEach(function(srv, idx) {
-        html += renderOpdsServer(srv, idx);
+        const devIdx = typeof srv.index === 'number' ? srv.index : idx;
+        html += renderOpdsServer(srv, devIdx);
       });
     }
 

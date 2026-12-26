@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -22,7 +23,7 @@ class HubHomeUi final {
   enum class TileAction : uint8_t {
     Library = 0,
     Apps = 1,
-    Hotspot = 2,
+    FileTransfer = 2,
     Files = 3,
     Anki = 4,
     Settings = 5,
@@ -43,14 +44,17 @@ class HubHomeUi final {
     anki::Summary ankiSummary;
     uint16_t enabledAppCount = 1;
     uint16_t openTodoCount = 0;
+    bool weatherEnabled = false;
     weather::ResolvedWeather weather;
     uint64_t sdTotalBytes = 0;
     uint64_t sdUsedBytes = 0;
   };
 
-  explicit HubHomeUi(GfxRenderer& renderer) : renderer(renderer) {}
+  explicit HubHomeUi(GfxRenderer& renderer) : renderer(renderer) { computeLayout(); }
 
+  void computeLayout();
   void render(const State& state);
+  void invalidateCoverCache();
   int hitTest(int x, int y) const;
   TileAction tileActionAt(int tileIndex) const;
   int heroCoverHeight() const { return lastHeroCoverHeight; }
@@ -67,7 +71,17 @@ class HubHomeUi final {
   std::array<Rect, TILE_COUNT> tileRects;
   int lastHeroCoverHeight = 180;
 
-  void computeLayout();
+  // Efficient Mode RAM snapshot of the hero cover region (~2-3 KB) to avoid
+  // reopening, parsing, and rescaling the BMP from SD on every tile cursor step.
+  std::unique_ptr<uint8_t[]> cachedCoverBuf;
+  size_t cachedCoverSize = 0;
+  std::string cachedCoverPath;
+  Rect cachedCoverRect{0, 0, 0, 0};
+  int cachedCoverOrientation = -1;
+  bool cachedCoverInverted = false;
+  bool cachedCoverValid = false;
+  bool cachedCoverHasImage = false;
+
   void drawGlanceStrip(const State& state);
   void drawHeroCard(const State& state, bool selected);
   void drawTile(int tileIndex, const TileSpec& spec, bool selected);

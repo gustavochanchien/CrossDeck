@@ -18,12 +18,21 @@ constexpr const char* STARTER_SEEDED_FILE = "/.crossink/anki/.starter_seeded";
 constexpr uint16_t DEFAULT_DAILY_GOAL = 20;
 constexpr uint16_t DEFAULT_DAILY_NEW_LIMIT = 15;
 constexpr size_t MAX_SESSION_CARDS = 30;
+constexpr size_t MAX_CARD_LINE_BYTES = 4096;
+constexpr size_t MAX_ANKI_DECK_BYTES = 524288;  // 512 KB
 
 enum class Rating : uint8_t {
   Again = 1,
   Hard = 2,
   Good = 3,
   Easy = 4,
+};
+
+enum class ChunkUploadResult : uint8_t {
+  Ok = 0,
+  LineTooLong = 1,
+  DeckTooLarge = 2,
+  IoError = 3,
 };
 
 struct DeckInfo {
@@ -67,9 +76,17 @@ struct Summary {
   std::string activeDeckName;
 };
 
+struct ReviewUpdate {
+  Card updatedCard;
+  Rating rating = Rating::Good;
+};
+
 // Sanitize a deck ID into safe filename chars [a-z0-9_-] (max 32 chars).
+// Preserves short pure-ASCII slugs and appends a deterministic FNV-1a 32-bit
+// hash suffix when non-ASCII characters or truncation would otherwise collide.
 std::string sanitizeDeckId(const std::string& raw);
 std::string deckFilePath(const std::string& deckId);
+std::string deckPartFilePath(const std::string& deckId);
 
 // Current epoch day (days since 1970-01-01) in local timezone, or fallback day if clock unset.
 int32_t currentEpochDay();
@@ -91,7 +108,15 @@ bool saveStats(const Stats& stats);
 Summary loadSummary();
 
 // Scan a deck JSONL file to refresh its exact total / due / new counts in decks.json.
-bool recountDeck(const std::string& deckId, const std::string& deckNameHint, DeckInfo* outInfo = nullptr);
+// When outSkipped is non-null, reports the count of non-empty lines that could not be parsed.
+bool recountDeck(const std::string& deckId, const std::string& deckNameHint, DeckInfo* outInfo = nullptr,
+                 size_t* outSkipped = nullptr);
+
+// Atomically stage and (when finalize==true) publish a single- or multi-chunk deck upload.
+// Writes to deck_<id>.jsonl.part without modifying the live deck until finalize succeeds.
+ChunkUploadResult uploadDeckChunk(const std::string& rawId, const std::string& name, const std::string& body,
+                                  bool append, bool finalize, DeckInfo* outInfo = nullptr,
+                                  size_t* outSkipped = nullptr);
 
 // Save raw deck JSONL uploaded by Companion App / sync script, then update decks.json.
 bool saveUploadedDeck(const std::string& rawId, const std::string& name, const std::string& jsonlBody,
@@ -104,7 +129,9 @@ bool deleteDeck(const std::string& rawId);
 bool loadSessionQueue(const std::string& deckId, std::vector<Card>& outQueue,
                       size_t maxCards = MAX_SESSION_CARDS, uint16_t maxNew = DEFAULT_DAILY_NEW_LIMIT);
 
-// Persist a single reviewed card back to its deck JSONL, append reviews.jsonl, and update stats + decks.json.
+// Persist one or more reviewed cards back to their deck JSONL in a single atomic rewrite,
+// append reviews.jsonl, and update stats + decks.json. Never drops unparsed or over-long lines.
+bool recordReviews(const std::string& deckId, const std::string& deckName, const std::vector<ReviewUpdate>& reviews);
 bool recordReview(const std::string& deckId, const std::string& deckName, const Card& updatedCard, Rating rating);
 
 // Parse one human-readable flashcard row (.tsv, .csv, or .txt) into front & back text.

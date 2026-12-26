@@ -18,6 +18,39 @@ OVERRIDES = f"""
    heap, and TLS cert verification allocates dozens at once. */
 #undef FP_MAX_BITS
 #define FP_MAX_BITS 8192
+/* Allow peers that serve cross-signed chains with an untrusted/retired root at
+   the top (e.g. archive.org sending Go Daddy Class 2 CA above Go Daddy Root G2,
+   or SSL.com/Let's Encrypt cross-signed chains) to validate against any trusted
+   root in TlsTrust while still strictly verifying the peer cert and chain. */
+#ifndef WOLFSSL_ALT_CERT_CHAINS
+#define WOLFSSL_ALT_CERT_CHAINS
+#endif
+/* SHA-384 (built from sha512.c, so SHA-512 comes with it). P-384 issuers sign
+   with ecdsa-with-SHA384: Let's Encrypt YE1/YE2 under Root YE / ISRG Root X2
+   (api.mangadex.org) and Google Trust Services WE1 under GTS Root R4
+   (gutendex.com). Without it those handshakes fail with HASH_TYPE_E (-232).
+   The truncated SHA-512/224 and SHA-512/256 variants are not used by TLS. */
+#ifndef WOLFSSL_SHA512
+#define WOLFSSL_SHA512
+#endif
+#ifndef WOLFSSL_SHA384
+#define WOLFSSL_SHA384
+#endif
+#ifndef WOLFSSL_NOSHA512_224
+#define WOLFSSL_NOSHA512_224
+#endif
+#ifndef WOLFSSL_NOSHA512_256
+#define WOLFSSL_NOSHA512_256
+#endif
+/* Verify P-384 signatures with single-precision math, as P-256 already is
+   (WOLFSSL_HAVE_SP_ECC in platformio.ini). The Let's Encrypt ECDSA chain needs
+   three P-384 verifies; on fast-math bignums that made the ESP32-C3 handshake
+   with api.mangadex.org take ~9 s, and its edge closes any connection whose
+   handshake is not done ~5 s after connect, so the request hit a closed socket
+   (status -1). With SP P-384 the same handshake measured ~4.0 s on an X3. */
+#if defined(WOLFSSL_HAVE_SP_ECC) && !defined(WOLFSSL_SP_384)
+#define WOLFSSL_SP_384
+#endif
 /* Arduino-wolfSSL always defines DEBUG_WOLFSSL, but SecureClient turns the
    trace on only in FREEINK_WOLFSSL_DEBUG builds. Drop it otherwise so the trace
    code and strings are not linked. Set the flag for all sources (build_flags),
@@ -36,8 +69,22 @@ def patch_user_settings(path: Path) -> None:
     print(f"Patched wolfSSL settings: {path.relative_to(PROJECT_DIR)}")
 
 
-for settings in PROJECT_DIR.glob(".pio/libdeps/*/Arduino-wolfSSL/src/user_settings.h"):
-    patch_user_settings(settings)
+def ensure_wolfssl_settings(env, require_found=False) -> None:
+    libdeps_dir = Path(env.subst("$PROJECT_LIBDEPS_DIR"))
+    active_settings = libdeps_dir / env.subst("$PIOENV") / "Arduino-wolfSSL/src/user_settings.h"
+    if not active_settings.is_file():
+        if require_found:
+            raise RuntimeError(f"Arduino-wolfSSL user_settings.h not found at {active_settings}")
+        return
+    patch_user_settings(active_settings)
+
+
+def _ensure_wolfssl_before_link(source, target, env):
+    ensure_wolfssl_settings(env, require_found=True)
+
+
+ensure_wolfssl_settings(env, require_found=False)
+env.AddPreAction("$BUILD_DIR/${PROGNAME}.elf", _ensure_wolfssl_before_link)
 
 
 # SecureClient::reserveFullRecord() grows the input buffer once per download

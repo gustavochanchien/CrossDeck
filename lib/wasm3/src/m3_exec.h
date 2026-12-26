@@ -526,15 +526,27 @@ d_m3Op  (SetGlobal_i64)
 }
 
 
+#ifndef d_m3MaxCallDepth
+#define d_m3MaxCallDepth 32
+#endif
+
 d_m3Op  (Call)
 {
     pc_t callPC                 = immediate (pc_t);
     i32 stackOffset             = immediate (i32);
     IM3Memory memory            = m3MemInfo (_mem);
+    IM3Runtime runtime          = _mem->runtime;
+
+    if (UNLIKELY(runtime->callDepth >= d_m3MaxCallDepth))
+    {
+        forwardTrap (m3Err_trapStackOverflow);
+    }
 
     m3stack_t sp = _sp + stackOffset;
 
+    runtime->callDepth++;
     m3ret_t r = Call (callPC, sp, _mem, d_m3OpDefaultArgs);
+    runtime->callDepth--;
     _mem = memory->mallocated;
 
     if (LIKELY(not r))
@@ -554,12 +566,17 @@ d_m3Op  (CallIndirect)
     IM3FuncType type            = immediate (IM3FuncType);
     i32 stackOffset             = immediate (i32);
     IM3Memory memory            = m3MemInfo (_mem);
+    IM3Runtime runtime          = _mem->runtime;
 
     m3stack_t sp = _sp + stackOffset;
 
     m3ret_t r = m3Err_none;
 
-    if (LIKELY(tableIndex < module->table0Size))
+    if (UNLIKELY(runtime->callDepth >= d_m3MaxCallDepth))
+    {
+        r = m3Err_trapStackOverflow;
+    }
+    else if (LIKELY(tableIndex < module->table0Size))
     {
         IM3Function function = module->table0 [tableIndex];
 
@@ -572,7 +589,9 @@ d_m3Op  (CallIndirect)
 
                 if (LIKELY(not r))
                 {
+                    runtime->callDepth++;
                     r = Call (function->compiled, sp, _mem, d_m3OpDefaultArgs);
+                    runtime->callDepth--;
                     _mem = memory->mallocated;
 
                     if (LIKELY(not r))
@@ -845,6 +864,9 @@ d_m3Op  (Loop)
 
     do
     {
+        m3ret_t yield_trap = m3_Yield ();
+        if (UNLIKELY(yield_trap)) forwardTrap (yield_trap);
+
 #if d_m3EnableStrace >= 3
         d_m3TracePrint("iter {");
         trace_rt->callDepth++;

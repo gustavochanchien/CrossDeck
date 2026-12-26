@@ -42,12 +42,44 @@ class PersistableStoreBase {
   bool resaveRequested = false;
 
  public:
+  enum class ReadDocStatus : uint8_t {
+    Ok = 0,
+    Missing = 1,
+    Failed = 2,
+  };
+
   // Public so non-store JSON files (e.g. per-book bookmarks) can reuse them
   // instead of instantiating serializeJson/deserializeJson in their own TU —
   // that per-TU duplication is exactly what this class exists to prevent.
 
+  // Centralized JSON parse/serialize helpers so individual stores do not
+  // instantiate duplicate ArduinoJson parser/serializer templates per TU.
+  static bool parseJson(JsonDocument& doc, const char* data, size_t len);
+  static bool parseJsonFiltered(JsonDocument& doc, const char* data, size_t len, const JsonDocument& filter);
+  static size_t measureJsonDoc(const JsonDocument& doc);
+  static void stringifyJson(const JsonDocument& doc, std::string& out);
+  static void stringifyJson(const JsonDocument& doc, String& out);
+  static size_t stringifyJsonToBuf(JsonVariantConst val, char* out, size_t size);
+#if defined(ESP_PLATFORM)
+  static size_t stringifyJsonToPrint(const JsonDocument& doc, Print& out);
+#endif
+
   // Serializes doc and writes it to path (ensures /.crosspoint exists). Logs on failure.
   static bool writeDocToFile(const char* path, const JsonDocument& doc);
+
+  // Preloads an existing JSON object from path (bounded to 16 KB) into doc so
+  // stores that opt into preserveUnknownKeys retain unrecognized keys written
+  // by upstream CrossPoint or other forks across save round-trips. Clears doc
+  // if the file is missing, unreadable, oversized, or not a JSON object.
+  static void preloadExistingObject(const char* path, JsonDocument& doc);
+
+  // Opt-in flag overridden to true by stores that share JSON files with
+  // upstream CrossPoint or forks (e.g. settings.json, state.json).
+  static constexpr bool preserveUnknownKeys = false;
+
+  // Reads path (recovering a sibling .bak if needed) and distinguishes missing
+  // (first boot) from read/parse failure so callers never overwrite corrupt data.
+  static ReadDocStatus readDocFromFileDetailed(const char* path, JsonDocument& doc);
 
   // Reads path and parses it into doc. Returns false silently when the file
   // does not exist (expected on first boot); logs on read/parse failure.
@@ -101,22 +133,39 @@ class PersistableStore : public PersistableStoreBase {
 
   bool saveToFile() const {
     std::lock_guard<std::mutex> lock(storeMutex);
+    if (loadFailed_) {
+      LOG_ERR("PERSIST", "Refusing to overwrite %s after failed load", T::getFilePath());
+      return false;
+    }
     JsonDocument doc;
+    if constexpr (T::preserveUnknownKeys) {
+      preloadExistingObject(T::getFilePath(), doc);
+    }
     static_cast<const T*>(this)->toJson(doc);
     return writeDocToFile(T::getFilePath(), doc);
   }
 
   bool loadFromFile() {
-    bool ok;
-    bool doResave;
+    bool ok = false;
+    bool doResave = false;
     {
       std::lock_guard<std::mutex> lock(storeMutex);
       resaveRequested = false;
       JsonDocument doc;
-      if (!readDocFromFile(T::getFilePath(), doc)) {
+      const ReadDocStatus status = readDocFromFileDetailed(T::getFilePath(), doc);
+      if (status == ReadDocStatus::Missing) {
+        loadFailed_ = false;
         return false;
       }
+      if (status == ReadDocStatus::Failed) {
+        loadFailed_ = true;
+        return false;
+      }
+      loadFailed_ = false;
       ok = static_cast<T*>(this)->fromJson(doc.as<JsonVariantConst>());
+      if (!ok) {
+        loadFailed_ = true;
+      }
       // Read the flag under the lock that guards the fromJson() that set it.
       doResave = resaveRequested;
       resaveRequested = false;
@@ -127,4 +176,17 @@ class PersistableStore : public PersistableStoreBase {
     }
     return ok;
   }
+
+  bool loadFailed() const {
+    std::lock_guard<std::mutex> lock(storeMutex);
+    return loadFailed_;
+  }
+
+  void clearLoadFailed() {
+    std::lock_guard<std::mutex> lock(storeMutex);
+    loadFailed_ = false;
+  }
+
+ protected:
+  mutable bool loadFailed_ = false;
 };

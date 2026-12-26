@@ -56,6 +56,8 @@ class BufferedFileWriter {
     return okFlag;
   }
 
+  bool ok() const { return okFlag; }
+
  private:
   void flushBuffer() {
     if (fill == 0) return;
@@ -74,7 +76,11 @@ class BufferedFileWriter {
 class BufferedFileReader {
  public:
   BufferedFileReader(HalFile& file, const size_t capacity)
-      : file(file), buf(makeUniqueNoThrow<uint8_t[]>(capacity)), cap(buf ? capacity : 0), bufStart(file.position()) {}
+      : file(file),
+        buf(makeUniqueNoThrow<uint8_t[]>(capacity)),
+        cap(buf ? capacity : 0),
+        bufStart(file.position()),
+        fileSize(file.size()) {}
   BufferedFileReader(const BufferedFileReader&) = delete;
   BufferedFileReader& operator=(const BufferedFileReader&) = delete;
 
@@ -110,6 +116,12 @@ class BufferedFileReader {
   // Logical read position.
   size_t position() const { return bufStart + off; }
 
+  // Remaining bytes before EOF (bounded by the file's size at construction).
+  size_t remaining() const {
+    const size_t pos = position();
+    return pos <= fileSize ? (fileSize - pos) : 0;
+  }
+
   bool seek(const size_t target) {
     // Within the buffered window: just move the cursor.
     if (cap != 0 && target >= bufStart && target < bufStart + fill) {
@@ -130,6 +142,7 @@ class BufferedFileReader {
   size_t fill = 0;
   size_t off = 0;
   size_t bufStart;
+  size_t fileSize;
 };
 
 // serialization:: overloads mirroring the HalFile ones in Serialization.h.
@@ -143,19 +156,32 @@ void readPod(BufferedFileReader& in, T& value) {
   in.read(&value, sizeof(T));
 }
 
+template <typename T>
+bool tryReadPod(BufferedFileReader& in, T& value) {
+  return in.read(&value, sizeof(T)) == sizeof(T);
+}
+
 inline void writeString(BufferedFileWriter& out, const std::string& s) {
   const uint32_t len = s.size();
   writePod(out, len);
-  out.write(s.data(), len);
+  if (len > 0) {
+    out.write(s.data(), len);
+  }
 }
 
-inline void readString(BufferedFileReader& in, std::string& s) {
-  uint32_t len;
-  readPod(in, len);
-  s.resize(len);
-  if (len > 0) {
-    in.read(&s[0], len);
+inline bool readString(BufferedFileReader& in, std::string& s, const size_t maxLength = 65536) {
+  s.clear();
+  uint32_t len = 0;
+  if (!tryReadPod(in, len) || static_cast<size_t>(len) > maxLength || static_cast<size_t>(len) > s.max_size() ||
+      static_cast<size_t>(len) > in.remaining()) {
+    return false;
   }
+  s.resize(len);
+  if (len > 0 && in.read(&s[0], len) != len) {
+    s.clear();
+    return false;
+  }
+  return true;
 }
 
 }  // namespace serialization

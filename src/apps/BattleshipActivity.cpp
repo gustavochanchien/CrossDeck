@@ -5,9 +5,11 @@
 #include <cstdio>
 
 #include "GridNav.h"
+#include "P2pGameGuards.h"
 
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 
 namespace apps {
 namespace {
@@ -36,6 +38,9 @@ void BattleshipActivity::startNewMatch() {
   peerReady = false;
   p2pMyTurn = (playMode != p2p::PlayMode::EspNowP2p) || link.isHost();
   awaitingShotReply = false;
+  lastShotX = -1;
+  lastShotY = -1;
+  peerDisconnected = false;
   p2pEnemyShipsLeft = battleship::NUM_SHIPS;
   winner = -1;
   statusLog = "Aim and press Select to fire!";
@@ -75,9 +80,15 @@ void BattleshipActivity::fireAtCursor() {
   formatCoord(curX, curY, coord);
 
   if (playMode == p2p::PlayMode::EspNowP2p) {
-    if (!p2pMyTurn || awaitingShotReply) return;
+    if (!p2pMyTurn || awaitingShotReply || peerDisconnected || !link.isConnected()) return;
     uint8_t payload[3] = {2, static_cast<uint8_t>(curX), static_cast<uint8_t>(curY)};
-    link.sendMove(payload, 3);
+    if (!link.sendMove(payload, 3)) {
+      statusLog = "Link busy — try again";
+      dirty = true;
+      return;
+    }
+    lastShotX = curX;
+    lastShotY = curY;
     awaitingShotReply = true;
     statusLog = std::string("Firing at ") + coord + "...";
     dirty = true;
@@ -142,14 +153,24 @@ void BattleshipActivity::loop() {
 
   if (playMode == p2p::PlayMode::EspNowP2p && screen != Screen::ModePicker) {
     link.poll(static_cast<uint32_t>(millis()));
+    if (link.consumeStateChanged()) dirty = true;
     if (screen == Screen::P2pLobby && link.isConnected()) {
       startNewMatch();
+    } else if (screen != Screen::P2pLobby && link.state() == p2p::LinkState::Error && !peerDisconnected) {
+      peerDisconnected = true;
+      awaitingShotReply = false;
+      statusLog = (link.failure() == p2p::LinkFailure::DeliveryFailed)
+                      ? "Peer unreachable — press Menu"
+                      : "Connection lost — press Menu";
+      dirty = true;
     } else if (link.isConnected()) {
       p2p::Packet pkt;
       while (link.popIncoming(pkt)) {
         const auto mt = static_cast<p2p::MsgType>(pkt.type);
         if (mt == p2p::MsgType::Move && pkt.payloadLen >= 1) {
           if (pkt.payload[0] == 1) {
+            const bool inDeployPhase = (screen == Screen::DeployFleet || screen == Screen::WaitPeerReady);
+            if (!p2p::canAcceptBattleshipReady(inDeployPhase, peerReady)) continue;
             peerReady = true;
             if (myReady && screen == Screen::WaitPeerReady) {
               screen = Screen::Playing;
@@ -157,7 +178,10 @@ void BattleshipActivity::loop() {
             }
             dirty = true;
           } else if (pkt.payload[0] == 2 && pkt.payloadLen >= 3) {
-            // Opponent fired at our fleet (boards[0])
+            // Opponent fired at our fleet (boards[0]) — enforce turn & phase
+            if (!p2p::canAcceptBattleshipShot(screen == Screen::Playing, winner >= 0, p2pMyTurn, awaitingShotReply)) {
+              continue;
+            }
             const int sx = pkt.payload[1];
             const int sy = pkt.payload[2];
             if (sx < 0 || sx >= battleship::SIZE || sy < 0 || sy >= battleship::SIZE) continue;
@@ -187,16 +211,21 @@ void BattleshipActivity::loop() {
             statusLog = buf;
             dirty = true;
           } else if (pkt.payload[0] == 3 && pkt.payloadLen >= 6) {
-            // Result of our shot on enemy waters (boards[1])
+            // Result of our shot on enemy waters (boards[1]) — enforce awaiting reply & coords
             const int sx = pkt.payload[1];
             const int sy = pkt.payload[2];
             if (sx < 0 || sx >= battleship::SIZE || sy < 0 || sy >= battleship::SIZE) continue;
+            if (!p2p::canAcceptBattleshipShotResult(screen == Screen::Playing, winner >= 0, p2pMyTurn,
+                                                    awaitingShotReply, sx, sy, lastShotX, lastShotY)) {
+              continue;
+            }
             const bool hit = pkt.payload[3] != 0;
             const uint8_t sunkLen = pkt.payload[4] <= 4 ? pkt.payload[4] : 0;
             const bool allSunk = pkt.payload[5] != 0;
             boards[1].shots[sy * battleship::SIZE + sx] =
                 hit ? battleship::CellShot::Hit : battleship::CellShot::Miss;
             awaitingShotReply = false;
+            lastShotX = lastShotY = -1;
             if (sunkLen > 0 && p2pEnemyShipsLeft > 0) p2pEnemyShipsLeft--;
             char coord[4];
             formatCoord(sx, sy, coord);
@@ -215,16 +244,24 @@ void BattleshipActivity::loop() {
             statusLog = buf;
             dirty = true;
           }
+        } else if (mt == p2p::MsgType::Resign) {
+          peerDisconnected = true;
+          awaitingShotReply = false;
+          if (winner < 0) winner = 0;
+          statusLog = "Peer left the match — press Menu";
+          dirty = true;
         } else if (mt == p2p::MsgType::Rematch) {
-          startNewMatch();
+          if (p2p::canAcceptRematch(winner >= 0) && !peerDisconnected) {
+            startNewMatch();
+          }
         }
       }
     }
   }
 
   if (screen == Screen::ModePicker) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      finishAfterBackPress();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      finish();
       return;
     }
     if (mappedInput.wasPressed(navUp)) {
@@ -233,9 +270,10 @@ void BattleshipActivity::loop() {
     } else if (mappedInput.wasPressed(navDown)) {
       modeCursor = (modeCursor + 1) % 3;
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       playMode = static_cast<p2p::PlayMode>(modeCursor);
       if (playMode == p2p::PlayMode::EspNowP2p) {
+        link.setRequirePairingConfirm(true);
         link.begin(p2p::GameId::Battleship);
         screen = Screen::P2pLobby;
         dirty = true;
@@ -243,14 +281,28 @@ void BattleshipActivity::loop() {
         startNewMatch();
       }
     }
-  } else if (screen == Screen::P2pLobby || screen == Screen::WaitPeerReady) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+  } else if (screen == Screen::P2pLobby) {
+    if (link.hasPendingInvite()) {
+      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+        if (link.acceptPendingInvite()) startNewMatch();
+        dirty = true;
+      } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+        link.declinePendingInvite();
+        dirty = true;
+      }
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      link.end();
+      screen = Screen::ModePicker;
+      dirty = true;
+    }
+  } else if (screen == Screen::WaitPeerReady) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       link.end();
       screen = Screen::ModePicker;
       dirty = true;
     }
   } else if (screen == Screen::DeployFleet) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       link.end();
       screen = Screen::ModePicker;
       dirty = true;
@@ -259,7 +311,7 @@ void BattleshipActivity::loop() {
       seedSeq = seedSeq * 1664525u + 1013904223u + static_cast<uint32_t>(millis());
       boards[deployPlayer].randomizeFleet(seedSeq);
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (playMode == p2p::PlayMode::PassAndPlay && deployPlayer == 0) {
         deployPlayer = 1;
         seedSeq += 7919u;
@@ -285,10 +337,10 @@ void BattleshipActivity::loop() {
       dirty = true;
     }
   } else if (screen == Screen::PassHandoff) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       screen = Screen::ModePicker;
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       if (deployPlayer == 1) {
         screen = Screen::DeployFleet;
       } else {
@@ -298,12 +350,12 @@ void BattleshipActivity::loop() {
     }
   } else {
     // Playing
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       link.end();
       screen = Screen::ModePicker;
       dirty = true;
     } else if (winner >= 0) {
-      if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
         if (playMode == p2p::PlayMode::EspNowP2p) link.sendControl(p2p::MsgType::Rematch);
         startNewMatch();
       }
@@ -319,7 +371,7 @@ void BattleshipActivity::loop() {
     } else if (mappedInput.wasPressed(navRight)) {
       GridNav::stepRight(curX, curY, battleship::SIZE, battleship::SIZE);
       dirty = true;
-    } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       fireAtCursor();
     }
   }
@@ -438,12 +490,17 @@ void BattleshipActivity::render(RenderLock&&) {
       const int cx = gx + c * cell;
       const int cy = gy + r * cell;
       const bool sel = (r == curY && c == curX && winner < 0);
+      bool fg = true;
       if (sel) {
-        renderer.fillRect(cx + 1, cy + 1, cell - 2, cell - 2, true);
+        if (efficientui::enabled()) {
+          renderer.drawRect(cx, cy, cell, cell, 4, true);
+        } else {
+          renderer.fillRect(cx + 1, cy + 1, cell - 2, cell - 2, true);
+          fg = false;
+        }
       } else {
         renderer.drawRect(cx, cy, cell, cell, true);
       }
-      const bool fg = !sel;
       const auto st = radar.shots[r * battleship::SIZE + c];
       if (st == battleship::CellShot::Hit) {
         renderer.fillRoundedRect(cx + 8, cy + 8, cell - 16, cell - 16, 4, fg ? Color::Black : Color::White);

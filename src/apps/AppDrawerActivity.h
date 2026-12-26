@@ -21,9 +21,11 @@ class AppDrawerActivity final : public Activity {
   static constexpr int TAB_COUNT = 5;  // All, Study, Tools, Games, WASM
   int activeTab = 0;
   int selectedIdx = 0;  // 0..items.size()-1 = apps, items.size() = "App Manager" card
+  uint32_t seenGeneration = 0;
   std::vector<const AppDescriptor*> items;
 
   void reloadItems();
+  void filterItems();
   int tabCategoryFilter() const;
   static const char* tabTitle(int tab);
   void launchSelected();

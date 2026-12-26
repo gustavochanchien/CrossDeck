@@ -13,6 +13,7 @@ import {
   UI_THEME_OPTIONS,
   WASM_MAX_BYTES,
   WASM_MAX_KV_BYTES,
+  WebSerialFsAdapter,
   applyFrontButtonPreset,
   createDemoSdStore,
   detectFrontButtonPreset,
@@ -59,6 +60,24 @@ function showSdBanner(message, tone = "ok") {
   box.className = `notice ${tone}`;
   box.innerHTML = `<div>${escapeHtml(message)}</div><button class="notice-close" type="button" aria-label="Dismiss">&times;</button>`;
   box.querySelector(".notice-close")?.addEventListener("click", () => showSdBanner(""));
+}
+
+function setSdProgress(label, pct = 0) {
+  const wrap = $("sdProgressWrap");
+  if (!wrap) return;
+  if (label === null) {
+    wrap.classList.add("hidden");
+    return;
+  }
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  wrap.classList.remove("hidden");
+  if ($("sdProgressLabel")) $("sdProgressLabel").textContent = label;
+  if ($("sdProgressPct")) $("sdProgressPct").textContent = `${clamped}%`;
+  if ($("sdProgressFill")) $("sdProgressFill").style.width = `${clamped}%`;
+}
+
+function hasWebSerial() {
+  return typeof navigator !== "undefined" && "serial" in navigator;
 }
 
 // --- Top-Level Workspace Switcher (Flasher vs SD Manager) ---
@@ -140,7 +159,20 @@ function renderStarterCatalog() {
     .join("");
 }
 
-// --- Open / Demo / Close SD Card ---
+// --- Open / USB-C / Demo / Close SD Card ---
+
+async function closeActiveAdapter() {
+  const prevFs = state.store?.fs;
+  state.store = null;
+  state.selectedKvAppId = null;
+  state.pendingBackupObj = null;
+  setSdProgress(null);
+  if (prevFs && typeof prevFs.close === "function") {
+    try {
+      await prevFs.close();
+    } catch {}
+  }
+}
 
 async function openRealSdCard() {
   if (!("showDirectoryPicker" in window)) {
@@ -149,8 +181,8 @@ async function openRealSdCard() {
   }
   try {
     const handle = await window.showDirectoryPicker({ id: "crossdeck-sd", mode: "readwrite" });
+    await closeActiveAdapter();
     state.store = new CrossDeckSdStore(new BrowserFsAdapter(handle));
-    state.selectedKvAppId = null;
     showSdBanner(`Opened "${handle.name}". Changes write directly to your SD card.`, "ok");
     await refreshAll();
   } catch (err) {
@@ -160,17 +192,93 @@ async function openRealSdCard() {
   }
 }
 
+async function requestOtherSerialOwnersRelease() {
+  const promises = [];
+  window.dispatchEvent(new CustomEvent("crossdeck:release-serial", { detail: { requester: "sd-manager", promises } }));
+  if (promises.length > 0) {
+    await Promise.allSettled(promises);
+  }
+}
+
+async function connectViaUsbSerial() {
+  if (!hasWebSerial()) {
+    showSdBanner(
+      "USB-C browser transfer requires WebSerial (Chrome, Edge, or Brave on desktop) — or use scripts/crossdeck_usb_mount.py.",
+      "warn"
+    );
+    return;
+  }
+
+  // Release Web Flasher's serial handle first if the user just finished flashing.
+  await requestOtherSerialOwnersRelease();
+
+  let port = null;
+  try {
+    port = await navigator.serial.requestPort();
+  } catch (err) {
+    if (err?.name === "NotFoundError" || err?.name === "AbortError") {
+      return;
+    }
+    showSdBanner(`Could not pick USB-C port: ${err?.message || err}`, "error");
+    return;
+  }
+
+  await closeActiveAdapter();
+  const adapter = new WebSerialFsAdapter(port, {
+    onDisconnect: () => {
+      if (state.store?.fs === adapter) {
+        state.store = null;
+        state.selectedKvAppId = null;
+        setSdProgress(null);
+        renderConnectionState(null);
+      }
+    },
+  });
+
+  try {
+    setSdProgress("Connecting to CrossDeck over USB-C…", 15);
+    const info = await adapter.connect();
+    setSdProgress(null);
+    state.store = new CrossDeckSdStore(adapter);
+    const capText = info.sdTotalBytes > 0 ? ` · ${formatBytes(info.sdTotalBytes)} SD` : "";
+    showSdBanner(
+      `Connected to ${info.model} (fw ${info.firmware}${capText}) over USB-C. Drop books, folders, apps, or backups below.`,
+      "ok"
+    );
+    setManagerSubTab("files");
+    await refreshAll();
+  } catch (err) {
+    setSdProgress(null);
+    try {
+      await adapter.close();
+    } catch {}
+    const msg = String(err?.message || err);
+    if (/timed out/i.test(msg)) {
+      showSdBanner(
+        "Reader did not answer USB-C handshake. Open File Transfer → USB Transfer on your CrossDeck device, verify you're using a USB-C data cable (not charge-only), and try again.",
+        "error"
+      );
+    } else if (/already open|in use|busy|failed to open/i.test(msg)) {
+      showSdBanner(
+        "USB serial port is busy. Disconnect Web Flasher or close any serial monitor, then try again.",
+        "error"
+      );
+    } else {
+      showSdBanner(`USB-C connect failed: ${msg}`, "error");
+    }
+    renderConnectionState(null);
+  }
+}
+
 async function openDemoSd() {
+  await closeActiveAdapter();
   state.store = await createDemoSdStore();
-  state.selectedKvAppId = null;
   showSdBanner("Demo SD loaded in memory — explore apps, settings, Hub data, and backups safely.", "ok");
   await refreshAll();
 }
 
-function closeSd() {
-  state.store = null;
-  state.selectedKvAppId = null;
-  state.pendingBackupObj = null;
+async function closeSd() {
+  await closeActiveAdapter();
   showSdBanner("");
   renderConnectionState(null);
 }
@@ -182,15 +290,35 @@ function renderConnectionState(summary) {
 
   if (connected) {
     const isDemo = Boolean(summary?.isDemo);
+    const isUsb = Boolean(summary?.isUsbSerial);
     if ($("sdConnHeadline")) {
-      $("sdConnHeadline").textContent = isDemo ? "Demo CrossDeck SD" : summary?.name || "CrossDeck SD";
+      $("sdConnHeadline").textContent = isDemo
+        ? "Demo CrossDeck SD"
+        : isUsb
+          ? summary?.deviceInfo?.model || "CrossDeck USB-C"
+          : summary?.name || "CrossDeck SD";
     }
     $("sdDemoBadge")?.classList.toggle("hidden", !isDemo);
+    $("sdUsbBadge")?.classList.toggle("hidden", !isUsb);
     if ($("sdConnDetail")) {
-      $("sdConnDetail").textContent = isDemo ? "In-memory preview" : "Direct SD read/write";
+      if (isDemo) {
+        $("sdConnDetail").textContent = "In-memory preview";
+      } else if (isUsb) {
+        const fw = summary?.deviceInfo?.firmware ? `fw ${summary.deviceInfo.firmware}` : "USB-Serial SD bridge";
+        const cap = summary?.deviceInfo?.sdTotalBytes ? ` · ${formatBytes(summary.deviceInfo.sdTotalBytes)} SD` : "";
+        $("sdConnDetail").textContent = `${fw}${cap}`;
+      } else {
+        $("sdConnDetail").textContent = "Direct SD read/write";
+      }
     }
     if ($("sdOpenBtn")) {
       $("sdOpenBtn").textContent = isDemo ? "Open Real SD" : "Switch Folder";
+    }
+    if ($("sdUsbBtn")) {
+      $("sdUsbBtn").classList.toggle("hidden", isUsb);
+    }
+    if ($("sdCloseBtn")) {
+      $("sdCloseBtn").textContent = isUsb ? "Disconnect" : "Close";
     }
   }
 
@@ -198,6 +326,15 @@ function renderConnectionState(summary) {
 }
 
 // --- Full Refresh ---
+
+async function runSafe(label, fn) {
+  try {
+    return await fn();
+  } catch (err) {
+    showSdBanner(`${label}: ${err?.message || err}`, "error");
+    return undefined;
+  }
+}
 
 async function refreshAll() {
   if (!state.store) {
@@ -208,6 +345,13 @@ async function refreshAll() {
   renderConnectionState(summary);
   renderSidebarCounts(summary);
   await Promise.all([renderAppsTab(), renderSettingsTab(), renderHubTab(), renderFilesTab()]);
+  if (state.store.corruptFiles && state.store.corruptFiles.size > 0) {
+    const paths = Array.from(state.store.corruptFiles.keys()).join(", ");
+    showSdBanner(
+      `Unreadable JSON detected (${paths}). Saving over these files is blocked to prevent data loss — repair or back them up first.`,
+      "error"
+    );
+  }
 }
 
 function renderSidebarCounts(s) {
@@ -268,7 +412,7 @@ async function renderAppsTab() {
               <button class="btn btn-sm ${isInspecting ? "btn-primary" : ""}" type="button" data-inspect-kv="${escapeHtml(app.id)}">${isInspecting ? "Close KV" : "KV Data"}</button>
               <button class="btn btn-sm btn-ghost" type="button" data-toggle-pin="${escapeHtml(app.id)}">${isPinned ? "Unpin" : "Pin"}</button>
               <button class="btn btn-sm btn-ghost" type="button" data-toggle-hide="${escapeHtml(app.id)}">${isDisabled ? "Show" : "Hide"}</button>
-              <button class="btn btn-sm btn-danger-ghost" type="button" data-uninstall-app="${escapeHtml(app.id)}">Remove</button>
+              <button class="btn btn-sm btn-danger-ghost" type="button" data-uninstall-app="${escapeHtml(app.id)}" data-uninstall-dir="${escapeHtml(app.dirPath)}">Remove</button>
             </div>
           </div>`;
         })
@@ -532,29 +676,45 @@ async function renderHubTab() {
 async function renderFilesTab() {
   if (!state.store) return;
   const folders = [
-    { path: "/Books", elId: "booksFilesList", empty: "No books in /Books/ yet. Click + Add Books to copy EPUB, XTC, or TXT files." },
-    { path: "/sleep", elId: "sleepFilesList", empty: "No custom BMP sleep covers in /sleep/ yet." },
-    { path: "/games", elId: "gamesFilesList", empty: "No Z-Machine story files (.z3 / .z5) in /games/ yet." },
+    {
+      path: "/Books",
+      elId: "booksFilesList",
+      includeDirs: true,
+      empty: "No books in /Books/ yet. Drop files or folders above to copy EPUB, XTC, FB2, or TXT files.",
+    },
+    { path: "/sleep", elId: "sleepFilesList", includeDirs: false, empty: "No custom BMP sleep covers in /sleep/ yet." },
+    { path: "/games", elId: "gamesFilesList", includeDirs: false, empty: "No Z-Machine story files (.z3 / .z5) in /games/ yet." },
   ];
   for (const f of folders) {
-    const list = await state.store.listFolderFiles(f.path);
+    const list = f.includeDirs
+      ? await state.store.listFolderEntries(f.path)
+      : await state.store.listFolderFiles(f.path);
     const el = $(f.elId);
     if (!el) continue;
     el.innerHTML =
       list.length > 0
         ? list
-            .map(
-              (item) => `
+            .map((item) => {
+              const isDir = item.kind === "directory";
+              return `
               <div class="list-row">
                 <div class="row-main">
-                  <code>${escapeHtml(item.name)}</code>
-                  <div class="row-meta mono">${formatBytes(item.size)}</div>
+                  <div class="row-title">
+                    <code>${escapeHtml(isDir ? `${item.name}/` : item.name)}</code>
+                    ${isDir ? `<span class="tag">Folder</span>` : ""}
+                  </div>
+                  <div class="row-meta mono">${isDir ? escapeHtml(item.path) : formatBytes(item.size)}</div>
                 </div>
                 <div class="row-actions">
-                  <button class="btn btn-sm btn-danger-ghost" type="button" data-delete-path="${escapeHtml(item.path)}">Delete</button>
+                  ${
+                    isDir
+                      ? `<button class="btn btn-sm btn-danger-ghost" type="button" data-delete-dir="${escapeHtml(item.path)}">Delete Folder</button>`
+                      : `<button class="btn btn-sm btn-ghost" type="button" data-download-path="${escapeHtml(item.path)}">Download</button>
+                         <button class="btn btn-sm btn-danger-ghost" type="button" data-delete-path="${escapeHtml(item.path)}">Delete</button>`
+                  }
                 </div>
-              </div>`
-            )
+              </div>`;
+            })
             .join("")
         : `<div class="empty-row">${escapeHtml(f.empty)}</div>`;
   }
@@ -564,24 +724,28 @@ async function renderFilesTab() {
 
 async function handleToggleAppPin(appId) {
   if (!state.store) return;
-  const cfg = await state.store.loadAppConfig();
-  const idx = cfg.pinned.indexOf(appId);
-  if (idx >= 0) cfg.pinned.splice(idx, 1);
-  else cfg.pinned.push(appId);
-  await state.store.saveAppConfig(cfg);
-  await renderAppsTab();
-  showSdBanner("Updated pinned apps.", "ok");
+  await runSafe("Could not update pinned apps", async () => {
+    const cfg = await state.store.loadAppConfig();
+    const idx = cfg.pinned.indexOf(appId);
+    if (idx >= 0) cfg.pinned.splice(idx, 1);
+    else cfg.pinned.push(appId);
+    await state.store.saveAppConfig(cfg);
+    await renderAppsTab();
+    showSdBanner("Updated pinned apps.", "ok");
+  });
 }
 
 async function handleToggleAppHide(appId) {
   if (!state.store) return;
-  const cfg = await state.store.loadAppConfig();
-  const idx = cfg.disabled.indexOf(appId);
-  if (idx >= 0) cfg.disabled.splice(idx, 1);
-  else cfg.disabled.push(appId);
-  await state.store.saveAppConfig(cfg);
-  await renderAppsTab();
-  showSdBanner("Updated app visibility.", "ok");
+  await runSafe("Could not update app visibility", async () => {
+    const cfg = await state.store.loadAppConfig();
+    const idx = cfg.disabled.indexOf(appId);
+    if (idx >= 0) cfg.disabled.splice(idx, 1);
+    else cfg.disabled.push(appId);
+    await state.store.saveAppConfig(cfg);
+    await renderAppsTab();
+    showSdBanner("Updated app visibility.", "ok");
+  });
 }
 
 async function handleInstallStarterApp(appId) {
@@ -628,20 +792,96 @@ async function handleInstallCompanionPwa() {
   }
 }
 
-async function handleUploadFilesToFolder(folderPath, fileList) {
-  if (!state.store || !fileList?.length) return;
+function isIgnoredTransferFile(relPath) {
+  const parts = String(relPath || "").replace(/\\/g, "/").split("/");
+  return parts.some((p) => p === ".DS_Store" || p === "Thumbs.db" || p.startsWith("._"));
+}
+
+async function readFsEntryRecursive(entry, prefix = "") {
+  if (!entry) return [];
+  if (entry.isFile) {
+    const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+    const rel = prefix ? `${prefix}/${file.name}` : file.name;
+    return isIgnoredTransferFile(rel) ? [] : [{ file, relativePath: rel }];
+  }
+  if (entry.isDirectory) {
+    const dirPrefix = prefix ? `${prefix}/${entry.name}` : entry.name;
+    const reader = entry.createReader();
+    const collected = [];
+    while (true) {
+      const batch = await new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+      if (!batch || batch.length === 0) break;
+      for (const child of batch) {
+        const sub = await readFsEntryRecursive(child, dirPrefix);
+        collected.push(...sub);
+      }
+    }
+    return collected;
+  }
+  return [];
+}
+
+async function collectDroppedItems(dataTransfer) {
+  const items = Array.from(dataTransfer?.items || []);
+  const hasEntries = items.some((it) => typeof it.webkitGetAsEntry === "function");
+  if (hasEntries) {
+    // Snapshot all FileSystemEntry handles synchronously before awaiting:
+    // Chromium clears DataTransferItem access once the drop handler yields.
+    const rootEntries = items.map((it) => it.webkitGetAsEntry?.()).filter(Boolean);
+    const out = [];
+    for (const entry of rootEntries) {
+      out.push(...(await readFsEntryRecursive(entry)));
+    }
+    return out;
+  }
+  return Array.from(dataTransfer?.files || [])
+    .filter((f) => !isIgnoredTransferFile(f.webkitRelativePath || f.name))
+    .map((file) => ({ file, relativePath: file.webkitRelativePath || file.name }));
+}
+
+async function handleUploadEntriesToFolder(folderPath, entries) {
+  if (!state.store || !entries?.length) return;
+  const totalBytes = entries.reduce((sum, item) => sum + (item.file?.size || 0), 0);
+  const startedAt = performance.now();
+  let completedBytes = 0;
+  let count = 0;
+
   try {
-    let count = 0;
-    for (const file of fileList) {
+    for (const { file, relativePath } of entries) {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      await state.store.uploadFileToFolder(folderPath, file.name, bytes);
+      const labelBase = `Copying ${count + 1}/${entries.length}: ${relativePath}`;
+      setSdProgress(labelBase, totalBytes > 0 ? (completedBytes / totalBytes) * 100 : 0);
+
+      await state.store.uploadRelativeFileToFolder(folderPath, relativePath, bytes, (evt) => {
+        const overall = completedBytes + (evt?.transferred || 0);
+        const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+        const kbps = Math.round(overall / 1024 / elapsedSec);
+        const pct = totalBytes > 0 ? (overall / totalBytes) * 100 : 100;
+        setSdProgress(`${labelBase} (${kbps} KB/s)`, pct);
+      });
+      completedBytes += bytes.length;
       count++;
     }
-    showSdBanner(`Added ${count} file${count === 1 ? "" : "s"} to ${folderPath}.`, "ok");
+    const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+    const avgKbps = Math.round(completedBytes / 1024 / elapsedSec);
+    setSdProgress(null);
+    showSdBanner(
+      `Copied ${count} file${count === 1 ? "" : "s"} (${formatBytes(completedBytes)}${completedBytes > 0 ? `, ${avgKbps} KB/s` : ""}) to ${folderPath}.`,
+      "ok"
+    );
     await refreshAll();
   } catch (err) {
+    setSdProgress(null);
     showSdBanner(`Upload to ${folderPath} failed: ${err?.message || err}`, "error");
   }
+}
+
+async function handleUploadFilesToFolder(folderPath, fileList) {
+  if (!state.store || !fileList?.length) return;
+  const entries = Array.from(fileList)
+    .filter((f) => !isIgnoredTransferFile(f.webkitRelativePath || f.name))
+    .map((file) => ({ file, relativePath: file.webkitRelativePath || file.name }));
+  await handleUploadEntriesToFolder(folderPath, entries);
 }
 
 function downloadBlob(blob, filename) {
@@ -666,15 +906,32 @@ function initEvents() {
   }
 
   $("jumpInstallBtn")?.addEventListener("click", () => setManagerSubTab("install"));
+  $("sdUsbHeroBtn")?.addEventListener("click", connectViaUsbSerial);
+  $("sdUsbBtn")?.addEventListener("click", connectViaUsbSerial);
   $("sdOpenBtn")?.addEventListener("click", openRealSdCard);
   $("sdOpenHeroBtn")?.addEventListener("click", openRealSdCard);
   $("sdDemoHeroBtn")?.addEventListener("click", openDemoSd);
-  $("sdRefreshBtn")?.addEventListener("click", async () => {
-    await refreshAll();
-    showSdBanner("Refreshed SD contents.", "ok");
-  });
+  $("sdRefreshBtn")?.addEventListener("click", () =>
+    runSafe("Refresh failed", async () => {
+      await refreshAll();
+      if (!state.store?.corruptFiles?.size) {
+        showSdBanner("Refreshed SD contents.", "ok");
+      }
+    })
+  );
   $("sdCloseBtn")?.addEventListener("click", closeSd);
   $("installCompanionBtn")?.addEventListener("click", handleInstallCompanionPwa);
+  window.addEventListener("crossdeck:release-serial", (e) => {
+    if (e.detail?.requester === "sd-manager") return;
+    if (state.store?.fs?.isUsbSerial) {
+      e.detail?.promises?.push(closeSd());
+    }
+  });
+  window.addEventListener("beforeunload", () => {
+    if (state.store?.fs && typeof state.store.fs.close === "function") {
+      state.store.fs.close();
+    }
+  });
 
   // KV Inspector editor toggle
   $("toggleKvAddBtn")?.addEventListener("click", () => {
@@ -690,11 +947,13 @@ function initEvents() {
     if ($("kvKeyInput")) $("kvKeyInput").value = "";
     if ($("kvValueInput")) $("kvValueInput").value = "";
   });
-  $("closeKvBtn")?.addEventListener("click", async () => {
-    state.selectedKvAppId = null;
-    $("kvEditorWrap")?.classList.add("hidden");
-    await renderAppsTab();
-  });
+  $("closeKvBtn")?.addEventListener("click", () =>
+    runSafe("Could not refresh apps", async () => {
+      state.selectedKvAppId = null;
+      $("kvEditorWrap")?.classList.add("hidden");
+      await renderAppsTab();
+    })
+  );
 
   // QR Wallet collapsible form
   $("toggleQrFormBtn")?.addEventListener("click", () => {
@@ -714,35 +973,39 @@ function initEvents() {
   $("setMenuSideKeys")?.addEventListener("change", renderButtonPreview);
 
   // Compact Drawer toggle
-  $("compactDrawerToggle")?.addEventListener("change", async (e) => {
-    if (!state.store) return;
-    const cfg = await state.store.loadAppConfig();
-    cfg.compactDrawer = e.target.checked;
-    await state.store.saveAppConfig(cfg);
-    showSdBanner(`Compact App Drawer ${cfg.compactDrawer ? "enabled" : "disabled"}.`, "ok");
-  });
+  $("compactDrawerToggle")?.addEventListener("change", (e) =>
+    runSafe("Could not update drawer setting", async () => {
+      if (!state.store) return;
+      const cfg = await state.store.loadAppConfig();
+      cfg.compactDrawer = e.target.checked;
+      await state.store.saveAppConfig(cfg);
+      showSdBanner(`Compact App Drawer ${cfg.compactDrawer ? "enabled" : "disabled"}.`, "ok");
+    })
+  );
 
   // WASM App Installer inputs
-  $("wasmFileInput")?.addEventListener("change", async (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const check = validateWasmBinary(bytes);
-    if (!check.ok) {
-      state.pendingWasmFile = null;
-      state.pendingWasmBytes = null;
-      showSdBanner(check.error, "error");
-      return;
-    }
-    state.pendingWasmFile = file;
-    state.pendingWasmBytes = bytes;
-    const baseName = file.name.replace(/\.wasm$/i, "");
-    if (!$("wasmAppIdInput").value.trim()) $("wasmAppIdInput").value = sanitizeAppId(baseName);
-    if (!$("wasmAppNameInput").value.trim()) $("wasmAppNameInput").value = baseName;
-    $("wasmInstallStatus").textContent = `Ready: ${file.name} (${formatBytes(bytes.length)} / ${formatBytes(WASM_MAX_BYTES)})`;
-    $("installWasmBtn").disabled = !state.store;
-    showSdBanner("");
-  });
+  $("wasmFileInput")?.addEventListener("change", (e) =>
+    runSafe("Could not read WASM file", async () => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const check = validateWasmBinary(bytes);
+      if (!check.ok) {
+        state.pendingWasmFile = null;
+        state.pendingWasmBytes = null;
+        showSdBanner(check.error, "error");
+        return;
+      }
+      state.pendingWasmFile = file;
+      state.pendingWasmBytes = bytes;
+      const baseName = file.name.replace(/\.wasm$/i, "");
+      if (!$("wasmAppIdInput").value.trim()) $("wasmAppIdInput").value = sanitizeAppId(baseName);
+      if (!$("wasmAppNameInput").value.trim()) $("wasmAppNameInput").value = baseName;
+      $("wasmInstallStatus").textContent = `Ready: ${file.name} (${formatBytes(bytes.length)} / ${formatBytes(WASM_MAX_BYTES)})`;
+      $("installWasmBtn").disabled = !state.store;
+      showSdBanner("");
+    })
+  );
 
   $("manifestFileInput")?.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
@@ -804,79 +1067,121 @@ function initEvents() {
   });
 
   // Delegated click handlers inside workspaceManager
-  $("workspaceManager")?.addEventListener("click", async (e) => {
-    const btn = e.target.closest("button");
-    if (!btn || !state.store) return;
+  $("workspaceManager")?.addEventListener("click", (e) =>
+    runSafe("SD action failed", async () => {
+      const btn = e.target.closest("button");
+      if (!btn || !state.store) return;
 
-    if (btn.dataset.starterInstall) {
-      await handleInstallStarterApp(btn.dataset.starterInstall);
-    } else if (btn.dataset.togglePin) {
-      await handleToggleAppPin(btn.dataset.togglePin);
-    } else if (btn.dataset.toggleHide) {
-      await handleToggleAppHide(btn.dataset.toggleHide);
-    } else if (btn.dataset.inspectKv) {
-      state.selectedKvAppId = state.selectedKvAppId === btn.dataset.inspectKv ? null : btn.dataset.inspectKv;
-      $("kvEditorWrap")?.classList.add("hidden");
-      await renderAppsTab();
-    } else if (btn.dataset.uninstallApp) {
-      const appId = btn.dataset.uninstallApp;
-      if (!confirm(`Uninstall "${appId}" and delete /.crossink/apps/${appId}/ (including its data/)?`)) return;
-      await state.store.uninstallWasmApp(appId);
-      if (state.selectedKvAppId === appId) state.selectedKvAppId = null;
-      showSdBanner(`Removed "${appId}" from SD card.`, "ok");
-      await refreshAll();
-    } else if (btn.dataset.kvEdit && state.selectedKvAppId) {
-      const detail = await state.store.readAppKv(state.selectedKvAppId, btn.dataset.kvEdit);
-      if (detail) {
-        $("kvEditorWrap")?.classList.remove("hidden");
-        $("kvKeyInput").value = detail.key;
-        $("kvValueInput").value = detail.text ?? "";
-        $("kvValueInput").focus();
+      if (btn.dataset.starterInstall) {
+        await handleInstallStarterApp(btn.dataset.starterInstall);
+      } else if (btn.dataset.togglePin) {
+        await handleToggleAppPin(btn.dataset.togglePin);
+      } else if (btn.dataset.toggleHide) {
+        await handleToggleAppHide(btn.dataset.toggleHide);
+      } else if (btn.dataset.inspectKv) {
+        state.selectedKvAppId = state.selectedKvAppId === btn.dataset.inspectKv ? null : btn.dataset.inspectKv;
+        $("kvEditorWrap")?.classList.add("hidden");
+        await renderAppsTab();
+      } else if (btn.dataset.uninstallApp) {
+        const appId = btn.dataset.uninstallApp;
+        const dirPath = btn.dataset.uninstallDir || `/.crossink/apps/${appId}`;
+        if (!confirm(`Uninstall "${appId}" and delete ${dirPath}/ (including its data/)?`)) return;
+        const removed = await state.store.uninstallWasmApp(dirPath);
+        if (!removed) {
+          showSdBanner(`Could not remove "${appId}" (${dirPath} not found or could not be deleted).`, "error");
+          return;
+        }
+        if (state.selectedKvAppId === appId) state.selectedKvAppId = null;
+        showSdBanner(`Removed "${appId}" from SD card.`, "ok");
+        await refreshAll();
+      } else if (btn.dataset.kvEdit && state.selectedKvAppId) {
+        const detail = await state.store.readAppKv(state.selectedKvAppId, btn.dataset.kvEdit);
+        if (detail) {
+          $("kvEditorWrap")?.classList.remove("hidden");
+          $("kvKeyInput").value = detail.key;
+          $("kvValueInput").value = detail.text ?? "";
+          $("kvValueInput").focus();
+        }
+      } else if (btn.dataset.kvDownload && state.selectedKvAppId) {
+        const detail = await state.store.readAppKv(state.selectedKvAppId, btn.dataset.kvDownload);
+        if (detail) {
+          downloadBlob(new Blob([detail.bytes], { type: "application/octet-stream" }), `${state.selectedKvAppId}-${detail.key}`);
+        }
+      } else if (btn.dataset.kvDelete && state.selectedKvAppId) {
+        const removed = await state.store.deleteAppKv(state.selectedKvAppId, btn.dataset.kvDelete);
+        if (!removed) {
+          showSdBanner(`Could not delete KV key "${btn.dataset.kvDelete}".`, "error");
+          return;
+        }
+        showSdBanner(`Deleted KV key "${btn.dataset.kvDelete}".`, "ok");
+        await refreshAll();
+      } else if (btn.dataset.todoDelete) {
+        const list = await state.store.loadTodos();
+        await state.store.saveTodos(list.items.filter((t) => t.id !== btn.dataset.todoDelete));
+        await refreshAll();
+      } else if (btn.dataset.qrPin) {
+        const items = await state.store.loadQrWallet();
+        for (const q of items) {
+          if (q.id === btn.dataset.qrPin) q.pinned = !q.pinned;
+        }
+        await state.store.saveQrWallet(items);
+        await refreshAll();
+      } else if (btn.dataset.qrDelete) {
+        const items = await state.store.loadQrWallet();
+        await state.store.saveQrWallet(items.filter((q) => q.id !== btn.dataset.qrDelete));
+        await refreshAll();
+      } else if (btn.dataset.downloadPath) {
+        const path = btn.dataset.downloadPath;
+        try {
+          setSdProgress(`Downloading ${path}…`, 50);
+          const bytes = await state.store.fs.readBytes(path);
+          setSdProgress(null);
+          if (!bytes) {
+            showSdBanner(`Could not read ${path}.`, "error");
+          } else {
+            const name = path.split("/").pop() || "download.bin";
+            downloadBlob(new Blob([bytes], { type: "application/octet-stream" }), name);
+          }
+        } catch (err) {
+          setSdProgress(null);
+          showSdBanner(`Download failed: ${err?.message || err}`, "error");
+        }
+      } else if (btn.dataset.deleteDir) {
+        if (!confirm(`Delete folder ${btn.dataset.deleteDir} and everything inside it?`)) return;
+        const removed = await state.store.deleteDir(btn.dataset.deleteDir);
+        if (!removed) {
+          showSdBanner(`Could not delete folder ${btn.dataset.deleteDir}.`, "error");
+          return;
+        }
+        showSdBanner(`Deleted folder ${btn.dataset.deleteDir}.`, "ok");
+        await refreshAll();
+      } else if (btn.dataset.deletePath) {
+        if (!confirm(`Delete ${btn.dataset.deletePath} from SD card?`)) return;
+        const removed = await state.store.deleteFile(btn.dataset.deletePath);
+        if (!removed) {
+          showSdBanner(`Could not delete ${btn.dataset.deletePath}.`, "error");
+          return;
+        }
+        showSdBanner(`Deleted ${btn.dataset.deletePath}.`, "ok");
+        await refreshAll();
       }
-    } else if (btn.dataset.kvDownload && state.selectedKvAppId) {
-      const detail = await state.store.readAppKv(state.selectedKvAppId, btn.dataset.kvDownload);
-      if (detail) {
-        downloadBlob(new Blob([detail.bytes], { type: "application/octet-stream" }), `${state.selectedKvAppId}-${detail.key}`);
-      }
-    } else if (btn.dataset.kvDelete && state.selectedKvAppId) {
-      await state.store.deleteAppKv(state.selectedKvAppId, btn.dataset.kvDelete);
-      showSdBanner(`Deleted KV key "${btn.dataset.kvDelete}".`, "ok");
-      await refreshAll();
-    } else if (btn.dataset.todoDelete) {
-      const list = await state.store.loadTodos();
-      await state.store.saveTodos(list.items.filter((t) => t.id !== btn.dataset.todoDelete));
-      await refreshAll();
-    } else if (btn.dataset.qrPin) {
-      const items = await state.store.loadQrWallet();
-      for (const q of items) {
-        if (q.id === btn.dataset.qrPin) q.pinned = !q.pinned;
-      }
-      await state.store.saveQrWallet(items);
-      await refreshAll();
-    } else if (btn.dataset.qrDelete) {
-      const items = await state.store.loadQrWallet();
-      await state.store.saveQrWallet(items.filter((q) => q.id !== btn.dataset.qrDelete));
-      await refreshAll();
-    } else if (btn.dataset.deletePath) {
-      if (!confirm(`Delete ${btn.dataset.deletePath} from SD card?`)) return;
-      await state.store.deleteFile(btn.dataset.deletePath);
-      showSdBanner(`Deleted ${btn.dataset.deletePath}.`, "ok");
-      await refreshAll();
-    }
-  });
+    })
+  );
 
-  $("workspaceManager")?.addEventListener("change", async (e) => {
-    if (!state.store) return;
-    const cb = e.target;
-    if (cb?.dataset?.todoToggle) {
-      const list = await state.store.loadTodos();
-      for (const t of list.items) {
-        if (t.id === cb.dataset.todoToggle) t.done = cb.checked;
+  $("workspaceManager")?.addEventListener("change", (e) =>
+    runSafe("Could not update task", async () => {
+      if (!state.store) return;
+      const cb = e.target;
+      if (cb?.dataset?.todoToggle) {
+        const list = await state.store.loadTodos();
+        for (const t of list.items) {
+          if (t.id === cb.dataset.todoToggle) t.done = cb.checked;
+        }
+        await state.store.saveTodos(list.items);
+        await refreshAll();
       }
-      await state.store.saveTodos(list.items);
-      await refreshAll();
-    }
-  });
+    })
+  );
 
   // Settings Save
   $("saveSettingsBtn")?.addEventListener("click", async () => {
@@ -918,23 +1223,25 @@ function initEvents() {
   });
 
   // To-Do Add
-  $("addTodoForm")?.addEventListener("submit", async (e) => {
+  $("addTodoForm")?.addEventListener("submit", (e) => {
     e.preventDefault();
-    if (!state.store) return;
-    const text = $("todoTextInput").value.trim();
-    if (!text) return;
-    const list = await state.store.loadTodos();
-    list.items.unshift({
-      id: `t_${Date.now().toString(36)}`,
-      text,
-      done: false,
-      priority: $("todoPriorityInput").checked ? 1 : 0,
-      updatedAt: Math.floor(Date.now() / 1000),
+    runSafe("Could not save task", async () => {
+      if (!state.store) return;
+      const text = $("todoTextInput").value.trim();
+      if (!text) return;
+      const list = await state.store.loadTodos();
+      list.items.unshift({
+        id: `t_${Date.now().toString(36)}`,
+        text,
+        done: false,
+        priority: $("todoPriorityInput").checked ? 1 : 0,
+        updatedAt: Math.floor(Date.now() / 1000),
+      });
+      await state.store.saveTodos(list.items);
+      $("todoTextInput").value = "";
+      $("todoPriorityInput").checked = false;
+      await refreshAll();
     });
-    await state.store.saveTodos(list.items);
-    $("todoTextInput").value = "";
-    $("todoPriorityInput").checked = false;
-    await refreshAll();
   });
 
   // QR Wallet Add
@@ -944,49 +1251,106 @@ function initEvents() {
     $("qrWifiFields")?.classList.toggle("hidden", !isWifi);
   });
 
-  $("addQrForm")?.addEventListener("submit", async (e) => {
+  $("addQrForm")?.addEventListener("submit", (e) => {
     e.preventDefault();
-    if (!state.store) return;
-    const label = $("qrLabelInput").value.trim();
-    const category = $("qrCategoryInput").value;
-    const payload =
-      category === "wifi"
-        ? formatWifiQrPayload($("qrWifiSsidInput").value.trim(), $("qrWifiPassInput").value)
-        : $("qrPayloadInput").value.trim();
-    if (!label || !payload) return;
-    const items = await state.store.loadQrWallet();
-    items.push({ id: label, label, category, payload, pinned: false });
-    await state.store.saveQrWallet(items);
-    $("qrLabelInput").value = "";
-    $("qrPayloadInput").value = "";
-    $("qrWifiSsidInput").value = "";
-    $("qrWifiPassInput").value = "";
-    $("addQrForm")?.classList.add("hidden");
-    showSdBanner(`Saved "${label}" to QR Wallet.`, "ok");
-    await refreshAll();
+    runSafe("Could not save QR item", async () => {
+      if (!state.store) return;
+      const label = $("qrLabelInput").value.trim();
+      const category = $("qrCategoryInput").value;
+      const payload =
+        category === "wifi"
+          ? formatWifiQrPayload($("qrWifiSsidInput").value.trim(), $("qrWifiPassInput").value)
+          : $("qrPayloadInput").value.trim();
+      if (!label || !payload) return;
+      const items = await state.store.loadQrWallet();
+      items.push({ id: label, label, category, payload, pinned: false });
+      await state.store.saveQrWallet(items);
+      $("qrLabelInput").value = "";
+      $("qrPayloadInput").value = "";
+      $("qrWifiSsidInput").value = "";
+      $("qrWifiPassInput").value = "";
+      $("addQrForm")?.classList.add("hidden");
+      showSdBanner(`Saved "${label}" to QR Wallet.`, "ok");
+      await refreshAll();
+    });
   });
 
-  // Folder uploads
+  // Folder uploads & drag-and-drop
   $("flashcardsUploadInput")?.addEventListener("change", (e) => handleUploadFilesToFolder("/flashcards", e.target.files));
   $("quotesUploadInput")?.addEventListener("change", (e) => handleUploadFilesToFolder("/quotes", e.target.files));
-  $("booksUploadInput")?.addEventListener("change", (e) => handleUploadFilesToFolder("/Books", e.target.files));
+  $("booksUploadInput")?.addEventListener("change", (e) => {
+    handleUploadFilesToFolder("/Books", e.target.files);
+    e.target.value = "";
+  });
+  $("booksFolderInput")?.addEventListener("change", (e) => {
+    handleUploadFilesToFolder("/Books", e.target.files);
+    e.target.value = "";
+  });
   $("sleepUploadInput")?.addEventListener("change", (e) => handleUploadFilesToFolder("/sleep", e.target.files));
   $("gamesUploadInput")?.addEventListener("change", (e) => handleUploadFilesToFolder("/games", e.target.files));
 
-  // SD Backup & Restore
+  const booksDropzone = $("booksDropzone");
+  if (booksDropzone) {
+    booksDropzone.addEventListener("click", () => $("booksUploadInput")?.click());
+    booksDropzone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        $("booksUploadInput")?.click();
+      }
+    });
+    const setOver = (on) => booksDropzone.classList.toggle("dragover", on);
+    booksDropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      setOver(true);
+    });
+    booksDropzone.addEventListener("dragleave", () => setOver(false));
+    booksDropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      setOver(false);
+      runSafe("Drop upload failed", async () => {
+        if (!state.store) return;
+        const entries = await collectDroppedItems(e.dataTransfer);
+        if (entries.length === 0) {
+          showSdBanner("No transferable files found in dropped selection.", "warn");
+          return;
+        }
+        await handleUploadEntriesToFolder("/Books", entries);
+      });
+    });
+  }
+
+  // SD Backup & Restore (v2 lossless, v1 backward-compatible)
+  function formatBackupSummary(info) {
+    const c = info.categories || {};
+    const parts = [];
+    if (c.core) parts.push(`${c.core} core/settings`);
+    if (c.bookmarks) parts.push(`${c.bookmarks} bookmarks`);
+    if (c.clippings) parts.push(`${c.clippings} clippings`);
+    if (c.readingSessions) parts.push(`${c.readingSessions} session logs`);
+    if (c.progress || c.sidecars) parts.push(`${(c.progress || 0) + (c.sidecars || 0)} progress/sidecars`);
+    if (c.plugins) parts.push(`${c.plugins} plugin files`);
+    if (c.credentials) parts.push(`${c.credentials} credential files`);
+    if (info.wasmAppCount) parts.push(`${info.wasmAppCount} WASM apps (${info.kvCount} KV)`);
+    return parts.length > 0 ? parts.join(", ") : `${info.fileCount} files`;
+  }
+
   $("exportBackupBtn")?.addEventListener("click", async () => {
     if (!state.store) return;
     try {
-      const includeCredentials = Boolean($("backupIncludeCreds")?.checked);
-      const backup = await state.store.exportBackup({ includeCredentials });
+      const options = {
+        includeCore: $("backupIncludeCore") ? Boolean($("backupIncludeCore").checked) : true,
+        includeReadingHistory: $("backupIncludeHistory") ? Boolean($("backupIncludeHistory").checked) : true,
+        includeProgress: $("backupIncludeProgress") ? Boolean($("backupIncludeProgress").checked) : true,
+        includeWasmApps: $("backupIncludeWasm") ? Boolean($("backupIncludeWasm").checked) : true,
+        includePlugins: $("backupIncludePlugins") ? Boolean($("backupIncludePlugins").checked) : true,
+        includeCredentials: Boolean($("backupIncludeCreds")?.checked),
+      };
+      const backup = await state.store.exportBackup(options);
       const info = state.store.inspectBackup(backup);
       const stamp = new Date().toISOString().slice(0, 10);
       const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
       downloadBlob(blob, `crossdeck-sd-backup-${stamp}.json`);
-      showSdBanner(
-        `Exported backup (${info.fileCount} files, ${info.wasmAppCount} WASM apps, ${info.kvCount} KV keys).`,
-        "ok"
-      );
+      showSdBanner(`Exported ${info.format}: ${formatBackupSummary(info)}.`, "ok");
     } catch (err) {
       showSdBanner(`Backup export failed: ${err?.message || err}`, "error");
     }
@@ -1000,9 +1364,16 @@ function initEvents() {
       const info = state.store.inspectBackup(parsed);
       state.pendingBackupObj = parsed;
       $("restorePreviewBox").classList.remove("hidden");
+      const previewPaths = info.filePaths.slice(0, 12);
+      const extraCount = info.filePaths.length - previewPaths.length;
+      const pathPreview =
+        previewPaths.length > 0
+          ? ` Paths: ${previewPaths.join(", ")}${extraCount > 0 ? ` (+${extraCount} more)` : ""}.`
+          : "";
       $("restorePreviewText").textContent =
-        `Backup from ${info.exportedAt}: ${info.fileCount} files, ${info.wasmAppCount} WASM apps, ${info.kvCount} KV keys` +
-        (info.includesCredentials ? " (includes Wi-Fi/account credentials)." : " (credentials excluded).");
+        `Dry-run (${info.format}, ${info.exportedAt}): ${formatBackupSummary(info)}` +
+        (info.includesCredentials ? " (includes credentials)." : " (credentials excluded).") +
+        pathPreview;
     } catch (err) {
       state.pendingBackupObj = null;
       $("restorePreviewBox").classList.add("hidden");
@@ -1017,7 +1388,7 @@ function initEvents() {
       state.pendingBackupObj = null;
       $("restorePreviewBox").classList.add("hidden");
       showSdBanner(
-        `Restored ${res.restoredFiles} files, ${res.restoredApps} WASM apps, and ${res.restoredKv} KV keys to SD.`,
+        `Restored ${res.restoredFiles} files, ${res.restoredApps} WASM apps, and ${res.restoredKv} KV keys (${res.format}).`,
         "ok"
       );
       await refreshAll();
@@ -1029,12 +1400,18 @@ function initEvents() {
 
 function init() {
   const fsSupported = "showDirectoryPicker" in window;
+  const serialSupported = hasWebSerial();
+  const usbPill = $("usbSupportPill");
+  if (usbPill) {
+    usbPill.textContent = serialSupported ? "USB-C WebSerial Ready" : "USB-C Needs Chrome / Edge";
+    usbPill.classList.add(serialSupported ? "ok" : "warn");
+  }
   const pill = $("fsSupportPill");
   if (pill) {
     pill.textContent = fsSupported ? "Direct SD Access Ready" : "SD Access Needs Chrome / Edge";
     pill.classList.add(fsSupported ? "ok" : "warn");
   }
-  if (!fsSupported) {
+  if (!fsSupported && !serialSupported) {
     $("fsApiWarning")?.classList.remove("hidden");
   }
 

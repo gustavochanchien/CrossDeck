@@ -56,12 +56,14 @@ TEST(LibraryBookFileTest, AcceptsBookFilesTheWalkLists) {
   EXPECT_TRUE(isLibraryBookFile("/Comics/issue.xtc"));
   EXPECT_TRUE(isLibraryBookFile("/Comics/issue.xtch"));
   EXPECT_TRUE(isLibraryBookFile("/Books/./book.epub"));
+  EXPECT_TRUE(isLibraryBookFile("/Books/roman.fb2"));
 }
 
 TEST(LibraryBookFileTest, RejectsOtherFilesAndHiddenNames) {
   EXPECT_FALSE(isLibraryBookFile(""));
   EXPECT_FALSE(isLibraryBookFile("/Books/book.pdf"));
   EXPECT_FALSE(isLibraryBookFile("/Books/book.epub.part"));
+  EXPECT_FALSE(isLibraryBookFile("/Books/roman.fb2.zip"));
   EXPECT_FALSE(isLibraryBookFile("/.crosspoint/library.dirty"));
   EXPECT_FALSE(isLibraryBookFile("/.crosspoint/plugins/foo/README.md"));
   EXPECT_FALSE(isLibraryBookFile("/.plugins/foo/notes.txt"));
@@ -108,7 +110,7 @@ TEST_F(LibraryBuilderTest, SkipsSystemFolderContents) {
 }
 
 TEST(LibraryBookFileTest, RejectsResourceRootsButNotNestedNamesOrSubstrings) {
-  for (const auto* root : {"fonts", "dictionaries", "plugins", "sleep", "sleep-overlay"}) {
+  for (const auto* root : {"fonts", "dictionaries", "plugins", "sleep", "sleep-overlay", "quotes", "flashcards", "games"}) {
     const std::string path = std::string("/") + root;
     EXPECT_FALSE(isLibraryBookFile(path + "/LICENSE.txt")) << path;
     EXPECT_FALSE(isLibraryBookFile(path + "/nested/book.epub")) << path;

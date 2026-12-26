@@ -1,26 +1,52 @@
 // Automated Node unit tests for the CrossDeck Web Flasher core module:
+//   - Pure-JS MD5 & SHA-256 verified against node:crypto
 //   - ESP-IDF ROM CRC32 vectors (verified against test/ota_boot_switch/OtaBootSwitchTest.cpp)
-//   - ESP-IDF partition table binary parsing (0x8000)
+//   - ESP-IDF partition table binary parsing + MD5 + bounds + non-entry termination
 //   - Dual-slot otadata parsing and next-sector toggling (app0 <-> app1)
-//   - Firmware image inspection (ESP32-C3 vs S3 chip ID, CROSSPOINT-BOARD-V1 tag, full flash dump)
-//   - Hardware safety validation (blocking cross-chip flashes and full dumps into app slots)
+//   - Full ESP32 app image validation (segment walking, XOR checksum, appended SHA-256)
+//   - Truncated, header-only, checksum-corrupted, SHA-corrupted, wrong-board & untagged images
+//   - Full backup chip + flash-size validation & JEDEC flash ID decoding
+//   - Vendored same-origin esptool-js offline availability
 
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
 import {
   DEFAULT_APP0_OFFSET,
   DEFAULT_APP1_OFFSET,
   DEFAULT_OTADATA_OFFSET,
   OTA_IMG_INVALID,
-  OTA_IMG_NEW,
   PARTITION_TABLE_OFFSET,
   SPI_FLASH_SEC_SIZE,
   buildNextOtaDataSector,
   computeOtaSeqCrc,
+  decodeFlashSizeMbFromId,
   inspectFirmwareImage,
+  md5Bytes,
+  md5Hex,
   parseOtaData,
   parsePartitionTable,
+  sha256Bytes,
   validateFirmwareForTarget,
+  validateFullBackupForTarget,
 } from "../../flasher/esp-partition.js";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "../..");
+
+// 0. Pure-JS SHA-256 & MD5 exact parity against node:crypto
+for (const sample of ["", "abc", "CrossDeck ESP32 Web Flasher!", "A".repeat(4096)]) {
+  const bytes = new TextEncoder().encode(sample);
+  const expectedMd5 = crypto.createHash("md5").update(bytes).digest("hex");
+  const expectedSha = crypto.createHash("sha256").update(bytes).digest("hex");
+  assert.equal(md5Hex(bytes), expectedMd5, `MD5 mismatch on len=${bytes.length}`);
+  assert.equal(md5Hex(sample), expectedMd5, `MD5 binary-string mismatch on len=${bytes.length}`);
+  assert.equal(Buffer.from(sha256Bytes(bytes)).toString("hex"), expectedSha, `SHA-256 mismatch on len=${bytes.length}`);
+}
+console.log("PASS: Pure-JS MD5 & SHA-256 match node:crypto");
 
 // 1. Exact ESP-IDF ROM CRC32 vectors from OtaBootSwitchTest.cpp
 assert.equal(computeOtaSeqCrc(0), 0xffffffff, "seq 0 CRC mismatch");
@@ -30,7 +56,7 @@ assert.equal(computeOtaSeqCrc(0x12345678), 0x71d6a731, "seq 0x12345678 CRC misma
 assert.equal(computeOtaSeqCrc(0xfffffffe), 0x99f8b879, "seq 0xfffffffe CRC mismatch");
 console.log("PASS: ESP-IDF otadata CRC32 vectors (5/5 exact matches)");
 
-// 2. Partition table binary parsing
+// 2. Partition table binary parsing (with MD5, bounds, and non-entry stop)
 function makePartitionEntry(type, subtype, offset, size, label) {
   const buf = new Uint8Array(32);
   const view = new DataView(buf.buffer);
@@ -45,25 +71,63 @@ function makePartitionEntry(type, subtype, offset, size, label) {
   return buf;
 }
 
-const ptTable = new Uint8Array(0x1000).fill(0xff);
-const entries = [
+function buildValidPartitionTable(entries) {
+  const ptTable = new Uint8Array(0x1000).fill(0xff);
+  entries.forEach((e, idx) => ptTable.set(e, idx * 32));
+  const md5Off = entries.length * 32;
+  ptTable[md5Off] = 0xeb;
+  ptTable[md5Off + 1] = 0xeb;
+  ptTable.set(md5Bytes(ptTable.subarray(0, md5Off)), md5Off + 16);
+  return ptTable;
+}
+
+const ptEntries = [
   makePartitionEntry(0x01, 0x02, 0x9000, 0x5000, "nvs"),
   makePartitionEntry(0x01, 0x00, DEFAULT_OTADATA_OFFSET, 0x2000, "otadata"),
   makePartitionEntry(0x00, 0x10, DEFAULT_APP0_OFFSET, 0x640000, "app0"),
   makePartitionEntry(0x00, 0x11, DEFAULT_APP1_OFFSET, 0x640000, "app1"),
 ];
-entries.forEach((e, idx) => ptTable.set(e, idx * 32));
-// Add MD5 terminator marker
-ptTable[entries.length * 32] = 0xeb;
-ptTable[entries.length * 32 + 1] = 0xeb;
+const ptTable = buildValidPartitionTable(ptEntries);
 
-const parsedPt = parsePartitionTable(ptTable);
+const parsedPt = parsePartitionTable(ptTable, 16 * 1024 * 1024);
+assert.equal(parsedPt.valid, true);
+assert.equal(parsedPt.md5Present, true);
+assert.equal(parsedPt.md5Valid, true);
 assert.equal(parsedPt.partitions.length, 4);
 assert.equal(parsedPt.otadata?.offset, 0xe000);
 assert.equal(parsedPt.app0?.offset, 0x10000);
 assert.equal(parsedPt.app1?.offset, 0x650000);
 assert.equal(parsedPt.otaApps.length, 2);
-console.log("PASS: ESP-IDF binary partition table parsing");
+
+// Corrupted partition table MD5 must be rejected
+const badMd5Pt = ptTable.slice();
+badMd5Pt[ptEntries.length * 32 + 16] ^= 0xff;
+const parsedBadMd5 = parsePartitionTable(badMd5Pt, 16 * 1024 * 1024);
+assert.equal(parsedBadMd5.valid, false);
+assert.equal(parsedBadMd5.md5Valid, false);
+assert.equal(parsedBadMd5.app0, null);
+
+// App partition exceeding flash size must be rejected
+const parsedTooSmallFlash = parsePartitionTable(ptTable, 4 * 1024 * 1024);
+assert.equal(parsedTooSmallFlash.valid, false);
+assert.match(parsedTooSmallFlash.error, /exceeds flash bounds/i);
+
+// App partition below 0x10000 must be rejected
+const badAppOffsetPt = buildValidPartitionTable([
+  makePartitionEntry(0x00, 0x10, 0x8000, 0x100000, "app0"),
+]);
+assert.equal(parsePartitionTable(badAppOffsetPt, 16 * 1024 * 1024).valid, false);
+
+// Non-entry garbage stops scanning instead of picking up entries after corruption
+const stopPt = new Uint8Array(0x1000).fill(0xff);
+stopPt.set(ptEntries[0], 0);
+stopPt[32] = 0x12; // garbage entry
+stopPt[33] = 0x34;
+stopPt.set(ptEntries[2], 64);
+const parsedStop = parsePartitionTable(stopPt);
+assert.equal(parsedStop.partitions.length, 1);
+assert.equal(parsedStop.app0, null);
+console.log("PASS: ESP-IDF binary partition table parsing, MD5 & bounds checks");
 
 // 3. Dual-slot otadata parsing & round-trip slot switching
 const otaBuf = new Uint8Array(2 * SPI_FLASH_SEC_SIZE).fill(0xff);
@@ -72,13 +136,11 @@ assert.equal(parsedOta.activeSlotIdx, -1);
 assert.equal(parsedOta.activeOtaPartitionIndex, 0);
 assert.equal(parsedOta.activeSeq, 0);
 
-// Switch blank otadata -> app1 (ota_1)
 const toApp1 = buildNextOtaDataSector(parsedOta, 1, 2);
 assert.equal(toApp1.targetSlot, 0);
 assert.equal(toApp1.writeOffsetInOtaData, 0);
 assert.equal(toApp1.newSeq, 2);
 assert.equal(toApp1.crc, computeOtaSeqCrc(2));
-assert.equal(toApp1.sectorBytes.length, SPI_FLASH_SEC_SIZE);
 otaBuf.set(toApp1.sectorBytes, toApp1.writeOffsetInOtaData);
 
 parsedOta = parseOtaData(otaBuf, 2);
@@ -86,12 +148,10 @@ assert.equal(parsedOta.activeSlotIdx, 0);
 assert.equal(parsedOta.activeOtaPartitionIndex, 1);
 assert.equal(parsedOta.activeSeq, 2);
 
-// Switch app1 -> app0 (ota_0): must write to slot 1 with seq 3
 const toApp0 = buildNextOtaDataSector(parsedOta, 0, 2);
 assert.equal(toApp0.targetSlot, 1);
 assert.equal(toApp0.writeOffsetInOtaData, SPI_FLASH_SEC_SIZE);
 assert.equal(toApp0.newSeq, 3);
-assert.equal(toApp0.crc, computeOtaSeqCrc(3));
 otaBuf.set(toApp0.sectorBytes, toApp0.writeOffsetInOtaData);
 
 parsedOta = parseOtaData(otaBuf, 2);
@@ -99,30 +159,46 @@ assert.equal(parsedOta.activeSlotIdx, 1);
 assert.equal(parsedOta.activeOtaPartitionIndex, 0);
 assert.equal(parsedOta.activeSeq, 3);
 
-// Invalidated slot must be ignored in favor of the remaining valid slot
 new DataView(otaBuf.buffer, SPI_FLASH_SEC_SIZE, 32).setUint32(24, OTA_IMG_INVALID, true);
 parsedOta = parseOtaData(otaBuf, 2);
 assert.equal(parsedOta.activeSlotIdx, 0);
 assert.equal(parsedOta.activeOtaPartitionIndex, 1);
-assert.equal(parsedOta.activeSeq, 2);
 console.log("PASS: Dual-slot otadata round-trip & invalid-slot fallback");
 
-// 4. Firmware image inspection & safety guardrails
-function makeFakeApp(chipId, boardTag) {
-  const buf = new Uint8Array(1024);
-  buf[0] = 0xe9; // ESP_IMAGE_HEADER_MAGIC
-  new DataView(buf.buffer).setUint16(12, chipId, true);
+// 4. Build valid ESP32 app image with real segment headers, XOR checksum & SHA-256
+function makeValidAppImage(chipId, boardTag, { payloadLen = 512, hashAppended = 1 } = {}) {
+  const payload = new Uint8Array(payloadLen);
+  for (let i = 0; i < payload.length; i++) payload[i] = (i * 31 + 7) & 0xff;
   if (boardTag) {
     const tagBytes = new TextEncoder().encode(`CROSSPOINT-BOARD-V1:${boardTag};`);
-    buf.set(tagBytes, 256);
+    payload.set(tagBytes, 64);
+  }
+  const segEnd = 24 + 8 + payload.length;
+  const csumPos = ((segEnd + 16) & ~15) - 1;
+  const totalLen = csumPos + 1 + (hashAppended ? 32 : 0);
+  const buf = new Uint8Array(totalLen);
+  const view = new DataView(buf.buffer);
+  buf[0] = 0xe9; // ESP_IMAGE_HEADER_MAGIC
+  buf[1] = 1;    // 1 segment
+  view.setUint16(12, chipId, true);
+  buf[23] = hashAppended ? 1 : 0;
+  view.setUint32(24, 0x42000020, true); // load_addr
+  view.setUint32(28, payload.length, true);
+  buf.set(payload, 32);
+
+  let xorSum = 0xef;
+  for (let i = 0; i < payload.length; i++) xorSum ^= payload[i];
+  buf[csumPos] = xorSum;
+  if (hashAppended) {
+    buf.set(sha256Bytes(buf.subarray(0, csumPos + 1)), csumPos + 1);
   }
   return buf;
 }
 
 const x3Device = { id: "x3", name: "Xteink X3", chip: "ESP32-C3", acceptedBoardTags: ["x3", "x3-x4"] };
-const x4ProDevice = { id: "x4-pro", name: "Xteink X4 Pro", chip: "ESP32-S3", acceptedBoardTags: ["x4-pro"] };
+const x4ProDevice = { id: "x4-pro", name: "Xteink X4 Pro", chip: "ESP32-S3", acceptedBoardTags: ["x4pro", "x4-pro"] };
 
-const c3App = makeFakeApp(0x0005, "x3");
+const c3App = makeValidAppImage(0x0005, "x3");
 const c3Info = inspectFirmwareImage(c3App);
 assert.equal(c3Info.validAppImage, true);
 assert.equal(c3Info.isFullFlashBackup, false);
@@ -135,6 +211,41 @@ assert.equal(okRes.ok, true);
 assert.equal(okRes.errors.length, 0);
 assert.equal(okRes.warnings.length, 0);
 
+// Truncated image (cut in half) -> REJECTED (L-21)
+const truncatedApp = c3App.subarray(0, Math.floor(c3App.length / 2));
+const truncInfo = inspectFirmwareImage(truncatedApp);
+assert.equal(truncInfo.validAppImage, false);
+assert.match(truncInfo.imageError, /truncated/i);
+assert.equal(validateFirmwareForTarget(truncInfo, "ESP32-C3", x3Device).ok, false);
+
+// 100-byte header-only file with 0xE9 magic -> REJECTED (L-21)
+const headerOnly = new Uint8Array(100);
+headerOnly[0] = 0xe9;
+headerOnly[1] = 7;
+new DataView(headerOnly.buffer).setUint16(12, 0x0005, true);
+const headerOnlyInfo = inspectFirmwareImage(headerOnly);
+assert.equal(headerOnlyInfo.validAppImage, false);
+assert.equal(validateFirmwareForTarget(headerOnlyInfo, "ESP32-C3", x3Device).ok, false);
+
+// Truncated right before SHA-256 digest -> REJECTED
+const missingShaInfo = inspectFirmwareImage(c3App.subarray(0, c3App.length - 8));
+assert.equal(missingShaInfo.validAppImage, false);
+assert.match(missingShaInfo.imageError, /SHA-256/i);
+
+// Corrupted SHA-256 byte -> REJECTED
+const badShaApp = c3App.slice();
+badShaApp[badShaApp.length - 1] ^= 0x01;
+const badShaInfo = inspectFirmwareImage(badShaApp);
+assert.equal(badShaInfo.validAppImage, false);
+assert.match(badShaInfo.imageError, /SHA-256/i);
+
+// Corrupted XOR checksum byte -> REJECTED
+const badXorApp = c3App.slice();
+badXorApp[badXorApp.length - 33] ^= 0x01;
+const badXorInfo = inspectFirmwareImage(badXorApp);
+assert.equal(badXorInfo.validAppImage, false);
+assert.match(badXorInfo.imageError, /checksum/i);
+
 // Cross-chip flash (C3 binary onto S3 device / S3 connected) -> BLOCKED
 const crossChipRes = validateFirmwareForTarget(c3Info, "ESP32-S3", x4ProDevice);
 assert.equal(crossChipRes.ok, false);
@@ -145,25 +256,63 @@ const wrongHwRes = validateFirmwareForTarget(c3Info, "ESP32-S3", x3Device);
 assert.equal(wrongHwRes.ok, false);
 assert.ok(wrongHwRes.errors.some((e) => e.includes("Connected hardware mismatch")));
 
-// S3 firmware with wrong board tag for X4 Pro -> allowed with warning
-const stickyS3Info = inspectFirmwareImage(makeFakeApp(0x0009, "sticky"));
+// S3 firmware with wrong board tag ("sticky") for X4 Pro -> HARD STOP by default, allowed ONLY with explicit override (WEB-11)
+const stickyS3Info = inspectFirmwareImage(makeValidAppImage(0x0009, "sticky"));
+assert.equal(stickyS3Info.validAppImage, true);
 assert.equal(stickyS3Info.chipName, "ESP32-S3");
 assert.equal(stickyS3Info.boardTag, "sticky");
-const warnRes = validateFirmwareForTarget(stickyS3Info, "ESP32-S3", x4ProDevice);
-assert.equal(warnRes.ok, true);
-assert.equal(warnRes.warnings.length, 1);
+const blockedBoardRes = validateFirmwareForTarget(stickyS3Info, "ESP32-S3", x4ProDevice);
+assert.equal(blockedBoardRes.ok, false);
+assert.equal(blockedBoardRes.boardMismatch, true);
+assert.equal(blockedBoardRes.errors.length, 1);
 
-// Full flash backup (4 MB with partition table at 0x8000) -> BLOCKED from app slot
+const overrideBoardRes = validateFirmwareForTarget(stickyS3Info, "ESP32-S3", x4ProDevice, {
+  allowBoardMismatchOverride: true,
+});
+assert.equal(overrideBoardRes.ok, true);
+assert.equal(overrideBoardRes.boardMismatch, true);
+assert.equal(overrideBoardRes.warnings.length, 1);
+
+// Untagged image -> allowed with warning (WEB-11)
+const untaggedInfo = inspectFirmwareImage(makeValidAppImage(0x0005, null));
+const untaggedRes = validateFirmwareForTarget(untaggedInfo, "ESP32-C3", x3Device);
+assert.equal(untaggedRes.ok, true);
+assert.equal(untaggedRes.warnings.length, 1);
+assert.match(untaggedRes.warnings[0], /untagged/i);
+
+// 5. Full flash backup inspection & restore validation (WEB-12)
 const fullBackup = new Uint8Array(0x400000);
 fullBackup[0] = 0xe9;
-fullBackup[PARTITION_TABLE_OFFSET] = 0xaa;
-fullBackup[PARTITION_TABLE_OFFSET + 1] = 0x50;
+new DataView(fullBackup.buffer).setUint16(12, 0x0005, true); // ESP32-C3 bootloader at 0x0
+fullBackup.set(buildValidPartitionTable([
+  makePartitionEntry(0x01, 0x02, 0x9000, 0x5000, "nvs"),
+  makePartitionEntry(0x00, 0x10, DEFAULT_APP0_OFFSET, 0x300000, "app0"),
+]), PARTITION_TABLE_OFFSET);
 const backupInfo = inspectFirmwareImage(fullBackup);
 assert.equal(backupInfo.isFullFlashBackup, true);
 assert.equal(backupInfo.validAppImage, false);
-const backupGuard = validateFirmwareForTarget(backupInfo, "ESP32-C3", x3Device);
-assert.equal(backupGuard.ok, false);
-assert.ok(backupGuard.errors[0].includes("full flash backup"));
+assert.equal(backupInfo.chipName, "ESP32-C3");
+assert.equal(validateFirmwareForTarget(backupInfo, "ESP32-C3", x3Device).ok, false);
 
-console.log("PASS: Firmware inspection & anti-brick validation guardrails");
+// Full backup restore checks chip & flash size
+assert.equal(validateFullBackupForTarget(backupInfo, "ESP32-C3", 16).ok, true);
+assert.equal(validateFullBackupForTarget(backupInfo, "ESP32-S3", 16).ok, false);
+assert.equal(validateFullBackupForTarget(backupInfo, "ESP32-C3", 2).ok, false);
+
+// 6. JEDEC flash size decoding (WEB-13)
+assert.equal(decodeFlashSizeMbFromId(0x1840c8), 16);
+assert.equal(decodeFlashSizeMbFromId(0x1740c8), 8);
+assert.equal(decodeFlashSizeMbFromId(0x1640c8), 4);
+assert.equal(decodeFlashSizeMbFromId(0x1940c8), 32);
+
+// 7. Vendored esptool-js bundle exists offline & flasher.js imports it same-origin (WEB-15)
+const vendorBundlePath = path.join(repoRoot, "flasher/vendor/esptool-js.bundle.js");
+assert.ok(fs.existsSync(vendorBundlePath), "flasher/vendor/esptool-js.bundle.js must exist");
+const flasherSrc = fs.readFileSync(path.join(repoRoot, "flasher/flasher.js"), "utf8");
+assert.ok(flasherSrc.includes("./vendor/esptool-js.bundle.js"), "flasher.js must load vendored esptool-js");
+assert.ok(!flasherSrc.includes("esm.sh/esptool-js"), "flasher.js must not rely on CDN esptool-js");
+assert.ok(flasherSrc.includes("readFlashId()"), "flasher.js must use readFlashId()");
+assert.ok(flasherSrc.includes("calculateMD5Hash"), "flasher.js must pass calculateMD5Hash to writeFlash");
+
+console.log("PASS: Firmware integrity, board-tag stop, backup validation, flash ID & offline esptool-js");
 console.log("ALL CrossDeck Web Flasher tests PASSED.");

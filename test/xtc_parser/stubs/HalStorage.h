@@ -7,24 +7,27 @@
 #include <vector>
 
 // In-memory read-only file with the subset of HalFile that XtcParser uses.
+// Like the real HalFile, read() returns -1 on an I/O error; reads starting at
+// or past failReadsFrom fail that way.
 class HalFile {
   friend class HalStorage;
 
  public:
   uint64_t fileSize64() const { return data ? data->size() : 0; }
+  size_t position() const { return pos; }
   bool seek(uint64_t offset) { return seek64(offset); }
   bool seek64(uint64_t offset) {
     if (!data || offset > data->size()) return false;
     pos = static_cast<size_t>(offset);
     return true;
   }
-  size_t read(void* dst, size_t len) {
-    if (!data) return 0;
+  int read(void* dst, size_t len) {
+    if (!data || pos >= failReadsFrom) return -1;
     const size_t remaining = data->size() - pos;
     const size_t count = len < remaining ? len : remaining;
     if (count > 0) std::memcpy(dst, data->data() + pos, count);
     pos += count;
-    return count;
+    return static_cast<int>(count);
   }
   bool close() {
     data = nullptr;
@@ -32,6 +35,8 @@ class HalFile {
     return true;
   }
   bool isOpen() const { return data != nullptr; }
+
+  static inline uint64_t failReadsFrom = UINT64_MAX;
 
  private:
   const std::vector<uint8_t>* data = nullptr;
@@ -55,6 +60,7 @@ class HalStorage {
   void setFile(const std::string& path, std::vector<uint8_t> bytes) {
     filePath = path;
     fileData = std::move(bytes);
+    HalFile::failReadsFrom = UINT64_MAX;
   }
 
  private:

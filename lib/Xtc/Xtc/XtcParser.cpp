@@ -539,17 +539,70 @@ XtcError XtcParser::loadPageStreaming(uint32_t pageIndex,
 
   while (totalRead < bitmapSize) {
     size_t toRead = std::min(chunkSize, bitmapSize - totalRead);
-    size_t bytesRead = m_file.read(chunk.data(), toRead);
+    // read() returns -1 on an SD error; as a size_t that would hand the
+    // callback SIZE_MAX bytes of a chunkSize buffer.
+    const int result = m_file.read(chunk.data(), toRead);
 
-    if (bytesRead == 0) {
+    if (result <= 0) {
       return XtcError::READ_ERROR;
     }
 
+    const size_t bytesRead = static_cast<size_t>(result);
     callback(chunk.data(), bytesRead, totalRead);
     totalRead += bytesRead;
   }
 
   return XtcError::OK;
 }
+
+bool XtcParser::openPageStream(uint32_t pageIndex, uint64_t& outPixelDataOffset, uint16_t& outWidth,
+                               uint16_t& outHeight) {
+  outPixelDataOffset = 0;
+  outWidth = 0;
+  outHeight = 0;
+  if (!m_isOpen || pageIndex >= m_header.pageCount || m_bitDepth != 1) {
+    return false;
+  }
+
+  PageInfo page;
+  if (!readPageTableEntry(pageIndex, page)) {
+    m_lastError = XtcError::READ_ERROR;
+    return false;
+  }
+  if (!ensureFileOpen() || !m_file.seek64(page.offset)) {
+    m_lastError = XtcError::READ_ERROR;
+    return false;
+  }
+
+  XtgPageHeader pageHeader{};
+  if (m_file.read(reinterpret_cast<uint8_t*>(&pageHeader), sizeof(XtgPageHeader)) != sizeof(XtgPageHeader)) {
+    m_lastError = XtcError::READ_ERROR;
+    return false;
+  }
+  if (pageHeader.magic != XTG_MAGIC || pageHeader.width == 0 || pageHeader.height == 0) {
+    m_lastError = XtcError::INVALID_MAGIC;
+    return false;
+  }
+  const size_t expectedBytes = static_cast<size_t>((pageHeader.width + 7) / 8) * pageHeader.height;
+  if (pageHeader.dataSize != expectedBytes) {
+    m_lastError = XtcError::CORRUPTED_HEADER;
+    return false;
+  }
+
+  outPixelDataOffset = page.offset + sizeof(XtgPageHeader);
+  outWidth = pageHeader.width;
+  outHeight = pageHeader.height;
+  m_lastError = XtcError::OK;
+  return true;
+}
+
+size_t XtcParser::readPageStreamAt(uint64_t fileOffset, uint8_t* dst, size_t len) {
+  if (!m_isOpen || !dst || len == 0 || !ensureFileOpen()) return 0;
+  if (!m_file.seek64(fileOffset)) return 0;
+  const int result = m_file.read(dst, len);
+  return result > 0 ? static_cast<size_t>(result) : 0;  // -1 (SD error) must not become SIZE_MAX
+}
+
+void XtcParser::closePageStream() { closeFile(); }
 
 }  // namespace xtc

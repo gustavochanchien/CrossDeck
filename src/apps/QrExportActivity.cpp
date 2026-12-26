@@ -27,13 +27,13 @@ void QrExportActivity::onEnter() {
 }
 
 void QrExportActivity::loop() {
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-    finishAfterBackPress();
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    finish();
     return;
   }
 
   if (chunks.size() <= 1) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       finish();
     }
     return;
@@ -44,7 +44,7 @@ void QrExportActivity::loop() {
   const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
   if (mappedInput.wasPressed(navDown) || mappedInput.wasPressed(navRight) ||
-      mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+      mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     pageIndex = (pageIndex + 1) % chunks.size();
     requestUpdate();
     return;

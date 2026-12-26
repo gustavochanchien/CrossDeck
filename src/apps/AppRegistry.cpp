@@ -1,15 +1,18 @@
 #include "AppRegistry.h"
 
+#include "util/CompactSort.h"
+
 #include <Memory.h>
 
 #include <algorithm>
 #include <cstdio>
 
 #include "BattleshipActivity.h"
+#include "BenchmarkActivity.h"
 #include "CalculatorActivity.h"
 #include "ChessActivity.h"
 #include "DailyQuotesActivity.h"
-#include "FluidLabActivity.h"
+#include "FreeBooksActivity.h"
 #include "Magic8BallActivity.h"
 #include "MastermindActivity.h"
 #include "MinesweeperActivity.h"
@@ -20,6 +23,7 @@
 #include "WasmAppActivity.h"
 #include "ZMachineActivity.h"
 #include "activities/anki/AnkiActivity.h"
+#include "activities/reader/ReadingStatsActivity.h"
 #include "util/AnkiStore.h"
 #include "util/DailySnippetStore.h"
 #include "util/TodoStore.h"
@@ -106,14 +110,18 @@ constexpr NativeAppSpec kNativeSpecs[] = {
      &makeNative<QrWalletActivity>, nullptr},
     {"daily_quotes", "Daily Quotes", "Quotes, words & med terms", AppCategory::Study, AppIconId::Book,
      &makeNative<DailyQuotesActivity>, &quotesWidgetSummary},
+    {"reading_stats", "Reading Stats", "Reading time, streaks & daily goal", AppCategory::Study, AppIconId::Book,
+     &makeNative<ReadingStatsActivity>, nullptr},
     {"neko_lite", "Neko-Lite", "MangaDex downloader & reader", AppCategory::Study, AppIconId::Book,
      &makeNative<NekoLiteActivity>, nullptr},
+    {"free_books", "FreeBooks", "Public-domain EPUBs & classics", AppCategory::Study, AppIconId::Book,
+     &makeNative<FreeBooksActivity>, nullptr},
     {"calculator", "Calculator", "Scientific math & history tape", AppCategory::Tools, AppIconId::Calc,
      &makeNative<CalculatorActivity>, nullptr},
     {"magic_8ball", "Magic 8-Ball", "Shake X3 or tap to ask fate", AppCategory::Games, AppIconId::Dice,
      &makeNative<Magic8BallActivity>, nullptr},
-    {"fluid_lab", "IMU Fluid Lab", "Gravity particles & Hz refresh test", AppCategory::Tools, AppIconId::Fluid,
-     &makeNative<FluidLabActivity>, nullptr},
+    {"display_bench", "Display Bench", "Refresh, grayscale & diagnostics", AppCategory::Tools, AppIconId::Benchmark,
+     &makeNative<BenchmarkActivity>, nullptr},
     {"minesweeper", "Minesweeper", "Classic puzzle with best times", AppCategory::Games, AppIconId::Minesweeper,
      &makeNative<MinesweeperActivity>, nullptr},
     {"zmachine", "Interactive Fiction", "Hitchhiker's & /games .z3/.z5", AppCategory::Games, AppIconId::Book,
@@ -175,7 +183,17 @@ void AppRegistry::registerNativeApps() {
 void AppRegistry::loadWasmApps() {
   wasmApps.clear();
   wasmManifests.clear();
+  ++generation_;
   if (!scanInstalledWasmApps(wasmManifests)) return;
+
+  // Drop any WASM app whose id collides with a built-in native app (APP-12).
+  wasmManifests.erase(
+      std::remove_if(wasmManifests.begin(), wasmManifests.end(),
+                     [this](const WasmAppManifest& m) {
+                       return std::any_of(nativeApps.begin(), nativeApps.end(),
+                                          [&](const AppDescriptor& n) { return n.id == m.id; });
+                     }),
+      wasmManifests.end());
 
   wasmApps.reserve(wasmManifests.size());
   for (const auto& m : wasmManifests) {
@@ -201,7 +219,7 @@ std::vector<const AppDescriptor*> AppRegistry::allApps() const {
   for (const auto& a : nativeApps) list.push_back(&a);
   for (const auto& a : wasmApps) list.push_back(&a);
 
-  std::stable_sort(list.begin(), list.end(), [this](const AppDescriptor* a, const AppDescriptor* b) {
+  compact::stableSort(list.begin(), list.end(), [this](const AppDescriptor* a, const AppDescriptor* b) {
     const int ra = config.pinnedRank(a->id);
     const int rb = config.pinnedRank(b->id);
     if (ra >= 0 && rb >= 0) return ra < rb;

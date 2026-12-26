@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0" xmlns:l="http://www.w3.org/1999/xlink">
+  <description>
+    <title-info>
+      <genre>prose_classic</genre>
+      <author><first-name>Анна</first-name><last-name>Писатель</last-name></author>
+      <author><nickname>Соавтор</nickname></author>
+      <book-title>Пример   книги &amp; сноски</book-title>
+      <annotation><p>Аннотация не попадает в текст книги.</p></annotation>
+      <coverpage><image l:href="#cover.png"/></coverpage>
+      <lang>ru</lang>
+    </title-info>
+    <src-title-info><book-title>Original Title</book-title></src-title-info>
+    <document-info><author><nickname>converter</nickname></author><id>sample-1</id></document-info>
+  </description>
+  <body>
+    <title><p>Пример книги</p></title>
+    <epigraph><p>Эпиграф ко всей книге.</p><text-author>Мудрец</text-author></epigraph>
+    <section id="ch1">
+      <title><p>Глава первая</p><p>Начало</p></title>
+      <p>Обычный абзац с <emphasis>курсивом</emphasis>, <strong>жирным</strong> и <strikethrough>зачёркнутым</strikethrough> текстом<sup>2</sup>.</p>
+      <p>Ссылка на сноску<a l:href="#n1" type="note">[1]</a> и рисунок: <image l:href="#pic.jpg"/></p>
+      <section id="ch1-1">
+        <title><p>Часть 1.1</p></title>
+        <poem><title><p>Стихотворение</p></title><stanza><v>Строка один,</v><v>строка два.</v></stanza><text-author>Поэт</text-author></poem>
+        <cite id="quote"><p>Цитата.</p></cite>
+        <empty-line/>
+        <p id="para-x">Абзац с якорем.</p>
+      </section>
+    </section>
+    <section id="ch2">
+      <title><p>Глава вторая</p></title>
+      <subtitle>Подзаголовок</subtitle>
+      <p>Назад к <a l:href="#para-x">якорю</a>, вперёд ко <a l:href="#n2" type="note">[2]</a>, наружу <a l:href="https://example.com/?a=1&amp;b=2">сайт</a>.</p>
+      <table><tr><th>A</th><td>1 &lt; 2</td></tr></table>
+    </section>
+  </body>
+  <body name="notes">
+    <title><p>Примечания</p></title>
+    <section id="n1"><title><p>1</p></title><p>Первая сноска.</p></section>
+    <section id="n2"><title><p>2</p></title><p>Вторая сноска.</p></section>
+  </body>
+  <binary id="cover.png" content-type="image/png">
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6
+fptVAAAACklEQVR4nGP4DwABAQEAsTj2FAAAAABJ
+RU5ErkJggg==
+  </binary>
+  <binary id="pic.jpg" content-type="image/jpeg">/9j/4AAQSkZJRgAB/9k</binary>
+  <binary id="vector.svg" content-type="image/svg+xml">PHN2Zy8+</binary>
+</FictionBook>

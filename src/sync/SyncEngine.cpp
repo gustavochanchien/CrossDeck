@@ -1,5 +1,6 @@
 #include "SyncEngine.h"
 
+#include <HalStorage.h>
 #include <KOReaderCredentialStore.h>
 #include <KOReaderDocumentId.h>
 #include <Logging.h>
@@ -10,11 +11,24 @@
 #include "ReadingSessionLog.h"
 #include "SyncRequest.h"
 #include "clippings/ClippingSync.h"
+#include "util/KosyncSidecar.h"
 
 namespace {
 std::string documentIdFor(const std::string& bookPath, const DocumentMatchMethod method) {
-  return method == DocumentMatchMethod::FILENAME ? KOReaderDocumentId::calculateFromFilename(bookPath)
-                                                 : KOReaderDocumentId::calculate(bookPath);
+  if (method == DocumentMatchMethod::FILENAME) {
+    return KOReaderDocumentId::calculateFromFilename(bookPath);
+  }
+  // Honor an explicit pre-optimization KoSync partial-MD5 stored in <book>.meta.json
+  // so ESP32-C3 optimized EPUBs keep syncing with unoptimized copies on KOReader.
+  std::string sidecar;
+  if (Storage.readFileToString("SYNC", bookPath + ".meta.json", kosyncSidecar::kMaxSidecarBytes, sidecar)) {
+    std::string overrideId = kosyncSidecar::extractKosyncDocIdFromJson(sidecar);
+    if (!overrideId.empty()) {
+      LOG_DBG("SYNC", "Using kosync_doc_id sidecar override for %s: %s", bookPath.c_str(), overrideId.c_str());
+      return overrideId;
+    }
+  }
+  return KOReaderDocumentId::calculate(bookPath);
 }
 
 // Returns false only when clipping sync is enabled and failed.

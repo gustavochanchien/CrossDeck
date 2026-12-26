@@ -51,6 +51,8 @@ class Activity {
   // Activities that manage their own Ultra/Fast waveform toggle override this
   // so main.cpp does not overwrite display.setFastUiMode() every tick.
   virtual bool controlsFastUiMode() const { return false; }
+  // Activities that manage display inversion polarity themselves (e.g. SleepActivity).
+  virtual bool managesDisplayPolarity() const { return false; }
   virtual bool preventAutoSleep() { return false; }
   // Exclusive storage activities suspend global controls and normal activity
   // transitions so no filesystem code races a raw SD-card owner.

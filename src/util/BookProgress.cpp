@@ -8,6 +8,9 @@
 #include <Xtc.h>
 
 #include <algorithm>
+#include <functional>
+
+#include "activities/reader/EpubProgressMath.h"
 
 namespace {
 uint32_t readLe32(const uint8_t* p) {
@@ -31,29 +34,40 @@ int loadBookProgress(const std::string& path) {
     if (size != 4 && size != 6 && size != 10) return -1;
     if (!epub->load(false, true)) return -1;
     const int spine = data[0] | (data[1] << 8);
-    const int page = data[2] | (data[3] << 8);
+    const int savedPage = data[2] | (data[3] << 8);
     const int total = size >= 6 ? data[4] | (data[5] << 8) : 0;
-    if (epub->getSpineItemsCount() <= 0 || epub->getBookSize() == 0) return -1;
-    if (spine == epub->getSpineItemsCount()) return 100;
-    if (spine > epub->getSpineItemsCount()) return -1;
-    const float fraction = total > 0 && page != UINT16_MAX ? std::clamp(float(page) / total, 0.0f, 1.0f) : 0;
-    return std::clamp(static_cast<int>(epub->calculateProgress(spine, fraction) * 100 + 0.5f), 0, 100);
+    const int spineCount = epub->getSpineItemsCount();
+    if (spineCount <= 0 || epub->getBookSize() == 0) return -1;
+    if (spine == spineCount) return 100;
+    if (spine > spineCount) return -1;
+    // The reader reopens a stale last-page sentinel at the chapter's first page.
+    const int page = savedPage == UINT16_MAX ? 0 : savedPage;
+    // The saved page is the one on screen and counts as read, as in the status bar.
+    const float chapter = EpubProgressMath::visibleChapterFraction(page, total);
+    return EpubProgressMath::displayPercent(epub->calculateProgress(spine, chapter),
+                                            EpubProgressMath::isFinalPage(spine, spineCount, page, total));
   }
   if (FsHelpers::hasXtcExtension(path)) {
-    auto xtc = makeUniqueNoThrow<Xtc>(path, "/.crosspoint");
-    if (!xtc) {
-      LOG_ERR("HOME", "OOM: XTC progress metadata");
+    const std::string cachePath = "/.crosspoint/xtc_" + std::to_string(std::hash<std::string>{}(path));
+    HalFile file;
+    if (!Storage.openFileForRead("HOME", cachePath + "/progress.bin", file) || file.read(data, 4) != 4) return -1;
+    file.close();
+    const uint32_t page = readLe32(data);
+
+    // Read only the 8-byte XTC header prefix (magic + version + pageCount) instead
+    // of allocating XtcParser and parsing the full page/chapter tables.
+    uint8_t hdr[8]{};
+    HalFile xtcFile;
+    if (!Storage.openFileForRead("HOME", path.c_str(), xtcFile) || xtcFile.read(hdr, sizeof(hdr)) != sizeof(hdr)) {
       return -1;
     }
-    HalFile file;
-    if (!Storage.openFileForRead("HOME", xtc->getCachePath() + "/progress.bin", file) || file.read(data, 4) != 4)
-      return -1;
-    file.close();
-    if (!xtc->load()) return -1;
-    const uint32_t page = readLe32(data);
-    if (xtc->getPageCount() == 0) return -1;
-    if (page >= xtc->getPageCount()) return 100;
-    return xtc->calculateProgress(page);
+    xtcFile.close();
+    const uint32_t magic = readLe32(hdr);
+    if (magic != xtc::XTC_MAGIC && magic != xtc::XTCH_MAGIC) return -1;
+    const uint16_t pageCount = static_cast<uint16_t>(hdr[6] | (hdr[7] << 8));
+    if (pageCount == 0) return -1;
+    if (page >= pageCount) return 100;
+    return static_cast<int>(((page + 1) * 100) / pageCount);
   }
   return -1;
 }

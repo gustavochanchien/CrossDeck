@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace {
@@ -319,6 +321,61 @@ TEST_F(ZipFileTest, PreloadedDirectoryServesLookupsWithoutOpeningTheArchive) {
   EXPECT_EQ(sizeOf(zip, "a.txt"), 4u);
   EXPECT_EQ(sizeOf(zip, "b.txt"), 2u);
   EXPECT_EQ(Storage.openCount, opensAfterPreload);
+}
+
+// Found by test/format_fuzz: 0xFFFFFFFF + 1 for the trailing NUL wrapped to a
+// zero-byte allocation, and the member was then read into it.
+TEST_F(ZipFileTest, RefusesAMemberTooLargeForItsTrailingNul) {
+  ZipBuilder builder;
+  builder.addStored("big.txt", "small payload");
+  std::vector<uint8_t> bytes = builder.build();
+  const size_t uncompressedSizeField = builder.centralDirOffset + 24;
+  for (int i = 0; i < 4; i++) bytes[uncompressedSizeField + i] = 0xFF;
+  const size_t dataOffset = 30 + std::string("big.txt").size();
+  Storage.setFile(path, std::move(bytes));
+
+  ZipFile zip(path);
+  size_t size = 0;
+  EXPECT_EQ(zip.readFileToMemory("big.txt", &size, true), nullptr);
+  EXPECT_EQ(std::find(HalFile::readOffsets.begin(), HalFile::readOffsets.end(), dataOffset), HalFile::readOffsets.end())
+      << "member data was read into the undersized buffer";
+}
+
+// Found by test/format_fuzz: when the card stopped returning data mid-directory
+// the signature check kept the previous entry's value and the scan never ended.
+TEST_F(ZipFileTest, DirectoryScansStopWhenTheCardStopsReading) {
+  ZipBuilder builder;
+  builder.addStored("a.txt", "A").addStored("b.txt", "B").addStored("c.txt", "C");
+  std::vector<uint8_t> bytes = builder.build();
+  const size_t secondEntry = builder.centralDirOffset + 46 + std::string("a.txt").size();
+
+  const auto failFromSecondEntry = [&] {
+    Storage.setFile(path, bytes);
+    HalFile::failReadsFrom = secondEntry;
+  };
+
+  failFromSecondEntry();
+  std::vector<std::string> names;
+  EXPECT_TRUE(ZipFile(path).enumerateFileEntries(
+      [&names](std::string_view name, uint32_t, uint32_t) { names.emplace_back(name); }));
+  EXPECT_EQ(names, std::vector<std::string>{"a.txt"});
+
+  failFromSecondEntry();
+  ZipFile preload(path);
+  EXPECT_TRUE(preload.loadAllFileStatSlims());
+  EXPECT_EQ(sizeOf(preload, "a.txt"), 1u);
+
+  failFromSecondEntry();
+  std::deque<ZipFile::SizeTarget> targets;
+  for (const char* name : {"a.txt", "c.txt"}) {
+    targets.push_back({ZipFile::fnvHash64(name, std::strlen(name)), static_cast<uint16_t>(std::strlen(name)),
+                       static_cast<uint16_t>(targets.size())});
+  }
+  std::sort(targets.begin(), targets.end(), [](const ZipFile::SizeTarget& a, const ZipFile::SizeTarget& b) {
+    return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
+  });
+  std::deque<uint32_t> sizes(2, 0);
+  EXPECT_EQ(ZipFile(path).fillUncompressedSizes(targets, sizes), 1);
 }
 
 TEST_F(ZipFileTest, RejectsArchivesWithoutAnEndOfCentralDirectoryRecord) {

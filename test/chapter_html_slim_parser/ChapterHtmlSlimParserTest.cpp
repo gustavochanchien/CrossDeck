@@ -1,3 +1,4 @@
+#include <BufferedFile.h>
 #include <Epub.h>
 #include <Epub/Page.h>
 #include <Epub/converters/ImageDimsProbe.h>
@@ -425,7 +426,8 @@ TEST_F(ChapterHtmlSlimParserTest, PageImageDeserializeRejectsMissingImageBlock) 
   }
   HalFile input;
   ASSERT_TRUE(input.open(path.c_str(), "rb"));
-  EXPECT_EQ(PageImage::deserialize(input), nullptr);
+  serialization::BufferedFileReader reader(input, 256);
+  EXPECT_EQ(PageImage::deserialize(reader), nullptr);
 }
 
 TEST_P(ChapterHtmlSlimParserTest, KeepsCssVerticalAlignAndInternalLinkMetadata) {
@@ -2929,5 +2931,104 @@ TEST(TextSpacingLayout, UsesShapingMemoOnlyForParagraphsWithIndicText) {
     EXPECT_GT(lines, 0u);
     const bool indic = std::strstr(word, "कि") != nullptr;
     EXPECT_EQ(GfxRenderer::shapingMemoStarts - before, indic ? 1u : 0u) << word;
+  }
+}
+
+TEST(ChapterHtmlSlimParserHardening, DeeplyNestedDivsCapStyleStackWithoutCrashing) {
+  ScopedTempDir tempDir;
+  const auto xhtmlPath = (tempDir.path() / "deep.xhtml").string();
+  {
+    std::ofstream out(xhtmlPath, std::ios::binary);
+    out << "<html><body>";
+    for (int i = 0; i < 6000; ++i) out << "<div>";
+    out << "deep";
+    for (int i = 0; i < 6000; ++i) out << "</div>";
+    out << "</body></html>";
+  }
+
+  GfxRenderer renderer;
+  CssParser cssParser(tempDir.path().string());
+  size_t pagesEmitted = 0;
+  std::string renderedText;
+  ChapterHtmlSlimParser parser(
+      nullptr, xhtmlPath, renderer, 0, 1.0f, false, 0, 300, 500, false, false,
+      [&](std::unique_ptr<Page> page, uint16_t, uint16_t, uint32_t) {
+        pagesEmitted++;
+        for (const auto& elem : page->elements) {
+          if (elem->getTag() == TAG_PageLine) {
+            const auto* block = static_cast<const PageLine&>(*elem).getBlock();
+            if (block) {
+              for (uint16_t i = 0; i < block->wordCount(); ++i) {
+                if (!renderedText.empty()) renderedText += ' ';
+                renderedText += block->wordText(i);
+              }
+            }
+          }
+        }
+      },
+      true, "", "", 0, {}, nullptr, &cssParser);
+  EXPECT_TRUE(parser.parseAndBuildPages());
+  EXPECT_LE(parser.blockStyleStack.size(), ChapterHtmlSlimParser::MAX_STYLE_STACK_DEPTH);
+  EXPECT_EQ(parser.blockStyleOverflow, 0u);
+  EXPECT_GE(pagesEmitted, 1u);
+  EXPECT_NE(renderedText.find("deep"), std::string::npos);
+}
+
+TEST(ChapterHtmlSlimParserHardening, OversizedRubyTextIsClamped) {
+  ScopedTempDir tempDir;
+  const auto xhtmlPath = (tempDir.path() / "ruby.xhtml").string();
+  {
+    std::ofstream out(xhtmlPath, std::ios::binary);
+    out << "<html><body><p><ruby>漢<rt>" << std::string(4096, 'a') << "</rt></ruby></p></body></html>";
+  }
+
+  GfxRenderer renderer;
+  CssParser cssParser(tempDir.path().string());
+  size_t pagesEmitted = 0;
+  ChapterHtmlSlimParser parser(
+      nullptr, xhtmlPath, renderer, 0, 1.0f, false, 0, 300, 500, false, false,
+      [&](std::unique_ptr<Page>, uint16_t, uint16_t, uint32_t) { pagesEmitted++; }, true, "", "", 0, {}, nullptr,
+      &cssParser);
+  EXPECT_TRUE(parser.parseAndBuildPages());
+  EXPECT_GE(pagesEmitted, 1u);
+  EXPECT_LE(parser.rubyTextBuffer.size(), 256u);
+}
+
+TEST(ChapterHtmlSlimParserHardening, CorruptTextBlockRubyLengthReturnsNullInsteadOfCrashing) {
+  ScopedTempDir tempDir;
+  const auto cachePath = (tempDir.path() / "corrupt_page.bin").string();
+  {
+    // Serialize a valid 1-word TextBlock, then corrupt its ruby string length to 0x72657470.
+    GfxRenderer renderer;
+    ParsedText text(false, false, BlockStyle{}, 0);
+    text.addWord("hello", EpdFontFamily::REGULAR);
+    std::unique_ptr<TextBlock> block;
+    text.layoutAndExtractLines(renderer, 0, 200, [&](std::unique_ptr<TextBlock> b, uint32_t) { block = std::move(b); });
+    ASSERT_NE(block, nullptr);
+    HalFile out;
+    ASSERT_TRUE(out.open(cachePath.c_str(), "wb"));
+    serialization::BufferedFileWriter writer(out, 512);
+    ASSERT_TRUE(block->serialize(writer));
+    ASSERT_TRUE(writer.flush());
+    out.close();
+  }
+  // Overwrite the trailing ruby/style section with a bogus huge string length (0x72657470).
+  std::vector<uint8_t> raw;
+  {
+    std::ifstream in(cachePath, std::ios::binary);
+    raw.assign(std::istreambuf_iterator<char>(in), {});
+  }
+  ASSERT_GT(raw.size(), 32u);
+  // Truncate shortly before the end and inject a bogus uint32_t length where ruby string length sits.
+  for (size_t cut = 4; cut < raw.size(); cut += 7) {
+    HalFile f;
+    ASSERT_TRUE(f.open(cachePath.c_str(), "wb"));
+    f.write(raw.data(), cut);
+    f.close();
+
+    HalFile in;
+    ASSERT_TRUE(in.open(cachePath.c_str(), "rb"));
+    serialization::BufferedFileReader reader(in, 256);
+    EXPECT_EQ(TextBlock::deserialize(reader), nullptr) << "cut=" << cut;
   }
 }

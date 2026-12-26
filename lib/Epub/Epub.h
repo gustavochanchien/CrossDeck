@@ -30,6 +30,12 @@ class Epub {
   std::string tocNavItem;
   // where is the EPUBfile?
   std::string filepath;
+  // Unpacked package directory (holds META-INF/container.xml). Empty for a
+  // zipped .epub, whose items are read through ZipFile exactly as before. FB2
+  // books are converted into <cachePath>/package by lib/Fb2.
+  std::string packageRoot;
+  // FB2 package freshness: -1 unknown, 0 missing/stale, 1 current.
+  mutable int8_t fb2PackageState = -1;
   // the base path for items in the EPUB file
   std::string contentBasePath;
   // Cache key based on filepath, source size, and modification time.
@@ -56,6 +62,10 @@ class Epub {
   bool parseTocNavFile(ZipFile* sharedZip) const;
   void discoverCssFilesFromZip(ZipFile* sharedZip = nullptr);
   CssParser::ParseResult parseCssFiles(CssParser::CacheStatus existingCacheStatus) const;
+  bool isFb2() const;
+  bool fb2PackageCurrent() const;
+  bool prepareFb2Package(bool buildIfMissing);
+  bool readPackageItemToStream(const std::string& path, Print& out, size_t chunkSize, bool allowEarlyStop) const;
 
  public:
   static std::string makeCachePath(const std::string& filepath, const std::string& cacheDir,
@@ -64,6 +74,11 @@ class Epub {
   ~Epub() = default;
   std::string& getBasePath() { return contentBasePath; }
   bool load(bool buildIfMissing = true, bool skipLoadingCss = false);
+  // True when load() can open the book from its cache without indexing (or,
+  // for FB2, converting). Readers use it to decide whether to show progress.
+  bool hasBuiltCache() const;
+  // True when items are read from an unpacked package directory, not a ZIP.
+  bool isUnpackedPackage() const { return !packageRoot.empty(); }
   bool loadMetadata(std::string& title, std::string& author);
   bool loadSyncMetadata(SyncMetadata& metadata);
   bool clearCache() const;
@@ -103,4 +118,6 @@ class Epub {
   float calculateProgress(int currentSpineIndex, float currentSpineRead) const;
   CssParser* getCssParser() const { return cssParser.get(); }
   int resolveHrefToSpineIndex(const std::string& href) const;
+  bool extractFootnotePreview(const std::string& href, int currentSpineIndex, std::string& outText,
+                              bool& outTruncated, size_t maxBytes = 384) const;
 };

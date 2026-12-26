@@ -1,0 +1,3 @@
+add_executable(BookPathUtilsTest BookPathUtilsTest.cpp)
+target_link_libraries(BookPathUtilsTest PRIVATE crosspoint_test_common GTest::gtest_main)
+gtest_discover_tests(BookPathUtilsTest)

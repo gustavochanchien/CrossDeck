@@ -642,7 +642,7 @@ void OpdsBookBrowserActivity::downloadLcpBook(const OpdsEntry& book) {
     options.bearer = auth.bearer;
     options.headers = auth.headers;
     options.statusOut = &status;
-    constexpr size_t MAX_LICENSE_BYTES = 256 * 1024;
+    constexpr size_t MAX_LICENSE_BYTES = 32 * 1024;
     const bool ok = HttpDownloader::fetchUrl(
         licenseUrl,
         [&licenseText](const uint8_t* data, size_t len) {

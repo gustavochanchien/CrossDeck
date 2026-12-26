@@ -5,6 +5,7 @@
 #include <HalStorage.h>
 #include <KOReaderCredentialStore.h>
 #include <KOReaderDocumentId.h>
+#include <LibraryBuilder.h>
 #include <Memory.h>
 
 #include <algorithm>
@@ -65,7 +66,7 @@ void ReaderActivity::onEnter() {
 
   if (!Storage.exists(bookPath.c_str())) {
     LOG_ERR("READER", "File does not exist: %s", bookPath.c_str());
-    finish();
+    showLoadFailureMessage(tr(STR_FILE_OPEN_FAILED));
     return;
   }
 
@@ -82,11 +83,37 @@ void ReaderActivity::onEnter() {
   applyInitialOrientation();
 
   if (!loadBook()) {
-    if (!handleLoadFailure()) finish();
+    loadFailed = true;
+    if (!handleLoadFailure()) {
+      showLoadFailureMessage(tr(STR_FILE_OPEN_FAILED));
+    }
     return;
   }
 
   requestUpdate();
+}
+
+void ReaderActivity::showLoadFailureMessage(const char* message) {
+  loadFailed = true;
+  const char* options[1] = {tr(STR_OK_BUTTON)};
+  loadFailurePopup.showMessage("", message ? message : tr(STR_FILE_OPEN_FAILED), options, 1, 0,
+                               [this](const int) { finish(); });
+  requestUpdate();
+}
+
+bool ReaderActivity::handleLoadFailureLoop() {
+  if (loadFailurePopup.isActive()) {
+    loadFailurePopup.handleInput(mappedInput, [this] { requestUpdate(); });
+    if (!loadFailurePopup.isActive() && loadFailed) {
+      finish();
+    }
+    return true;
+  }
+  if (loadFailed) {
+    finish();
+    return true;
+  }
+  return false;
 }
 
 void ReaderActivity::rememberBookOnceRendered() {
@@ -94,7 +121,9 @@ void ReaderActivity::rememberBookOnceRendered() {
   bookRemembered = true;
   APP_STATE.openEpubPath = bookPath;
   APP_STATE.saveToFile();
-  RECENT_BOOKS.addBook(bookPath, getBookTitle(), getBookAuthor(), getBookThumbBmpPath());
+  if (library::isLibraryBookFile(bookPath)) {
+    RECENT_BOOKS.addBook(bookPath, getBookTitle(), getBookAuthor(), getBookThumbBmpPath());
+  }
   const pluginevents::Var openVars[] = {{"book", bookPath.c_str()}};
   pluginevents::emit(pluginevents::Event::ReaderOpen, openVars, 1);
 }
@@ -150,7 +179,7 @@ void ReaderActivity::flushReaderSession() {
   readingSessionLog::append(binaryMatch ? document : KOReaderDocumentId::calculateFromFilename(bookPath), bookPath,
                             getBookTitle(), readerSession.startTime(), readerSession.startFromChip(),
                             readerSession.durationSeconds(), readerSession.startProgressBp(),
-                            readerSession.endProgressBp());
+                            readerSession.endProgressBp(), readerSession.pagesRead());
 
   const bool validDocument =
       document.size() == 32 && std::all_of(document.begin(), document.end(), [](const unsigned char c) {
@@ -201,14 +230,18 @@ bool ReaderActivity::handleEndOfBookMenu(const bool suppressConfirmRelease) {
   std::string openPath;
   switch (endOfBookOptions->handleMenuInput(mappedInput, &openPath)) {
     case EndOfBookOptions::Action::OpenBook:
+      onOpenFromEndOfBook(openPath);
       activityManager.goToReader(openPath);
       return true;
     case EndOfBookOptions::Action::GoHome:
       onGoHome();
       return true;
     case EndOfBookOptions::Action::LastPage:
-      onReturnFromEndOfBook();
-      requestUpdate();
+      if (onReturnFromEndOfBook()) {
+        requestUpdate();
+      } else {
+        finish();
+      }
       return true;
     case EndOfBookOptions::Action::Redraw:
       requestUpdate();
@@ -229,13 +262,17 @@ bool ReaderActivity::handleEndOfBookPageTurn(const bool prevTriggered, const boo
   if (nextTriggered) {
     onGoHome();
   } else if (prevTriggered) {
-    onReturnFromEndOfBook();
-    requestUpdate();
+    if (onReturnFromEndOfBook()) {
+      requestUpdate();
+    } else {
+      finish();
+    }
   }
   return true;
 }
 
 void ReaderActivity::loop() {
+  if (handleLoadFailureLoop()) return;
   rememberBookOnceRendered();
   clearEndOfBookOptionsIfNeeded();
   if (handleEndOfBookMenu()) return;
@@ -247,6 +284,9 @@ void ReaderActivity::loop() {
   prevTriggered = prevTriggered || touch.prev;
   nextTriggered = nextTriggered || touch.next;
   if (!prevTriggered && !nextTriggered) return;
+  if (reversePageTurnButtons()) {
+    std::swap(prevTriggered, nextTriggered);
+  }
   if (handleEndOfBookPageTurn(prevTriggered, nextTriggered)) return;
 
   const unsigned long heldMs = (touch.prev || touch.next) ? touch.heldMs : mappedInput.getHeldTime();
@@ -261,6 +301,11 @@ void ReaderActivity::loop() {
 }
 
 void ReaderActivity::render(RenderLock&&) {
+  if (loadFailurePopup.isActive()) {
+    renderer.clearScreen();
+    loadFailurePopup.processRender(renderer, mappedInput);
+    return;
+  }
   if (isAtEndOfBook()) {
     if (!endOfBookOptions) {
       endOfBookOptions = makeUniqueNoThrow<EndOfBookOptions>(renderer);
@@ -269,6 +314,11 @@ void ReaderActivity::render(RenderLock&&) {
     renderer.clearScreen();
     if (endOfBookOptions) {
       endOfBookOptions->loadOnce(bookPath);
+      if (endOfBookOptions->chapterMode()) {
+        chapterend::Stats stats;
+        if (prepareChapterEndStats(stats)) endOfBookOptions->setChapterStats(stats);
+        endOfBookOptions->setContinueReversed(endedWithReversedTurns());
+      }
       // Release-publish AFTER loadOnce() so the main task's acquire load can't
       // observe an object whose names/selector are still being populated.
       endOfBookOptionsReady.store(true, std::memory_order_release);

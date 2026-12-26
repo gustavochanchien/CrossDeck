@@ -130,6 +130,28 @@ bool DictionaryDefinitionActivity::enableLookup(Dictionary& dictionary, std::str
   return lookup != nullptr;
 }
 
+void DictionaryDefinitionActivity::setCandidates(std::vector<Dictionary::LookupCandidate>&& nextCandidates) {
+  candidates = std::move(nextCandidates);
+  candidateIndex = 0;
+  candidatePillCount = 0;
+}
+
+bool DictionaryDefinitionActivity::hasCandidateBar() const {
+  return candidates.size() > 1 && (!lookup || lookup->depth == 0);
+}
+
+int DictionaryDefinitionActivity::candidateBarTop() const {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const bool isInverted = renderer.getOrientation() == GfxRenderer::Orientation::PortraitInverted;
+  int top, right, bottom, left;
+  renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
+  return std::max(top, isInverted ? metrics.buttonHintsHeight : 0) + metrics.topPadding + metrics.headerHeight + 4;
+}
+
+int DictionaryDefinitionActivity::candidateBarHeight() const {
+  return renderer.getLineHeight(SMALL_FONT_ID) + 10;
+}
+
 void DictionaryDefinitionActivity::onEnter() {
   Activity::onEnter();
   initialLayoutFailed = !prepareDefinition(content);
@@ -171,8 +193,9 @@ DictionaryDefinitionActivity::BodyArea DictionaryDefinitionActivity::bodyArea() 
   const int contentRight =
       std::max(right, orientation == GfxRenderer::Orientation::LandscapeCounterClockwise ? hintGutterWidth : 0);
   const int x = contentLeft + metrics.contentSidePadding;
+  const int extraTop = hasCandidateBar() ? candidateBarHeight() + 6 : 0;
   const int y = std::max(top, isInverted ? metrics.buttonHintsHeight : 0) + metrics.topPadding + metrics.headerHeight +
-                metrics.verticalSpacing;
+                metrics.verticalSpacing + extraTop;
   const int bottomArea = std::max(bottom, metrics.buttonHintsHeight) + metrics.verticalSpacing;
   return {x, y, renderer.getScreenWidth() - contentLeft - contentRight - 2 * metrics.contentSidePadding,
           renderer.getScreenHeight() - y - bottomArea};
@@ -589,6 +612,116 @@ void DictionaryDefinitionActivity::startSelection(const int x, const int y) {
   });
 }
 
+void DictionaryDefinitionActivity::drawCandidateBar(const int x, const int y, const int width) {
+  candidatePillCount = 0;
+  if (!hasCandidateBar() || width <= 0) return;
+
+  const int pillH = candidateBarHeight();
+  const int textH = renderer.getTextHeight(SMALL_FONT_ID);
+  const int textY = y + std::max(0, (pillH - textH) / 2);
+  constexpr int kPadX = 8;
+  constexpr int kGap = 6;
+  const int maxPillW = std::max(48, width - 8);
+
+  int cursorX = x;
+  const int rightEdge = x + width;
+  for (size_t i = 0; i < candidates.size() && i < candidatePillRects.size(); i++) {
+    const bool active = (i == candidateIndex);
+    const EpdFontFamily::Style style = active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    const int availW = rightEdge - cursorX;
+    if (availW < 36) break;
+
+    const int innerMaxW = std::min(maxPillW, availW) - kPadX * 2;
+    const std::string label = renderer.truncatedText(SMALL_FONT_ID, candidates[i].headword.c_str(), innerMaxW, style);
+    const int labelW = renderer.getTextWidth(SMALL_FONT_ID, label.c_str(), style);
+    const int pillW = std::min(availW, labelW + kPadX * 2);
+
+    if (active) {
+      renderer.fillRoundedRect(cursorX, y, pillW, pillH, 6, Color::Black);
+      renderer.drawText(SMALL_FONT_ID, cursorX + kPadX, textY, label.c_str(), /*black=*/false, style);
+    } else {
+      renderer.fillRoundedRect(cursorX, y, pillW, pillH, 6, Color::White);
+      renderer.drawRoundedRect(cursorX, y, pillW, pillH, 1, 6, true);
+      renderer.drawText(SMALL_FONT_ID, cursorX + kPadX, textY, label.c_str(), /*black=*/true, style);
+    }
+
+    candidatePillRects[candidatePillCount++] = Rect{cursorX, y, pillW, pillH};
+    cursorX += pillW + kGap;
+  }
+}
+
+bool DictionaryDefinitionActivity::switchCandidate(const size_t nextIndex) {
+  if (!lookup || !hasCandidateBar() || nextIndex >= candidates.size() || nextIndex == candidateIndex) return false;
+  {
+    RenderLock lock;
+    showMessage(StrId::STR_DICT_LOOKING_UP);
+  }
+  requestUpdateAndWait();
+
+  RenderLock lock;
+  messageVisible = false;
+  const bool styled = !content.pages.empty();
+  content.releasePayload();
+  if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
+
+  Definition next;
+  auto result = Dictionary::LookupResult::Found;
+  const bool found = lookup->dictionary.lookup(candidates[nextIndex].query.c_str(), next.text, next.headword, &result);
+  if (!found || !prepareDefinition(next)) {
+    next.releasePayload();
+    if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
+    if (restoreCurrentDefinition(styled)) {
+      showMessage(found ? StrId::STR_DICT_LOW_MEMORY : StrId::STR_DICT_READ_FAILED);
+    }
+    return false;
+  }
+
+  content = std::move(next);
+  lookup->query = candidates[nextIndex].query;
+  candidateIndex = nextIndex;
+  requestUpdate();
+  return true;
+}
+
+bool DictionaryDefinitionActivity::handleCandidateInput() {
+  if (!hasCandidateBar() || !lookup) return false;
+
+  if (mappedInput.wasPowerSingleClick()) {
+    switchCandidate((candidateIndex + 1) % candidates.size());
+    return true;
+  }
+
+  if (mappedInput.hasTouch()) {
+    int tx = 0;
+    int ty = 0;
+    if (mappedInput.wasScreenTapped(tx, ty)) {
+      for (size_t i = 0; i < candidatePillCount; i++) {
+        const Rect& r = candidatePillRects[i];
+        if (tx >= r.x && tx < r.x + r.width && ty >= r.y - 4 && ty < r.y + r.height + 4) {
+          haptic_feedback::touchAction();
+          switchCandidate(i);
+          return true;
+        }
+      }
+    }
+  }
+
+  // On single-page definitions, front Left/Right buttons switch directly
+  // between matched phrase and single-word candidates.
+  if (content.totalPages <= 1) {
+    const auto frontButtons = ReaderUtils::getFrontPageTurnButtons(mappedInput);
+    if (mappedInput.wasPressed(frontButtons.next) && candidateIndex + 1 < candidates.size()) {
+      switchCandidate(candidateIndex + 1);
+      return true;
+    }
+    if (mappedInput.wasPressed(frontButtons.previous) && candidateIndex > 0) {
+      switchCandidate(candidateIndex - 1);
+      return true;
+    }
+  }
+  return false;
+}
+
 void DictionaryDefinitionActivity::loop() {
   if (initialLayoutFailed) {
     if (millis() - messageTime >= MESSAGE_DURATION_MS) finish();
@@ -628,6 +761,10 @@ void DictionaryDefinitionActivity::loop() {
   }
   if (lookup && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     startSelection();
+    return;
+  }
+
+  if (handleCandidateInput()) {
     return;
   }
 
@@ -721,19 +858,29 @@ void DictionaryDefinitionActivity::render(RenderLock&&) {
   GUI.drawHeader(renderer, Rect{contentX, contentY + metrics.topPadding, contentWidth, metrics.headerHeight},
                  content.headword.c_str(), counter[0] ? counter : nullptr);
 
+  const BodyArea body = bodyArea();
+  if (hasCandidateBar()) {
+    drawCandidateBar(body.x, candidateBarTop(), body.width);
+  } else {
+    candidatePillCount = 0;
+  }
+
   // Body: two-pass draw inside a prewarm scope (same pattern as the reader's
   // renderContents) so SD-card font glyphs load from SD in one batch instead
   // of one on-demand overflow read per character on every page turn.
   const int fontId = SETTINGS.getReaderFontId();
-  const BodyArea body = bodyArea();
   auto* fcm = renderer.getFontCacheManager();
   auto scope = fcm->createPrewarmScope();
   drawBody(fontId, body.x, body.y, currentPage);  // scan pass: records codepoints only
   scope.endScanAndPrewarm();
   drawBody(fontId, body.x, body.y, currentPage);
 
-  const auto labels = mappedInput.mapLabels(tr(STR_BACK), lookup ? tr(STR_LOOKUP) : "", (currentPage > 0 ? "<" : ""),
-                                            (currentPage + 1 < totalPages ? ">" : ""));
+  const bool singlePageCandidates = hasCandidateBar() && totalPages <= 1;
+  const bool showPrevHint = currentPage > 0 || (singlePageCandidates && candidateIndex > 0);
+  const bool showNextHint =
+      currentPage + 1 < totalPages || (singlePageCandidates && candidateIndex + 1 < candidates.size());
+  const auto labels = mappedInput.mapLabels(tr(STR_BACK), lookup ? tr(STR_LOOKUP) : "", (showPrevHint ? "<" : ""),
+                                            (showNextHint ? ">" : ""));
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   if (messageVisible) {
     GUI.drawPopup(renderer, I18N.get(message));

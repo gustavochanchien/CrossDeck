@@ -4,12 +4,14 @@
 #include <HalClock.h>
 #include <HalStorage.h>
 #include <Logging.h>
+#include <PersistableStore.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <string_view>
 
 #include "CrossPointSettings.h"
 
@@ -210,9 +212,8 @@ bool parseOpenMeteoJson(const char* json, const size_t len, const char* todayYmd
                         WeatherData& inOut, int32_t* outUtcOffsetSec) {
   if (!json || len == 0) return false;
   JsonDocument doc;
-  const DeserializationError err = deserializeJson(doc, json, len);
-  if (err) {
-    LOG_ERR("WTH", "Open-Meteo JSON parse failed: %s", err.c_str());
+  if (!PersistableStoreBase::parseJson(doc, json, len)) {
+    LOG_ERR("WTH", "Open-Meteo JSON parse failed");
     return false;
   }
 
@@ -283,7 +284,7 @@ uint8_t classifyPollenGrains(const double maxGrainsPerM3) {
 bool parseOpenMeteoAirQualityJson(const char* json, const size_t len, WeatherData& inOut) {
   if (!json || len == 0) return false;
   JsonDocument doc;
-  if (deserializeJson(doc, json, len)) return false;
+  if (!PersistableStoreBase::parseJson(doc, json, len)) return false;
 
   JsonObjectConst cur = doc["current"].as<JsonObjectConst>();
   if (cur.isNull()) return false;
@@ -322,7 +323,7 @@ bool parseOpenMeteoAirQualityJson(const char* json, const size_t len, WeatherDat
 bool parseIpGeoJson(const char* json, const size_t len, WeatherData& inOut, int32_t* outUtcOffsetSec) {
   if (!json || len == 0) return false;
   JsonDocument doc;
-  if (deserializeJson(doc, json, len)) return false;
+  if (!PersistableStoreBase::parseJson(doc, json, len)) return false;
 
   // Reject explicit API errors (ip-api.com uses status="fail", ipwho.is uses success=false).
   if (!doc["status"].isNull()) {
@@ -380,13 +381,15 @@ bool parseIpGeoJson(const char* json, const size_t len, WeatherData& inOut, int3
 }
 
 void toJson(const WeatherData& data, JsonDocument& doc) {
-  doc["location"] = data.location;
+  // Use std::string_view so ArduinoJson 7 copies char arrays out of `const WeatherData&`
+  // instead of storing zero-copy pointers that dangle if `data` leaves scope first.
+  doc["location"] = std::string_view(data.location);
   if (data.hasCoords) {
     doc["lat"] = data.lat;
     doc["lon"] = data.lon;
   }
   doc["unit"] = data.useCelsius ? "C" : "F";
-  doc["fetchedDay"] = data.fetchedDay;
+  doc["fetchedDay"] = std::string_view(data.fetchedDay);
   doc["fetchedEpoch"] = data.fetchedEpoch;
   if (data.hasCurrent) {
     doc["currentTemp"] = data.currentTemp;
@@ -398,7 +401,7 @@ void toJson(const WeatherData& data, JsonDocument& doc) {
   JsonArray arr = doc["days"].to<JsonArray>();
   for (uint8_t i = 0; i < data.dayCount && i < MAX_FORECAST_DAYS; ++i) {
     JsonObject o = arr.add<JsonObject>();
-    o["d"] = data.days[i].date;
+    o["d"] = std::string_view(data.days[i].date);
     o["c"] = data.days[i].code;
     o["hi"] = data.days[i].tempHi;
     o["lo"] = data.days[i].tempLo;
@@ -407,6 +410,8 @@ void toJson(const WeatherData& data, JsonDocument& doc) {
   }
 }
 
+bool hasCachedFileOnDisk() { return Storage.exists(WEATHER_FILE); }
+
 bool load(WeatherData& out) {
   out = WeatherData{};
   std::string raw;
@@ -414,7 +419,7 @@ bool load(WeatherData& out) {
     return false;
   }
   JsonDocument doc;
-  if (deserializeJson(doc, raw.c_str(), raw.size())) {
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size())) {
     return false;
   }
   return parseCanonicalJson(doc.as<JsonVariantConst>(), out);
@@ -425,7 +430,7 @@ bool save(const WeatherData& data) {
   JsonDocument doc;
   toJson(data, doc);
   String encoded;
-  serializeJson(doc, encoded);
+  PersistableStoreBase::stringifyJson(doc, encoded);
   return Storage.writeFile(WEATHER_FILE, encoded);
 }
 
@@ -515,6 +520,7 @@ ResolvedWeather resolveNow() {
 }
 
 bool shouldAutoFetchToday(const WeatherData& data) {
+  if (!SETTINGS.weatherEnabled) return false;
   if (!data.hasCoords || data.dayCount == 0) return true;
   char today[11] = {0};
   if (!currentLocalDateYmd(today)) {

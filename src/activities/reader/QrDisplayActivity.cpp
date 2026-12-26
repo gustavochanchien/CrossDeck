@@ -38,7 +38,9 @@ void QrDisplayActivity::render(RenderLock&&) {
   const int startY = metrics.topPadding + metrics.headerHeight + metrics.verticalSpacing;
 
   const Rect qrBounds(20, startY, availableWidth, availableHeight);
-  QrUtils::drawQrCode(renderer, qrBounds, textPayload);
+  if (!QrUtils::drawQrCode(renderer, qrBounds, textPayload)) {
+    renderer.drawCenteredText(UI_10_FONT_ID, startY + availableHeight / 2 - 10, tr(STR_QR_TOO_LARGE), true);
+  }
 
   const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
   GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);

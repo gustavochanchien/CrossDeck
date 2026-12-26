@@ -1,5 +1,6 @@
 #include "BookmarkSync.h"
 
+#include <Arduino.h>
 #include <ArduinoJson.h>
 #include <HalStorage.h>
 #include <KOReaderCredentialStore.h>
@@ -23,6 +24,10 @@ constexpr size_t MAX_XPATH_LENGTH = 512;  // server limit
 constexpr size_t MAX_BOOKMARKS = 128;
 // Leaves room for every bookmark to receive a full-length name from the server later.
 constexpr size_t MAX_LIST_BYTES = 24 * 1024;
+// Upper bounds on pagination so a misbehaving server returning `more: true`
+// forever cannot keep the device awake or drain battery during Sync On Sleep.
+constexpr size_t MAX_SYNC_PAGES = (MAX_BOOKMARKS / PAGE_SIZE) + 4;
+constexpr uint32_t MAX_SYNC_DURATION_MS = 15000;
 
 // Approximate size of one bookmark in the bookmark file.
 size_t storedBytes(const BookmarkEntry& bookmark) {
@@ -204,7 +209,17 @@ bool bookmarkSync::run(SyncRequest& sync, const std::string& bookPath, const std
 
   // Every sync rescans the book's list from the start; lists are short.
   uint64_t cursor = 0;
+  size_t pagesFetched = 0;
+  const uint32_t syncStartMs = millis();
   do {
+    if (++pagesFetched > MAX_SYNC_PAGES) {
+      LOG_ERR("BKS", "Bookmark sync exceeded page limit (%u)", static_cast<unsigned>(MAX_SYNC_PAGES));
+      return false;
+    }
+    if (static_cast<uint32_t>(millis() - syncStartMs) > MAX_SYNC_DURATION_MS) {
+      LOG_ERR("BKS", "Bookmark sync exceeded time budget (%u ms)", static_cast<unsigned>(MAX_SYNC_DURATION_MS));
+      return false;
+    }
     if (!sync.send(url + "?limit=" + std::to_string(PAGE_SIZE) + "&cursor=" + std::to_string(cursor), doc)) {
       return false;
     }

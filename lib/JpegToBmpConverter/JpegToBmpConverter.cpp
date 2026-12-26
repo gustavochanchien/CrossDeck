@@ -1,5 +1,6 @@
 #include "JpegToBmpConverter.h"
 
+#include <Arduino.h>
 #include <HalDisplay.h>
 #include <HalStorage.h>
 #include <JPEGDEC.h>
@@ -12,6 +13,7 @@
 #include <cstring>
 
 #include "BmpStreamWriter.h"
+#include "ProgressiveJpegDecoder.h"
 
 namespace {
 
@@ -24,22 +26,21 @@ constexpr uint32_t FP_ONE = 1UL << 16;
 // Static file pointer for JPEGDEC open callback.
 // Safe in single-threaded embedded context; never accessed concurrently.
 static HalFile* s_jpegFile = nullptr;
-static uint8_t s_jpegIoSinceYield = 0;
+static uint32_t s_lastYieldMs = 0;
 
-static void yieldToIdle() { vTaskDelay(1); }
-
-static void yieldDuringJpegIo() {
-  if (++s_jpegIoSinceYield < 4) return;
-  s_jpegIoSinceYield = 0;
-  yieldToIdle();
+static void yieldIfDue() {
+  const uint32_t now = millis();
+  if (now - s_lastYieldMs < 250) return;
+  s_lastYieldMs = now;
+  vTaskDelay(1);
 }
 
 void* bmpJpegOpen(const char* /*filename*/, int32_t* size) {
   if (!s_jpegFile || !*s_jpegFile) return nullptr;
-  s_jpegIoSinceYield = 0;
+  s_lastYieldMs = millis();
   s_jpegFile->seek(0);
   *size = static_cast<int32_t>(s_jpegFile->size());
-  yieldDuringJpegIo();
+  yieldIfDue();
   return s_jpegFile;
 }
 
@@ -53,7 +54,7 @@ int32_t bmpJpegRead(JPEGFILE* pFile, uint8_t* pBuf, int32_t len) {
   int32_t n = f->read(pBuf, len);
   if (n < 0) n = 0;
   pFile->iPos += n;
-  yieldDuringJpegIo();
+  yieldIfDue();
   return n;
 }
 
@@ -61,7 +62,7 @@ int32_t bmpJpegSeek(JPEGFILE* pFile, int32_t pos) {
   auto* f = reinterpret_cast<HalFile*>(pFile->fHandle);
   if (!f || !f->seek(pos)) return -1;
   pFile->iPos = pos;
-  yieldDuringJpegIo();
+  yieldIfDue();
   return pos;
 }
 
@@ -77,9 +78,11 @@ struct BmpConvertCtx {
   BmpStreamWriter output;
   GrayRowScaler scaler;
 
-  // Accumulates one MCU row (up to MAX_MCU_HEIGHT source rows × srcWidth pixels)
-  // Filled column-by-column as JPEGDEC callbacks arrive for the same MCU row
-  std::unique_ptr<uint8_t[]> mcuBuf;
+  // Accumulates one MCU row (up to mcuRowCount source rows × srcWidth pixels)
+  // Allocated per-row (<= 2 KB each) instead of one contiguous 32 KB block so
+  // high-res manga JPEGs decode reliably even when ESP32-C3 heap is fragmented.
+  int mcuRowCount;
+  std::unique_ptr<uint8_t[]> mcuRows[MAX_MCU_HEIGHT];
 
   int smoothNextOutY;
   int smoothPrevY;
@@ -88,15 +91,12 @@ struct BmpConvertCtx {
   uint8_t* smoothCurrRow;
   uint8_t* smoothOutRow;
 
-  uint8_t blocksSinceYield;
   bool error;
+  bool (*shouldCancel)(void*);
+  void* cancelCtx;
 };
 
-static void yieldDuringDecodeBlock(BmpConvertCtx* ctx) {
-  if (++ctx->blocksSinceYield < 16) return;
-  ctx->blocksSinceYield = 0;
-  yieldToIdle();
-}
+static void yieldDuringDecodeBlock(BmpConvertCtx* /*ctx*/) { yieldIfDue(); }
 
 static void writeOutputRow(BmpConvertCtx* ctx, const uint8_t* srcRow, const int outY) {
   if (!ctx->output.writeRow(srcRow, outY)) ctx->error = true;
@@ -191,6 +191,10 @@ static void finishSmoothUpscale(BmpConvertCtx* ctx) {
 int bmpDrawCallback(JPEGDRAW* pDraw) {
   auto* ctx = reinterpret_cast<BmpConvertCtx*>(pDraw->pUser);
   if (!ctx || ctx->error) return 0;
+  if (ctx->shouldCancel && ctx->shouldCancel(ctx->cancelCtx)) {
+    ctx->error = true;
+    return 0;
+  }
   yieldDuringDecodeBlock(ctx);
 
   const uint8_t* pixels = reinterpret_cast<uint8_t*>(pDraw->pPixels);
@@ -208,11 +212,16 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
     return 0;
   }
 
-  // Copy block pixels into MCU row buffer
-  for (int r = 0; r < blockH && r < MAX_MCU_HEIGHT; r++) {
+  // Copy block pixels into per-row MCU buffers
+  if (blockH > ctx->mcuRowCount) {
+    LOG_ERR("JPG", "Unexpected JPEG block height %d > mcuRowCount %d", blockH, ctx->mcuRowCount);
+    ctx->error = true;
+    return 0;
+  }
+  for (int r = 0; r < blockH; r++) {
     const int copyW = (blockX + validW <= ctx->srcWidth) ? validW : (ctx->srcWidth - blockX);
     if (copyW <= 0) continue;
-    memcpy(ctx->mcuBuf.get() + r * ctx->srcWidth + blockX, pixels + r * stride, copyW);
+    memcpy(ctx->mcuRows[r].get() + blockX, pixels + r * stride, copyW);
   }
 
   // Wait for the last MCU column before processing any rows
@@ -222,7 +231,7 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
   const int endRow = blockY + blockH;
 
   for (int y = blockY; y < endRow && y < ctx->srcHeight; y++) {
-    const uint8_t* srcRow = ctx->mcuBuf.get() + (y - blockY) * ctx->srcWidth;
+    const uint8_t* srcRow = ctx->mcuRows[y - blockY].get();
 
     if (ctx->smoothUpscale) {
       processSmoothSourceRow(ctx, srcRow, y);
@@ -240,11 +249,25 @@ int bmpDrawCallback(JPEGDRAW* pDraw) {
 // Internal implementation with configurable target size and bit depth
 bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& bmpOut, int targetWidth,
                                                      int targetHeight, bool oneBit, bool crop,
-                                                     bool originalThresholds) {
+                                                     bool originalThresholds, bool mangaMode,
+                                                     bool (*shouldCancel)(void*), void* cancelCtx) {
   LOG_DBG("JPG", "Converting JPEG to %s BMP (target: %dx%d)", oneBit ? "1-bit" : "2-bit", targetWidth, targetHeight);
 
   if (ESP.getFreeHeap() < MIN_FREE_HEAP) {
     LOG_ERR("JPG", "Not enough heap for JPEG decoder (%u free, need %u)", ESP.getFreeHeap(), MIN_FREE_HEAP);
+    return false;
+  }
+
+  // Try streaming concurrent-scan full-resolution decode for progressive JPEGs (SOF2)
+  // BEFORE allocating JPEGDEC (~20 KB) so progressive manga/covers avoid 1/8 downscale
+  // without ever coexisting both decoders in ESP32-C3 heap.
+  const auto progRes = ProgressiveJpegDecoder::tryDecodeToBmpStream(
+      jpegFile, bmpOut, targetWidth, targetHeight, oneBit, crop, originalThresholds, mangaMode, shouldCancel,
+      cancelCtx);
+  if (progRes == ProgressiveDecodeResult::Decoded) {
+    return true;
+  }
+  if (progRes == ProgressiveDecodeResult::Failed) {
     return false;
   }
 
@@ -267,21 +290,41 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
   const int srcWidth = jpeg->getWidth();
   const int srcHeight = jpeg->getHeight();
   const bool progressiveDecode = (jpeg->getJPEGType() == JPEG_MODE_PROGRESSIVE);
-  // JPEGDEC forces progressive streams to JPEG_SCALE_EIGHTH in DecodeJPEG,
-  // so callback coordinates and MCU buffering must use the reduced decode grid.
-  const int decodedSrcWidth = progressiveDecode ? ((srcWidth + 7) >> 3) : srcWidth;
-  const int decodedSrcHeight = progressiveDecode ? ((srcHeight + 7) >> 3) : srcHeight;
+
+  constexpr int MAX_IMAGE_WIDTH = 2048;
+  constexpr int MAX_IMAGE_HEIGHT = 3072;
+  constexpr int MAX_SCALED_JPEG_WIDTH = 4096;
+  constexpr int MAX_SCALED_JPEG_HEIGHT = 6144;
+
+  // For oversized baseline JPEGs (common on full-quality manga pages), use JPEGDEC's
+  // native 1/2 IDCT scale so MCU row RAM stays within ESP32-C3 limits without losing
+  // 2x-screen detail.
+  int decodeScaleOption = 0;
+  int decodedSrcWidth = srcWidth;
+  int decodedSrcHeight = srcHeight;
+  if (progressiveDecode) {
+    // JPEGDEC forces progressive streams to JPEG_SCALE_EIGHTH in DecodeJPEG,
+    // so callback coordinates and MCU buffering must use the reduced decode grid.
+    decodedSrcWidth = (srcWidth + 7) >> 3;
+    decodedSrcHeight = (srcHeight + 7) >> 3;
+  } else if (srcWidth > MAX_IMAGE_WIDTH || srcHeight > MAX_IMAGE_HEIGHT) {
+    if (srcWidth <= MAX_SCALED_JPEG_WIDTH && srcHeight <= MAX_SCALED_JPEG_HEIGHT) {
+      decodeScaleOption = JPEG_SCALE_HALF;
+      decodedSrcWidth = (srcWidth + 1) >> 1;
+      decodedSrcHeight = (srcHeight + 1) >> 1;
+    }
+  }
 
   LOG_DBG("JPG", "JPEG dimensions: %dx%d", srcWidth, srcHeight);
   if (progressiveDecode) {
     LOG_DBG("JPG", "Progressive JPEG decode uses 1/8 source: %dx%d", decodedSrcWidth, decodedSrcHeight);
+  } else if (decodeScaleOption == JPEG_SCALE_HALF) {
+    LOG_DBG("JPG", "Large baseline JPEG decode uses 1/2 source: %dx%d", decodedSrcWidth, decodedSrcHeight);
   }
 
-  constexpr int MAX_IMAGE_WIDTH = 2048;
-  constexpr int MAX_IMAGE_HEIGHT = 3072;
-
-  if (srcWidth <= 0 || srcHeight <= 0 || srcWidth > MAX_IMAGE_WIDTH || srcHeight > MAX_IMAGE_HEIGHT) {
-    LOG_DBG("JPG", "Image too large or invalid (%dx%d), max supported: %dx%d", srcWidth, srcHeight, MAX_IMAGE_WIDTH,
+  if (srcWidth <= 0 || srcHeight <= 0 || decodedSrcWidth <= 0 || decodedSrcHeight <= 0 ||
+      decodedSrcWidth > MAX_IMAGE_WIDTH || decodedSrcHeight > MAX_IMAGE_HEIGHT) {
+    LOG_DBG("JPG", "Image too large or invalid (%dx%d), max decoded: %dx%d", srcWidth, srcHeight, MAX_IMAGE_WIDTH,
             MAX_IMAGE_HEIGHT);
     return false;
   }
@@ -300,61 +343,80 @@ bool JpegToBmpConverter::jpegFileToBmpStreamInternal(HalFile& jpegFile, Print& b
   const bool needsScaling = scaleSrcWidth != outWidth || scaleSrcHeight != outHeight;
   const bool smoothUpscale =
       progressiveDecode && needsScaling && scaleSrcWidth <= outWidth && scaleSrcHeight <= outHeight;
+  const BmpProcessMode processMode = (oneBit && mangaMode) ? BmpProcessMode::MangaSharp : BmpProcessMode::Standard;
 
   LOG_DBG("JPG", "Scaling source %dx%d (decode grid %dx%d) -> %dx%d (target %dx%d)", srcWidth, srcHeight, scaleSrcWidth,
           scaleSrcHeight, outWidth, outHeight, targetWidth, targetHeight);
 
-  BmpConvertCtx ctx = {};
-  ctx.srcWidth = scaleSrcWidth;
-  ctx.srcHeight = scaleSrcHeight;
-  ctx.outWidth = outWidth;
-  ctx.outHeight = outHeight;
-  ctx.smoothUpscale = smoothUpscale;
-  ctx.smoothScaleX_fp = interpolationStep(ctx.srcWidth, outWidth);
-  ctx.smoothScaleY_fp = interpolationStep(ctx.srcHeight, outHeight);
-  ctx.smoothNextOutY = 0;
-  ctx.smoothPrevY = -1;
-  ctx.blocksSinceYield = 0;
-  ctx.error = false;
+  // Allocate BmpConvertCtx inside a heap-backed block or inner scope after the progressive
+  // early return above so its stack frame does not overlap ProgressiveJpegDecoder.
+  {
+    BmpConvertCtx ctx = {};
+    ctx.srcWidth = scaleSrcWidth;
+    ctx.srcHeight = scaleSrcHeight;
+    ctx.outWidth = outWidth;
+    ctx.outHeight = outHeight;
+    ctx.smoothUpscale = smoothUpscale;
+    ctx.smoothScaleX_fp = interpolationStep(ctx.srcWidth, outWidth);
+    ctx.smoothScaleY_fp = interpolationStep(ctx.srcHeight, outHeight);
+    ctx.smoothNextOutY = 0;
+    ctx.smoothPrevY = -1;
+    ctx.error = false;
+    ctx.shouldCancel = shouldCancel;
+    ctx.cancelCtx = cancelCtx;
 
-  if (!ctx.output.begin(bmpOut, outWidth, outHeight, oneBit, originalThresholds)) return false;
-  if (!smoothUpscale && !ctx.scaler.begin(scaleSrcWidth, scaleSrcHeight, ctx.output)) return false;
+    if (!ctx.output.begin(bmpOut, outWidth, outHeight, oneBit, originalThresholds, processMode)) return false;
+    if (!smoothUpscale && !ctx.scaler.begin(scaleSrcWidth, scaleSrcHeight, ctx.output, processMode)) return false;
 
-  // MCU row buffer: MAX_MCU_HEIGHT rows × decoded srcWidth columns of grayscale
-  ctx.mcuBuf = makeUniqueNoThrow<uint8_t[]>(MAX_MCU_HEIGHT * ctx.srcWidth);
-  if (!ctx.mcuBuf) {
-    LOG_ERR("JPG", "OOM: MCU buffer (%d bytes)", MAX_MCU_HEIGHT * ctx.srcWidth);
-    return false;
-  }
-  memset(ctx.mcuBuf.get(), 0, MAX_MCU_HEIGHT * ctx.srcWidth);
+    // Size MCU row buffers to the actual decoded MCU height and allocate one row
+    // per heap block (<= 2 KB) so wide manga pages never fail contiguous-block OOM.
+    const int subSample = jpeg->getSubSample();
+    const int baseMcuH = (subSample == 0x22 || subSample == 0x12) ? 16 : 8;
+    ctx.mcuRowCount = progressiveDecode
+                          ? ((baseMcuH + 7) >> 3)
+                          : (decodeScaleOption == JPEG_SCALE_HALF ? ((baseMcuH + 1) >> 1) : baseMcuH);
+    if (ctx.mcuRowCount < 1) ctx.mcuRowCount = 1;
+    if (ctx.mcuRowCount > MAX_MCU_HEIGHT) ctx.mcuRowCount = MAX_MCU_HEIGHT;
+    for (int r = 0; r < ctx.mcuRowCount; ++r) {
+      ctx.mcuRows[r] = makeUniqueNoThrow<uint8_t[]>(ctx.srcWidth);
+      if (!ctx.mcuRows[r]) {
+        LOG_ERR("JPG", "OOM: MCU row %d/%d (%d bytes)", r + 1, ctx.mcuRowCount, ctx.srcWidth);
+        return false;
+      }
+      memset(ctx.mcuRows[r].get(), 0, ctx.srcWidth);
+    }
 
-  if (smoothUpscale) {
-    // One contiguous allocation avoids three heap blocks while keeping smoothing line-buffered.
-    const size_t smoothRowsBytes = static_cast<size_t>(outWidth) * 3;
-    ctx.smoothRows = makeUniqueNoThrow<uint8_t[]>(smoothRowsBytes);
-    if (!ctx.smoothRows) {
-      LOG_ERR("JPG", "OOM: progressive smoothing buffers");
+    if (smoothUpscale) {
+      // One contiguous allocation avoids three heap blocks while keeping smoothing line-buffered.
+      const size_t smoothRowsBytes = static_cast<size_t>(outWidth) * 3;
+      ctx.smoothRows = makeUniqueNoThrow<uint8_t[]>(smoothRowsBytes);
+      if (!ctx.smoothRows) {
+        LOG_ERR("JPG", "OOM: progressive smoothing buffers");
+        return false;
+      }
+      ctx.smoothPrevRow = ctx.smoothRows.get();
+      ctx.smoothCurrRow = ctx.smoothPrevRow + outWidth;
+      ctx.smoothOutRow = ctx.smoothCurrRow + outWidth;
+      LOG_DBG("JPG", "Progressive smoothing: %dx%d -> %dx%d, buffers=%u bytes", ctx.srcWidth, ctx.srcHeight, outWidth,
+              outHeight, static_cast<unsigned>(smoothRowsBytes));
+    }
+
+    jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
+    jpeg->setUserPointer(&ctx);
+
+    rc = jpeg->decode(0, 0, decodeScaleOption);
+
+    if (rc == 1 && ctx.smoothUpscale && !ctx.error) {
+      finishSmoothUpscale(&ctx);
+    }
+    if (rc == 1 && !ctx.error && !ctx.output.flush()) {
+      ctx.error = true;
+    }
+
+    if (rc != 1 || ctx.error) {
+      LOG_ERR("JPG", "JPEG decode failed (rc=%d, err=%d)", rc, jpeg->getLastError());
       return false;
     }
-    ctx.smoothPrevRow = ctx.smoothRows.get();
-    ctx.smoothCurrRow = ctx.smoothPrevRow + outWidth;
-    ctx.smoothOutRow = ctx.smoothCurrRow + outWidth;
-    LOG_DBG("JPG", "Progressive smoothing: %dx%d -> %dx%d, buffers=%u bytes", ctx.srcWidth, ctx.srcHeight, outWidth,
-            outHeight, static_cast<unsigned>(smoothRowsBytes));
-  }
-
-  jpeg->setPixelType(EIGHT_BIT_GRAYSCALE);
-  jpeg->setUserPointer(&ctx);
-
-  rc = jpeg->decode(0, 0, 0);
-
-  if (rc == 1 && ctx.smoothUpscale && !ctx.error) {
-    finishSmoothUpscale(&ctx);
-  }
-
-  if (rc != 1 || ctx.error) {
-    LOG_ERR("JPG", "JPEG decode failed (rc=%d, err=%d)", rc, jpeg->getLastError());
-    return false;
   }
 
   LOG_DBG("JPG", "Successfully converted JPEG to BMP");
@@ -371,6 +433,8 @@ bool JpegToBmpConverter::jpegFileToBmpStream(HalFile& jpegFile, Print& bmpOut, b
 
 // Convert to 1-bit BMP (black and white only, no grays) for fast home screen rendering
 bool JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(HalFile& jpegFile, Print& bmpOut, int targetMaxWidth,
-                                                         int targetMaxHeight, bool crop) {
-  return jpegFileToBmpStreamInternal(jpegFile, bmpOut, targetMaxWidth, targetMaxHeight, true, crop);
+                                                         int targetMaxHeight, bool crop, bool mangaMode,
+                                                         bool (*shouldCancel)(void*), void* cancelCtx) {
+  return jpegFileToBmpStreamInternal(jpegFile, bmpOut, targetMaxWidth, targetMaxHeight, true, crop, false, mangaMode,
+                                     shouldCancel, cancelCtx);
 }

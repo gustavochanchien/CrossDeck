@@ -1,66 +1,59 @@
 #include "QrUtils.h"
 
-#include <Utf8.h>
+#include <Memory.h>
 #include <qrcode.h>
 
 #include <algorithm>
-#include <memory>
+#include <cstdint>
 
 #include "Logging.h"
+#include "QrCapacity.h"
 
-void QrUtils::drawQrCode(const GfxRenderer& renderer, const Rect& bounds, const std::string& textPayload) {
-  // Dynamically calculate the QR code version based on text length
-  // Version 4 holds ~114 bytes, Version 10 ~395, Version 20 ~1066, up to 40
-  // qrcode.h max version is 40.
-  // Formula: approx version = size / 26 + 1 (very rough estimate, better to find best fit)
-  size_t len = textPayload.length();
-
-  // Truncate to max QR capacity at a UTF-8 safe boundary to avoid splitting multi-byte sequences
-  static constexpr size_t MAX_QR_CAPACITY = 2953;  // Version 40, ECC_LOW, byte mode
-  std::string truncated;
-  const char* payload = textPayload.c_str();
-  if (len > MAX_QR_CAPACITY) {
-    len = utf8SafeTruncateBuffer(textPayload.c_str(), static_cast<int>(MAX_QR_CAPACITY));
-    truncated = textPayload.substr(0, len);
-    payload = truncated.c_str();
+bool QrUtils::drawQrCode(const GfxRenderer& renderer, const Rect& bounds, const std::string& textPayload) {
+  if (bounds.width <= 0 || bounds.height <= 0) {
+    LOG_ERR("QR", "Invalid QR draw bounds (%dx%d)", bounds.width, bounds.height);
+    return false;
   }
 
-  int version = 4;
-  if (len > 114) version = 10;
-  if (len > 395) version = 20;
-  if (len > 1066) version = 30;
-  if (len > 2110) version = 40;
+  const size_t len = textPayload.size();
+  const uint8_t version = selectVersionForBytes(len);
+  if (version == 0) {
+    LOG_ERR("QR", "Payload length %u outside QR byte-mode capacity (1..%u)", static_cast<unsigned>(len),
+            static_cast<unsigned>(MAX_QR_BYTE_CAPACITY));
+    return false;
+  }
 
-  // Make sure we have a large enough buffer on the heap to avoid blowing the stack
-  uint32_t bufferSize = qrcode_getBufferSize(version);
-  auto qrcodeBytes = std::make_unique<uint8_t[]>(bufferSize);
+  const uint32_t bufferSize = qrcode_getBufferSize(version);
+  auto qrcodeBytes = makeUniqueNoThrow<uint8_t[]>(bufferSize);
+  if (!qrcodeBytes) {
+    LOG_ERR("QR", "OOM allocating %u bytes for QR v%u", static_cast<unsigned>(bufferSize),
+            static_cast<unsigned>(version));
+    return false;
+  }
 
   QRCode qrcode;
-  // Initialize the QR code. We use ECC_LOW for max capacity.
-  int8_t res = qrcode_initText(&qrcode, qrcodeBytes.get(), version, ECC_LOW, payload);
+  const int8_t res = qrcode_initBytes(&qrcode, qrcodeBytes.get(), version, ECC_LOW,
+                                      const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(textPayload.data())),
+                                      static_cast<uint16_t>(len));
+  if (res != 0) {
+    LOG_ERR("QR", "Failed to encode QR v%u (%u bytes)", static_cast<unsigned>(version), static_cast<unsigned>(len));
+    return false;
+  }
 
-  if (res == 0) {
-    // Determine the optimal pixel size.
-    const int maxDim = std::min(bounds.width, bounds.height);
+  const int maxDim = std::min(bounds.width, bounds.height);
+  int px = maxDim / qrcode.size;
+  if (px < 1) px = 1;
 
-    int px = maxDim / qrcode.size;
-    if (px < 1) px = 1;
+  const int qrDisplaySize = qrcode.size * px;
+  const int xOff = bounds.x + (bounds.width - qrDisplaySize) / 2;
+  const int yOff = bounds.y + (bounds.height - qrDisplaySize) / 2;
 
-    // Calculate centering X and Y
-    const int qrDisplaySize = qrcode.size * px;
-    const int xOff = bounds.x + (bounds.width - qrDisplaySize) / 2;
-    const int yOff = bounds.y + (bounds.height - qrDisplaySize) / 2;
-
-    // Draw the QR Code
-    for (uint8_t cy = 0; cy < qrcode.size; cy++) {
-      for (uint8_t cx = 0; cx < qrcode.size; cx++) {
-        if (qrcode_getModule(&qrcode, cx, cy)) {
-          renderer.fillRect(xOff + px * cx, yOff + px * cy, px, px, true);
-        }
+  for (uint8_t cy = 0; cy < qrcode.size; cy++) {
+    for (uint8_t cx = 0; cx < qrcode.size; cx++) {
+      if (qrcode_getModule(&qrcode, cx, cy)) {
+        renderer.fillRect(xOff + px * cx, yOff + px * cy, px, px, true);
       }
     }
-  } else {
-    // If it fails (e.g. text too large), log an error
-    LOG_ERR("QR", "Text too large for QR Code version %d", version);
   }
+  return true;
 }

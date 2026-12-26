@@ -1,12 +1,14 @@
 #include "QrWalletActivity.h"
 
 #include <GfxRenderer.h>
+#include <I18n.h>
 
 #include <algorithm>
 #include <cstdio>
 
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "util/EfficientUi.h"
 #include "util/QrUtils.h"
 
 namespace apps {
@@ -38,7 +40,7 @@ void QrWalletActivity::loop() {
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
   if (mode == Mode::ShowQr) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
       mode = Mode::List;
       requestUpdate();
       return;
@@ -59,13 +61,13 @@ void QrWalletActivity::loop() {
   }
 
   // List mode
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
     if (!pendingDeleteId.empty()) {
       pendingDeleteId.clear();
       requestUpdate();
       return;
     }
-    finishAfterBackPress();
+    finish();
     return;
   }
 
@@ -83,7 +85,7 @@ void QrWalletActivity::loop() {
     requestUpdate();
     return;
   }
-  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     pendingDeleteId.clear();
     mode = Mode::ShowQr;
     requestUpdate();
@@ -158,12 +160,8 @@ void QrWalletActivity::renderList() {
     for (int i = startIdx; i < static_cast<int>(items.size()) && i < startIdx + maxVisible; ++i) {
       const auto& item = items[static_cast<size_t>(i)];
       const bool sel = (i == selectedIdx);
-      if (sel) {
-        renderer.fillRoundedRect(safe.x + OUTER_X, y, contentW, rowH, CARD_RADIUS, Color::Black);
-      } else {
-        renderer.drawRoundedRect(safe.x + OUTER_X, y, contentW, rowH, 1, CARD_RADIUS, true);
-      }
-      const bool fg = !sel;
+      const bool fg = efficientui::drawSelectableCard(renderer, safe.x + OUTER_X, y, contentW, rowH, CARD_RADIUS, sel,
+                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/1);
 
       std::string title = item.pinned ? ("* " + item.label) : item.label;
       title = renderer.truncatedText(UI_10_FONT_ID, title.c_str(), contentW - 110, EpdFontFamily::BOLD);
@@ -218,7 +216,9 @@ void QrWalletActivity::renderFullQr() {
 
   // Clean quiet zone around scannable 1-bit QR code
   renderer.fillRect(qrX - 12, qrY - 12, qrSize + 24, qrSize + 24, false);
-  QrUtils::drawQrCode(renderer, Rect(qrX, qrY, qrSize, qrSize), item.payload);
+  if (!QrUtils::drawQrCode(renderer, Rect(qrX, qrY, qrSize, qrSize), item.payload)) {
+    renderer.drawCenteredText(UI_10_FONT_ID, qrY + qrSize / 2 - 10, tr(STR_QR_TOO_LARGE), true);
+  }
 
   const std::string preview = renderer.truncatedText(SMALL_FONT_ID, item.payload.c_str(), contentW);
   const int pw = renderer.getTextWidth(SMALL_FONT_ID, preview.c_str());

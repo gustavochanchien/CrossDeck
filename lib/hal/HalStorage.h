@@ -108,6 +108,7 @@ class HalFile : public Print {
   bool seekCur(int64_t offset);
   bool seekSet(size_t offset);
   bool truncate(uint64_t length);
+  bool preAllocate(uint64_t length);
   int available() const;
   size_t position() const;
   int read(void* buf, size_t count);

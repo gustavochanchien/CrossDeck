@@ -294,3 +294,34 @@ TEST(ContentOpfParserCover, ReadingParserStillOpensManifestCache) {
   EXPECT_EQ(Storage.writeOpens, 1);
   EXPECT_EQ(Storage.readOpens, 1);
 }
+
+TEST(ContentOpfParserHardening, SecondManifestIsIgnoredAndDoesNotTruncateItemStore) {
+  const std::string xml = R"(<package><metadata/>
+    <manifest><item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>
+    <manifest><item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/></manifest>
+    <spine><itemref idref="ch1"/></spine></package>)";
+  BookMetadataCache cache;
+  Storage = {};
+  {
+    // Pass temporaries to also exercise by-value path storage (EPUB-07).
+    ContentOpfParser parser(std::string("/two-manifest-cache"), std::string("OPS/"), xml.size(), &cache);
+    parse(parser, xml);
+  }
+  // Only the first <manifest> opens .items.bin for write; the second is ignored.
+  EXPECT_EQ(Storage.writeOpens, 1);
+  EXPECT_EQ(Storage.readOpens, 1);
+}
+
+TEST(ContentOpfParserHardening, ClampsManifestAttributesAndCssCount) {
+  std::string xml = "<package><metadata/><manifest>";
+  const std::string hugeId(4096, 'i');
+  xml += "<item id=\"" + hugeId + "\" href=\"chapter.xhtml\" media-type=\"application/xhtml+xml\"/>";
+  for (int i = 0; i < 80; ++i) {
+    xml += "<item id=\"css" + std::to_string(i) + "\" href=\"s" + std::to_string(i) +
+           ".css\" media-type=\"text/css\"/>";
+  }
+  xml += "</manifest><spine/></package>";
+  ContentOpfParser parser(std::string("/cap-cache"), std::string("OPS/"), xml.size(), nullptr);
+  parse(parser, xml);
+  EXPECT_LE(parser.cssFiles.size(), 64u);
+}

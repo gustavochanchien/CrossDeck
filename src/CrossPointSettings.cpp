@@ -17,9 +17,11 @@
 #include "ReaderFontSizes.h"
 #include "ReaderLineSpacing.h"
 #include "SettingsList.h"
+#include "util/MarginMigration.h"
 #include "fontIds.h"
 #include "util/ParagraphIndentMigration.h"
 #include "util/PluginLocations.h"
+#include "util/WeatherStore.h"
 
 namespace {
 
@@ -94,6 +96,8 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
         char obfKey[OBF_KEY_BUF];
         snprintf(obfKey, sizeof(obfKey), "%s_obf", info.key);
         doc[obfKey] = obfuscation::obfuscateToBase64(strPtr);
+        // Remove any legacy plaintext key so preloaded JSON never retains it alongside <key>_obf.
+        doc.remove(info.key);
       } else {
         doc[info.key] = strPtr;
       }
@@ -117,13 +121,19 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   // SD card font family name — not in SettingsList, save manually
   if (sdFontFamilyName[0] != '\0') {
     doc["sdFontFamilyName"] = sdFontFamilyName;
+  } else {
+    doc.remove("sdFontFamilyName");
   }
   if (uiFontFamilyName[0] != '\0') {
     doc["uiFontFamilyName"] = uiFontFamilyName;
+  } else {
+    doc.remove("uiFontFamilyName");
   }
   // Dictionary folder name — uses dynamic getter/setter in SettingsList, save manually
   if (dictionaryName[0] != '\0') {
     doc["dictionaryName"] = dictionaryName;
+  } else {
+    doc.remove("dictionaryName");
   }
   // The displayed option list varies by board, so this setting uses a dynamic
   // display-index mapping and is skipped by the generic persistence loop.
@@ -131,6 +141,10 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   doc["shortPwrBtn"] = shortPwrBtn;
   doc["doublePwrBtn"] = doublePwrBtn;
   doc["uiTheme"] = uiTheme;
+  doc["mangaReadingLabels"] = mangaReadingLabels;
+  doc["setupCompleted"] = setupCompleted;
+  // Keep legacy single-margin key populated for backwards compatibility with older forks.
+  doc["screenMargin"] = screenMarginHorizontal;
 
   // Language -- managed by LanguageSelectActivity, not in SettingsList.
   // Stored as ISO code string ("EN", "DE", ...) for stability across enum reorders.
@@ -140,6 +154,8 @@ void CrossPointSettings::toJson(JsonDocument& doc) const {
   // unconfigured, so the default keeps following the UI language.
   if (keyboardLayouts != 0) {
     doc["keyboardLayouts"] = keyboardLayouts;
+  } else {
+    doc.remove("keyboardLayouts");
   }
 
   bleturner::writeJson(ble, doc);
@@ -227,6 +243,14 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     needsResave = true;
   }
 
+  // Weather opt-in did not exist in older settings files. Preserve weather for
+  // users who already have cached weather data on SD, while keeping clean
+  // installs disabled.
+  if (doc["weatherEnabled"].isNull()) {
+    weatherEnabled = weather::hasCachedFileOnDisk() ? 1 : 0;
+    needsResave = true;
+  }
+
   const auto indentSpaces = doc["paragraphIndentSpaces"];
   const bool hasSavedWidth = indentSpaces.is<int>();
   const int savedWidth = hasSavedWidth ? indentSpaces.as<int>() : 0;
@@ -254,6 +278,21 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
     sleepTimeoutMinutes = sleepTimeoutEnumToMinutes(legacyValue);
     needsResave = true;
   }
+  // Migrate legacy single `screenMargin` into independent horizontal & vertical margins
+  // when existing settings.json files predate the split.
+  {
+    const bool hasLegacy = doc["screenMargin"].is<int>();
+    const bool hasH = doc["screenMarginHorizontal"].is<int>();
+    const bool hasV = doc["screenMarginVertical"].is<int>();
+    const auto resolved = margins::resolveMargins(hasLegacy, hasLegacy ? doc["screenMargin"].as<int>() : 0, hasH,
+                                                  hasH ? doc["screenMarginHorizontal"].as<int>() : 0, hasV,
+                                                  hasV ? doc["screenMarginVertical"].as<int>() : 0);
+    screenMarginHorizontal = resolved.horizontal;
+    screenMarginVertical = resolved.vertical;
+    screenMargin = resolved.horizontal;
+    if (resolved.migrated) needsResave = true;
+  }
+
   // "lineSpacing" saves predate the 1.0 option: Tight/Normal/Wide/Extra Wide (0..3) become 1.1..1.45.
   if (doc["lineHeight"].isNull() && doc["lineSpacing"].is<uint8_t>()) {
     const int legacyValue = doc["lineSpacing"].as<uint8_t>();
@@ -296,6 +335,9 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   uint8_t storedFontSize = doc["fontSize"] | DEFAULT_FONT_POINT_SIZE;
   if (storedFontSize <= LEGACY_FONT_SIZE_MAX) {
     storedFontSize = 12 + storedFontSize * 2;  // 0,1,2,3 -> 12,14,16,18
+    needsResave = true;
+  } else if (storedFontSize < 8 || storedFontSize > 72) {
+    storedFontSize = DEFAULT_FONT_POINT_SIZE;
     needsResave = true;
   }
   fontPointSize = storedFontSize;
@@ -354,6 +396,9 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   if (doc["keyboardLayouts"].is<uint16_t>()) {
     keyboardLayouts = doc["keyboardLayouts"].as<uint16_t>();
   }
+
+  mangaReadingLabels = (doc["mangaReadingLabels"] | static_cast<uint8_t>(1)) ? 1 : 0;
+  setupCompleted = (doc["setupCompleted"] | static_cast<uint8_t>(1)) ? 1 : 0;
 
   if (!bleturner::readJson(ble, doc)) {
     needsResave = true;

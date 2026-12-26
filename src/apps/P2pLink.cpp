@@ -27,6 +27,10 @@ constexpr uint8_t kEspNowChannel = 1;
 constexpr uint32_t kBeaconIntervalMs = 1100;
 constexpr uint32_t kRetryIntervalMs = 450;
 constexpr uint8_t kMaxRetries = 8;
+constexpr uint8_t kMaxHandshakeRetries = 24;
+constexpr uint32_t kPairingConfirmTimeoutMs = 15000;
+constexpr uint32_t kHeartbeatIntervalMs = 3000;
+constexpr uint32_t kPeerLostTimeoutMs = 12000;
 
 int compareMac(const uint8_t a[6], const uint8_t b[6]) {
   return std::memcmp(a, b, 6);
@@ -155,11 +159,23 @@ bool P2pLink::begin(const GameId game) {
   activeGame = game;
   hostRole = false;
   peerRegistered = false;
+  lastFailure = LinkFailure::None;
+  stateChanged = true;
+  invitePending = false;
+  inviteSeq = 0;
+  inviteSentMs = 0;
+  inviteRetries = 0;
+  pendingInviteFromPeer = false;
+  pendingInviteSeq = 0;
+  pendingInviteMs = 0;
   nextSeq = 1;
   lastRxSeq = 0;
   hasLastRxSeq = false;
   lastBeaconMs = 0;
-  waitingAck = false;
+  lastPeerRxMs = 0;
+  lastPingMs = 0;
+  txHead = txTail = txCount = 0;
+  pendingSentMs = 0;
   pendingRetries = 0;
   appHead = appTail = 0;
   rxHead.store(0, std::memory_order_relaxed);
@@ -178,6 +194,7 @@ bool P2pLink::begin(const GameId game) {
 
   if (esp_now_init() != ESP_OK) {
     linkState = LinkState::Error;
+    lastFailure = LinkFailure::InitFailed;
     return false;
   }
   esp_now_register_recv_cb(
@@ -185,6 +202,7 @@ bool P2pLink::begin(const GameId game) {
   if (!addEspNowPeer(kBroadcastMac)) {
     esp_now_deinit();
     linkState = LinkState::Error;
+    lastFailure = LinkFailure::InitFailed;
     return false;
   }
 #else
@@ -225,6 +243,14 @@ bool P2pLink::begin(const GameId game) {
 }
 
 void P2pLink::end() {
+  // Notify connected peer before tearing down the radio so it does not wait for timeout.
+  if (linkState == LinkState::Connected && peerRegistered) {
+    Packet resign{};
+    resign.gameId = static_cast<uint8_t>(activeGame);
+    resign.type = static_cast<uint8_t>(MsgType::Resign);
+    resign.seq = nextSeq++;
+    sendRaw(peerMac, resign);
+  }
   P2pLink* expected = this;
   activeInstance.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel);
   if (linkState != LinkState::Idle) {
@@ -241,10 +267,51 @@ void P2pLink::end() {
 #endif
   }
   linkState = LinkState::Idle;
+  lastFailure = LinkFailure::None;
+  stateChanged = false;
   activeGame = GameId::None;
   peerRegistered = false;
-  waitingAck = false;
+  invitePending = false;
+  pendingInviteFromPeer = false;
+  txHead = txTail = txCount = 0;
+  pendingSentMs = 0;
+  pendingRetries = 0;
   hasLastRxSeq = false;
+  lastPeerRxMs = 0;
+  lastPingMs = 0;
+}
+
+bool P2pLink::consumeStateChanged() {
+  const bool was = stateChanged;
+  stateChanged = false;
+  return was;
+}
+
+bool P2pLink::acceptPendingInvite() {
+  if (linkState != LinkState::Searching || !pendingInviteFromPeer) return false;
+  pendingInviteFromPeer = false;
+  hostRole = false;
+  Packet acc{};
+  acc.gameId = static_cast<uint8_t>(activeGame);
+  acc.type = static_cast<uint8_t>(MsgType::Accept);
+  acc.seq = pendingInviteSeq;
+  sendRaw(peerMac, acc);
+  linkState = LinkState::Connected;
+  lastFailure = LinkFailure::None;
+  lastRxSeq = 0;
+  hasLastRxSeq = false;
+  lastPeerRxMs = 0;
+  lastPingMs = 0;
+  stateChanged = true;
+  return true;
+}
+
+void P2pLink::declinePendingInvite() {
+  if (!pendingInviteFromPeer) return;
+  pendingInviteFromPeer = false;
+  peerRegistered = false;
+  std::memset(peerMac, 0, sizeof(peerMac));
+  stateChanged = true;
 }
 
 void P2pLink::handleRxFrame(const uint8_t mac[6], const Packet& pkt, const uint32_t nowMs) {
@@ -253,36 +320,65 @@ void P2pLink::handleRxFrame(const uint8_t mac[6], const Packet& pkt, const uint3
 
   const auto type = static_cast<MsgType>(pkt.type);
   if (linkState == LinkState::Searching) {
-    if (type == MsgType::Beacon) {
+    if (type == MsgType::Beacon && !pendingInviteFromPeer) {
       // Deterministic tie-breaker: higher MAC invites and becomes Host (Player 1)
       if (compareMac(selfMac, mac) > 0) {
-        const bool added = addEspNowPeer(mac);
-        std::memcpy(peerMac, mac, 6);
-        peerRegistered = added;
-        hostRole = true;
+        if (!invitePending || compareMac(peerMac, mac) != 0) {
+          const bool added = addEspNowPeer(mac);
+          std::memcpy(peerMac, mac, 6);
+          peerRegistered = added;
+          hostRole = true;
+          invitePending = true;
+          inviteSeq = nextSeq++;
+          inviteSentMs = nowMs;
+          inviteRetries = 0;
+          lastFailure = LinkFailure::None;
+          stateChanged = true;
+        }
         Packet inv{};
         inv.gameId = static_cast<uint8_t>(activeGame);
         inv.type = static_cast<uint8_t>(MsgType::Invite);
-        inv.seq = nextSeq++;
+        inv.seq = inviteSeq;
         sendRaw(peerMac, inv);
       }
     } else if (type == MsgType::Invite) {
-      const bool added = addEspNowPeer(mac);
-      std::memcpy(peerMac, mac, 6);
-      peerRegistered = added;
-      hostRole = false;
-      Packet acc{};
-      acc.gameId = static_cast<uint8_t>(activeGame);
-      acc.type = static_cast<uint8_t>(MsgType::Accept);
-      acc.seq = pkt.seq;
-      sendRaw(peerMac, acc);
-      linkState = LinkState::Connected;
-      lastRxSeq = 0;
-      hasLastRxSeq = false;
+      const bool samePending = pendingInviteFromPeer && compareMac(peerMac, mac) == 0;
+      if (!samePending) {
+        const bool added = addEspNowPeer(mac);
+        std::memcpy(peerMac, mac, 6);
+        peerRegistered = added;
+        hostRole = false;
+        invitePending = false;
+      }
+      if (requirePairingConfirm) {
+        pendingInviteFromPeer = true;
+        pendingInviteSeq = pkt.seq;
+        pendingInviteMs = nowMs;
+        if (!samePending) stateChanged = true;
+      } else {
+        Packet acc{};
+        acc.gameId = static_cast<uint8_t>(activeGame);
+        acc.type = static_cast<uint8_t>(MsgType::Accept);
+        acc.seq = pkt.seq;
+        sendRaw(peerMac, acc);
+        linkState = LinkState::Connected;
+        lastFailure = LinkFailure::None;
+        lastRxSeq = 0;
+        hasLastRxSeq = false;
+        lastPeerRxMs = nowMs;
+        lastPingMs = nowMs;
+        stateChanged = true;
+      }
     } else if (type == MsgType::Accept && hostRole && peerRegistered && compareMac(mac, peerMac) == 0) {
+      invitePending = false;
+      inviteRetries = 0;
       linkState = LinkState::Connected;
+      lastFailure = LinkFailure::None;
       lastRxSeq = 0;
       hasLastRxSeq = false;
+      lastPeerRxMs = nowMs;
+      lastPingMs = nowMs;
+      stateChanged = true;
     }
     return;
   }
@@ -290,10 +386,27 @@ void P2pLink::handleRxFrame(const uint8_t mac[6], const Packet& pkt, const uint3
   if (linkState != LinkState::Connected) return;
   if (compareMac(mac, peerMac) != 0) return;
 
+  lastPeerRxMs = nowMs;
+
+  if (type == MsgType::Ping) {
+    Packet ack{};
+    ack.gameId = static_cast<uint8_t>(activeGame);
+    ack.type = static_cast<uint8_t>(MsgType::Ack);
+    ack.seq = 0;
+    sendRaw(peerMac, ack);
+    return;
+  }
+
   if (type == MsgType::Ack) {
-    if (waitingAck && pkt.seq == pendingPkt.seq) {
-      waitingAck = false;
+    if (txCount > 0 && pkt.seq == txQueue[txTail].seq) {
+      txTail = static_cast<uint8_t>((txTail + 1) % TX_QUEUE_CAP);
+      txCount--;
       pendingRetries = 0;
+      pendingSentMs = 0;
+      if (txCount > 0) {
+        pendingSentMs = nowMs;
+        sendRaw(peerMac, txQueue[txTail]);
+      }
     }
     return;
   }
@@ -321,12 +434,16 @@ void P2pLink::handleRxFrame(const uint8_t mac[6], const Packet& pkt, const uint3
     lastRxSeq = pkt.seq;
     hasLastRxSeq = true;
 
+    if (type == MsgType::Resign) {
+      lastFailure = LinkFailure::PeerResigned;
+      stateChanged = true;
+    }
+
     const uint8_t nextApp = static_cast<uint8_t>((appHead + 1) % RX_RING_CAP);
     if (nextApp != appTail) {
       appQueue[appHead] = pkt;
       appHead = nextApp;
     }
-    (void)nowMs;
   }
 }
 
@@ -356,9 +473,41 @@ void P2pLink::poll(const uint32_t nowMs) {
     }
   }
 
-  // Periodic discovery beacon while searching
+  // Periodic discovery beacon & handshake retry/timeout while searching
   if (linkState == LinkState::Searching) {
-    if (lastBeaconMs == 0 || (nowMs - lastBeaconMs) >= kBeaconIntervalMs) {
+    if (invitePending) {
+      if (inviteSentMs == 0) {
+        inviteSentMs = nowMs;
+      } else if ((nowMs - inviteSentMs) >= kRetryIntervalMs) {
+        if (inviteRetries >= kMaxHandshakeRetries) {
+          invitePending = false;
+          inviteRetries = 0;
+          hostRole = false;
+          peerRegistered = false;
+          lastFailure = LinkFailure::HandshakeTimeout;
+          stateChanged = true;
+        } else {
+          inviteRetries++;
+          inviteSentMs = nowMs;
+          Packet inv{};
+          inv.gameId = static_cast<uint8_t>(activeGame);
+          inv.type = static_cast<uint8_t>(MsgType::Invite);
+          inv.seq = inviteSeq;
+          sendRaw(peerMac, inv);
+        }
+      }
+    }
+    if (pendingInviteFromPeer) {
+      if (pendingInviteMs == 0) {
+        pendingInviteMs = nowMs;
+      } else if ((nowMs - pendingInviteMs) >= kPairingConfirmTimeoutMs) {
+        pendingInviteFromPeer = false;
+        peerRegistered = false;
+        lastFailure = LinkFailure::HandshakeTimeout;
+        stateChanged = true;
+      }
+    }
+    if (!pendingInviteFromPeer && (lastBeaconMs == 0 || (nowMs - lastBeaconMs) >= kBeaconIntervalMs)) {
       lastBeaconMs = nowMs;
       Packet b{};
       b.gameId = static_cast<uint8_t>(activeGame);
@@ -366,20 +515,49 @@ void P2pLink::poll(const uint32_t nowMs) {
       b.seq = nextSeq++;
       sendRaw(kBroadcastMac, b);
     }
+    return;
   }
 
-  // Retry un-ACKed move/control packets
-  if (linkState == LinkState::Connected && waitingAck) {
-    if (pendingSentMs == 0) {
-      pendingSentMs = nowMs;
-    } else if ((nowMs - pendingSentMs) >= kRetryIntervalMs) {
-      if (pendingRetries >= kMaxRetries) {
-        waitingAck = false;
-      } else {
-        pendingRetries++;
+  // Connected maintenance: reliable TX retries + heartbeat + peer-lost detection
+  if (linkState == LinkState::Connected) {
+    if (lastPeerRxMs == 0) lastPeerRxMs = nowMs;
+    if (lastPingMs == 0) lastPingMs = nowMs;
+
+    if (txCount > 0) {
+      if (pendingSentMs == 0) {
         pendingSentMs = nowMs;
-        sendRaw(peerMac, pendingPkt);
+      } else if ((nowMs - pendingSentMs) >= kRetryIntervalMs) {
+        if (pendingRetries >= kMaxRetries) {
+          txHead = txTail = txCount = 0;
+          pendingRetries = 0;
+          pendingSentMs = 0;
+          lastFailure = LinkFailure::DeliveryFailed;
+          linkState = LinkState::Error;
+          stateChanged = true;
+          return;
+        } else {
+          pendingRetries++;
+          pendingSentMs = nowMs;
+          sendRaw(peerMac, txQueue[txTail]);
+        }
       }
+    }
+
+    if ((nowMs - lastPeerRxMs) >= kPeerLostTimeoutMs) {
+      txHead = txTail = txCount = 0;
+      lastFailure = LinkFailure::PeerLost;
+      linkState = LinkState::Error;
+      stateChanged = true;
+      return;
+    }
+
+    if ((nowMs - lastPingMs) >= kHeartbeatIntervalMs) {
+      lastPingMs = nowMs;
+      Packet ping{};
+      ping.gameId = static_cast<uint8_t>(activeGame);
+      ping.type = static_cast<uint8_t>(MsgType::Ping);
+      ping.seq = 0;
+      sendRaw(peerMac, ping);
     }
   }
 }
@@ -390,6 +568,8 @@ bool P2pLink::sendMove(const uint8_t* payload, const uint8_t len) {
 
 bool P2pLink::sendControl(const MsgType type, const uint8_t* payload, const uint8_t len) {
   if (linkState != LinkState::Connected || len > MAX_PAYLOAD) return false;
+  if (txCount >= TX_QUEUE_CAP) return false;
+
   Packet pkt{};
   pkt.gameId = static_cast<uint8_t>(activeGame);
   pkt.type = static_cast<uint8_t>(type);
@@ -397,11 +577,16 @@ bool P2pLink::sendControl(const MsgType type, const uint8_t* payload, const uint
   pkt.payloadLen = len;
   if (payload && len > 0) std::memcpy(pkt.payload, payload, len);
 
-  pendingPkt = pkt;
-  waitingAck = true;
-  pendingRetries = 0;
-  pendingSentMs = 0;
-  return sendRaw(peerMac, pkt);
+  const bool wasEmpty = (txCount == 0);
+  txQueue[txHead] = pkt;
+  txHead = static_cast<uint8_t>((txHead + 1) % TX_QUEUE_CAP);
+  txCount++;
+  if (wasEmpty) {
+    pendingRetries = 0;
+    pendingSentMs = 0;
+    return sendRaw(peerMac, pkt);
+  }
+  return true;
 }
 
 bool P2pLink::popIncoming(Packet& out) {

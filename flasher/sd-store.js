@@ -1,15 +1,35 @@
 // CrossDeck SD Card App & Data Store
-// Pure client-side storage layer compatible with both the browser File System Access API
-// (window.showDirectoryPicker) and an in-memory adapter (for demo mode and Node unit tests).
+// Pure client-side storage layer compatible with the browser File System Access API
+// (window.showDirectoryPicker), WebSerial USB-C bridge (WebSerialFsAdapter), and an
+// in-memory adapter (for demo mode and Node unit tests).
 // Every path and JSON schema matches the CrossDeck C++ firmware exactly.
+
+import { UsbProtocolError, UsbSerialClient, WebSerialFsAdapter } from "./usb-serial-fs.js";
+export { UsbProtocolError, UsbSerialClient, WebSerialFsAdapter };
 
 export const WASM_MIN_BYTES = 8;
 export const WASM_MAX_BYTES = 65536;
 export const WASM_MAX_KV_BYTES = 4096;
 export const MAX_TODO_ITEMS = 64;
-export const MAX_QR_ITEMS = 32;
+export const MAX_QR_ITEMS = 40;
 export const MAX_QR_PAYLOAD_BYTES = 512;
-export const BACKUP_FORMAT = "crossdeck-sd-backup-v1";
+export const BACKUP_FORMAT_V1 = "crossdeck-sd-backup-v1";
+export const BACKUP_FORMAT_V2 = "crossdeck-sd-backup-v2";
+export const BACKUP_FORMAT = BACKUP_FORMAT_V2;
+export const SUPPORTED_BACKUP_FORMATS = new Set([BACKUP_FORMAT_V1, BACKUP_FORMAT_V2]);
+
+export class CorruptStoreError extends Error {
+  constructor(path, reason) {
+    super(`Refusing to overwrite unreadable file ${path}: ${reason}`);
+    this.name = "CorruptStoreError";
+    this.path = path;
+    this.reason = reason;
+  }
+}
+
+function isNotFoundError(err) {
+  return Boolean(err && (err.name === "NotFoundError" || err.code === "ENOENT"));
+}
 
 export const BUILTIN_APPS = [
   { id: "anki", name: "Anki", subtitle: "Spaced-repetition flashcards", category: "study" },
@@ -19,7 +39,7 @@ export const BUILTIN_APPS = [
   { id: "neko_lite", name: "Neko-Lite", subtitle: "MangaDex downloader & reader", category: "study" },
   { id: "calculator", name: "Calculator", subtitle: "Scientific math & history tape", category: "tools" },
   { id: "magic_8ball", name: "Magic 8-Ball", subtitle: "Shake X3 or tap to ask fate", category: "games" },
-  { id: "fluid_lab", name: "IMU Fluid Lab", subtitle: "Gravity particles & Hz refresh test", category: "tools" },
+  { id: "display_bench", name: "Display Bench", subtitle: "Refresh, grayscale & diagnostics", category: "tools" },
   { id: "minesweeper", name: "Minesweeper", subtitle: "Classic puzzle with best times", category: "games" },
   { id: "zmachine", name: "Interactive Fiction", subtitle: "Hitchhiker's & /games .z3/.z5", category: "games" },
   { id: "tictactoe", name: "Tic-Tac-Toe", subtitle: "Solo AI, Pass & Play & P2P", category: "games" },
@@ -67,23 +87,74 @@ const CORE_JSON_BACKUP_PATHS = [
   "/.crosspoint/settings.json",
   "/.crosspoint/state.json",
   "/.crosspoint/recent.json",
-  "/.crosspoint/opds.json",
+  "/.crosspoint/favorites.json",
   "/.crossink/apps.json",
+  "/.crossink/app_controls.json",
   "/.crossink/todos.json",
   "/.crossink/qr_wallet.json",
   "/.crossink/daily_quotes.json",
   "/.crossink/minesweeper_best.json",
   "/.crossink/weather.json",
+  "/.crossink/freebooks/starred.json",
   "/.crossink/anki/decks.json",
   "/.crossink/anki/stats.json",
   "/.crossink/anki/sd_imports.json",
 ];
 
+const READING_HISTORY_EXACT_PATHS = [
+  "/.crosspoint/reading_sessions.jsonl",
+  "/.crosspoint/reading_sessions_sync.json",
+];
+
 const CREDENTIAL_BACKUP_PATHS = [
   "/.crosspoint/wifi.json",
   "/.crosspoint/koreader.json",
+  "/.crosspoint/opds.json",
   "/.crosspoint/opds_tokens.json",
+  "/.crosspoint/lcp_passphrases.json",
+  "/.crosspoint/lcp_device.json",
+  "/.crossink/freebooks/config.json",
 ];
+
+const PLUGIN_ROOT_DIRS = ["/.crosspoint/plugins", "/plugins", "/.plugins"];
+const ALLOWED_EXACT_BACKUP_PATHS = new Set([
+  ...CORE_JSON_BACKUP_PATHS,
+  ...READING_HISTORY_EXACT_PATHS,
+  ...CREDENTIAL_BACKUP_PATHS,
+]);
+const CREDENTIAL_EXACT_SET = new Set(CREDENTIAL_BACKUP_PATHS);
+
+export function isPluginCredentialPath(path) {
+  const norm = normalizePath(path);
+  if (!/^\/(?:\.crosspoint\/plugins|plugins|\.plugins)\/.+/.test(norm)) return false;
+  const base = norm.split("/").pop() || "";
+  return /(?:token|secret|cred|password|key)/i.test(base) || /^auth\.json$/i.test(base);
+}
+
+export function classifyBackupFilePath(path) {
+  const norm = normalizePath(path);
+  if (CREDENTIAL_EXACT_SET.has(norm) || isPluginCredentialPath(norm)) return "credentials";
+  if (norm === "/.crosspoint/reading_sessions.jsonl" || norm === "/.crosspoint/reading_sessions_sync.json") {
+    return "readingSessions";
+  }
+  if (/^\/\.crosspoint\/bookmarks\/.+/.test(norm)) return "bookmarks";
+  if (/^\/\.crosspoint\/clippings\/.+/.test(norm)) return "clippings";
+  if (/^\/\.crosspoint\/(?:epub|xtc|txt|fb2)_[^/]+\/progress\.bin$/.test(norm)) return "progress";
+  if (/^\/(?:\.crosspoint\/plugins|plugins|\.plugins)\/.+/.test(norm)) return "plugins";
+  if (/^\/(?!\.crosspoint\/|\.crossink\/).+\.meta\.json$/i.test(norm)) return "sidecars";
+  if (ALLOWED_EXACT_BACKUP_PATHS.has(norm) || /^\/\.crossink\/anki\/[^/]+\.(?:json|jsonl)$/.test(norm)) {
+    return "core";
+  }
+  return null;
+}
+
+export function isAllowedBackupFilePath(path) {
+  return classifyBackupFilePath(path) !== null;
+}
+
+function isLikelyTextBackupPath(path) {
+  return /\.(?:json|jsonl|txt|lua|md|cfg|ini|toml|yaml|yml|xml|html|css|js|csv|tsv)$/i.test(path);
+}
 
 // --- Path & ID sanitization (matches C++ AppStore / TodoStore / QrWalletStore) ---
 
@@ -363,8 +434,9 @@ export class BrowserFsAdapter {
     for (const seg of segments) {
       try {
         cur = await cur.getDirectoryHandle(seg, { create });
-      } catch {
-        return null;
+      } catch (err) {
+        if (!create && isNotFoundError(err)) return null;
+        throw err;
       }
     }
     return cur;
@@ -385,12 +457,14 @@ export class BrowserFsAdapter {
     try {
       await parent.getFileHandle(leaf);
       return true;
-    } catch {
+    } catch (err) {
+      if (!isNotFoundError(err) && err?.name !== "TypeMismatchError") throw err;
       try {
         await parent.getDirectoryHandle(leaf);
         return true;
-      } catch {
-        return false;
+      } catch (err2) {
+        if (isNotFoundError(err2) || err2?.name === "TypeMismatchError") return false;
+        throw err2;
       }
     }
   }
@@ -404,8 +478,9 @@ export class BrowserFsAdapter {
       const fh = await parent.getFileHandle(parts[parts.length - 1]);
       const file = await fh.getFile();
       return new Uint8Array(await file.arrayBuffer());
-    } catch {
-      return null;
+    } catch (err) {
+      if (isNotFoundError(err)) return null;
+      throw err;
     }
   }
 
@@ -466,8 +541,9 @@ export class BrowserFsAdapter {
     try {
       await parent.removeEntry(parts[parts.length - 1]);
       return true;
-    } catch {
-      return false;
+    } catch (err) {
+      if (isNotFoundError(err)) return false;
+      throw err;
     }
   }
 
@@ -480,8 +556,9 @@ export class BrowserFsAdapter {
     try {
       await parent.removeEntry(parts[parts.length - 1], { recursive: true });
       return true;
-    } catch {
-      return false;
+    } catch (err) {
+      if (isNotFoundError(err)) return false;
+      throw err;
     }
   }
 }
@@ -491,28 +568,73 @@ export class BrowserFsAdapter {
 export class CrossDeckSdStore {
   constructor(fs) {
     this.fs = fs;
+    this.corruptFiles = new Map();
+  }
+
+  async readJsonDetailed(path) {
+    const text = await this.fs.readText(path);
+    if (text === null) {
+      this.corruptFiles.delete(path);
+      return { status: "missing", value: null, error: null, rawText: null };
+    }
+    try {
+      const value = JSON.parse(text);
+      this.corruptFiles.delete(path);
+      return { status: "ok", value, error: null, rawText: text };
+    } catch (err) {
+      const reason = err?.message || "Invalid JSON";
+      this.corruptFiles.set(path, { reason, rawText: text });
+      return { status: "corrupt", value: null, error: reason, rawText: text };
+    }
   }
 
   async readJson(path, fallback = null) {
-    const text = await this.fs.readText(path);
-    if (!text) return fallback;
-    try {
-      return JSON.parse(text);
-    } catch {
-      return fallback;
+    const res = await this.readJsonDetailed(path);
+    if (res.status === "ok") return res.value;
+    return fallback;
+  }
+
+  async _assertJsonWritable(path, { forceBackupAndReplace = false } = {}) {
+    const res = await this.readJsonDetailed(path);
+    if (res.status === "corrupt") {
+      if (!forceBackupAndReplace) {
+        throw new CorruptStoreError(path, res.error);
+      }
+      await this.backupCorruptFile(path, res.rawText);
+      this.corruptFiles.delete(path);
+      return null;
     }
+    return res.value;
+  }
+
+  async backupCorruptFile(path, rawText = null) {
+    const norm = normalizePath(path);
+    const text = rawText !== null ? rawText : await this.fs.readText(norm);
+    if (text === null) return null;
+    const bakPath = `${norm}.bak`;
+    await this.fs.writeText(bakPath, text);
+    return bakPath;
   }
 
   async writeJson(path, obj, pretty = true) {
     const text = pretty ? JSON.stringify(obj, null, 2) + "\n" : JSON.stringify(obj);
     await this.fs.writeText(path, text);
+    this.corruptFiles.delete(path);
   }
 
   // --- Settings (/.crosspoint/settings.json) ---
 
   async loadSettings() {
-    const raw = await this.readJson("/.crosspoint/settings.json", null);
-    const exists = raw !== null && typeof raw === "object" && !Array.isArray(raw);
+    const res = await this.readJsonDetailed("/.crosspoint/settings.json");
+    const raw = res.status === "ok" ? res.value : null;
+    const validObj = raw !== null && typeof raw === "object" && !Array.isArray(raw);
+    const corrupt = res.status === "corrupt" || (res.status === "ok" && !validObj);
+    if (res.status === "ok" && !validObj) {
+      this.corruptFiles.set("/.crosspoint/settings.json", {
+        reason: "Expected a JSON object",
+        rawText: res.rawText,
+      });
+    }
     const defaults = {
       frontButtonLeft: 0,
       frontButtonConfirm: 1,
@@ -527,15 +649,30 @@ export class CrossDeckSdStore {
       refreshFrequency: 3,
       pluginsEnabled: 0,
     };
-    return { exists, data: exists ? { ...defaults, ...raw } : defaults, raw: exists ? raw : null };
+    return {
+      exists: validObj,
+      corrupt,
+      corruptError: corrupt ? (res.error || "Expected a JSON object") : null,
+      data: validObj ? { ...defaults, ...raw } : defaults,
+      raw: validObj ? raw : null,
+    };
   }
 
-  async saveSettings(settingsObj) {
+  async saveSettings(settingsObj, opts = {}) {
     if (!settingsObj || typeof settingsObj !== "object" || Array.isArray(settingsObj)) {
       throw new Error("Settings must be a JSON object.");
     }
-    const existing = await this.readJson("/.crosspoint/settings.json", {});
-    const merged = { ...(existing && typeof existing === "object" ? existing : {}), ...settingsObj };
+    const existing = await this._assertJsonWritable("/.crosspoint/settings.json", opts);
+    if (existing !== null && (typeof existing !== "object" || Array.isArray(existing))) {
+      if (!opts.forceBackupAndReplace) {
+        throw new CorruptStoreError("/.crosspoint/settings.json", "Expected a JSON object");
+      }
+      await this.backupCorruptFile("/.crosspoint/settings.json");
+    }
+    const merged = {
+      ...(existing && typeof existing === "object" && !Array.isArray(existing) ? existing : {}),
+      ...settingsObj,
+    };
     await this.fs.ensureDir("/.crosspoint");
     await this.writeJson("/.crosspoint/settings.json", merged, true);
     return merged;
@@ -544,16 +681,25 @@ export class CrossDeckSdStore {
   // --- App Manager Config (/.crossink/apps.json) ---
 
   async loadAppConfig() {
-    const raw = await this.readJson("/.crossink/apps.json", null);
+    const res = await this.readJsonDetailed("/.crossink/apps.json");
+    const raw = res.status === "ok" ? res.value : null;
+    const validObj = raw !== null && typeof raw === "object" && !Array.isArray(raw);
+    const corrupt = res.status === "corrupt" || (res.status === "ok" && !validObj);
+    if (res.status === "ok" && !validObj) {
+      this.corruptFiles.set("/.crossink/apps.json", { reason: "Expected a JSON object", rawText: res.rawText });
+    }
     return {
       disabled: Array.isArray(raw?.disabled) ? raw.disabled.filter((s) => typeof s === "string" && s) : [],
       pinned: Array.isArray(raw?.pinned) ? raw.pinned.filter((s) => typeof s === "string" && s) : [],
       activeWidget: typeof raw?.activeWidget === "string" ? raw.activeWidget : "",
       compactDrawer: typeof raw?.compactDrawer === "boolean" ? raw.compactDrawer : true,
+      corrupt,
+      corruptError: corrupt ? (res.error || "Expected a JSON object") : null,
     };
   }
 
-  async saveAppConfig(cfg) {
+  async saveAppConfig(cfg, opts = {}) {
+    await this._assertJsonWritable("/.crossink/apps.json", opts);
     await this.fs.ensureDir("/.crossink");
     const out = {
       disabled: Array.from(new Set((cfg.disabled || []).map(String).filter(Boolean))),
@@ -632,8 +778,17 @@ export class CrossDeckSdStore {
     return { ...cleanManifest, dirPath: appDir, wasmPath: `${appDir}/${entry}`, wasmBytes: wasmBytes.length };
   }
 
-  async uninstallWasmApp(appId) {
-    const cleanId = sanitizeAppId(appId);
+  async uninstallWasmApp(appIdOrDirPath) {
+    const raw = String(appIdOrDirPath || "");
+    if (raw.startsWith("/")) {
+      const norm = normalizePath(raw);
+      const parts = splitPath(norm);
+      if (parts.length !== 3 || parts[0] !== ".crossink" || parts[1] !== "apps" || !parts[2]) {
+        throw new Error(`Refusing to uninstall invalid app directory "${raw}".`);
+      }
+      return this.fs.removeDir(norm);
+    }
+    const cleanId = sanitizeAppId(raw);
     return this.fs.removeDir(`/.crossink/apps/${cleanId}`);
   }
 
@@ -678,10 +833,15 @@ export class CrossDeckSdStore {
   // --- To-Do List (/.crossink/todos.json) ---
 
   async loadTodos() {
-    const raw = await this.readJson("/.crossink/todos.json", null);
+    const res = await this.readJsonDetailed("/.crossink/todos.json");
+    const raw = res.status === "ok" ? res.value : null;
+    const validDoc = raw !== null && typeof raw === "object" && !Array.isArray(raw);
+    const corrupt = res.status === "corrupt" || (res.status === "ok" && !validDoc);
+    if (res.status === "ok" && !validDoc) {
+      this.corruptFiles.set("/.crossink/todos.json", { reason: "Expected a JSON object", rawText: res.rawText });
+    }
     const items = Array.isArray(raw?.items)
       ? raw.items
-          .slice(0, MAX_TODO_ITEMS)
           .map((o) => ({
             id: sanitizeTodoId(o?.id),
             text: String(o?.text || "").trim().slice(0, 120),
@@ -691,10 +851,16 @@ export class CrossDeckSdStore {
           }))
           .filter((i) => i.text.length > 0)
       : [];
-    return { updatedAt: Number(raw?.updatedAt) || 0, items };
+    return {
+      updatedAt: Number(raw?.updatedAt) || 0,
+      items,
+      corrupt,
+      corruptError: corrupt ? (res.error || "Expected a JSON object") : null,
+    };
   }
 
-  async saveTodos(items) {
+  async saveTodos(items, opts = {}) {
+    await this._assertJsonWritable("/.crossink/todos.json", opts);
     const now = Math.floor(Date.now() / 1000);
     const clean = (items || [])
       .slice(0, MAX_TODO_ITEMS)
@@ -723,10 +889,14 @@ export class CrossDeckSdStore {
   // --- QR Wallet (/.crossink/qr_wallet.json) ---
 
   async loadQrWallet() {
-    const raw = await this.readJson("/.crossink/qr_wallet.json", null);
+    const res = await this.readJsonDetailed("/.crossink/qr_wallet.json");
+    const raw = res.status === "ok" ? res.value : null;
+    if (res.status === "ok" && !Array.isArray(raw)) {
+      this.corruptFiles.set("/.crossink/qr_wallet.json", { reason: "Expected a JSON array", rawText: res.rawText });
+    }
     if (!Array.isArray(raw)) return [];
+    // Never truncate on load: preserve all entries present on the SD card.
     return raw
-      .slice(0, MAX_QR_ITEMS)
       .map((o) => ({
         id: sanitizeQrId(o?.id || o?.label || "qr"),
         label: String(o?.label || o?.id || "Saved QR").slice(0, 40),
@@ -737,9 +907,16 @@ export class CrossDeckSdStore {
       .filter((i) => i.payload.length > 0);
   }
 
-  async saveQrWallet(items) {
+  async saveQrWallet(items, opts = {}) {
+    const existing = await this._assertJsonWritable("/.crossink/qr_wallet.json", opts);
+    if (existing !== null && !Array.isArray(existing)) {
+      if (!opts.forceBackupAndReplace) {
+        throw new CorruptStoreError("/.crossink/qr_wallet.json", "Expected a JSON array");
+      }
+      await this.backupCorruptFile("/.crossink/qr_wallet.json");
+    }
+    const existingCount = Array.isArray(existing) ? existing.length : 0;
     const clean = (items || [])
-      .slice(0, MAX_QR_ITEMS)
       .map((i) => {
         const obj = {
           id: sanitizeQrId(i.id || i.label || "qr"),
@@ -751,6 +928,9 @@ export class CrossDeckSdStore {
         return obj;
       })
       .filter((i) => i.payload.length > 0);
+    if (clean.length > MAX_QR_ITEMS && clean.length > existingCount) {
+      throw new Error(`QR Wallet limit is ${MAX_QR_ITEMS} items (cannot save ${clean.length}).`);
+    }
     clean.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
     await this.fs.ensureDir("/.crossink");
     await this.writeJson("/.crossink/qr_wallet.json", clean, true);
@@ -771,17 +951,50 @@ export class CrossDeckSdStore {
     return entries.filter((e) => e.kind === "file" && !e.name.startsWith("."));
   }
 
-  async uploadFileToFolder(folderPath, fileName, bytes) {
+  async listFolderEntries(folderPath) {
+    const entries = await this.fs.listDir(folderPath);
+    return entries.filter((e) => !e.name.startsWith("."));
+  }
+
+  async uploadFileToFolder(folderPath, fileName, bytes, onProgress = null) {
     const cleanName = sanitizeUploadFilename(fileName);
     const normFolder = normalizePath(folderPath);
     if (normFolder !== "/") await this.fs.ensureDir(normFolder);
     const dst = normFolder === "/" ? `/${cleanName}` : `${normFolder}/${cleanName}`;
-    await this.fs.writeBytes(dst, bytes);
+    await this.fs.writeBytes(dst, bytes, onProgress);
     return { path: dst, name: cleanName, size: bytes.length };
+  }
+
+  async uploadRelativeFileToFolder(folderPath, relativePath, bytes, onProgress = null) {
+    const rawSegs = String(relativePath || "")
+      .replace(/\\/g, "/")
+      .split("/")
+      .filter((s) => s.length > 0 && s !== "." && s !== "..");
+    if (rawSegs.length === 0) {
+      throw new Error("Empty upload filename.");
+    }
+    const cleanSegs = rawSegs.map((seg) => sanitizeUploadFilename(seg));
+    const normFolder = normalizePath(folderPath);
+    const dirSegs = cleanSegs.slice(0, -1);
+    const targetDir =
+      dirSegs.length === 0
+        ? normFolder
+        : normFolder === "/"
+          ? `/${dirSegs.join("/")}`
+          : `${normFolder}/${dirSegs.join("/")}`;
+    if (targetDir !== "/") await this.fs.ensureDir(targetDir);
+    const fileName = cleanSegs[cleanSegs.length - 1];
+    const dst = targetDir === "/" ? `/${fileName}` : `${targetDir}/${fileName}`;
+    await this.fs.writeBytes(dst, bytes, onProgress);
+    return { path: dst, name: cleanSegs.join("/"), size: bytes.length };
   }
 
   async deleteFile(path) {
     return this.fs.removeFile(path);
+  }
+
+  async deleteDir(path) {
+    return this.fs.removeDir(path);
   }
 
   // --- Summary ---
@@ -793,7 +1006,7 @@ export class CrossDeckSdStore {
       this.loadTodos(),
       this.loadQrWallet(),
       this.listAnkiDecks(),
-      this.listFolderFiles("/Books"),
+      this.listFolderEntries("/Books"),
       this.listFolderFiles("/quotes"),
       this.fs.exists("/.crossink/app/index.html"),
     ]);
@@ -802,6 +1015,8 @@ export class CrossDeckSdStore {
     return {
       name: this.fs.name,
       isDemo: Boolean(this.fs.isDemo),
+      isUsbSerial: Boolean(this.fs.isUsbSerial),
+      deviceInfo: this.fs.deviceInfo || null,
       hasSettings: settingsInfo.exists,
       buttonLayoutLabel: presetObj ? presetObj.label.replace(/\s*\([^)]*\)/, "") : "Custom",
       wasmAppCount: wasmApps.length,
@@ -816,107 +1031,289 @@ export class CrossDeckSdStore {
     };
   }
 
-  // --- Portable SD Data Backup & Restore ---
+  // --- Portable SD Data Backup & Restore (v2, backward-compatible with v1) ---
 
-  async exportBackup({ includeCredentials = false } = {}) {
-    const files = {};
-    const paths = [...CORE_JSON_BACKUP_PATHS, ...(includeCredentials ? CREDENTIAL_BACKUP_PATHS : [])];
-    for (const p of paths) {
-      const text = await this.fs.readText(p);
+  async _walkFiles(dirPath, { maxDepth = 6, maxFiles = 1000, skipDirs = null, out = [] } = {}) {
+    if (maxDepth < 0 || out.length >= maxFiles) return out;
+    const entries = await this.fs.listDir(dirPath);
+    for (const e of entries) {
+      if (out.length >= maxFiles) break;
+      if (e.kind === "directory" || e.kind === "dir") {
+        if (skipDirs && skipDirs.has(e.path)) continue;
+        await this._walkFiles(e.path, { maxDepth: maxDepth - 1, maxFiles, skipDirs, out });
+      } else if (e.kind === "file") {
+        out.push(e);
+      }
+    }
+    return out;
+  }
+
+  async _addFileToBackup(files, path) {
+    const norm = normalizePath(path);
+    if (files[norm]) return;
+    if (isLikelyTextBackupPath(norm)) {
+      const text = await this.fs.readText(norm);
       if (text !== null) {
-        files[p] = { encoding: "utf8", data: text };
+        files[norm] = { encoding: "utf8", data: text };
+      }
+      return;
+    }
+    const bytes = await this.fs.readBytes(norm);
+    if (bytes !== null) {
+      files[norm] = { encoding: "base64", data: bytesToBase64(bytes) };
+    }
+  }
+
+  async exportBackup({
+    includeCore = true,
+    includeReadingHistory = true,
+    includeProgress = true,
+    includeWasmApps = true,
+    includePlugins = true,
+    includeCredentials = false,
+  } = {}) {
+    const files = {};
+
+    if (includeCore) {
+      for (const p of CORE_JSON_BACKUP_PATHS) {
+        await this._addFileToBackup(files, p);
+      }
+      const ankiEntries = await this.fs.listDir("/.crossink/anki");
+      for (const e of ankiEntries) {
+        if (e.kind === "file" && (e.name.endsWith(".jsonl") || e.name.endsWith(".json"))) {
+          await this._addFileToBackup(files, e.path);
+        }
       }
     }
 
-    // Include Anki deck JSONL & review log files under /.crossink/anki/
-    const ankiEntries = await this.fs.listDir("/.crossink/anki");
-    for (const e of ankiEntries) {
-      if (e.kind === "file" && (e.name.endsWith(".jsonl") || e.name.endsWith(".json")) && !files[e.path]) {
-        const text = await this.fs.readText(e.path);
-        if (text !== null) files[e.path] = { encoding: "utf8", data: text };
+    if (includeReadingHistory) {
+      for (const p of READING_HISTORY_EXACT_PATHS) {
+        await this._addFileToBackup(files, p);
+      }
+      for (const dir of ["/.crosspoint/bookmarks", "/.crosspoint/clippings"]) {
+        const entries = await this._walkFiles(dir, { maxDepth: 4, maxFiles: 500 });
+        for (const e of entries) {
+          if (e.name.endsWith(".tmp") || e.name.endsWith(".bak")) continue;
+          await this._addFileToBackup(files, e.path);
+        }
+      }
+    }
+
+    if (includeProgress) {
+      // Per-book progress.bin files under /.crosspoint/{epub,xtc,txt,fb2}_*
+      const cpEntries = await this.fs.listDir("/.crosspoint");
+      for (const e of cpEntries) {
+        if ((e.kind === "directory" || e.kind === "dir") && /^(?:epub|xtc|txt|fb2)_/.test(e.name)) {
+          await this._addFileToBackup(files, `${e.path}/progress.bin`);
+        }
+      }
+      // Per-book *.meta.json sidecars across user library folders
+      const skipDirs = new Set(["/.crosspoint", "/.crossink", "/plugins", "/.plugins", "/.Trashes", "/System Volume Information"]);
+      const userFiles = await this._walkFiles("/", { maxDepth: 5, maxFiles: 1500, skipDirs });
+      for (const e of userFiles) {
+        if (e.name.toLowerCase().endsWith(".meta.json")) {
+          await this._addFileToBackup(files, e.path);
+        }
+      }
+    }
+
+    if (includePlugins) {
+      for (const root of PLUGIN_ROOT_DIRS) {
+        const pluginFiles = await this._walkFiles(root, { maxDepth: 6, maxFiles: 500 });
+        for (const e of pluginFiles) {
+          if (e.name.endsWith(".tmp") || e.name.endsWith(".bak")) continue;
+          if (!includeCredentials && isPluginCredentialPath(e.path)) continue;
+          await this._addFileToBackup(files, e.path);
+        }
+      }
+    }
+
+    if (includeCredentials) {
+      for (const p of CREDENTIAL_BACKUP_PATHS) {
+        await this._addFileToBackup(files, p);
       }
     }
 
     // Include all installed WASM apps (app.json, .wasm binary, and data/* KV files)
-    const apps = await this.listWasmApps();
     const wasmAppsBackup = [];
-    for (const app of apps) {
-      const manifestText = await this.fs.readText(`${app.dirPath}/app.json`);
-      const wasmBytes = await this.fs.readBytes(app.wasmPath);
-      if (!manifestText || !wasmBytes) continue;
-      const kvList = await this.listAppKv(app.id, app.dirPath);
-      const kv = {};
-      for (const item of kvList) {
-        const bytes = await this.fs.readBytes(item.path);
-        if (bytes) kv[item.key] = bytesToBase64(bytes);
+    if (includeWasmApps) {
+      const apps = await this.listWasmApps();
+      for (const app of apps) {
+        const manifestText = await this.fs.readText(`${app.dirPath}/app.json`);
+        const wasmBytes = await this.fs.readBytes(app.wasmPath);
+        if (!manifestText || !wasmBytes) continue;
+        const kvList = await this.listAppKv(app.id, app.dirPath);
+        const kv = {};
+        for (const item of kvList) {
+          const bytes = await this.fs.readBytes(item.path);
+          if (bytes) kv[item.key] = bytesToBase64(bytes);
+        }
+        wasmAppsBackup.push({
+          id: app.id,
+          entry: app.entry,
+          manifestJson: manifestText,
+          wasmBase64: bytesToBase64(wasmBytes),
+          kv,
+        });
       }
-      wasmAppsBackup.push({
-        id: app.id,
-        entry: app.entry,
-        manifestJson: manifestText,
-        wasmBase64: bytesToBase64(wasmBytes),
-        kv,
-      });
     }
 
     return {
-      format: BACKUP_FORMAT,
+      format: BACKUP_FORMAT_V2,
       exportedAt: new Date().toISOString(),
       includeCredentials: Boolean(includeCredentials),
+      options: {
+        includeCore: Boolean(includeCore),
+        includeReadingHistory: Boolean(includeReadingHistory),
+        includeProgress: Boolean(includeProgress),
+        includeWasmApps: Boolean(includeWasmApps),
+        includePlugins: Boolean(includePlugins),
+        includeCredentials: Boolean(includeCredentials),
+      },
       files,
       wasmApps: wasmAppsBackup,
     };
   }
 
   inspectBackup(backupObj) {
-    if (!backupObj || backupObj.format !== BACKUP_FORMAT) {
-      throw new Error("Unsupported backup file format (expected crossdeck-sd-backup-v1).");
+    if (!backupObj || typeof backupObj !== "object" || !SUPPORTED_BACKUP_FORMATS.has(backupObj.format)) {
+      throw new Error(
+        `Unsupported backup file format (expected ${BACKUP_FORMAT_V2} or ${BACKUP_FORMAT_V1}).`
+      );
     }
-    const filePaths = Object.keys(backupObj.files || {});
+    if (backupObj.files !== undefined && (backupObj.files === null || typeof backupObj.files !== "object" || Array.isArray(backupObj.files))) {
+      throw new Error("Invalid backup: files must be an object.");
+    }
+    if (backupObj.wasmApps !== undefined && !Array.isArray(backupObj.wasmApps)) {
+      throw new Error("Invalid backup: wasmApps must be an array.");
+    }
+    const rawFiles = backupObj.files || {};
+    const validatedFiles = [];
+    const categories = {
+      core: 0,
+      bookmarks: 0,
+      clippings: 0,
+      readingSessions: 0,
+      progress: 0,
+      sidecars: 0,
+      plugins: 0,
+      credentials: 0,
+    };
+    for (const [rawPath, entry] of Object.entries(rawFiles)) {
+      const norm = normalizePath(rawPath);
+      const category = classifyBackupFilePath(norm);
+      if (!category) {
+        throw new Error(`Refusing to restore unsafe path "${rawPath}" (not in CrossDeck backup allow-list).`);
+      }
+      if (!entry || typeof entry !== "object") {
+        throw new Error(`Invalid backup entry for "${norm}".`);
+      }
+      const enc = entry.encoding || "utf8";
+      if (enc !== "utf8" && enc !== "base64") {
+        throw new Error(`Unsupported encoding "${enc}" for "${norm}".`);
+      }
+      if (typeof entry.data !== "string") {
+        throw new Error(`Invalid backup data for "${norm}" (expected string).`);
+      }
+      const decodedBytes = enc === "base64" ? base64ToBytes(entry.data) : null;
+      validatedFiles.push({ path: norm, encoding: enc, data: entry.data, bytes: decodedBytes, category });
+      categories[category]++;
+    }
+
     const apps = Array.isArray(backupObj.wasmApps) ? backupObj.wasmApps : [];
-    const kvCount = apps.reduce((sum, a) => sum + Object.keys(a.kv || {}).length, 0);
+    const validatedApps = [];
+    let kvCount = 0;
+    for (const app of apps) {
+      if (!app || typeof app !== "object") {
+        throw new Error("Invalid backup: malformed WASM app entry.");
+      }
+      const cleanId = sanitizeAppId(app.id);
+      if (BUILTIN_APP_IDS.has(cleanId)) {
+        throw new Error(`Invalid backup: WASM app ID "${cleanId}" is reserved.`);
+      }
+      let manifest;
+      try {
+        manifest = JSON.parse(app.manifestJson);
+      } catch (err) {
+        throw new Error(`Invalid backup: corrupt manifest for app "${cleanId}": ${err?.message || err}`);
+      }
+      if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) {
+        throw new Error(`Invalid backup: manifest for app "${cleanId}" must be a JSON object.`);
+      }
+      const entry = manifest.entry ? String(manifest.entry) : "app.wasm";
+      if (!isSafeRelativeFile(entry)) {
+        throw new Error(`Invalid backup: unsafe entry "${entry}" for app "${cleanId}".`);
+      }
+      if (typeof app.wasmBase64 !== "string") {
+        throw new Error(`Invalid backup: missing WASM payload for app "${cleanId}".`);
+      }
+      const wasmBytes = base64ToBytes(app.wasmBase64);
+      const check = validateWasmBinary(wasmBytes);
+      if (!check.ok) {
+        throw new Error(`Invalid backup: WASM binary for "${cleanId}" failed validation: ${check.error}`);
+      }
+      const kvEntries = [];
+      for (const [k, b64] of Object.entries(app.kv || {})) {
+        if (typeof b64 !== "string") {
+          throw new Error(`Invalid backup: KV "${k}" for "${cleanId}" must be base64 string.`);
+        }
+        const bytes = base64ToBytes(b64);
+        if (bytes.length > WASM_MAX_KV_BYTES) {
+          throw new Error(`Invalid backup: KV "${k}" for "${cleanId}" exceeds ${WASM_MAX_KV_BYTES} bytes.`);
+        }
+        kvEntries.push({ key: sanitizeKvKey(k), bytes });
+        kvCount++;
+      }
+      validatedApps.push({ id: cleanId, manifest, wasmBytes, kvEntries });
+    }
+
     return {
+      format: backupObj.format,
       exportedAt: backupObj.exportedAt || "Unknown",
-      fileCount: filePaths.length,
-      wasmAppCount: apps.length,
+      fileCount: validatedFiles.length,
+      wasmAppCount: validatedApps.length,
       kvCount,
-      includesCredentials: Boolean(backupObj.includeCredentials),
-      filePaths,
+      categories,
+      includesCredentials: Boolean(backupObj.includeCredentials) || categories.credentials > 0,
+      filePaths: validatedFiles.map((f) => f.path),
+      _validatedFiles: validatedFiles,
+      _validatedApps: validatedApps,
     };
   }
 
   async restoreBackup(backupObj) {
-    this.inspectBackup(backupObj);
+    // Validate the entire backup before performing a single write.
+    const plan = this.inspectBackup(backupObj);
     let restoredFiles = 0;
     let restoredApps = 0;
     let restoredKv = 0;
 
-    for (const [rawPath, entry] of Object.entries(backupObj.files || {})) {
-      const norm = normalizePath(rawPath);
-      if (!norm.startsWith("/.crosspoint/") && !norm.startsWith("/.crossink/")) {
-        throw new Error(`Refusing to restore unsafe path "${rawPath}" outside /.crosspoint or /.crossink.`);
-      }
-      if (entry?.encoding === "base64") {
-        await this.fs.writeBytes(norm, base64ToBytes(entry.data));
+    for (const file of plan._validatedFiles) {
+      if (file.encoding === "base64") {
+        await this.fs.writeBytes(file.path, file.bytes);
       } else {
-        await this.fs.writeText(norm, String(entry?.data ?? ""));
+        await this.fs.writeText(file.path, file.data);
       }
+      this.corruptFiles.delete(file.path);
       restoredFiles++;
     }
 
-    for (const app of backupObj.wasmApps || []) {
-      const cleanId = sanitizeAppId(app.id);
-      const manifest = JSON.parse(app.manifestJson);
-      const wasmBytes = base64ToBytes(app.wasmBase64);
-      await this.installWasmApp({ id: cleanId, manifest, wasmBytes });
+    for (const app of plan._validatedApps) {
+      await this.installWasmApp({ id: app.id, manifest: app.manifest, wasmBytes: app.wasmBytes });
       restoredApps++;
-      for (const [k, b64] of Object.entries(app.kv || {})) {
-        await this.writeAppKv(cleanId, k, base64ToBytes(b64));
+      for (const kv of app.kvEntries) {
+        await this.writeAppKv(app.id, kv.key, kv.bytes);
         restoredKv++;
       }
     }
 
-    return { restoredFiles, restoredApps, restoredKv };
+    return {
+      format: plan.format,
+      restoredFiles,
+      restoredApps,
+      restoredKv,
+      categories: plan.categories,
+    };
   }
 }
 

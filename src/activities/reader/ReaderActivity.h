@@ -8,6 +8,7 @@
 #include "EndOfBookOptions.h"
 #include "ReaderSession.h"
 #include "activities/Activity.h"
+#include "components/OptionPopup.h"
 
 class ReaderActivity : public Activity {
   friend class ActivityManager;  // turns pages for a Bluetooth remote (ActivityManager::remoteTurn)
@@ -19,6 +20,8 @@ class ReaderActivity : public Activity {
 
   std::unique_ptr<EndOfBookOptions> endOfBookOptions;
   std::atomic<bool> endOfBookOptionsReady{false};
+  OptionPopup loadFailurePopup;
+  bool loadFailed = false;
   ReaderSession readerSession;
   std::atomic<bool> pageRendered{false};
   bool bookRemembered = false;
@@ -30,8 +33,10 @@ class ReaderActivity : public Activity {
 
   virtual bool loadBook() = 0;
   // Called when loadBook() failed. Return true to keep the activity alive
-  // (e.g. showing a dialog); false finishes it (the default).
+  // (e.g. showing a dialog); false shows a generic "Cannot open file" dialog.
   virtual bool handleLoadFailure() { return false; }
+  void showLoadFailureMessage(const char* message);
+  bool handleLoadFailureLoop();
   virtual std::string getBookTitle() const = 0;
   virtual std::string getBookAuthor() const { return ""; }
   virtual std::string getBookThumbBmpPath() const { return ""; }
@@ -48,16 +53,28 @@ class ReaderActivity : public Activity {
   virtual int getProgressBasisPoints() const { return getProgressPercent() * 100; }
 
   virtual bool handleFormatInput() { return false; }
+  // When true, swaps physical Prev/Next page-turn buttons (used for RTL manga zoomed navigation
+  // where pressing Left advances forward right-to-left across panels).
+  virtual bool reversePageTurnButtons() const { return false; }
   virtual bool pageTurn(bool isForward) = 0;
   virtual bool skipPages(int amount) { return pageTurn(amount > 0); }
   // A Bluetooth remote asks for the reader menu (true) or a new clipping (false).
   virtual bool remoteShortcut(bool /*readerMenu*/) { return false; }
   virtual bool isAtEndOfBook() const = 0;
-  virtual void onReturnFromEndOfBook() {}
+  // Returns true when there is a real page to return to; false leaves the reader.
+  virtual bool onReturnFromEndOfBook() { return false; }
 
   virtual void renderBook() = 0;
   virtual void applyInitialOrientation();
   virtual void onEndOfBookRendered() {}
+  // Chapter-mode end screen (EndOfBookOptions::chapterMode()): fills its reading summary
+  // on the render task, before it draws. False shows no summary.
+  virtual bool prepareChapterEndStats(chapterend::Stats& /*out*/) { return false; }
+  // The book ended with page turns reversed (manga zoom reads right to left), so the
+  // chapter-end screen continues on the side button that was turning pages forward.
+  virtual bool endedWithReversedTurns() const { return false; }
+  // The end screen is about to open path, straight from this book.
+  virtual void onOpenFromEndOfBook(const std::string& /*path*/) {}
 
   bool handleBackNavigation();
   /** True while the end-of-book suggestion menu is on screen and owning input. */

@@ -15,10 +15,10 @@ constexpr TimezoneInfo TABLE[] = {
     {"Midway", "SST11", -44},
     {"Honolulu", "HST10", -40},
     {"Anchorage", "AKST9AKDT,M3.2.0,M11.1.0", -36},
-    {"Los Angeles / Vancouver", "PST8PDT,M3.2.0,M11.1.0", -32},
-    {"Denver / Edmonton", "MST7MDT,M3.2.0,M11.1.0", -28},
+    {"Los Angeles", "PST8PDT,M3.2.0,M11.1.0", -32},
+    {"Denver", "MST7MDT,M3.2.0,M11.1.0", -28},
     {"Phoenix", "MST7", -28},
-    {"Chicago / Winnipeg", "CST6CDT,M3.2.0,M11.1.0", -24},
+    {"Chicago", "CST6CDT,M3.2.0,M11.1.0", -24},
     {"Mexico City", "CST6", -24},
     {"New York / Toronto", "EST5EDT,M3.2.0,M11.1.0", -20},
     {"Bogota / Lima", "COT5", -20},
@@ -42,10 +42,10 @@ constexpr TimezoneInfo TABLE[] = {
     {"Tehran", "IRST-3:30", 14},
     {"Dubai / Tbilisi", "GST-4", 16},
     {"Kabul", "AFT-4:30", 18},
-    {"Karachi / Tashkent", "PKT-5", 20},
+    {"Karachi / Tashkent / Almaty", "PKT-5", 20},
     {"India / Colombo", "IST-5:30", 22},
     {"Kathmandu", "NPT-5:45", 23},
-    {"Dhaka / Almaty", "BST-6", 24},
+    {"Dhaka", "BST-6", 24},
     {"Yangon", "MMT-6:30", 26},
     {"Bangkok / Jakarta / Hanoi", "ICT-7", 28},
     {"China / Hong Kong / Taipei", "CST-8", 32},
@@ -118,6 +118,11 @@ constexpr TimezoneInfo TABLE[] = {
     {"UTC+13:00", "UTC-13", 52},
     {"UTC+13:30", "UTC-13:30", 54},
     {"UTC+14:00", "UTC-14", 56},
+    // Appended named zones (keep indices above stable; see header).
+    // BC, Alberta and Manitoba stay on year-round DST starting late 2026.
+    {"Vancouver", "MST7", -28},
+    {"Edmonton", "CST6", -24},
+    {"Winnipeg", "EST5", -20},
 };
 constexpr size_t TABLE_COUNT = sizeof(TABLE) / sizeof(TABLE[0]);
 constexpr uint8_t UTC_INDEX = 17;

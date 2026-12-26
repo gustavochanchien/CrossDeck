@@ -46,6 +46,12 @@ class Xtc {
   bool clearCache() const;
 
   /**
+   * Clear cached cover and thumbnail BMPs while preserving reading progress.
+   * @return true if cache directory did not exist or cover files were cleaned
+   */
+  bool clearCoverCache() const;
+
+  /**
    * Setup cache directory
    */
   void setupCacheDir() const;
@@ -81,6 +87,11 @@ class Xtc {
    * @return Number of bytes read
    */
   size_t loadPage(uint32_t pageIndex, uint8_t* buffer, size_t bufferSize) const;
+
+  // Row-streaming access for 1-bit high-resolution XTG pages (zero full-page RAM allocation).
+  bool openPageStream(uint32_t pageIndex, uint64_t& outPixelDataOffset, uint16_t& outWidth, uint16_t& outHeight) const;
+  size_t readPageStreamAt(uint64_t fileOffset, uint8_t* dst, size_t len) const;
+  void closePageStream() const;
 
   // Progress calculation
   uint8_t calculateProgress(uint32_t currentPage) const;

@@ -18,11 +18,12 @@ struct IdleWaitInput {
   uint32_t earlyIdleCapMs = 250;      // cap during early idle window
   uint32_t steadyBackstopMs = 500;    // steady-state backstop for USB / battery / timer checks
   bool hasPolledTouch = false;        // capacitive touch builds without IRQ wake keep 50 ms cap
+  bool hasPolledSensor = false;       // active IMU / loop-polled sensor keeps 50 ms (20 Hz) cap
 };
 
 inline uint32_t computeIdleWaitMs(const IdleWaitInput& in) {
   const uint32_t floorMs = std::max<uint32_t>(1, in.minPollDelayMs);
-  uint32_t capMs = in.hasPolledTouch
+  uint32_t capMs = (in.hasPolledTouch || in.hasPolledSensor)
                        ? 50u
                        : (in.idleElapsedMs < in.earlyIdleWindowMs ? in.earlyIdleCapMs : in.steadyBackstopMs);
   if (capMs < floorMs) capMs = floorMs;

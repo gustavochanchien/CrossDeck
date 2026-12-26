@@ -779,7 +779,8 @@ bool WebpToBmpConverter::probeDimensions(HalFile& webpFile, int& outWidth, int& 
 
 bool WebpToBmpConverter::webpFileToBmpStreamInternal(HalFile& webpFile, Print& bmpOut, int targetWidth,
                                                      int targetHeight, bool oneBit, bool crop,
-                                                     bool originalThresholds) {
+                                                     bool originalThresholds, bool mangaMode,
+                                                     bool (*shouldCancel)(void*), void* cancelCtx) {
   Vp8ContainerInfo info;
   if (!parseWebpContainer(webpFile, info)) return false;
 
@@ -798,11 +799,12 @@ bool WebpToBmpConverter::webpFileToBmpStreamInternal(HalFile& webpFile, Print& b
   }
   if (!parseVp8FrameHeader(webpFile, info, *st)) return false;
 
+  const BmpProcessMode processMode = (oneBit && mangaMode) ? BmpProcessMode::MangaSharp : BmpProcessMode::Standard;
   BmpStreamWriter output;
-  if (!output.begin(bmpOut, outWidth, outHeight, oneBit, originalThresholds)) return false;
+  if (!output.begin(bmpOut, outWidth, outHeight, oneBit, originalThresholds, processMode)) return false;
 
   GrayRowScaler scaler;
-  if (!scaler.begin(info.width, info.height, output)) return false;
+  if (!scaler.begin(info.width, info.height, output, processMode)) return false;
 
   const int mbW = (info.width + 15) >> 4;
   const int mbH = (info.height + 15) >> 4;
@@ -829,6 +831,10 @@ bool WebpToBmpConverter::webpFileToBmpStreamInternal(HalFile& webpFile, Print& b
   memset(aboveNzV.get(), 0, static_cast<size_t>(mbW) * 2);
 
   for (int mbY = 0; mbY < mbH; ++mbY) {
+    if (shouldCancel && shouldCancel(cancelCtx)) {
+      LOG_DBG("WEBP", "Cancelled WebP decode at macroblock row %d/%d", mbY, mbH);
+      return false;
+    }
     Vp8BoolDecoder& tok = st->tokenParts[mbY & (st->numTokenParts - 1)];
 
     uint8_t leftBModes[4] = {vp8::B_DC_PRED, vp8::B_DC_PRED, vp8::B_DC_PRED, vp8::B_DC_PRED};
@@ -1045,6 +1051,8 @@ bool WebpToBmpConverter::webpFileToBmpStream(HalFile& webpFile, Print& bmpOut, b
 }
 
 bool WebpToBmpConverter::webpFileTo1BitBmpStreamWithSize(HalFile& webpFile, Print& bmpOut, int targetMaxWidth,
-                                                         int targetMaxHeight, bool crop) {
-  return webpFileToBmpStreamInternal(webpFile, bmpOut, targetMaxWidth, targetMaxHeight, true, crop, false);
+                                                         int targetMaxHeight, bool crop, bool mangaMode,
+                                                         bool (*shouldCancel)(void*), void* cancelCtx) {
+  return webpFileToBmpStreamInternal(webpFile, bmpOut, targetMaxWidth, targetMaxHeight, true, crop, false, mangaMode,
+                                     shouldCancel, cancelCtx);
 }

@@ -11,7 +11,9 @@ void WifiCredentialStore::toJson(JsonDocument& doc) const {
   doc["lastConnectedSsid"] = lastConnectedSsid;
 
   JsonArray arr = doc["credentials"].to<JsonArray>();
+  size_t emitted = 0;
   for (const auto& cred : credentials) {
+    if (emitted >= MAX_NETWORKS) break;
     JsonObject obj = arr.add<JsonObject>();
     obj["ssid"] = cred.ssid;
     obj["password_obf"] = obfuscation::obfuscateToBase64(cred.password);
@@ -20,6 +22,16 @@ void WifiCredentialStore::toJson(JsonDocument& doc) const {
     // instead of silently trying a different password.
     obj["password_len"] = cred.password.size();
     obj["password_crc32"] = credential_integrity::crc32(cred.password);
+    ++emitted;
+  }
+  for (const auto& fc : foreignCredentials) {
+    if (emitted >= MAX_NETWORKS) break;
+    JsonObject obj = arr.add<JsonObject>();
+    obj["ssid"] = fc.ssid;
+    obj["password_obf"] = fc.passwordObf;
+    if (fc.hasPasswordLen) obj["password_len"] = fc.passwordLen;
+    if (fc.hasPasswordCrc32) obj["password_crc32"] = fc.passwordCrc32;
+    ++emitted;
   }
 }
 
@@ -30,14 +42,16 @@ bool WifiCredentialStore::fromJson(JsonVariantConst doc) {
   // Tolerate a missing/invalid 'credentials' key (treat as empty list); only
   // a JSON parse error is fatal. A null JsonArray iterates zero times.
   credentials.clear();
+  foreignCredentials.clear();
   JsonArrayConst arr = doc["credentials"].as<JsonArrayConst>();
   credentials.reserve(std::min(arr.size(), MAX_NETWORKS));
   bool needsResave = false;
 
   for (JsonObjectConst obj : arr) {
-    if (credentials.size() >= MAX_NETWORKS) break;
+    if (credentials.size() + foreignCredentials.size() >= MAX_NETWORKS) break;
     WifiCredential cred;
     cred.ssid = obj["ssid"] | "";
+    const char* rawObf = obj["password_obf"] | "";
 
     const JsonVariantConst passwordLength = obj["password_len"];
     const bool hasPasswordLength = !passwordLength.isNull();
@@ -65,11 +79,13 @@ bool WifiCredentialStore::fromJson(JsonVariantConst doc) {
     }
 
     bool integrityValid = true;
+    bool crcMismatch = false;
     if (hasPasswordLength) {
       if (cred.password.size() != expectedLength) {
-        LOG_ERR("WCS", "Discarding corrupted password for %s (expected %zu bytes, decoded %zu)", cred.ssid.c_str(),
+        LOG_ERR("WCS", "Password length mismatch for %s (expected %zu bytes, decoded %zu)", cred.ssid.c_str(),
                 expectedLength, cred.password.size());
         integrityValid = false;
+        crcMismatch = true;
       }
     } else {
       // Upgrade existing JSON after it has loaded successfully.
@@ -77,11 +93,14 @@ bool WifiCredentialStore::fromJson(JsonVariantConst doc) {
     }
 
     const JsonVariantConst checksum = obj["password_crc32"];
-    if (checksum.is<uint32_t>()) {
-      const uint32_t expectedCrc32 = checksum.as<uint32_t>();
+    const bool hasChecksum = checksum.is<uint32_t>();
+    uint32_t expectedCrc32 = 0;
+    if (hasChecksum) {
+      expectedCrc32 = checksum.as<uint32_t>();
       if (credential_integrity::crc32(cred.password) != expectedCrc32) {
-        LOG_ERR("WCS", "Discarding corrupted password for %s (checksum mismatch)", cred.ssid.c_str());
+        LOG_ERR("WCS", "Password checksum mismatch for %s (may belong to another device)", cred.ssid.c_str());
         integrityValid = false;
+        crcMismatch = true;
       }
     } else if (checksum.isNull()) {
       // password_crc32 was added after password_len; accept and upgrade files
@@ -93,13 +112,27 @@ bool WifiCredentialStore::fromJson(JsonVariantConst doc) {
     }
 
     if (!integrityValid) {
-      needsResave = true;
+      // Preserve credentials obfuscated by another device untouched on disk so moving
+      // an SD card between devices does not erase the original device's networks.
+      if (crcMismatch && !cred.ssid.empty() && rawObf[0] != '\0') {
+        ForeignCredential fc;
+        fc.ssid = cred.ssid;
+        fc.passwordObf = rawObf;
+        fc.hasPasswordLen = hasPasswordLength;
+        fc.passwordLen = expectedLength;
+        fc.hasPasswordCrc32 = hasChecksum;
+        fc.passwordCrc32 = expectedCrc32;
+        foreignCredentials.push_back(std::move(fc));
+      } else {
+        needsResave = true;
+      }
       continue;
     }
     credentials.push_back(cred);
   }
 
-  LOG_DBG("WCS", "Loaded %zu WiFi credentials from file", credentials.size());
+  LOG_DBG("WCS", "Loaded %zu WiFi credentials (%zu preserved from other device)", credentials.size(),
+          foreignCredentials.size());
 
   if (needsResave) {
     LOG_DBG("WCS", "Resaving JSON with obfuscated passwords");
@@ -112,6 +145,9 @@ bool WifiCredentialStore::fromJson(JsonVariantConst doc) {
 bool WifiCredentialStore::addCredential(const std::string& ssid, const std::string& password) {
   {
     std::lock_guard<std::mutex> lock(credentialMutex);
+    foreignCredentials.erase(std::remove_if(foreignCredentials.begin(), foreignCredentials.end(),
+                                            [&ssid](const ForeignCredential& fc) { return fc.ssid == ssid; }),
+                             foreignCredentials.end());
 
     // Check if this SSID already exists and update it
     const auto cred = find_if(credentials.begin(), credentials.end(),
@@ -137,12 +173,19 @@ bool WifiCredentialStore::addCredential(const std::string& ssid, const std::stri
 bool WifiCredentialStore::removeCredential(const std::string& ssid) {
   {
     std::lock_guard<std::mutex> lock(credentialMutex);
+    const size_t foreignBefore = foreignCredentials.size();
+    foreignCredentials.erase(std::remove_if(foreignCredentials.begin(), foreignCredentials.end(),
+                                            [&ssid](const ForeignCredential& fc) { return fc.ssid == ssid; }),
+                             foreignCredentials.end());
+    const bool removedForeign = foreignCredentials.size() != foreignBefore;
     const auto cred = find_if(credentials.begin(), credentials.end(),
                               [&ssid](const WifiCredential& cred) { return cred.ssid == ssid; });
-    if (cred == credentials.end()) {
+    if (cred == credentials.end() && !removedForeign) {
       return false;  // Not found
     }
-    credentials.erase(cred);
+    if (cred != credentials.end()) {
+      credentials.erase(cred);
+    }
     LOG_DBG("WCS", "Removed credentials for: %s", ssid.c_str());
     if (ssid == lastConnectedSsid) lastConnectedSsid.clear();
   }

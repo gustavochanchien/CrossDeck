@@ -25,6 +25,7 @@
 #include "components/icons/settings2.h"
 #include "components/icons/transfer.h"
 #include "components/icons/wifi.h"
+#include "components/AppsGlyph.h"
 #include "fontIds.h"
 
 // Internal constants
@@ -66,7 +67,7 @@ const uint8_t* iconForName(UIIcon icon) {
 }  // namespace
 
 void LyraTheme::fillBatteryIcon(const GfxRenderer& renderer, Rect rect, uint16_t percentage) const {
-  const bool charging = gpio.isUsbConnected();
+  const bool charging = gpio.isUsbConnectedCached();
 
   if (charging) {
     // Solid fill when charging so lightning bolt is visible
@@ -117,7 +118,6 @@ void LyraTheme::drawButtonHints(GfxRenderer& renderer, const char* btn1, const c
 
   const int pageHeight = renderer.getScreenHeight();
   constexpr int buttonWidth = 80;
-  constexpr int smallButtonHeight = 15;
   constexpr int buttonHeight = LyraMetrics::values.buttonHintsHeight;
   constexpr int buttonY = LyraMetrics::values.buttonHintsHeight;  // Distance from bottom
   // Keyed to the portrait panel width: the 528-wide X3 gets more spacing than
@@ -129,22 +129,15 @@ void LyraTheme::drawButtonHints(GfxRenderer& renderer, const char* btn1, const c
   const bool grayscale = renderer.getRenderMode() != GfxRenderer::BW && !renderer.grayPlanesAreAbsolute();
 
   for (int i = 0; i < 4; i++) {
-    const int x = buttonPositions[i];
+    // Only draw a pill when the slot has an active label; empty slots stay clear.
     if (labels[i] != nullptr && labels[i][0] != '\0') {
-      // Draw the filled background and border for a FULL-sized button
+      const int x = buttonPositions[i];
       renderer.fillRoundedRect(x, pageHeight - buttonY, buttonWidth, buttonHeight, cornerRadius,
                                grayscale ? Color::Black : Color::White);
       if (grayscale) continue;
       renderer.drawRoundedRect(x, pageHeight - buttonY, buttonWidth, buttonHeight, 1, cornerRadius, true, true, false,
                                false, true);
       drawHintLabel(renderer, SMALL_FONT_ID, labels[i], x, buttonWidth, pageHeight - buttonY, buttonHeight);
-    } else {
-      // Draw the filled background and border for a SMALL-sized button
-      renderer.fillRoundedRect(x, pageHeight - smallButtonHeight, buttonWidth, smallButtonHeight, cornerRadius,
-                               grayscale ? Color::Black : Color::White);
-      if (grayscale) continue;
-      renderer.drawRoundedRect(x, pageHeight - smallButtonHeight, buttonWidth, smallButtonHeight, 1, cornerRadius, true,
-                               true, false, false, true);
     }
   }
 
@@ -157,71 +150,68 @@ void LyraTheme::drawSideButtonHints(const GfxRenderer& renderer, const char* top
   }
 
   const int screenWidth = renderer.getScreenWidth();
+  int viTop = 0, viRight = 0, viBottom = 0, viLeft = 0;
+  renderer.getOrientedViewableTRBL(&viTop, &viRight, &viBottom, &viLeft);
   constexpr int buttonWidth = LyraMetrics::values.sideButtonHintsWidth;  // Width on screen (height when rotated)
   constexpr int buttonHeight = 78;                                       // Height on screen (width when rotated)
-  constexpr int buttonMargin = 0;
+
+  auto drawRotatedOrGlyphLabel = [&](const int boxX, const int boxY, const char* label) {
+    const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
+    const int rawWidth = renderer.getTextWidth(SMALL_FONT_ID, label);
+    if (label[1] == '\0' && rawWidth <= buttonWidth - 2) {
+      // Draw single-character directional glyphs ("<", ">", "^", "v") upright
+      // so left/right arrows point horizontally instead of rotating 90 deg.
+      const int tx = boxX + (buttonWidth - rawWidth) / 2;
+      const int ty = boxY + (buttonHeight - textHeight) / 2;
+      renderer.drawText(SMALL_FONT_ID, tx, ty, label);
+      return;
+    }
+    const std::string fitted = renderer.truncatedText(SMALL_FONT_ID, label, buttonHeight - 8);
+    const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, fitted.c_str());
+    const int textX = boxX + std::max(0, (buttonWidth - textHeight) / 2);
+    renderer.drawTextRotated90CW(SMALL_FONT_ID, textX, boxY + (buttonHeight + textWidth) / 2, fitted.c_str());
+  };
 
   if (gpio.hasEdgeSideButtons()) {
     // Edge-button layout (X3, X4 Pro): Up on left side, Down on right side, positioned higher
     constexpr int x3ButtonY = 155;
-    auto drawEdgeLabel = [&](const int boxX, const char* label) {
-      const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, label);
-      const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
-      if (label[1] == '\0' && textWidth <= buttonWidth - 2) {
-        // Draw single-character directional glyphs ("<", ">", "^", "v") upright
-        // so left/right arrows point horizontally instead of rotating 90 deg.
-        const int tx = boxX + (buttonWidth - textWidth) / 2;
-        const int ty = x3ButtonY + (buttonHeight - textHeight) / 2;
-        renderer.drawText(SMALL_FONT_ID, tx, ty, label);
-      } else {
-        renderer.drawTextRotated90CW(SMALL_FONT_ID, boxX, x3ButtonY + (buttonHeight + textWidth) / 2, label);
-      }
-    };
+    const int leftX = viLeft;
+    const int rightX = screenWidth - viRight - buttonWidth;
 
     if (topBtn != nullptr && topBtn[0] != '\0') {
-      renderer.fillRoundedRect(buttonMargin, x3ButtonY, buttonWidth, buttonHeight, cornerRadius, Color::White);
-      renderer.drawRoundedRect(buttonMargin, x3ButtonY, buttonWidth, buttonHeight, 1, cornerRadius, false, true, false,
-                               true, true);
-      drawEdgeLabel(buttonMargin, topBtn);
+      renderer.fillRoundedRect(leftX, x3ButtonY, buttonWidth, buttonHeight, cornerRadius, false, true, false, true,
+                               Color::White);
+      renderer.drawRoundedRect(leftX, x3ButtonY, buttonWidth, buttonHeight, 1, cornerRadius, false, true, false, true,
+                               true);
+      // Extend top/bottom strokes to the flush left edge (drawRoundedRect insets both ends by cornerRadius).
+      renderer.fillRect(leftX, x3ButtonY, cornerRadius, 1, true);
+      renderer.fillRect(leftX, x3ButtonY + buttonHeight - 1, cornerRadius, 1, true);
+      drawRotatedOrGlyphLabel(leftX, x3ButtonY, topBtn);
     }
 
     if (bottomBtn != nullptr && bottomBtn[0] != '\0') {
-      const int rightX = screenWidth - buttonWidth;
-      renderer.fillRoundedRect(rightX, x3ButtonY, buttonWidth, buttonHeight, cornerRadius, Color::White);
+      renderer.fillRoundedRect(rightX, x3ButtonY, buttonWidth, buttonHeight, cornerRadius, true, false, true, false,
+                               Color::White);
       renderer.drawRoundedRect(rightX, x3ButtonY, buttonWidth, buttonHeight, 1, cornerRadius, true, false, true, false,
                                true);
-      drawEdgeLabel(rightX, bottomBtn);
+      // Extend top/bottom strokes to the flush right edge.
+      renderer.fillRect(rightX + buttonWidth - cornerRadius, x3ButtonY, cornerRadius, 1, true);
+      renderer.fillRect(rightX + buttonWidth - cornerRadius, x3ButtonY + buttonHeight - 1, cornerRadius, 1, true);
+      drawRotatedOrGlyphLabel(rightX, x3ButtonY, bottomBtn);
     }
   } else {
     // X4 layout: Both buttons stacked on right side
     const char* labels[] = {topBtn, bottomBtn};
-    const int x = screenWidth - buttonWidth;
-
-    if (topBtn != nullptr && topBtn[0] != '\0') {
-      renderer.fillRoundedRect(x, topHintButtonY, buttonWidth, buttonHeight, cornerRadius, Color::White);
-      renderer.drawRoundedRect(x, topHintButtonY, buttonWidth, buttonHeight, 1, cornerRadius, true, false, true, false,
-                               true);
-    }
-
-    if (bottomBtn != nullptr && bottomBtn[0] != '\0') {
-      renderer.fillRoundedRect(x, topHintButtonY + buttonHeight + 5, buttonWidth, buttonHeight, cornerRadius,
-                               Color::White);
-      renderer.drawRoundedRect(x, topHintButtonY + buttonHeight + 5, buttonWidth, buttonHeight, 1, cornerRadius, true,
-                               false, true, false, true);
-    }
+    const int x = screenWidth - viRight - buttonWidth;
 
     for (int i = 0; i < 2; i++) {
       if (labels[i] != nullptr && labels[i][0] != '\0') {
         const int y = topHintButtonY + i * (buttonHeight + 5);
-        const int textWidth = renderer.getTextWidth(SMALL_FONT_ID, labels[i]);
-        const int textHeight = renderer.getTextHeight(SMALL_FONT_ID);
-        if (labels[i][1] == '\0' && textWidth <= buttonWidth - 2) {
-          const int tx = x + (buttonWidth - textWidth) / 2;
-          const int ty = y + (buttonHeight - textHeight) / 2;
-          renderer.drawText(SMALL_FONT_ID, tx, ty, labels[i]);
-        } else {
-          renderer.drawTextRotated90CW(SMALL_FONT_ID, x, y + (buttonHeight + textWidth) / 2, labels[i]);
-        }
+        renderer.fillRoundedRect(x, y, buttonWidth, buttonHeight, cornerRadius, true, false, true, false, Color::White);
+        renderer.drawRoundedRect(x, y, buttonWidth, buttonHeight, 1, cornerRadius, true, false, true, false, true);
+        renderer.fillRect(x + buttonWidth - cornerRadius, y, cornerRadius, 1, true);
+        renderer.fillRect(x + buttonWidth - cornerRadius, y + buttonHeight - 1, cornerRadius, 1, true);
+        drawRotatedOrGlyphLabel(x, y, labels[i]);
       }
     }
   }
@@ -289,16 +279,22 @@ void LyraTheme::drawRecentBookCover(GfxRenderer& renderer, Rect rect, const std:
     int textWidth = tileWidth - 2 * hPaddingInSelection - LyraMetrics::values.verticalSpacing - coverWidth;
 
     if (bookSelected) {
-      // Draw selection box
-      renderer.fillRoundedRect(tileX, tileY, tileWidth, hPaddingInSelection, cornerRadius, true, true, false, false,
-                               Color::LightGray);
-      renderer.fillRectDither(tileX, tileY + hPaddingInSelection, hPaddingInSelection,
-                              LyraMetrics::values.homeCoverHeight, Color::LightGray);
-      renderer.fillRectDither(tileX + hPaddingInSelection + coverWidth, tileY + hPaddingInSelection,
-                              tileWidth - hPaddingInSelection - coverWidth, LyraMetrics::values.homeCoverHeight,
-                              Color::LightGray);
-      renderer.fillRoundedRect(tileX, tileY + LyraMetrics::values.homeCoverHeight + hPaddingInSelection, tileWidth,
-                               hPaddingInSelection, cornerRadius, false, false, true, true, Color::LightGray);
+      if (SETTINGS.efficientMode != 0) {
+        // Low-ink outline frame instead of 4 LightGray dither fills around the cover.
+        renderer.drawRect(tileX, tileY, tileWidth, LyraMetrics::values.homeCoverHeight + 2 * hPaddingInSelection, 3,
+                          true);
+      } else {
+        // Draw selection box
+        renderer.fillRoundedRect(tileX, tileY, tileWidth, hPaddingInSelection, cornerRadius, true, true, false, false,
+                                 Color::LightGray);
+        renderer.fillRectDither(tileX, tileY + hPaddingInSelection, hPaddingInSelection,
+                                LyraMetrics::values.homeCoverHeight, Color::LightGray);
+        renderer.fillRectDither(tileX + hPaddingInSelection + coverWidth, tileY + hPaddingInSelection,
+                                tileWidth - hPaddingInSelection - coverWidth, LyraMetrics::values.homeCoverHeight,
+                                Color::LightGray);
+        renderer.fillRoundedRect(tileX, tileY + LyraMetrics::values.homeCoverHeight + hPaddingInSelection, tileWidth,
+                                 hPaddingInSelection, cornerRadius, false, false, true, true, Color::LightGray);
+      }
     }
 
     auto titleLines = renderer.wrappedText(UI_12_FONT_ID, book.title.c_str(), textWidth, 3, EpdFontFamily::BOLD);
@@ -349,32 +345,54 @@ void LyraTheme::drawEmptyRecents(const GfxRenderer& renderer, const Rect rect) c
   renderer.drawText(UI_10_FONT_ID, rect.x + padding, rect.y + rect.height / 2 + 2, tr(STR_START_READING), true);
 }
 
+menufit::Rows LyraTheme::menuRows(const GfxRenderer& renderer, const Rect rect, const int count) const {
+  const int minRow = std::max(mainMenuIconSize, renderer.getLineHeight(UI_12_FONT_ID)) + 8;
+  return menufit::fit(rect.y, rect.height, count, LyraMetrics::values.menuRowHeight, LyraMetrics::values.menuSpacing,
+                      minRow);
+}
+
 void LyraTheme::drawButtonMenu(GfxRenderer& renderer, Rect rect, int buttonCount, int selectedIndex,
                                const std::function<std::string(int index)>& buttonLabel,
                                const std::function<UIIcon(int index)>& rowIcon) const {
+  const menufit::Rows rows = menuRows(renderer, rect, buttonCount);
   for (int i = 0; i < buttonCount; ++i) {
     int tileWidth = rect.width - LyraMetrics::values.contentSidePadding * 2;
-    Rect tileRect = Rect{rect.x + LyraMetrics::values.contentSidePadding,
-                         rect.y + i * (LyraMetrics::values.menuRowHeight + LyraMetrics::values.menuSpacing), tileWidth,
-                         LyraMetrics::values.menuRowHeight};
+    Rect tileRect =
+        Rect{rect.x + LyraMetrics::values.contentSidePadding, rows.top + i * rows.pitch, tileWidth, rows.rowHeight};
 
     const bool selected = selectedIndex == i;
 
     if (selected) {
-      renderer.fillRoundedRect(tileRect.x, tileRect.y, tileRect.width, tileRect.height, cornerRadius, Color::LightGray);
+      if (SETTINGS.efficientMode != 0) {
+        renderer.drawRect(tileRect.x, tileRect.y, tileRect.width, tileRect.height, 2, true);
+        renderer.fillRect(tileRect.x + 2, tileRect.y + 2, 5, tileRect.height - 4, true);
+      } else {
+        renderer.fillRoundedRect(tileRect.x, tileRect.y, tileRect.width, tileRect.height, cornerRadius,
+                                 Color::LightGray);
+      }
     }
 
     std::string labelStr = buttonLabel(i);
     const char* label = labelStr.c_str();
     int textX = tileRect.x + 16;
     const int lineHeight = renderer.getLineHeight(UI_12_FONT_ID);
-    const int textY = tileRect.y + (LyraMetrics::values.menuRowHeight - lineHeight) / 2;
+    const int textY = tileRect.y + (rows.rowHeight - lineHeight) / 2;
 
     if (rowIcon != nullptr) {
       UIIcon icon = rowIcon(i);
       const uint8_t* iconBitmap = iconForName(icon);
-      if (iconBitmap != nullptr) {
-        renderer.drawIcon(iconBitmap, textX, textY, mainMenuIconSize);
+      if (icon == UIIcon::Apps) {
+        const int iconY = textY + mainMenuIconSize <= tileRect.y + tileRect.height
+                              ? textY
+                              : tileRect.y + (tileRect.height - mainMenuIconSize) / 2;
+        drawAppsGlyph(renderer, textX, iconY, true);
+        textX += mainMenuIconSize + hPaddingInSelection + 2;
+      } else if (iconBitmap != nullptr) {
+        // At full row height the icon sits on the text line; in a shrunk row, centre it so it stays inside.
+        const int iconY = textY + mainMenuIconSize <= tileRect.y + tileRect.height
+                              ? textY
+                              : tileRect.y + (tileRect.height - mainMenuIconSize) / 2;
+        renderer.drawIcon(iconBitmap, textX, iconY, mainMenuIconSize);
         textX += mainMenuIconSize + hPaddingInSelection + 2;
       }
     }

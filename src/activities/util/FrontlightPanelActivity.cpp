@@ -261,7 +261,7 @@ void FrontlightPanelActivity::loop() {
   if (draggingSlider) {
     if (!touch.snap.touchHeld) {
       draggingSlider = false;
-      cleanRefreshPending = true;
+      cleanRefreshPending = (SETTINGS.efficientMode == 0);
       requestUpdate();
     }
     return;

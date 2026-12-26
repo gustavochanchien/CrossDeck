@@ -20,7 +20,7 @@
 #include "SyncRequest.h"
 
 namespace {
-constexpr char LOG_PATH[] = "/.crosspoint/reading_sessions.jsonl";
+using readingSessionLog::LOG_PATH;
 // Upload position in the log, kept per account so a new account receives the whole history.
 constexpr char STATE_PATH[] = "/.crosspoint/reading_sessions_sync.json";
 
@@ -29,6 +29,9 @@ constexpr size_t BATCH_SIZE = 20;  // server limit per request
 constexpr size_t MAX_BATCHES = 10;
 constexpr size_t MAX_LINE = 512;
 constexpr int MAX_TITLE_BYTES = 80;
+// Keep reading_sessions.jsonl bounded (~800-1000 sessions) so stats scans stay fast on ESP32-C3.
+constexpr size_t MAX_LOG_BYTES = 128 * 1024;
+constexpr size_t KEEP_LOG_BYTES = 64 * 1024;
 
 // Server limits; a session outside them would make the server reject its whole batch.
 constexpr int64_t MIN_START = 946684800;  // 2000-01-01
@@ -38,16 +41,6 @@ constexpr int64_t MAX_FUTURE_SECONDS = 300;
 // Chip readings outside 2025-2100 were never set, or are a fault.
 constexpr int64_t MIN_CHIP_EPOCH = 1735689600;
 constexpr int64_t MAX_CHIP_EPOCH = 4102444800;
-
-int utcOffsetMinutes(const time_t at) {
-  struct tm local;
-  struct tm utc;
-  localtime_r(&at, &local);
-  gmtime_r(&at, &utc);
-  // Reading the UTC fields as local time shifts the result by exactly the zone offset.
-  utc.tm_isdst = local.tm_isdst;
-  return std::clamp(static_cast<int>((at - mktime(&utc)) / 60), -720, 840);
-}
 
 // Reads the line that starts at offset, without its newline, and moves offset past it.
 // An overlong line comes back empty. Returns false, leaving offset alone, when no
@@ -97,6 +90,17 @@ bool chipEpoch(int64_t& out) {
 }
 }  // namespace
 
+int readingSessionLog::utcOffsetMinutes(const int64_t at) {
+  const time_t when = static_cast<time_t>(at);
+  struct tm local;
+  struct tm utc;
+  localtime_r(&when, &local);
+  gmtime_r(&when, &utc);
+  // Reading the UTC fields as local time shifts the result by exactly the zone offset.
+  utc.tm_isdst = local.tm_isdst;
+  return std::clamp(static_cast<int>((when - mktime(&utc)) / 60), -720, 840);
+}
+
 int64_t readingSessionLog::clockNow(bool* fromChip) {
   // Sessions follow the status bar clock where there is one. The trusted clock never steps back,
   // so once it ran ahead it kept stamping sessions ahead after the chip and SNTP were right (#4641).
@@ -108,15 +112,17 @@ int64_t readingSessionLog::clockNow(bool* fromChip) {
 
 bool readingSessionLog::append(const std::string& document, const std::string& bookPath, const std::string& title,
                                const int64_t startTime, const bool startFromChip, const uint32_t seconds,
-                               const uint16_t startProgressBp, const uint16_t endProgressBp) {
+                               const uint16_t startProgressBp, const uint16_t endProgressBp,
+                               const uint16_t pagesRead) {
   if (!isDocumentId(document.c_str())) return false;
   JsonDocument doc;
   doc["doc"] = document;
   doc["start"] = startTime;
   doc["secs"] = seconds;
-  doc["tz"] = utcOffsetMinutes(static_cast<time_t>(startTime));
+  doc["tz"] = utcOffsetMinutes(startTime);
   doc["from"] = startProgressBp;
   doc["to"] = endProgressBp;
+  if (pagesRead > 0) doc["pages"] = pagesRead;
   doc["title"] = title.substr(0, utf8SafeTruncateBuffer(title.data(), std::min<int>(title.size(), MAX_TITLE_BYTES)));
   doc["path"] = bookPath;
   if (startFromChip) doc["clk"] = 1;
@@ -150,9 +156,62 @@ bool readingSessionLog::append(const std::string& document, const std::string& b
   const bool written = file.write(line, length) == length;
   // A partial line would swallow the next session appended after it.
   if (!written) file.truncate(sizeBefore);
+  const size_t sizeAfter = written ? (sizeBefore + length) : sizeBefore;
   file.close();
-  if (!written) LOG_ERR("RSL", "Failed to append a reading session");
-  return written;
+  if (!written) {
+    LOG_ERR("RSL", "Failed to append a reading session");
+    return false;
+  }
+
+  // Trim oldest half on a clean newline boundary once the log exceeds MAX_LOG_BYTES.
+  if (sizeAfter > MAX_LOG_BYTES) {
+    const size_t cutTarget = sizeAfter - KEEP_LOG_BYTES;
+    HalFile in = Storage.open(LOG_PATH, O_RDONLY);
+    if (in && in.seek(cutTarget)) {
+      // Advance past the partial line so the trimmed log starts at a record boundary.
+      size_t startPos = cutTarget;
+      char ch = 0;
+      while (in.read(&ch, 1) == 1) {
+        ++startPos;
+        if (ch == '\n') break;
+      }
+      if (startPos < sizeAfter) {
+        const std::string tmpPath = std::string(LOG_PATH) + ".tmp";
+        HalFile out;
+        if (Storage.openFileForWrite("RSL", tmpPath, out)) {
+          uint8_t copyBuf[512];
+          bool copyOk = true;
+          int n = 0;
+          while ((n = in.read(copyBuf, sizeof(copyBuf))) > 0) {
+            if (out.write(copyBuf, static_cast<size_t>(n)) != static_cast<size_t>(n)) {
+              copyOk = false;
+              break;
+            }
+          }
+          const bool closed = out.close();
+          in.close();
+          if (copyOk && closed && Storage.replaceFile(tmpPath.c_str(), LOG_PATH)) {
+            JsonDocument stateDoc;
+            if (PersistableStoreBase::readDocFromFile(STATE_PATH, stateDoc)) {
+              const std::string acct = stateDoc["account"] | "";
+              const size_t oldOff = stateDoc["offset"] | 0u;
+              const size_t newOff = (oldOff > startPos) ? (oldOff - startPos) : 0u;
+              saveOffset(acct, newOff);
+            }
+          } else {
+            Storage.remove(tmpPath.c_str());
+          }
+        } else {
+          in.close();
+        }
+      } else {
+        in.close();
+      }
+    } else if (in) {
+      in.close();
+    }
+  }
+  return true;
 }
 
 bool readingSessionLog::upload(SyncRequest& sync) {

@@ -43,7 +43,7 @@ struct Preferences {
   void end() {}
 };
 ''',
-    "Logging.h": '#pragma once\n#define LOG_DBG(...) ((void)0)\n',
+    "Logging.h": '#pragma once\n#define LOG_DBG(...) ((void)0)\n#define LOG_ERR(...) ((void)0)\n',
     "esp_sntp.h": r'''
 #pragma once
 #include <Arduino.h>
@@ -56,6 +56,7 @@ inline void sntp_set_time_sync_notification_cb(void (*)(timeval*)) {}
 
 CHECK = r'''
 #include <TrustedTime.h>
+#include <TrustedTimePolicy.h>
 #include <Arduino.h>
 #include <Preferences.h>
 #include <cassert>
@@ -139,6 +140,22 @@ int main() {
   enabled = false;
   trustedtime::startSync();
   assert(strcmp(getenv("TZ"), "UTC0") == 0);
+
+  // Audit #73 (NET-10): upper-bound window, >1-year lead rejection, and explicit resetFloor.
+  assert(!trustedtime::isPlausibleEpoch(trustedtime::MIN_VALID_EPOCH - 1));
+  assert(trustedtime::isPlausibleEpoch(trustedtime::MIN_VALID_EPOCH));
+  assert(trustedtime::isPlausibleEpoch(trustedtime::MAX_VALID_EPOCH));
+  assert(!trustedtime::isPlausibleEpoch(trustedtime::MAX_VALID_EPOCH + 1));
+
+  const int64_t floorSample = 1760000000LL;
+  assert(trustedtime::isAcceptableEpochForFloor(floorSample + 3600, floorSample));
+  assert(!trustedtime::isAcceptableEpochForFloor(floorSample + trustedtime::MAX_UNCONFIRMED_LEAD_SECS + 1, floorSample));
+  assert(!trustedtime::isAcceptableEpochForFloor(trustedtime::MAX_VALID_EPOCH + 100, floorSample));
+
+  trustedtime::resetFloor(floorSample);
+  assert(storedFloor == floorSample);
+  trustedtime::resetFloor(0);
+  assert(storedFloor == 0);
 }
 '''
 

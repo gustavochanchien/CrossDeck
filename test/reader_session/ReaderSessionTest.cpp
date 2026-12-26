@@ -1,5 +1,11 @@
 #include <gtest/gtest.h>
 
+#include <cstring>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "ProgressPersistence.h"
 #include "ReaderSession.h"
 
 namespace {
@@ -132,6 +138,124 @@ TEST(ReaderSession, MonotonicElapsedHandlesMillisWrap) {
   turnAndRender(session, true, true, 4000u, 105, 1100);
 
   EXPECT_EQ(session.durationSeconds(), 5u);
+}
+
+TEST(ReaderSession, CountsOnlyPagesWhoseDwellCounted) {
+  ReaderSession session;
+  anchor(session, 1000, 100, 1000);
+  turnAndRender(session, true, true, 6000, 105, 1100);   // read
+  turnAndRender(session, true, true, 7000, 106, 1200);   // flipped past
+  turnAndRender(session, false, true, 20000, 119, 1100);  // back
+  turnAndRender(session, true, true, 30000, 129, 1200);  // read
+  EXPECT_EQ(session.pagesRead(), 2u);
+
+  session.reset();
+  EXPECT_EQ(session.pagesRead(), 0u);
+}
+
+struct FakeProgressFs {
+  std::map<std::string, std::vector<uint8_t>> files;
+
+  int readFile(const std::string& path, uint8_t* buf, size_t cap) const {
+    auto it = files.find(path);
+    if (it == files.end() || it->second.empty() || it->second.size() > cap) return 0;
+    std::memcpy(buf, it->second.data(), it->second.size());
+    return static_cast<int>(it->second.size());
+  }
+  bool exists(const std::string& path) const { return files.find(path) != files.end(); }
+  bool rename(const std::string& from, const std::string& to) {
+    auto it = files.find(from);
+    if (it == files.end() || exists(to)) return false;
+    files[to] = std::move(it->second);
+    files.erase(it);
+    return true;
+  }
+  bool remove(const std::string& path) { return files.erase(path) > 0; }
+};
+
+TEST(ProgressPersistence, DebouncesTwentyRapidPageTurns) {
+  readerprogress::ProgressDebouncer debouncer;
+  debouncer.seedSaved(0, 0, 50, 1000);
+
+  int writes = 0;
+  for (int page = 1; page <= 20; ++page) {
+    const uint32_t now = 1000u + static_cast<uint32_t>(page) * 1000u;
+    if (debouncer.shouldSave(0, page, 50, now)) {
+      ++writes;
+      debouncer.markSaved(0, page, 50, now);
+    }
+  }
+  EXPECT_EQ(writes, 2);
+  EXPECT_FALSE(debouncer.isDirty());
+}
+
+TEST(ProgressPersistence, SavesImmediatelyOnChapterChangeAndTimeInterval) {
+  readerprogress::ProgressDebouncer debouncer(10, 30000);
+  debouncer.seedSaved(1, 3, 20, 1000);
+
+  // One page turn inside same chapter does not save immediately.
+  EXPECT_FALSE(debouncer.shouldSave(1, 4, 20, 5000));
+  EXPECT_TRUE(debouncer.isDirty());
+
+  // Crossing the 30 s time interval saves even with < 10 turns.
+  EXPECT_TRUE(debouncer.shouldSave(1, 5, 20, 31000));
+  debouncer.markSaved(1, 5, 20, 31000);
+
+  // Chapter change saves immediately on the next tick.
+  EXPECT_TRUE(debouncer.shouldSave(2, 0, 15, 32000));
+  debouncer.markSaved(2, 0, 15, 32000);
+
+  // Flush detects unsaved intermediate page on exit/sleep.
+  EXPECT_FALSE(debouncer.shouldSave(2, 1, 15, 33000));
+  EXPECT_TRUE(debouncer.needsFlush(2, 1, 15));
+}
+
+TEST(ProgressPersistence, RecoveryPrefersCompleteTmpWhenFinalMissing) {
+  FakeProgressFs fs;
+  const std::string dir = "/cache/book";
+  // Simulated power cut after rename(progress.bin -> .bak) and before rename(.tmp -> progress.bin).
+  fs.files[dir + "/progress.bin.bak"] = {1, 0, 2, 0, 10, 0};  // older: spine 1, page 2
+  fs.files[dir + "/progress.bin.tmp"] = {1, 0, 7, 0, 10, 0};  // newer: spine 1, page 7
+
+  uint8_t out[10] = {};
+  const int n = readerprogress::readWithRecovery(
+      fs, dir, out, sizeof(out), [](size_t len) { return len == 4 || len == 6 || len == 10; });
+  ASSERT_EQ(n, 6);
+  EXPECT_EQ(out[2], 7);
+  EXPECT_TRUE(fs.exists(dir + "/progress.bin"));
+  EXPECT_FALSE(fs.exists(dir + "/progress.bin.tmp"));
+  EXPECT_FALSE(fs.exists(dir + "/progress.bin.bak"));
+}
+
+TEST(ProgressPersistence, RecoveryFallsBackToBakWhenTmpTruncated) {
+  FakeProgressFs fs;
+  const std::string dir = "/cache/book";
+  fs.files[dir + "/progress.bin.bak"] = {2, 0, 4, 0};  // valid 4-byte backup
+  fs.files[dir + "/progress.bin.tmp"] = {2, 0};        // truncated temp
+
+  uint8_t out[10] = {};
+  const int n = readerprogress::readWithRecovery(
+      fs, dir, out, sizeof(out), [](size_t len) { return len == 4 || len == 6 || len == 10; });
+  ASSERT_EQ(n, 4);
+  EXPECT_EQ(out[0], 2);
+  EXPECT_EQ(out[2], 4);
+  EXPECT_TRUE(fs.exists(dir + "/progress.bin"));
+  EXPECT_FALSE(fs.exists(dir + "/progress.bin.bak"));
+  EXPECT_FALSE(fs.exists(dir + "/progress.bin.tmp"));
+}
+
+TEST(ProgressPersistence, RecoveryCleansLeftoverBakWhenFinalValid) {
+  FakeProgressFs fs;
+  const std::string dir = "/cache/book";
+  fs.files[dir + "/progress.bin"] = {3, 0, 9, 0};
+  fs.files[dir + "/progress.bin.bak"] = {3, 0, 1, 0};
+
+  uint8_t out[10] = {};
+  const int n = readerprogress::readWithRecovery(
+      fs, dir, out, sizeof(out), [](size_t len) { return len == 4; });
+  ASSERT_EQ(n, 4);
+  EXPECT_EQ(out[2], 9);
+  EXPECT_FALSE(fs.exists(dir + "/progress.bin.bak"));
 }
 
 }  // namespace
