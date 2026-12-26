@@ -51,18 +51,37 @@ void ReadingStatsActivity::onEnter() {
   requestUpdate();
 }
 
+void ReadingStatsActivity::onExit() {
+  cachedAccumulator.reset();
+  Activity::onExit();
+}
+
 void ReadingStatsActivity::reload() {
-  // The render task reads the summary; streaming the log briefly holds it off.
-  // A failure is logged and leaves an empty summary.
-  RenderLock lock(*this);
-  readingstats::loadFromSd(summary);
+  // Read the SD session log off the render lock, then publish the new summary
+  // briefly under RenderLock so the render task never blocks on SD I/O.
+  readingstats::Summary nextSummary;
+  std::unique_ptr<readingstats::Accumulator> nextAccumulator;
+  readingstats::loadFromSd(nextSummary, &nextAccumulator);
+  cachedAccumulator = std::move(nextAccumulator);
+  {
+    RenderLock lock(*this);
+    summary = nextSummary;
+  }
 }
 
 void ReadingStatsActivity::cycleGoal() {
   SETTINGS.readingGoal = static_cast<uint8_t>((SETTINGS.readingGoal + 1) % sizeof(readingstats::GOAL_MINUTES));
   if (!SETTINGS.saveToFile()) LOG_ERR("STATS", "Failed to save the reading goal");
-  // Streaks depend on the goal, so the summary is rebuilt from the log.
-  reload();
+  // Streaks depend on the goal; recompute from the cached day table without re-reading SD.
+  if (cachedAccumulator) {
+    cachedAccumulator->setGoalMinutes(readingstats::goalMinutesForIndex(SETTINGS.readingGoal));
+    readingstats::Summary nextSummary;
+    cachedAccumulator->finish(nextSummary);
+    RenderLock lock(*this);
+    summary = nextSummary;
+  } else {
+    reload();
+  }
   requestUpdate();
 }
 

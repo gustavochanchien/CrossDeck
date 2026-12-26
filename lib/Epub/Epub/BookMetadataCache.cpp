@@ -497,7 +497,8 @@ void BookMetadataCache::createTocEntry(const std::string& title, const std::stri
 
 bool BookMetadataCache::load() {
   loaded = false;
-  if (!Storage.openFileForRead("BMC", cachePath + bookBinFile, bookFile)) {
+  const std::string path = cachePath + bookBinFile;
+  if (!Storage.exists(path.c_str()) || !Storage.openFileForRead("BMC", path, bookFile)) {
     return false;
   }
 

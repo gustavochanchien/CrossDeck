@@ -20,10 +20,17 @@ class WordSelectionInput {
 
   static uint8_t buttonEdges(const MappedInputManager& input) {
     using B = MappedInputManager::Button;
-    return (input.wasPressed(B::ScreenLeft) ? INPUT_LEFT : 0) | (input.wasPressed(B::ScreenRight) ? INPUT_RIGHT : 0) |
-           (input.wasPressed(B::ScreenUp) ? INPUT_UP : 0) | (input.wasPressed(B::ScreenDown) ? INPUT_DOWN : 0) |
-           (input.wasReleased(B::Confirm) ? INPUT_CONFIRM : 0) | (input.wasReleased(B::Back) ? INPUT_BACK : 0) |
-           (input.wasPressed(B::NavPrevious) ? INPUT_PREVIOUS : 0) | (input.wasPressed(B::NavNext) ? INPUT_NEXT : 0);
+    uint8_t buttons =
+        (input.wasPressed(B::ScreenLeft) ? INPUT_LEFT : 0) | (input.wasPressed(B::ScreenRight) ? INPUT_RIGHT : 0) |
+        (input.wasPressed(B::ScreenUp) ? INPUT_UP : 0) | (input.wasPressed(B::ScreenDown) ? INPUT_DOWN : 0) |
+        (input.wasReleased(B::Confirm) ? INPUT_CONFIRM : 0) | (input.wasReleased(B::Back) ? INPUT_BACK : 0) |
+        (input.wasPressed(B::NavPrevious) ? INPUT_PREVIOUS : 0) | (input.wasPressed(B::NavNext) ? INPUT_NEXT : 0);
+    // Remote Next/Previous emit NavNext/NavPrevious without Screen* directional edges.
+    if ((buttons & (INPUT_LEFT | INPUT_RIGHT | INPUT_UP | INPUT_DOWN)) == 0) {
+      if (buttons & INPUT_PREVIOUS) buttons |= INPUT_LEFT;
+      if (buttons & INPUT_NEXT) buttons |= INPUT_RIGHT;
+    }
+    return buttons;
   }
 
   uint8_t pollButtons(const MappedInputManager& input, const uint32_t now) {

@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "ClippingStore.h"
+#include "util/BookmarkFile.h"
 
 namespace {
 std::string getBookCachePath(const std::string& path) {
@@ -103,5 +104,6 @@ bool removeBookFile(const std::string& path) {
   if (!cachePath.empty() && Storage.exists(cachePath.c_str()) && !Storage.removeDir(cachePath.c_str())) {
     LOG_ERR("BookCache", "Failed to clear cache after deleting book: %s", cachePath.c_str());
   }
-  return ClippingStore::deleteForFilePath(path, "epub");
+  const bool bookmarksRemoved = BookmarkFile::remove(path);
+  return ClippingStore::deleteForFilePath(path, "epub") && bookmarksRemoved;
 }

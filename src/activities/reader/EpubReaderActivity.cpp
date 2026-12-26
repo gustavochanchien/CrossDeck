@@ -16,6 +16,7 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <TrustedTime.h>
+#include <Txt.h>
 #include <WiFi.h>
 #include <esp_system.h>
 
@@ -222,7 +223,7 @@ void moveFinishedBookToReadFolder(const std::string& srcPath, const std::string&
 
   // Bookmarks are stored under the book's path. Like the cache, a failed move
   // is not fatal: the book is already in place.
-  const std::string oldBookmarkPath = BookmarkUtil::getBookmarkPath(srcPath);
+  const std::string oldBookmarkPath = BookmarkFile::existingPath(srcPath);
   const std::string newBookmarkPath = BookmarkUtil::getBookmarkPath(dstPath);
   if (Storage.exists(oldBookmarkPath.c_str()) &&
       (Storage.exists(newBookmarkPath.c_str()) || !Storage.rename(oldBookmarkPath.c_str(), newBookmarkPath.c_str()))) {
@@ -393,7 +394,12 @@ void EpubReaderActivity::openReaderMenu() {
       focusedTool = 0;
       panelHoldJumped = false;
       panelCursorShown = !mappedInput.hasTouch();
-      if (!toolbarUi) toolbarUi = std::make_unique<ReaderToolbarUi>(renderer);
+      if (!toolbarUi) toolbarUi = makeUniqueNoThrow<ReaderToolbarUi>(renderer);
+      if (!toolbarUi) {
+        LOG_ERR("ERS", "OOM: ReaderToolbarUi");
+        overlay = Overlay::None;
+        return;
+      }
       toolbarUi->begin();
       discardOverlayPage();
     }
@@ -406,11 +412,15 @@ void EpubReaderActivity::openReaderMenu() {
   const int bookProgressPercent =
       epub ? shownBookPercent(*epub, currentSpineIndex, position.pageIndex, position.totalPages) : 0;
 
-  startActivityForResult(std::make_unique<EpubReaderMenuActivity>(
-                             renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages,
-                             bookProgressPercent, SETTINGS.orientation, !currentPageFootnotes.empty(),
-                             !cachedBookmarks.empty(), CLIPPINGS.hasClippings(), selectedMenuAction),
-                         [this](const ActivityResult& result) {
+  auto menuActivity = makeUniqueNoThrow<EpubReaderMenuActivity>(
+      renderer, mappedInput, epub->getTitle(), position.displayPage(), position.totalPages, bookProgressPercent,
+      SETTINGS.orientation, !currentPageFootnotes.empty(), !cachedBookmarks.empty(), CLIPPINGS.hasClippings(),
+      selectedMenuAction);
+  if (!menuActivity) {
+    LOG_ERR("ERS", "OOM: EpubReaderMenuActivity");
+    return;
+  }
+  startActivityForResult(std::move(menuActivity), [this](const ActivityResult& result) {
                            const auto& menu = std::get<MenuResult>(result.data);
 
                            if (SETTINGS.orientation != menu.orientation) {
@@ -1409,9 +1419,14 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
         }
         section.reset();
       }
-      startActivityForResult(
-          std::make_unique<EpubReaderChapterSelectionActivity>(renderer, mappedInput, epub, tocIndex),
-          [this](const ActivityResult& result) {
+      auto chapterSelection =
+          makeUniqueNoThrow<EpubReaderChapterSelectionActivity>(renderer, mappedInput, epub, tocIndex);
+      if (!chapterSelection) {
+        LOG_ERR("ERS", "OOM: EpubReaderChapterSelectionActivity");
+        requestUpdate();
+        break;
+      }
+      startActivityForResult(std::move(chapterSelection), [this](const ActivityResult& result) {
             if (result.isCancelled) {
               openReaderMenu();
               return;
@@ -1433,9 +1448,13 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       break;
     }
     case EpubReaderMenuActivity::MenuAction::TEXT_SETTINGS: {
-      startActivityForResult(std::make_unique<TextSettingsActivity>(renderer, mappedInput, &sdFontSystem.registry(),
-                                                                    TextSettingsActivity::Tab::Family),
-                             [this](const ActivityResult&) {
+      auto textSettings = makeUniqueNoThrow<TextSettingsActivity>(renderer, mappedInput, &sdFontSystem.registry(),
+                                                                  TextSettingsActivity::Tab::Family);
+      if (!textSettings) {
+        LOG_ERR("ERS", "OOM: TextSettingsActivity");
+        break;
+      }
+      startActivityForResult(std::move(textSettings), [this](const ActivityResult&) {
                                {
                                  RenderLock lock;
                                  if (section) {
@@ -1490,9 +1509,13 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       const ChapterPosition position = chapterPosition();
       const int initialPercent =
           epub ? shownBookPercent(*epub, currentSpineIndex, position.pageIndex, position.totalPages) : 0;
-      startActivityForResult(
-          std::make_unique<EpubReaderPercentSelectionActivity>(renderer, mappedInput, initialPercent),
-          [this](const ActivityResult& result) {
+      auto percentSelection =
+          makeUniqueNoThrow<EpubReaderPercentSelectionActivity>(renderer, mappedInput, initialPercent);
+      if (!percentSelection) {
+        LOG_ERR("ERS", "OOM: EpubReaderPercentSelectionActivity");
+        break;
+      }
+      startActivityForResult(std::move(percentSelection), [this](const ActivityResult& result) {
             if (result.isCancelled) {
               openReaderMenu();
             } else {
@@ -1514,8 +1537,13 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
         }
       }
       if (!fullText.empty()) {
-        startActivityForResult(std::make_unique<QrDisplayActivity>(renderer, mappedInput, fullText),
-                               [this](const ActivityResult&) { openReaderMenu(); });
+        auto qrActivity = makeUniqueNoThrow<QrDisplayActivity>(renderer, mappedInput, fullText);
+        if (!qrActivity) {
+          LOG_ERR("ERS", "OOM: QrDisplayActivity");
+          requestUpdate();
+          break;
+        }
+        startActivityForResult(std::move(qrActivity), [this](const ActivityResult&) { openReaderMenu(); });
         break;
       }
       requestUpdate();
@@ -1556,9 +1584,13 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       break;
     }
     case EpubReaderMenuActivity::MenuAction::BOOKMARKS: {
-      startActivityForResult(
-          std::make_unique<EpubReaderBookmarksActivity>(renderer, mappedInput, epub, epub->getPath()),
-          progressChangeResultHandler);
+      auto bookmarksActivity =
+          makeUniqueNoThrow<EpubReaderBookmarksActivity>(renderer, mappedInput, epub, epub->getPath());
+      if (!bookmarksActivity) {
+        LOG_ERR("ERS", "OOM: EpubReaderBookmarksActivity");
+        break;
+      }
+      startActivityForResult(std::move(bookmarksActivity), progressChangeResultHandler);
       break;
     }
     case EpubReaderMenuActivity::MenuAction::SAVE_CLIPPING: {
@@ -1570,7 +1602,10 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuActivity::MenuAction 
       break;
     }
     case EpubReaderMenuActivity::MenuAction::TOGGLE_BOOKMARK: {
-      addBookmark();
+      if (!addBookmark()) {
+        showBookmarkMessage = true;
+        bookmarkMessageTime = millis();
+      }
       break;
     }
   }
@@ -1616,9 +1651,13 @@ bool EpubReaderActivity::launchKOReaderSync() {
       RenderLock lock;
       pos = resolvedSyncPosition();
     }
-    activityManager.replaceActivity(std::make_unique<KOReaderSyncActivity>(
-        renderer, mappedInput, epub->getPath(), pos, SavedProgressPosition{}, "",
-        /*pluginEventsOnly=*/true));
+    auto syncActivity = makeUniqueNoThrow<KOReaderSyncActivity>(
+        renderer, mappedInput, epub->getPath(), pos, SavedProgressPosition{}, "", /*pluginEventsOnly=*/true);
+    if (!syncActivity) {
+      LOG_ERR("KOSync", "OOM: KOReaderSyncActivity");
+      return false;
+    }
+    activityManager.replaceActivity(std::move(syncActivity));
     return true;
   }
 
@@ -1669,8 +1708,14 @@ bool EpubReaderActivity::launchKOReaderSync() {
   }
   LOG_DBG("KOSync", "Epub released (heap after: %u)", (unsigned)ESP.getFreeHeap());
 
-  activityManager.replaceActivity(std::make_unique<KOReaderSyncActivity>(
-      renderer, mappedInput, savedEpubPath, localPos, std::move(localKoPos), std::move(localChapterName)));
+  auto syncActivity = makeUniqueNoThrow<KOReaderSyncActivity>(
+      renderer, mappedInput, savedEpubPath, localPos, std::move(localKoPos), std::move(localChapterName));
+  if (!syncActivity) {
+    LOG_ERR("KOSync", "OOM: KOReaderSyncActivity");
+    onGoHome();
+    return false;
+  }
+  activityManager.replaceActivity(std::move(syncActivity));
   return true;
 }
 
@@ -1982,7 +2027,12 @@ void EpubReaderActivity::renderBook() {
     idlePrewarmOffset = 0;
     const auto filepath = epub->getSpineItem(currentSpineIndex).href;
     LOG_DBG("ERS", "Loading file: %s, index: %d", filepath.c_str(), currentSpineIndex);
-    section = std::unique_ptr<Section>(new Section(epub, currentSpineIndex, renderer));
+    section = makeUniqueNoThrow<Section>(epub, currentSpineIndex, renderer);
+    if (!section) {
+      LOG_ERR("ERS", "OOM: Section");
+      showBuildError();
+      return;
+    }
     partialRebuildStartFailed = false;
 
     const bool cacheLoaded = section->loadSectionFile(renderSpec);
@@ -2193,7 +2243,9 @@ void EpubReaderActivity::renderBook() {
 
   if (section->pageCount == 0) {
     LOG_DBG("ERS", "No pages to render");
-    renderer.drawCenteredText(UI_12_FONT_ID, 300, tr(STR_EMPTY_CHAPTER), true, EpdFontFamily::BOLD);
+    const bool isTxt = epub && Txt::isTxtOrMd(epub->getPath());
+    renderer.drawCenteredText(UI_12_FONT_ID, 300, isTxt ? tr(STR_EMPTY_FILE) : tr(STR_EMPTY_CHAPTER), true,
+                              EpdFontFamily::BOLD);
     renderStatusBar();
     renderer.displayBuffer();
     pageBufferStale = false;
@@ -2268,7 +2320,7 @@ void EpubReaderActivity::renderBook() {
   }
 
   if (showBookmarkMessage) {
-    GUI.drawPopup(renderer, bookmarkRemoved ? tr(STR_BOOKMARK_REMOVED) : tr(STR_BOOKMARK_ADDED));
+    GUI.drawPopup(renderer, I18N.get(bookmarkMessage));
   }
 
   if (showDictionaryMessage) {
@@ -3014,7 +3066,11 @@ void EpubReaderActivity::openOverlay(Overlay target) {
     RenderLock lock;
     const Overlay previous = overlay;
     const uint32_t paintsBefore = overlayPaintsAfterRender.load();
-    if (!toolbarUi) toolbarUi = std::make_unique<ReaderToolbarUi>(renderer);
+    if (!toolbarUi) toolbarUi = makeUniqueNoThrow<ReaderToolbarUi>(renderer);
+    if (!toolbarUi) {
+      LOG_ERR("ERS", "OOM: ReaderToolbarUi");
+      return;
+    }
     if (previous == Overlay::None) toolbarUi->begin();
     // Buttons show a cursor from the start; touch boards only once a button moves it.
     panelCursorShown = !mappedInput.hasTouch();
@@ -3305,9 +3361,13 @@ void EpubReaderActivity::handleOverlayInput() {
           RenderLock lock;  // the picker paints the framebuffer next
           settleOverlayRefresh();
         }
-        startActivityForResult(std::make_unique<TextSettingsActivity>(renderer, mappedInput, &sdFontSystem.registry(),
-                                                                      TextSettingsActivity::Tab::Family),
-                               [this](const ActivityResult&) {
+        auto textSettings = makeUniqueNoThrow<TextSettingsActivity>(renderer, mappedInput, &sdFontSystem.registry(),
+                                                                    TextSettingsActivity::Tab::Family);
+        if (!textSettings) {
+          LOG_ERR("ERS", "OOM: TextSettingsActivity");
+          return;
+        }
+        startActivityForResult(std::move(textSettings), [this](const ActivityResult&) {
                                  applyReaderTextSettings();
                                  overlay = Overlay::Text;  // back to the Text panel
                                  panelIndex = 0;
@@ -3766,12 +3826,18 @@ void EpubReaderActivity::loadCachedBookmarks() {
   updateBookmarkFlag();
 }
 
-void EpubReaderActivity::addBookmark() {
+bool EpubReaderActivity::addBookmark() {
   std::string bookPathForSave;
   std::vector<BookmarkEntry> bookmarksToSave;
+  std::vector<BookmarkEntry> previousBookmarks;
+  bool wasRemoved = false;
+  bool wasBookmarked = false;
   {
     RenderLock lock;
-    if (!section || !epub || isAtEndOfBook()) return;
+    if (!section || !epub || isAtEndOfBook()) {
+      bookmarkMessage = StrId::STR_ERROR_GENERAL_FAILURE;
+      return false;
+    }
     const int pageCount = section->estimatedTotalPages();
     const int currentPage = section->currentPage;
     LOG_DBG("ERS", "Toggle bookmark at spine %d, page %d", currentSpineIndex, currentPage);
@@ -3779,6 +3845,8 @@ void EpubReaderActivity::addBookmark() {
     SavedProgressPosition progress = ProgressMapper::toSavedProgress(epub, getCurrentPosition());
     const ProgressRange pageRange = getPageProgressRange(epub, currentSpineIndex, currentPage, pageCount);
 
+    previousBookmarks = cachedBookmarks;
+    wasBookmarked = currentPageBookmarked;
     const size_t bookmarkCountBeforeToggle = cachedBookmarks.size();
     cachedBookmarks.erase(std::remove_if(cachedBookmarks.begin(), cachedBookmarks.end(),
                                          [&](const BookmarkEntry& b) {
@@ -3787,9 +3855,14 @@ void EpubReaderActivity::addBookmark() {
                                          }),
                           cachedBookmarks.end());
     if (cachedBookmarks.size() != bookmarkCountBeforeToggle) {
-      bookmarkRemoved = true;
+      wasRemoved = true;
       currentPageBookmarked = false;
     } else {
+      if (cachedBookmarks.size() >= BookmarkFile::MAX_BOOKMARKS) {
+        LOG_ERR("ERS", "Bookmark limit (%zu) reached", BookmarkFile::MAX_BOOKMARKS);
+        bookmarkMessage = StrId::STR_ERROR_GENERAL_FAILURE;
+        return false;
+      }
       std::string pageText;
       if (currentPage >= 0 && currentPage < pageCount) {
         pageText = section->getTextFromSectionFile();
@@ -3811,7 +3884,7 @@ void EpubReaderActivity::addBookmark() {
         entry.hasVisibleTextOffset = true;
       }
       cachedBookmarks.insert(cachedBookmarks.begin(), entry);
-      bookmarkRemoved = false;
+      wasRemoved = false;
       currentPageBookmarked = true;
     }
 
@@ -3821,8 +3894,21 @@ void EpubReaderActivity::addBookmark() {
 
   if (!BookmarkFile::save(bookPathForSave, bookmarksToSave)) {
     LOG_ERR("ERS", "Failed to save bookmarks");
+    {
+      RenderLock lock;
+      cachedBookmarks = std::move(previousBookmarks);
+      currentPageBookmarked = wasBookmarked;
+      bookmarkMessage = StrId::STR_ERROR_GENERAL_FAILURE;
+    }
+    requestUpdate();
+    return false;
+  }
+  {
+    RenderLock lock;
+    bookmarkMessage = wasRemoved ? StrId::STR_BOOKMARK_REMOVED : StrId::STR_BOOKMARK_ADDED;
   }
   requestUpdate();
+  return true;
 }
 
 void EpubReaderActivity::updateBookmarkFlag() {

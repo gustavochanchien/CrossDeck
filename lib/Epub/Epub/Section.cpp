@@ -192,7 +192,7 @@ void Section::writeSectionFileHeader(const ReaderRenderSpec& spec) {
 }
 
 bool Section::loadSectionFile(const ReaderRenderSpec& spec) {
-  if (!Storage.openFileForRead("SCT", filePath, file)) {
+  if (!Storage.exists(filePath.c_str()) || !Storage.openFileForRead("SCT", filePath, file)) {
     return false;
   }
 
@@ -204,7 +204,7 @@ bool Section::loadSectionFile(const ReaderRenderSpec& spec) {
     if (version != SECTION_FILE_VERSION && version != SECTION_FILE_PARTIAL_VERSION) {
       // Explicit close() required: member variable persists beyond function scope
       file.close();
-      LOG_ERR("SCT", "Deserialization failed: Unknown version %u", version);
+      LOG_DBG("SCT", "Section cache version mismatch (%u); rebuilding", version);
       clearCache();
       return false;
     }
@@ -247,7 +247,7 @@ bool Section::loadSectionFile(const ReaderRenderSpec& spec) {
         spec.characterSpacing != fileCharacterSpacing || spec.wordSpacingPercent != fileWordSpacingPercent ||
         spec.publisherFonts != filePublisherFonts) {
       file.close();
-      LOG_ERR("SCT", "Deserialization failed: Parameters do not match");
+      LOG_DBG("SCT", "Section cache parameters changed; rebuilding");
       clearCache();
       return false;
     }

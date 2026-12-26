@@ -3,6 +3,7 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <string>
 #include <utility>
 
@@ -96,6 +97,32 @@ TEST(HtmlToPlainText, SurvivesMalformedMarkup) {
   EXPECT_EQ(htmlToPlainText("a <b", '\x01'), "a <b");
   EXPECT_EQ(htmlToPlainText("x < y", '\x01'), "x < y");
   EXPECT_EQ(htmlToPlainText("<!-- comment -->kept", '\x01'), "kept");
+}
+
+TEST(HtmlToPlainText, LinearTimeOnUnterminatedTagsAndEntities) {
+  constexpr size_t kTargetBytes = 50 * 1024;
+  std::string unterminatedTags;
+  unterminatedTags.reserve(kTargetBytes);
+  while (unterminatedTags.size() < kTargetBytes) unterminatedTags += "<a";
+
+  std::string unterminatedComments;
+  unterminatedComments.reserve(kTargetBytes);
+  while (unterminatedComments.size() < kTargetBytes) unterminatedComments += "<!--";
+
+  std::string unclosedQuoteBeforeGt = unterminatedTags + " ' >";
+
+  std::string unterminatedEntities;
+  unterminatedEntities.reserve(kTargetBytes);
+  while (unterminatedEntities.size() < kTargetBytes) unterminatedEntities += "&amp";
+
+  const auto start = std::chrono::steady_clock::now();
+  EXPECT_EQ(htmlToPlainText(unterminatedTags, '\x01'), unterminatedTags);
+  EXPECT_EQ(htmlToPlainText(unterminatedComments, '\x01'), unterminatedComments);
+  EXPECT_EQ(htmlToPlainText(unclosedQuoteBeforeGt, '\x01'), unclosedQuoteBeforeGt);
+  EXPECT_EQ(htmlToPlainText(unterminatedEntities, '\x01'), unterminatedEntities);
+  const auto elapsedMs =
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+  EXPECT_LT(elapsedMs, 500);
 }
 
 }  // namespace

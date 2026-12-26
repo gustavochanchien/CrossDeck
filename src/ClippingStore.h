@@ -18,7 +18,9 @@ inline constexpr size_t CLIPPING_TEXT_MAX = 4U * 1024U;
 #if defined(CONFIG_IDF_TARGET_ESP32S3) && CONFIG_IDF_TARGET_ESP32S3
 inline constexpr uint16_t CLIPPING_MAX_PER_BOOK = 1024;
 #else
-inline constexpr uint16_t CLIPPING_MAX_PER_BOOK = 256;
+// Bound resident clipping memory on ESP32-C3 (~21.5 KB max, allocated lazily
+// in 16-item blocks) while keeping the full book index available to the viewer.
+inline constexpr uint16_t CLIPPING_MAX_PER_BOOK = 128;
 #endif
 
 struct Clipping {

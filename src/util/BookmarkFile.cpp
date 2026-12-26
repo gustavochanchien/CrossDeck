@@ -33,12 +33,26 @@ bool BookmarkFile::load(const std::string& bookPath, std::vector<BookmarkEntry>&
   const std::string path = BookmarkUtil::getBookmarkPath(bookPath);
   JsonDocument doc;
   if (!PersistableStoreBase::readDocFromFile(path.c_str(), doc)) {
-    return false;
+    if (Storage.exists(path.c_str())) {
+      return false;
+    }
+    const std::string legacyPath = BookmarkUtil::getLegacyBookmarkPath(bookPath);
+    if (legacyPath == path || !PersistableStoreBase::readDocFromFile(legacyPath.c_str(), doc)) {
+      return false;
+    }
+    if (Storage.rename(legacyPath.c_str(), path.c_str())) {
+      LOG_DBG("BKM", "Migrated legacy bookmark file %s -> %s", legacyPath.c_str(), path.c_str());
+    }
   }
 
   JsonArray arr = doc["bookmarks"].as<JsonArray>();
-  bookmarks.reserve(arr.size());
+  const size_t limit = std::min<size_t>(arr.size(), MAX_BOOKMARKS);
+  if (arr.size() > MAX_BOOKMARKS) {
+    LOG_ERR("BKM", "Bookmark count %zu exceeds cap %zu; truncating", arr.size(), MAX_BOOKMARKS);
+  }
+  bookmarks.reserve(limit);
   for (JsonObject obj : arr) {
+    if (bookmarks.size() >= MAX_BOOKMARKS) break;
     bookmarks.emplace_back();
     auto& bookmark = bookmarks.back();
     bookmark.xpath = obj["xpath"] | "";
@@ -68,7 +82,8 @@ bool BookmarkFile::save(const std::string& bookPath, const std::vector<BookmarkE
   SyncState state;
   {
     JsonDocument previous;
-    if (PersistableStoreBase::readDocFromFile(BookmarkUtil::getBookmarkPath(bookPath).c_str(), previous)) {
+    const std::string previousPath = existingPath(bookPath);
+    if (PersistableStoreBase::readDocFromFile(previousPath.c_str(), previous)) {
       readSyncState(previous, state);
       for (JsonObjectConst obj : previous["bookmarks"].as<JsonArrayConst>()) {
         // After a first sync every removal is recorded: a renamed bookmark loses its synced
@@ -89,9 +104,43 @@ bool BookmarkFile::saveSynced(const std::string& bookPath, const std::vector<Boo
   return write(bookPath, bookmarks, {{}, account});
 }
 
+std::string BookmarkFile::existingPath(const std::string& bookPath) {
+  const std::string path = BookmarkUtil::getBookmarkPath(bookPath);
+  if (Storage.exists(path.c_str())) return path;
+  const std::string legacyPath = BookmarkUtil::getLegacyBookmarkPath(bookPath);
+  if (legacyPath != path && Storage.exists(legacyPath.c_str())) return legacyPath;
+  return path;
+}
+
+bool BookmarkFile::remove(const std::string& bookPath) {
+  const auto removeWithSidecars = [](const std::string& base) {
+    bool ok = true;
+    for (const char* suffix : {"", ".bak", ".tmp"}) {
+      const std::string target = base + suffix;
+      if (Storage.exists(target.c_str()) && !Storage.remove(target.c_str())) {
+        LOG_ERR("BKM", "Failed to remove bookmark file: %s", target.c_str());
+        ok = false;
+      }
+    }
+    return ok;
+  };
+  const std::string path = BookmarkUtil::getBookmarkPath(bookPath);
+  const bool hadHashed = Storage.exists(path.c_str()) || Storage.exists((path + ".bak").c_str());
+  bool ok = removeWithSidecars(path);
+  if (!hadHashed) {
+    const std::string legacyPath = BookmarkUtil::getLegacyBookmarkPath(bookPath);
+    if (legacyPath != path) ok = removeWithSidecars(legacyPath) && ok;
+  }
+  return ok;
+}
+
 namespace {
 bool write(const std::string& bookPath, const std::vector<BookmarkEntry>& bookmarks,
            const BookmarkFile::SyncState& state) {
+  if (bookmarks.size() > BookmarkFile::MAX_BOOKMARKS) {
+    LOG_ERR("BKM", "Bookmark count %zu exceeds limit %zu", bookmarks.size(), BookmarkFile::MAX_BOOKMARKS);
+    return false;
+  }
   for (const auto& bookmark : bookmarks) {
     if (bookmark.name.size() > BookmarkEntry::MAX_NAME_LENGTH) {
       LOG_ERR("BKM", "Bookmark name exceeds %zu bytes", BookmarkEntry::MAX_NAME_LENGTH);
@@ -142,6 +191,11 @@ bool write(const std::string& bookPath, const std::vector<BookmarkEntry>& bookma
   // writeDocToFile ensures /.crosspoint; the bookmarks subdirectory is ours.
   Storage.mkdir(BookmarkUtil::getBookmarksDir().c_str());
   const std::string path = BookmarkUtil::getBookmarkPath(bookPath);
-  return PersistableStoreBase::writeDocToFile(path.c_str(), doc);
+  if (!PersistableStoreBase::writeDocToFile(path.c_str(), doc)) return false;
+  const std::string legacyPath = BookmarkUtil::getLegacyBookmarkPath(bookPath);
+  if (legacyPath != path && Storage.exists(legacyPath.c_str())) {
+    Storage.remove(legacyPath.c_str());
+  }
+  return true;
 }
 }  // namespace

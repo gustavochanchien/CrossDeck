@@ -6,6 +6,8 @@
 // screen over the existing session log; achievements are left out.
 // See licenses/borrowed-code.txt.
 
+#include <memory>
+
 #include "activities/Activity.h"
 #include "util/ReadingStats.h"
 
@@ -18,6 +20,7 @@ class ReadingStatsActivity final : public Activity {
       : Activity("ReadingStats", renderer, mappedInput) {}
 
   void onEnter() override;
+  void onExit() override;
   void loop() override;
   void render(RenderLock&&) override;
 
@@ -26,6 +29,7 @@ class ReadingStatsActivity final : public Activity {
   void cycleGoal();
 
   readingstats::Summary summary;
+  std::unique_ptr<readingstats::Accumulator> cachedAccumulator;
   // The App Drawer opens apps on the Select press, so its release arrives here
   // first; only a press seen by this screen changes the goal.
   bool confirmPressed = false;

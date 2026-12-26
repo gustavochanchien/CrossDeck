@@ -137,10 +137,49 @@ void appendBreak(std::string& output, size_t& written, size_t count = 1) {
 std::string htmlToPlainText(std::string html, const char headingMarker) {
   // Compact into consumed input bytes; replacements never expand the source.
   size_t written = 0;
+  size_t nextGt = 0;
+  size_t noCommentCloseAfter = std::string::npos;
+  size_t quoteFailStart = std::string::npos;
+  size_t quoteFailEnd = std::string::npos;
 
   for (size_t i = 0; i < html.size();) {
     if (html[i] == '<' && htmlTagStart(html, i)) {
-      const size_t close = htmlTagEnd(html, i, html.size());
+      size_t close = std::string::npos;
+      if (html.compare(i, 4, "<!--") == 0) {
+        if (i < noCommentCloseAfter) {
+          close = htmlTagEnd(html, i, html.size());
+          if (close == std::string::npos) noCommentCloseAfter = i;
+        }
+      } else {
+        if (nextGt != std::string::npos && nextGt <= i) {
+          nextGt = html.find('>', i + 1);
+        }
+        if (nextGt != std::string::npos && !(i >= quoteFailStart && i < quoteFailEnd)) {
+          char quote = 0;
+          size_t lastCleanPos = i;
+          size_t openQuotePos = std::string::npos;
+          for (size_t j = i + 1; j < html.size(); ++j) {
+            const char c = html[j];
+            if (quote) {
+              if (c == quote) {
+                quote = 0;
+                lastCleanPos = j + 1;
+                openQuotePos = std::string::npos;
+              }
+            } else if (c == '"' || c == '\'') {
+              quote = c;
+              openQuotePos = j;
+            } else if (c == '>') {
+              close = j;
+              break;
+            }
+          }
+          if (close == std::string::npos && openQuotePos != std::string::npos) {
+            quoteFailStart = lastCleanPos;
+            quoteFailEnd = openQuotePos;
+          }
+        }
+      }
       if (close == std::string::npos) {
         html[written++] = html[i++];
         continue;
@@ -161,8 +200,10 @@ std::string htmlToPlainText(std::string html, const char headingMarker) {
     }
 
     if (html[i] == '&') {
-      const size_t semicolon = html.find(';', i + 1);
-      if (semicolon != std::string::npos && semicolon - i <= 16) {
+      const size_t maxScan = std::min<size_t>(16, html.size() - i - 1);
+      const auto* semiPtr = static_cast<const char*>(memchr(html.data() + i + 1, ';', maxScan));
+      if (semiPtr != nullptr) {
+        const size_t semicolon = static_cast<size_t>(semiPtr - html.data());
         const size_t len = semicolon - i + 1;
         const char* value = lookupHtmlEntity(html.data() + i, len);
         const size_t valueLen = value ? strlen(value) : 0;

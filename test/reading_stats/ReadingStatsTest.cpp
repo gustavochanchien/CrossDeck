@@ -124,6 +124,28 @@ TEST(ReadingStats, StreaksFollowTheDailyGoal) {
   EXPECT_FALSE(thirty.goalMetToday());
   EXPECT_EQ(thirty.currentStreak, 0u);
   EXPECT_EQ(thirty.longestStreak, 0u);
+
+  // Cycling goals on the same cached Accumulator produces identical results without re-reading.
+  FILE* file = fopen(READING_STATS_FIXTURE, "rb");
+  ASSERT_NE(file, nullptr);
+  auto acc = std::make_unique<Accumulator>(paramsFor(0));
+  char buffer[readingstats::LINE_BUFFER_BYTES];
+  readingstats::feedLines(*acc, &readFile, file, buffer, sizeof(buffer));
+  fclose(file);
+  acc->releaseParser();
+
+  Summary s;
+  acc->setGoalMinutes(20);
+  acc->finish(s);
+  EXPECT_EQ(s.currentStreak, 2u);
+  EXPECT_EQ(s.longestStreak, 5u);
+  acc->setGoalMinutes(10);
+  acc->finish(s);
+  EXPECT_EQ(s.currentStreak, 3u);
+  acc->setGoalMinutes(30);
+  acc->finish(s);
+  EXPECT_EQ(s.currentStreak, 0u);
+  EXPECT_EQ(s.longestStreak, 0u);
 }
 
 TEST(ReadingStats, TodayShortOfTheGoalKeepsYesterdaysStreak) {

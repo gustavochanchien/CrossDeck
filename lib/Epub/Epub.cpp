@@ -585,8 +585,8 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   LOG_DBG("EBP", "Loading ePub: %s", filepath.c_str());
 
   if (isFb2() && !prepareFb2Package(buildIfMissing)) return false;
-  // A generated package is never protected content.
-  if (!isUnpackedPackage() && !openProtection()) return false;
+  // Generated packages and plain-text files are never DRM-protected ZIP containers.
+  if (!isUnpackedPackage() && !Txt::isTxtOrMd(filepath) && !openProtection()) return false;
 
   // Initialize spine/TOC cache
   bookMetadataCache = makeUniqueNoThrow<BookMetadataCache>(cachePath);
@@ -731,7 +731,7 @@ bool Epub::load(const bool buildIfMissing, const bool skipLoadingCss) {
   }
 
   if (!tocParsed) {
-    LOG_ERR("EBP", "Warning: Could not parse any TOC format");
+    LOG_DBG("EBP", "No TOC found; continuing without table of contents");
     // Continue anyway - book will work without TOC
   }
 

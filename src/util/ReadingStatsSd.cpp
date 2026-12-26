@@ -18,16 +18,16 @@ int readFile(void* context, char* buffer, const size_t size) {
 }
 }  // namespace
 
-bool loadFromSd(Summary& out) {
+bool loadFromSd(Summary& out, std::unique_ptr<Accumulator>* outAccumulator) {
   out = Summary{};
+  if (outAccumulator) outAccumulator->reset();
   Params params;
   params.goalMinutes = goalMinutesForIndex(SETTINGS.readingGoal);
   const int64_t now = readingSessionLog::clockNow();
   if (now >= MIN_CLOCK) params.today = epochDay(now, readingSessionLog::utcOffsetMinutes(now));
 
-  // Heap, not stack: the accumulator's day and book tables are about 3 KB, and
-  // both buffers are freed as soon as the summary is built.
-  const auto accumulator = makeUniqueNoThrow<Accumulator>(params);
+  // Heap, not stack: the accumulator's day and book tables are about 3 KB.
+  auto accumulator = makeUniqueNoThrow<Accumulator>(params);
   const auto buffer = makeUniqueNoThrow<char[]>(LINE_BUFFER_BYTES);
   if (!accumulator || !buffer) {
     LOG_ERR("STATS", "OOM: reading stats summary");
@@ -46,6 +46,10 @@ bool loadFromSd(Summary& out) {
   }
   accumulator->finish(out);
   if (out.skippedLines > 0) LOG_INF("STATS", "Skipped %u malformed log lines", static_cast<unsigned>(out.skippedLines));
+  if (outAccumulator) {
+    accumulator->releaseParser();
+    *outAccumulator = std::move(accumulator);
+  }
   return true;
 }
 
