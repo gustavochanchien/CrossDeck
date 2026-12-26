@@ -140,6 +140,7 @@ class EpubReaderActivity final : public ReaderActivity {
   uint16_t buildViewportWidth = 0;
   uint16_t buildViewportHeight = 0;
   bool partialRebuildStartFailed = false;
+  bool pageHadImageRenderFailure = false;
 
   readerprogress::ProgressDebouncer progressDebouncer;
   touchword::DeliberateHoldGuard touchWordGuard;
