@@ -4,10 +4,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
-#include <vector>
 
 namespace zmachine {
+
+// Build a deterministic collision-resistant save path from a full story path.
+std::string makeSavePath(const std::string& savesDir, const std::string& storyPath);
 
 enum class RunState : uint8_t {
   Unloaded = 0,
@@ -151,7 +154,8 @@ class ZMachine {
   std::string defaultSavePath;
 
   // Dynamic RAM + LRU cache for static/high ROM
-  std::vector<uint8_t> dynRam;
+  std::unique_ptr<uint8_t[]> dynRam;
+  size_t dynRamSize = 0;
   CachePage cache[NUM_CACHE_PAGES];
   uint32_t cacheClock = 0;
 

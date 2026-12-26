@@ -4,6 +4,7 @@ add_executable(Phase3AppsTest
 )
 target_include_directories(Phase3AppsTest PRIVATE
   ${REPO_ROOT}/test/weather_anki_store/stubs
+  ${REPO_ROOT}/lib/Memory
   ${REPO_ROOT}/src
 )
 target_link_libraries(Phase3AppsTest PRIVATE

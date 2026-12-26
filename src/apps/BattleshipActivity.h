@@ -21,9 +21,12 @@ class BattleshipActivity final : public Activity {
   void render(RenderLock&&) override;
   bool handleHomeGesture() override {
     if (screen != Screen::ModePicker) {
-      link.end();
-      screen = Screen::ModePicker;
-      dirty = true;
+      {
+        RenderLock lock(*this);
+        link.end();
+        screen = Screen::ModePicker;
+        dirty = true;
+      }
       requestUpdate();
       return true;
     }

@@ -132,7 +132,7 @@ constexpr NativeAppSpec kNativeSpecs[] = {
      &makeNative<MastermindActivity>, nullptr},
     {"battleship", "Battleship", "8x8 naval duel · AI & P2P", AppCategory::Games, AppIconId::Gamepad,
      &makeNative<BattleshipActivity>, nullptr},
-    {"chess", "Chess", "Full rules · 2-ply AI & P2P", AppCategory::Games, AppIconId::Gamepad,
+    {"chess", "Chess", "2-ply AI, Pass & Play & P2P", AppCategory::Games, AppIconId::Gamepad,
      &makeNative<ChessActivity>, nullptr},
 };
 

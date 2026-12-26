@@ -246,7 +246,7 @@ const char* AppDrawerActivity::tabTitle(const int tab) {
   }
 }
 
-void AppDrawerActivity::filterItems() {
+void AppDrawerActivity::filterItemsLocked() {
   auto& reg = AppRegistry::instance();
   seenGeneration = reg.generation();
   items = reg.visibleApps(tabCategoryFilter());
@@ -254,9 +254,15 @@ void AppDrawerActivity::filterItems() {
   if (selectedIdx >= totalSlots) selectedIdx = std::max(0, totalSlots - 1);
 }
 
+void AppDrawerActivity::filterItems() {
+  RenderLock lock(*this);
+  filterItemsLocked();
+}
+
 void AppDrawerActivity::reloadItems() {
+  RenderLock lock(*this);
   AppRegistry::instance().reloadAll();
-  filterItems();
+  filterItemsLocked();
 }
 
 void AppDrawerActivity::onEnter() {
@@ -308,38 +314,24 @@ void AppDrawerActivity::loop() {
   const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
-  // Side / Left-Right switches category tabs cleanly
-  if (mappedInput.wasPressed(navRight)) {
-    activeTab = (activeTab + 1) % TAB_COUNT;
-    selectedIdx = 0;
-    if (efficientui::enabled()) {
-      filterItems();
-    } else {
-      reloadItems();
-    }
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasPressed(navLeft)) {
-    activeTab = (activeTab + TAB_COUNT - 1) % TAB_COUNT;
-    selectedIdx = 0;
-    if (efficientui::enabled()) {
-      filterItems();
-    } else {
-      reloadItems();
-    }
-    requestUpdate();
-    return;
-  }
+  const bool right = mappedInput.wasPressed(navRight);
+  const bool left = mappedInput.wasPressed(navLeft);
+  const bool down = mappedInput.wasPressed(navDown);
+  const bool up = mappedInput.wasPressed(navUp);
 
-  const int totalSlots = static_cast<int>(items.size()) + 1;
-  if (mappedInput.wasPressed(navDown)) {
-    selectedIdx = (selectedIdx + 1) % totalSlots;
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasPressed(navUp)) {
-    selectedIdx = (selectedIdx + totalSlots - 1) % totalSlots;
+  if (right || left || down || up) {
+    {
+      RenderLock lock(*this);
+      if (right || left) {
+        activeTab = (activeTab + (right ? 1 : TAB_COUNT - 1)) % TAB_COUNT;
+        selectedIdx = 0;
+        if (!efficientui::enabled()) AppRegistry::instance().reloadAll();
+        filterItemsLocked();
+      } else {
+        const int totalSlots = static_cast<int>(items.size()) + 1;
+        selectedIdx = (selectedIdx + (down ? 1 : totalSlots - 1)) % totalSlots;
+      }
+    }
     requestUpdate();
     return;
   }

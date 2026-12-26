@@ -39,6 +39,7 @@ void MinesweeperActivity::onEnter() {
 }
 
 void MinesweeperActivity::startNewGame(const minesweeper::Difficulty diff) {
+  RenderLock lock(*this);
   game.reset(diff);
   curX = game.width() / 2;
   curY = game.height() / 2;
@@ -64,13 +65,20 @@ void MinesweeperActivity::loadBestTimes() {
 void MinesweeperActivity::saveBestTimeIfRecord(const uint32_t elapsedSec) {
   const int idx = static_cast<int>(game.getDifficulty());
   if (idx < 0 || idx > 2) return;
-  if (bestSec[idx] != 0 && elapsedSec >= bestSec[idx]) return;
-  bestSec[idx] = std::max<uint32_t>(1, elapsedSec);
+  uint32_t snapshot[3];
+  {
+    RenderLock lock(*this);
+    if (bestSec[idx] != 0 && elapsedSec >= bestSec[idx]) return;
+    bestSec[idx] = std::max<uint32_t>(1, elapsedSec);
+    snapshot[0] = bestSec[0];
+    snapshot[1] = bestSec[1];
+    snapshot[2] = bestSec[2];
+  }
 
   Storage.ensureDirectoryExists("/.crossink");
   char buf[96];
-  std::snprintf(buf, sizeof(buf), "{\"easy\":%u,\"medium\":%u,\"hard\":%u}", static_cast<unsigned>(bestSec[0]),
-                static_cast<unsigned>(bestSec[1]), static_cast<unsigned>(bestSec[2]));
+  std::snprintf(buf, sizeof(buf), "{\"easy\":%u,\"medium\":%u,\"hard\":%u}", static_cast<unsigned>(snapshot[0]),
+                static_cast<unsigned>(snapshot[1]), static_cast<unsigned>(snapshot[2]));
   Storage.writeFile(BEST_TIMES_FILE, String(buf));
 }
 
@@ -85,62 +93,62 @@ void MinesweeperActivity::loop() {
   const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
-  if (mappedInput.wasPressed(navUp)) {
-    if (curY == -1) {
-      curY = game.height() - 1;
-      curX = (curX == 0) ? 0 : (game.width() - 1);
-    } else if (curY == 0 && curX == 0) {
-      curY = -1;
-      curX = 1;
-    } else {
-      GridNav::stepUp(curX, curY, game.width(), game.height());
-    }
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasPressed(navDown)) {
-    if (curY == -1) {
-      curY = 0;
-      curX = (curX == 0) ? 0 : (game.width() / 2);
-    } else if (curY == game.height() - 1 && curX == game.width() - 1) {
-      curY = -1;
-      curX = 0;
-    } else {
-      GridNav::stepDown(curX, curY, game.width(), game.height());
-    }
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasPressed(navLeft)) {
-    if (curY == -1) {
-      if (curX == 1) {
-        curX = 0;
+  const bool up = mappedInput.wasPressed(navUp);
+  const bool down = mappedInput.wasPressed(navDown);
+  const bool left = mappedInput.wasPressed(navLeft);
+  const bool right = mappedInput.wasPressed(navRight);
+  if (up || down || left || right) {
+    {
+      RenderLock lock(*this);
+      if (up) {
+        if (curY == -1) {
+          curY = game.height() - 1;
+          curX = (curX == 0) ? 0 : (game.width() - 1);
+        } else if (curY == 0 && curX == 0) {
+          curY = -1;
+          curX = 1;
+        } else {
+          GridNav::stepUp(curX, curY, game.width(), game.height());
+        }
+      } else if (down) {
+        if (curY == -1) {
+          curY = 0;
+          curX = (curX == 0) ? 0 : (game.width() / 2);
+        } else if (curY == game.height() - 1 && curX == game.width() - 1) {
+          curY = -1;
+          curX = 0;
+        } else {
+          GridNav::stepDown(curX, curY, game.width(), game.height());
+        }
+      } else if (left) {
+        if (curY == -1) {
+          if (curX == 1) {
+            curX = 0;
+          } else {
+            curY = game.height() - 1;
+            curX = game.width() - 1;
+          }
+        } else if (curX == 0 && curY == 0) {
+          curY = -1;
+          curX = 1;
+        } else {
+          GridNav::stepLeft(curX, curY, game.width(), game.height());
+        }
       } else {
-        curY = game.height() - 1;
-        curX = game.width() - 1;
+        if (curY == -1) {
+          if (curX == 0) {
+            curX = 1;
+          } else {
+            curY = 0;
+            curX = 0;
+          }
+        } else if (curX == game.width() - 1 && curY == game.height() - 1) {
+          curY = -1;
+          curX = 0;
+        } else {
+          GridNav::stepRight(curX, curY, game.width(), game.height());
+        }
       }
-    } else if (curX == 0 && curY == 0) {
-      curY = -1;
-      curX = 1;
-    } else {
-      GridNav::stepLeft(curX, curY, game.width(), game.height());
-    }
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasPressed(navRight)) {
-    if (curY == -1) {
-      if (curX == 0) {
-        curX = 1;
-      } else {
-        curY = 0;
-        curX = 0;
-      }
-    } else if (curX == game.width() - 1 && curY == game.height() - 1) {
-      curY = -1;
-      curX = 0;
-    } else {
-      GridNav::stepRight(curX, curY, game.width(), game.height());
     }
     requestUpdate();
     return;
@@ -150,6 +158,7 @@ void MinesweeperActivity::loop() {
   if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
     if (curY == -1) {
       if (curX == 0) {
+        RenderLock lock(*this);
         flagMode = !flagMode;
       } else {
         const int nextDiff = (static_cast<int>(game.getDifficulty()) + 1) % 3;
@@ -171,9 +180,12 @@ void MinesweeperActivity::loop() {
   if (confirmHeld && !confirmHoldConsumed && mappedInput.isPressed(MappedInputManager::Button::Confirm)) {
     if (millis() - confirmDownMs >= FLAG_HOLD_MS) {
       confirmHoldConsumed = true;
-      if (curY >= 0 && game.toggleFlag(curX, curY)) {
-        requestUpdate();
+      bool changed = false;
+      if (curY >= 0) {
+        RenderLock lock(*this);
+        changed = game.toggleFlag(curX, curY);
       }
+      if (changed) requestUpdate();
     }
   }
 
@@ -183,19 +195,33 @@ void MinesweeperActivity::loop() {
     confirmHoldConsumed = false;
     if (!wasHold && curY >= 0) {
       if (flagMode) {
-        if (game.toggleFlag(curX, curY)) requestUpdate();
+        bool changed = false;
+        {
+          RenderLock lock(*this);
+          changed = game.toggleFlag(curX, curY);
+        }
+        if (changed) requestUpdate();
       } else {
-        const bool wasReady = (game.getStatus() == minesweeper::Status::Ready);
-        if (game.reveal(curX, curY, randomSeed())) {
-          if (wasReady) startMs = millis();
-          if (game.getStatus() == minesweeper::Status::Won || game.getStatus() == minesweeper::Status::Lost) {
-            finalSec = startMs ? static_cast<uint32_t>((millis() - startMs) / 1000) : 0;
-            if (game.getStatus() == minesweeper::Status::Won) {
-              saveBestTimeIfRecord(finalSec);
+        bool changed = false;
+        bool wonNow = false;
+        uint32_t wonSec = 0;
+        {
+          RenderLock lock(*this);
+          const bool wasReady = (game.getStatus() == minesweeper::Status::Ready);
+          if (game.reveal(curX, curY, randomSeed())) {
+            changed = true;
+            if (wasReady) startMs = millis();
+            if (game.getStatus() == minesweeper::Status::Won || game.getStatus() == minesweeper::Status::Lost) {
+              finalSec = startMs ? static_cast<uint32_t>((millis() - startMs) / 1000) : 0;
+              if (game.getStatus() == minesweeper::Status::Won) {
+                wonNow = true;
+                wonSec = finalSec;
+              }
             }
           }
-          requestUpdate();
         }
+        if (wonNow) saveBestTimeIfRecord(wonSec);
+        if (changed) requestUpdate();
       }
     }
   }
