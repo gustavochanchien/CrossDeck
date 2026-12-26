@@ -63,11 +63,14 @@ void Magic8BallActivity::onExit() {
 }
 
 void Magic8BallActivity::triggerShake() {
-  int next = static_cast<int>(nextRand() % 20u);
-  if (next == answerIdx) next = (next + 1) % 20;
-  answerIdx = next;
-  shakeCount++;
-  lastShakeMs = millis();
+  {
+    RenderLock lock(*this);
+    int next = static_cast<int>(nextRand() % 20u);
+    if (next == answerIdx) next = (next + 1) % 20;
+    answerIdx = next;
+    shakeCount++;
+    lastShakeMs = millis();
+  }
   requestUpdate();
 }
 
@@ -85,7 +88,10 @@ void Magic8BallActivity::loop() {
     return;
   }
   if (mappedInput.wasPressed(navLeft)) {
-    answerIdx = -1;  // Reset to classic "8" face
+    {
+      RenderLock lock(*this);
+      answerIdx = -1;  // Reset to classic "8" face
+    }
     requestUpdate();
     return;
   }

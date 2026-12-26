@@ -27,7 +27,10 @@ void QrWalletActivity::onEnter() {
 }
 
 void QrWalletActivity::reloadItems() {
-  qrwallet::loadItems(items);
+  std::vector<qrwallet::QrItem> next;
+  qrwallet::loadItems(next);
+  RenderLock lock(*this);
+  items = std::move(next);
   if (selectedIdx >= static_cast<int>(items.size())) {
     selectedIdx = items.empty() ? 0 : static_cast<int>(items.size()) - 1;
   }
@@ -39,80 +42,70 @@ void QrWalletActivity::loop() {
   const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
-  if (mode == Mode::ShowQr) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      mode = Mode::List;
-      requestUpdate();
-      return;
-    }
-    if (!items.empty()) {
-      if (mappedInput.wasPressed(navRight) || mappedInput.wasPressed(navDown)) {
-        selectedIdx = (selectedIdx + 1) % static_cast<int>(items.size());
-        requestUpdate();
-        return;
-      }
-      if (mappedInput.wasPressed(navLeft) || mappedInput.wasPressed(navUp)) {
-        selectedIdx = (selectedIdx + static_cast<int>(items.size()) - 1) % static_cast<int>(items.size());
-        requestUpdate();
-        return;
-      }
-    }
-    return;
-  }
+  const bool back = mappedInput.wasReleased(MappedInputManager::Button::Back);
+  const bool confirm = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
+  const bool up = mappedInput.wasPressed(navUp);
+  const bool down = mappedInput.wasPressed(navDown);
+  const bool left = mappedInput.wasPressed(navLeft);
+  const bool right = mappedInput.wasPressed(navRight);
 
-  // List mode
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-    if (!pendingDeleteId.empty()) {
-      pendingDeleteId.clear();
-      requestUpdate();
-      return;
-    }
+  if (mode == Mode::List && back && pendingDeleteId.empty()) {
     finish();
     return;
   }
+  if (!back && !confirm && !up && !down && !left && !right) return;
 
-  if (items.empty()) return;
-
-  if (mappedInput.wasPressed(navDown)) {
-    pendingDeleteId.clear();
-    selectedIdx = (selectedIdx + 1) % static_cast<int>(items.size());
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasPressed(navUp)) {
-    pendingDeleteId.clear();
-    selectedIdx = (selectedIdx + static_cast<int>(items.size()) - 1) % static_cast<int>(items.size());
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    pendingDeleteId.clear();
-    mode = Mode::ShowQr;
-    requestUpdate();
-    return;
-  }
-  // Side < toggles pin
-  if (mappedInput.wasPressed(navLeft)) {
-    pendingDeleteId.clear();
-    const std::string id = items[static_cast<size_t>(selectedIdx)].id;
-    qrwallet::togglePin(id);
-    reloadItems();
-    requestUpdate();
-    return;
-  }
-  // Side > deletes (2-press confirmation)
-  if (mappedInput.wasPressed(navRight)) {
-    const std::string id = items[static_cast<size_t>(selectedIdx)].id;
-    if (pendingDeleteId == id) {
-      qrwallet::deleteItem(id);
+  std::string pinId;
+  std::string delId;
+  bool changed = false;
+  {
+    RenderLock lock(*this);
+    const int n = static_cast<int>(items.size());
+    if (mode == Mode::ShowQr) {
+      if (back) {
+        mode = Mode::List;
+        changed = true;
+      } else if (n > 0 && (right || down || left || up)) {
+        selectedIdx = (selectedIdx + ((right || down) ? 1 : n - 1)) % n;
+        changed = true;
+      }
+    } else if (back) {
       pendingDeleteId.clear();
-      reloadItems();
-    } else {
-      pendingDeleteId = id;
+      changed = true;
+    } else if (n > 0) {
+      if (down || up) {
+        pendingDeleteId.clear();
+        selectedIdx = (selectedIdx + (down ? 1 : n - 1)) % n;
+        changed = true;
+      } else if (confirm) {
+        pendingDeleteId.clear();
+        mode = Mode::ShowQr;
+        changed = true;
+      } else if (left) {
+        pendingDeleteId.clear();
+        pinId = items[static_cast<size_t>(selectedIdx)].id;
+      } else if (right) {
+        const std::string& id = items[static_cast<size_t>(selectedIdx)].id;
+        if (pendingDeleteId == id) {
+          pendingDeleteId.clear();
+          delId = id;
+        } else {
+          pendingDeleteId = id;
+          changed = true;
+        }
+      }
     }
-    requestUpdate();
-    return;
   }
+  if (!pinId.empty()) {
+    qrwallet::togglePin(pinId);
+    reloadItems();
+    changed = true;
+  } else if (!delId.empty()) {
+    qrwallet::deleteItem(delId);
+    reloadItems();
+    changed = true;
+  }
+  if (changed) requestUpdate();
 }
 
 void QrWalletActivity::renderList() {

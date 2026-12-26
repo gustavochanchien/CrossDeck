@@ -6,6 +6,7 @@
 
 #include "apps/BenchmarkSuite.h"
 #include "apps/CalcEngine.h"
+#include "apps/ChessEngine.h"
 #include "apps/GridNav.h"
 #include "apps/ListScrollHelper.h"
 #include "apps/MinesweeperGame.h"
@@ -261,6 +262,156 @@ TEST(ZMachineTest, LongRunningTurnCompletesAcrossMultipleSlices) {
   }
   EXPECT_EQ(vm.state(), zmachine::RunState::Halted);
   EXPECT_GT(slices, 10);
+}
+
+TEST(ZMachineTest, SavePathAvoidsCollisionsAcrossPunctuationCaseExtensionAndLength) {
+  const std::string dir = "/.crossink/zmachine_saves";
+  const std::string pZ3 = zmachine::makeSavePath(dir, "/games/Zork.z3");
+  const std::string pZ5 = zmachine::makeSavePath(dir, "/games/Zork.z5");
+  const std::string pBang = zmachine::makeSavePath(dir, "/games/Zork!.z3");
+  const std::string pQ = zmachine::makeSavePath(dir, "/games/Zork?.z3");
+  const std::string pSpace = zmachine::makeSavePath(dir, "/games/Dont Panic.z3");
+  const std::string pUnder = zmachine::makeSavePath(dir, "/games/dont_panic.z3");
+  const std::string pSym1 = zmachine::makeSavePath(dir, "/games/!!!.z3");
+  const std::string pSym2 = zmachine::makeSavePath(dir, "/games/???.z3");
+  const std::string pLong1 =
+      zmachine::makeSavePath(dir, "/games/a_very_long_story_title_exceeding_32_characters_part1.z3");
+  const std::string pLong2 =
+      zmachine::makeSavePath(dir, "/games/a_very_long_story_title_exceeding_32_characters_part2.z3");
+
+  EXPECT_NE(pZ3, pZ5);
+  EXPECT_NE(pBang, pQ);
+  EXPECT_NE(pZ3, pBang);
+  EXPECT_NE(pSpace, pUnder);
+  EXPECT_NE(pSym1, pSym2);
+  EXPECT_NE(pLong1, pLong2);
+  // Deterministic for identical story path
+  EXPECT_EQ(pSpace, zmachine::makeSavePath(dir, "/games/Dont Panic.z3"));
+  // Stays inside savesDir with .zsave suffix
+  EXPECT_EQ(pSpace.rfind(dir + "/", 0), 0u);
+  EXPECT_NE(pSpace.find(".zsave"), std::string::npos);
+}
+
+TEST(ZMachineTest, RejectsOversizedDynamicRamAndCorruptSnapshots) {
+  fake_storage::clear();
+  // Dynamic RAM header > 48 KB must fail cleanly without aborting.
+  std::vector<uint8_t> hugeHdr(64, 0);
+  hugeHdr[0] = 3;
+  hugeHdr[0x0E] = 0xC0;  // 0xC001 = 49153 > MAX_DYNAMIC_RAM (49152)
+  hugeHdr[0x0F] = 0x01;
+  zmachine::ZMachine vm;
+  EXPECT_FALSE(vm.loadFromMemory(hugeHdr.data(), hugeHdr.size()));
+  EXPECT_EQ(vm.state(), zmachine::RunState::Error);
+
+  // Truncated/corrupt snapshot fails restore without corrupting live VM state.
+  const std::string savePath = "/.crossink/zmachine_saves/corrupt.zsave";
+  ASSERT_TRUE(vm.loadFromMemory(zmachine::STARTER_Z3_STORY, zmachine::STARTER_Z3_SIZE, savePath));
+  ASSERT_EQ(vm.stepUntilInput(), zmachine::RunState::WaitingLine);
+  ASSERT_TRUE(vm.saveSnapshot(savePath));
+  ASSERT_TRUE(Storage.writeFile(savePath.c_str(), String("not-a-valid-snapshot")));
+  EXPECT_FALSE(vm.restoreSnapshot(savePath));
+}
+
+TEST(ChessEngineTest, UnderPromotionAllPiecesAndInvalidPromoRejected) {
+  for (uint8_t promo : {uint8_t{5}, uint8_t{4}, uint8_t{3}, uint8_t{2}}) {
+    chess::Position p;
+    p.sq[60] = chess::W_KING;
+    p.sq[4] = chess::B_KING;
+    p.sq[8] = chess::W_PAWN;  // a7 -> a8
+    p.whiteToMove = true;
+    p.castleRights = 0;
+
+    ASSERT_TRUE(p.makeMove({8, 0, promo})) << "Failed promo=" << static_cast<int>(promo);
+    EXPECT_EQ(p.sq[0], static_cast<int8_t>(promo));
+  }
+
+  // Omitted promo (0) defaults to Queen; invalid promo (9) is rejected.
+  chess::Position defPromo;
+  defPromo.sq[60] = chess::W_KING;
+  defPromo.sq[4] = chess::B_KING;
+  defPromo.sq[8] = chess::W_PAWN;
+  defPromo.whiteToMove = true;
+  defPromo.castleRights = 0;
+  EXPECT_FALSE(defPromo.makeMove({8, 0, 9}));
+  ASSERT_TRUE(defPromo.makeMove({8, 0, 0}));
+  EXPECT_EQ(defPromo.sq[0], chess::W_QUEEN);
+}
+
+TEST(ChessEngineTest, DrawsStalemateFiftyMoveAndInsufficientMaterial) {
+  // Stalemate: Black king on h8, White king f7, White queen g6, Black to move.
+  chess::Position stale;
+  stale.sq[7] = chess::B_KING;   // h8
+  stale.sq[13] = chess::W_KING;  // f7
+  stale.sq[22] = chess::W_QUEEN; // g6
+  stale.whiteToMove = false;
+  stale.castleRights = 0;
+  EXPECT_EQ(stale.getStatus(), chess::Status::Stalemate);
+  EXPECT_TRUE(chess::isDraw(stale.getStatus()));
+  EXPECT_TRUE(chess::isGameOver(stale.getStatus()));
+
+  // 50-move rule: 100 quiet half-moves triggers Draw50Move, pawn move resets clock.
+  chess::Position fifty;
+  fifty.sq[60] = chess::W_KING;
+  fifty.sq[4] = chess::B_KING;
+  fifty.sq[56] = chess::W_ROOK;
+  fifty.sq[48] = chess::W_PAWN;
+  fifty.whiteToMove = true;
+  fifty.castleRights = 0;
+  fifty.halfmoveClock = 99;
+  EXPECT_EQ(fifty.getStatus(), chess::Status::Playing);
+  ASSERT_TRUE(fifty.makeMove({56, 57, 0}));  // quiet rook move -> halfmoveClock == 100
+  EXPECT_EQ(fifty.halfmoveClock, 100);
+  EXPECT_EQ(fifty.getStatus(), chess::Status::Draw50Move);
+  EXPECT_TRUE(chess::isDraw(fifty.getStatus()));
+
+  // Pawn push resets halfmoveClock back to 0.
+  fifty.halfmoveClock = 99;
+  fifty.whiteToMove = true;
+  ASSERT_TRUE(fifty.makeMove({48, 40, 0}));  // a2-a3
+  EXPECT_EQ(fifty.halfmoveClock, 0);
+  EXPECT_EQ(fifty.getStatus(), chess::Status::Playing);
+
+  // Checkmate takes precedence over 50-move draw on the 100th half-move.
+  chess::Position mateAt100;
+  mateAt100.sq[60] = chess::W_KING;
+  mateAt100.sq[7] = chess::B_KING;   // h8
+  mateAt100.sq[14] = chess::B_PAWN;  // g7
+  mateAt100.sq[15] = chess::B_PAWN;  // h7
+  mateAt100.sq[56] = chess::W_ROOK;  // a1 -> a8#
+  mateAt100.whiteToMove = true;
+  mateAt100.castleRights = 0;
+  mateAt100.halfmoveClock = 99;
+  ASSERT_TRUE(mateAt100.makeMove({56, 0, 0}));
+  EXPECT_EQ(mateAt100.halfmoveClock, 100);
+  EXPECT_EQ(mateAt100.getStatus(), chess::Status::Checkmate);
+
+  // Insufficient material: K vs K, K+N vs K, K+B vs K, K+B vs K+B same color.
+  auto makeBareKings = []() {
+    chess::Position p;
+    p.sq[60] = chess::W_KING;
+    p.sq[4] = chess::B_KING;
+    p.whiteToMove = true;
+    p.castleRights = 0;
+    return p;
+  };
+  EXPECT_EQ(makeBareKings().getStatus(), chess::Status::DrawInsufficient);
+
+  auto knVsK = makeBareKings();
+  knVsK.sq[57] = chess::W_KNIGHT;
+  EXPECT_EQ(knVsK.getStatus(), chess::Status::DrawInsufficient);
+
+  auto kbVsK = makeBareKings();
+  kbVsK.sq[58] = chess::W_BISHOP;  // c1 (dark square: (7+2)&1 == 1)
+  EXPECT_EQ(kbVsK.getStatus(), chess::Status::DrawInsufficient);
+
+  auto sameColorBishops = kbVsK;
+  sameColorBishops.sq[5] = chess::B_BISHOP;  // f8 (dark square: (0+5)&1 == 1)
+  EXPECT_EQ(sameColorBishops.getStatus(), chess::Status::DrawInsufficient);
+
+  // Opposite-colored bishops can still produce checkmate -> NOT insufficient.
+  auto oppColorBishops = kbVsK;
+  oppColorBishops.sq[2] = chess::B_BISHOP;  // c8 (light square: (0+2)&1 == 0)
+  EXPECT_EQ(oppColorBishops.getStatus(), chess::Status::Playing);
 }
 
 TEST(GridNavTest, WrapsRowsOnLeftRightAndColumnsOnUpDown) {

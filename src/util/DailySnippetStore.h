@@ -9,6 +9,7 @@ namespace daily {
 constexpr const char* QUOTES_DIR = "/quotes";
 constexpr const char* DAILY_CONFIG_FILE = "/.crossink/daily_quotes.json";
 constexpr const char* QUOTES_SEEDED_FILE = "/.crossink/.quotes_seeded";
+constexpr size_t MAX_QUOTE_FILE_BYTES = 512 * 1024;
 
 enum class RotationCadence : uint8_t {
   EverySleep = 0,
@@ -25,6 +26,13 @@ struct QuoteSourceFile {
   bool enabled = true;
 };
 
+struct FileCountCacheEntry {
+  std::string fileName;
+  uint32_t fileSize = 0;
+  uint32_t mtime = 0;
+  uint32_t entryCount = 0;
+};
+
 struct DailyConfig {
   RotationCadence cadence = RotationCadence::Daily;
   bool showOnSleepDashboard = true;
@@ -33,6 +41,7 @@ struct DailyConfig {
   uint32_t cursor = 0;
   int64_t lastBucket = -1;
   uint32_t sleepRotationCount = 0;
+  std::vector<FileCountCacheEntry> fileCounts;
 };
 
 struct DailySnippet {

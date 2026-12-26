@@ -19,9 +19,12 @@ class ZMachineActivity final : public Activity {
   void render(RenderLock&&) override;
   bool handleHomeGesture() override {
     if (mode == Mode::Playing) {
-      vm.close();
+      {
+        RenderLock lock(*this);
+        vm.close();
+        mode = Mode::StoryList;
+      }
       scanStories();
-      mode = Mode::StoryList;
       dirty = true;
       requestUpdate();
       return true;
@@ -48,6 +51,7 @@ class ZMachineActivity final : public Activity {
   void scanStories();
   bool openStory(int idx);
   void stepVmSlice();
+  void stepVmSliceLocked();
   void flushVmOutput();
   void appendWrappedText(const std::string& raw);
   void submitCommand(const std::string& cmd);
