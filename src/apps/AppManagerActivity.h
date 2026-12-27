@@ -25,6 +25,7 @@ class AppManagerActivity final : public Activity {
   std::string statusBanner;
 
   void reload();
+  void reloadLocked();
 };
 
 }  // namespace apps

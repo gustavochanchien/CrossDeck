@@ -1,6 +1,7 @@
 #include "ZMachine.h"
 
 #include <Logging.h>
+#include <Memory.h>
 
 #include <algorithm>
 #include <cctype>
@@ -18,12 +19,44 @@ constexpr uint32_t SNAP_MAGIC = 0x314D5A43u;  // "CZM1"
 
 }  // namespace
 
+std::string makeSavePath(const std::string& savesDir, const std::string& storyPath) {
+  const size_t slash = storyPath.find_last_of('/');
+  const std::string fileName = (slash == std::string::npos) ? storyPath : storyPath.substr(slash + 1);
+  const size_t dot = fileName.find_last_of('.');
+  const std::string stemRaw = (dot == std::string::npos) ? fileName : fileName.substr(0, dot);
+
+  std::string stem;
+  stem.reserve(std::min<size_t>(stemRaw.size(), 32));
+  for (char c : stemRaw) {
+    if (stem.size() >= 32) break;
+    const unsigned char uc = static_cast<unsigned char>(c);
+    if (std::isalnum(uc) || c == '_' || c == '-') {
+      stem.push_back(static_cast<char>(std::tolower(uc)));
+    } else if (c == ' ') {
+      stem.push_back('_');
+    }
+  }
+  if (stem.empty()) stem = "story";
+
+  // 32-bit FNV-1a hash over full storyPath prevents collisions across case, punctuation, extensions, or truncation.
+  uint32_t h = 2166136261u;
+  for (unsigned char c : storyPath) {
+    h ^= c;
+    h *= 16777619u;
+  }
+
+  char suffix[16];
+  std::snprintf(suffix, sizeof(suffix), "_%08lx.zsave", static_cast<unsigned long>(h));
+  return savesDir + "/" + stem + suffix;
+}
+
 void ZMachine::close() {
   if (storyFile) storyFile.close();
   useMemBuf = false;
   memBuf = nullptr;
   storySize = 0;
-  dynRam.clear();
+  dynRam.reset();
+  dynRamSize = 0;
   outBuf.clear();
   errMsg.clear();
   runState = RunState::Unloaded;
@@ -98,14 +131,19 @@ bool ZMachine::initHeader() {
     return false;
   }
 
-  dynRam.assign(staticMem, 0);
+  dynRam = makeUniqueNoThrow<uint8_t[]>(staticMem);
+  if (!dynRam) {
+    fail("Out of memory allocating dynamic Z-RAM (" + std::to_string(staticMem) + " B)");
+    return false;
+  }
+  dynRamSize = staticMem;
   if (useMemBuf) {
-    std::memcpy(dynRam.data(), memBuf, staticMem);
+    std::memcpy(dynRam.get(), memBuf, staticMem);
   } else {
     storyFile.seek(0);
     size_t got = 0;
     while (got < staticMem) {
-      const int n = storyFile.read(dynRam.data() + got, staticMem - got);
+      const int n = storyFile.read(dynRam.get() + got, staticMem - got);
       if (n <= 0) break;
       got += static_cast<size_t>(n);
     }
@@ -151,7 +189,7 @@ void ZMachine::fail(const std::string& msg) {
 }
 
 uint8_t ZMachine::readByte(const uint32_t addr) {
-  if (addr < dynRam.size()) return dynRam[addr];
+  if (addr < dynRamSize) return dynRam[addr];
   if (addr >= storySize) return 0;
   if (useMemBuf) return memBuf[addr];
 
@@ -190,7 +228,7 @@ uint16_t ZMachine::readWord(const uint32_t addr) {
 }
 
 void ZMachine::writeByte(const uint32_t addr, const uint8_t val) {
-  if (addr < dynRam.size()) dynRam[addr] = val;
+  if (addr < dynRamSize) dynRam[addr] = val;
 }
 
 void ZMachine::writeWord(const uint32_t addr, const uint16_t val) {
@@ -1269,7 +1307,7 @@ bool ZMachine::execInstruction() {
         const uint16_t skip = (opCount >= 4) ? ops[3] : 0;
         uint32_t cur = addr;
         size_t emitted = 0;
-        const size_t maxReadable = std::max(storySize, dynRam.size());
+        const size_t maxReadable = std::max(storySize, dynRamSize);
         for (uint16_t r = 0; r < h && emitted < MAX_PRINT_TABLE_CHARS && cur < maxReadable; ++r) {
           for (uint16_t c = 0; c < w && emitted < MAX_PRINT_TABLE_CHARS && cur < maxReadable; ++c) {
             emitChar(readByte(cur++));
@@ -1383,7 +1421,7 @@ bool ZMachine::submitChar(const uint8_t zsciiChar) {
 
 bool ZMachine::saveSnapshot(const std::string& pathArg) const {
   const std::string& path = pathArg.empty() ? defaultSavePath : pathArg;
-  if (path.empty() || dynRam.empty()) return false;
+  if (path.empty() || !dynRam || dynRamSize == 0) return false;
   Storage.ensureDirectoryExists("/.crossink");
   const size_t slash = path.find_last_of('/');
   if (slash != std::string::npos && slash > 0) {
@@ -1398,9 +1436,9 @@ bool ZMachine::saveSnapshot(const std::string& pathArg) const {
     return f.write(reinterpret_cast<const uint8_t*>(&v), sizeof(v)) == sizeof(v);
   };
   const uint32_t magic = SNAP_MAGIC;
-  const uint32_t dynSz = static_cast<uint32_t>(dynRam.size());
+  const uint32_t dynSz = static_cast<uint32_t>(dynRamSize);
   bool ok = writeVal(magic) && writeVal(ver) && writeVal(pc) && writeVal(sp) && writeVal(fp) && writeVal(dynSz);
-  if (ok) ok = f.write(dynRam.data(), dynRam.size()) == dynRam.size();
+  if (ok) ok = f.write(dynRam.get(), dynRamSize) == dynRamSize;
   if (ok && sp > 0) {
     ok = f.write(reinterpret_cast<const uint8_t*>(evalStack), sp * sizeof(uint16_t)) == sp * sizeof(uint16_t);
   }
@@ -1419,7 +1457,7 @@ bool ZMachine::saveSnapshot(const std::string& pathArg) const {
 
 bool ZMachine::restoreSnapshot(const std::string& pathArg) {
   const std::string& path = pathArg.empty() ? defaultSavePath : pathArg;
-  if (path.empty() || dynRam.empty()) return false;
+  if (path.empty() || !dynRam || dynRamSize == 0) return false;
   const std::string bakPath = path + ".bak";
   if (!Storage.exists(path.c_str()) && Storage.exists(bakPath.c_str())) {
     Storage.rename(bakPath.c_str(), path.c_str());
@@ -1434,14 +1472,19 @@ bool ZMachine::restoreSnapshot(const std::string& pathArg) {
   uint8_t snapVer = 0, newFp = 0;
   uint16_t newSp = 0;
   if (!readVal(magic) || magic != SNAP_MAGIC || !readVal(snapVer) || snapVer != ver || !readVal(newPc) ||
-      !readVal(newSp) || !readVal(newFp) || !readVal(dynSz) || dynSz != dynRam.size() || newSp > MAX_STACK ||
+      !readVal(newSp) || !readVal(newFp) || !readVal(dynSz) || dynSz != dynRamSize || newSp > MAX_STACK ||
       newFp >= MAX_FRAMES || newPc >= storySize) {
     f.close();
     return false;
   }
 
-  std::vector<uint8_t> tmpRam(dynSz);
-  if (f.read(tmpRam.data(), dynSz) != static_cast<int>(dynSz)) {
+  auto tmpRam = makeUniqueNoThrow<uint8_t[]>(dynSz);
+  if (!tmpRam) {
+    LOG_ERR("ZVM", "Out of memory restoring snapshot (%u B)", static_cast<unsigned>(dynSz));
+    f.close();
+    return false;
+  }
+  if (f.read(tmpRam.get(), dynSz) != static_cast<int>(dynSz)) {
     f.close();
     return false;
   }

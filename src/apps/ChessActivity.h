@@ -21,11 +21,16 @@ class ChessActivity final : public Activity {
   void render(RenderLock&&) override;
   bool handleHomeGesture() override {
     if (screen != Screen::ModePicker) {
-      link.end();
-      selectedSq = -1;
-      for (bool& m : legalDestMask) m = false;
-      screen = Screen::ModePicker;
-      dirty = true;
+      {
+        RenderLock lock(*this);
+        link.end();
+        selectedSq = -1;
+        promoTo = -1;
+        promoChoice = 5;
+        for (bool& m : legalDestMask) m = false;
+        screen = Screen::ModePicker;
+        dirty = true;
+      }
       requestUpdate();
       return true;
     }
@@ -39,10 +44,12 @@ class ChessActivity final : public Activity {
     Playing = 2,
   };
 
-  void startNewMatch();
+  void startNewMatchLocked();
   bool isLocalTurn() const;
   void refreshSelectedMoves();
   void commitMove(const chess::Move& m, bool sendOverP2p);
+  void commitMoveLocked(const chess::Move& m, bool sendOverP2p);
+  void playLocalAndCpuMove(const chess::Move& m);
   void drawPiece(int cx, int cy, int8_t piece, bool onSelected) const;
 
   Screen screen = Screen::ModePicker;
@@ -56,6 +63,8 @@ class ChessActivity final : public Activity {
   int curX = 4;  // e2
   int curY = 6;
   int selectedSq = -1;
+  int promoTo = -1;
+  uint8_t promoChoice = 5;  // 5=Q, 4=R, 3=B, 2=N
   bool legalDestMask[64] = {false};
 
   int lastFrom = -1;

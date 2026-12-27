@@ -26,6 +26,7 @@ class AppDrawerActivity final : public Activity {
 
   void reloadItems();
   void filterItems();
+  void filterItemsLocked();
   int tabCategoryFilter() const;
   static const char* tabTitle(int tab);
   void launchSelected();

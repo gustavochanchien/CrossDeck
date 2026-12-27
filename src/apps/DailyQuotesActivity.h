@@ -17,8 +17,13 @@ class DailyQuotesActivity final : public Activity {
   void render(RenderLock&& lock) override;
   bool handleHomeGesture() override {
     if (mode == Mode::Settings) {
-      mode = Mode::Card;
-      daily::resolveCurrentSnippet(false, current);
+      daily::DailySnippet next;
+      daily::resolveCurrentSnippet(false, next);
+      {
+        RenderLock lock(*this);
+        mode = Mode::Card;
+        current = std::move(next);
+      }
       requestUpdate();
       return true;
     }

@@ -43,16 +43,15 @@ void QrExportActivity::loop() {
   const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
   const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
-  if (mappedInput.wasPressed(navDown) || mappedInput.wasPressed(navRight) ||
-      mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-    pageIndex = (pageIndex + 1) % chunks.size();
+  const bool next = mappedInput.wasPressed(navDown) || mappedInput.wasPressed(navRight) ||
+                    mappedInput.wasReleased(MappedInputManager::Button::Confirm);
+  const bool prev = mappedInput.wasPressed(navUp) || mappedInput.wasPressed(navLeft);
+  if (next || prev) {
+    {
+      RenderLock lock(*this);
+      pageIndex = (pageIndex + (next ? 1 : chunks.size() - 1)) % chunks.size();
+    }
     requestUpdate();
-    return;
-  }
-  if (mappedInput.wasPressed(navUp) || mappedInput.wasPressed(navLeft)) {
-    pageIndex = (pageIndex + chunks.size() - 1) % chunks.size();
-    requestUpdate();
-    return;
   }
 }
 

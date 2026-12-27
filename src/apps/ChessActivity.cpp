@@ -13,9 +13,11 @@
 
 namespace apps {
 
-void ChessActivity::startNewMatch() {
+void ChessActivity::startNewMatchLocked() {
   pos.resetStart();
   selectedSq = -1;
+  promoTo = -1;
+  promoChoice = 5;
   std::memset(legalDestMask, 0, sizeof(legalDestMask));
   lastFrom = -1;
   lastTo = -1;
@@ -25,6 +27,7 @@ void ChessActivity::startNewMatch() {
   const bool flip = (playMode == p2p::PlayMode::EspNowP2p && !localIsWhite);
   curX = flip ? 3 : 4;
   curY = (localIsWhite || flip) ? 6 : 1;
+  screen = Screen::Playing;
   dirty = true;
 }
 
@@ -45,7 +48,7 @@ void ChessActivity::refreshSelectedMoves() {
   }
 }
 
-void ChessActivity::commitMove(const chess::Move& m, const bool sendOverP2p) {
+void ChessActivity::commitMoveLocked(const chess::Move& m, const bool sendOverP2p) {
   if (m.from >= 64 || m.to >= 64) return;
   const int8_t mover = pos.sq[m.from];
   if (!pos.makeMove(m)) return;
@@ -53,6 +56,8 @@ void ChessActivity::commitMove(const chess::Move& m, const bool sendOverP2p) {
   lastFrom = m.from;
   lastTo = m.to;
   selectedSq = -1;
+  promoTo = -1;
+  promoChoice = 5;
   std::memset(legalDestMask, 0, sizeof(legalDestMask));
   cachedStatus = pos.getStatus();
 
@@ -60,7 +65,12 @@ void ChessActivity::commitMove(const chess::Move& m, const bool sendOverP2p) {
   chess::formatSquare(m.from, f);
   chess::formatSquare(m.to, t);
   char buf[40];
-  std::snprintf(buf, sizeof(buf), "Last: %c %s-%s", chess::pieceLetter(mover), f, t);
+  if (chess::Position::absType(mover) == 1 && (m.to / 8 == 0 || m.to / 8 == 7)) {
+    const uint8_t pr = (m.promo >= 2 && m.promo <= 5) ? m.promo : 5;
+    std::snprintf(buf, sizeof(buf), "Last: P %s-%s=%c", f, t, chess::pieceLetter(static_cast<int8_t>(pr)));
+  } else {
+    std::snprintf(buf, sizeof(buf), "Last: %c %s-%s", chess::pieceLetter(mover), f, t);
+  }
   lastMoveText = buf;
 
   if (sendOverP2p && playMode == p2p::PlayMode::EspNowP2p) {
@@ -68,6 +78,22 @@ void ChessActivity::commitMove(const chess::Move& m, const bool sendOverP2p) {
     link.sendMove(payload, 3);
   }
   dirty = true;
+}
+
+void ChessActivity::commitMove(const chess::Move& m, const bool sendOverP2p) {
+  if (m.from >= 64 || m.to >= 64) return;
+  RenderLock lock(*this);
+  commitMoveLocked(m, sendOverP2p);
+}
+
+void ChessActivity::playLocalAndCpuMove(const chess::Move& m) {
+  commitMove(m, true);
+  if (playMode == p2p::PlayMode::SoloCpu && !chess::isGameOver(cachedStatus)) {
+    chess::Move aiMove{};
+    if (pos.findBestMove(aiMove, 2)) {
+      commitMove(aiMove, false);
+    }
+  }
 }
 
 void ChessActivity::drawPiece(const int cx, const int cy, const int8_t piece, const bool onSelected) const {
@@ -110,144 +136,168 @@ void ChessActivity::loop() {
     link.poll(static_cast<uint32_t>(millis()));
     if (link.consumeStateChanged()) dirty = true;
     if (screen == Screen::P2pLobby && link.isConnected()) {
+      RenderLock lock(*this);
       localIsWhite = link.isHost();
-      startNewMatch();
-      screen = Screen::Playing;
+      startNewMatchLocked();
     } else if (screen == Screen::Playing && link.state() == p2p::LinkState::Error && !peerDisconnected) {
+      RenderLock lock(*this);
       peerDisconnected = true;
+      promoTo = -1;
       lastMoveText = (link.failure() == p2p::LinkFailure::DeliveryFailed)
                          ? "Peer unreachable — press Menu"
                          : "Connection lost — press Menu";
       dirty = true;
     } else if (screen == Screen::Playing && link.isConnected()) {
-      const bool ended = (cachedStatus == chess::Status::Checkmate || cachedStatus == chess::Status::Stalemate);
       p2p::Packet pkt;
       while (link.popIncoming(pkt)) {
+        RenderLock lock(*this);
+        const bool ended = chess::isGameOver(cachedStatus);
         const auto mt = static_cast<p2p::MsgType>(pkt.type);
         if (mt == p2p::MsgType::Move && pkt.payloadLen >= 3 &&
             p2p::canAcceptTurnBasedMove(screen == Screen::Playing, ended || peerDisconnected, isLocalTurn())) {
-          chess::Move m{pkt.payload[0], pkt.payload[1], pkt.payload[2]};
-          commitMove(m, false);
+          commitMoveLocked({pkt.payload[0], pkt.payload[1], pkt.payload[2]}, false);
         } else if (mt == p2p::MsgType::Resign) {
           peerDisconnected = true;
+          promoTo = -1;
           lastMoveText = "Peer left the match — press Menu";
           dirty = true;
         } else if (mt == p2p::MsgType::Rematch) {
-          if (p2p::canAcceptRematch(ended) && !peerDisconnected) {
-            startNewMatch();
-          }
+          if (p2p::canAcceptRematch(ended) && !peerDisconnected) startNewMatchLocked();
         }
       }
     }
   }
 
-  if (screen == Screen::ModePicker) {
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      finish();
-      return;
-    }
-    if (mappedInput.wasPressed(navUp)) {
-      modeCursor = (modeCursor + 2) % 3;
-      dirty = true;
-    } else if (mappedInput.wasPressed(navDown)) {
-      modeCursor = (modeCursor + 1) % 3;
-      dirty = true;
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-      playMode = static_cast<p2p::PlayMode>(modeCursor);
-      if (playMode == p2p::PlayMode::EspNowP2p) {
-        link.setRequirePairingConfirm(true);
-        link.begin(p2p::GameId::Chess);
-        screen = Screen::P2pLobby;
-        dirty = true;
-      } else {
-        localIsWhite = true;
-        startNewMatch();
-        screen = Screen::Playing;
-      }
-    }
-  } else if (screen == Screen::P2pLobby) {
-    if (link.hasPendingInvite()) {
-      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-        if (link.acceptPendingInvite()) {
-          localIsWhite = link.isHost();
-          startNewMatch();
-          screen = Screen::Playing;
-        }
-        dirty = true;
-      } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-        link.declinePendingInvite();
-        dirty = true;
-      }
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      link.end();
-      screen = Screen::ModePicker;
-      dirty = true;
-    }
-  } else {
-    // Playing
-    const bool ended = (cachedStatus == chess::Status::Checkmate || cachedStatus == chess::Status::Stalemate);
+  const bool back = mappedInput.wasReleased(MappedInputManager::Button::Back);
+  const bool confirm = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
+  const bool up = mappedInput.wasPressed(navUp);
+  const bool down = mappedInput.wasPressed(navDown);
+  const bool left = mappedInput.wasPressed(navLeft);
+  const bool right = mappedInput.wasPressed(navRight);
 
-    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
-      if (selectedSq >= 0) {
-        selectedSq = -1;
-        std::memset(legalDestMask, 0, sizeof(legalDestMask));
+  if (screen == Screen::ModePicker && back) {
+    finish();
+    return;
+  }
+
+  chess::Move pendingMove{};
+  bool hasPendingMove = false;
+  if (back || confirm || up || down || left || right) {
+    RenderLock lock(*this);
+    if (screen == Screen::ModePicker) {
+      if (up) {
+        modeCursor = (modeCursor + 2) % 3;
         dirty = true;
-      } else {
+      } else if (down) {
+        modeCursor = (modeCursor + 1) % 3;
+        dirty = true;
+      } else if (confirm) {
+        playMode = static_cast<p2p::PlayMode>(modeCursor);
+        if (playMode == p2p::PlayMode::EspNowP2p) {
+          link.setRequirePairingConfirm(true);
+          link.begin(p2p::GameId::Chess);
+          screen = Screen::P2pLobby;
+          dirty = true;
+        } else {
+          localIsWhite = true;
+          startNewMatchLocked();
+        }
+      }
+    } else if (screen == Screen::P2pLobby) {
+      if (link.hasPendingInvite()) {
+        if (confirm) {
+          if (link.acceptPendingInvite()) {
+            localIsWhite = link.isHost();
+            startNewMatchLocked();
+          }
+          dirty = true;
+        } else if (back) {
+          link.declinePendingInvite();
+          dirty = true;
+        }
+      } else if (back) {
         link.end();
         screen = Screen::ModePicker;
         dirty = true;
       }
-    } else if (peerDisconnected) {
-      // Peer disconnected/resigned; stay until Back returns to Menu.
-    } else if (ended) {
-      if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
-        if (playMode == p2p::PlayMode::EspNowP2p) link.sendControl(p2p::MsgType::Rematch);
-        startNewMatch();
-      }
-    } else if (mappedInput.wasPressed(navUp)) {
-      GridNav::stepUp(curX, curY, 8, 8);
-      dirty = true;
-    } else if (mappedInput.wasPressed(navDown)) {
-      GridNav::stepDown(curX, curY, 8, 8);
-      dirty = true;
-    } else if (mappedInput.wasPressed(navLeft)) {
-      GridNav::stepLeft(curX, curY, 8, 8);
-      dirty = true;
-    } else if (mappedInput.wasPressed(navRight)) {
-      GridNav::stepRight(curX, curY, 8, 8);
-      dirty = true;
-    } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) && isLocalTurn()) {
-      const bool flip = (playMode == p2p::PlayMode::EspNowP2p && !localIsWhite);
-      const int br = flip ? (7 - curY) : curY;
-      const int bc = flip ? (7 - curX) : curX;
-      const int sqIdx = br * 8 + bc;
-
-      if (selectedSq >= 0 && legalDestMask[sqIdx]) {
-        chess::Move m{static_cast<uint8_t>(selectedSq), static_cast<uint8_t>(sqIdx), 5};
-        commitMove(m, true);
-
-        // If Solo CPU mode and game still active, compute 2-ply CPU reply immediately!
-        if (playMode == p2p::PlayMode::SoloCpu) {
-          if (cachedStatus == chess::Status::Playing || cachedStatus == chess::Status::Check) {
-            chess::Move aiMove{};
-            if (pos.findBestMove(aiMove, 2)) {
-              commitMove(aiMove, false);
-            }
-          }
-        }
-      } else if (sqIdx == selectedSq) {
-        selectedSq = -1;
-        std::memset(legalDestMask, 0, sizeof(legalDestMask));
-        dirty = true;
-      } else {
-        const int8_t p = pos.sq[sqIdx];
-        if (p != chess::EMPTY && chess::Position::isWhite(p) == pos.whiteToMove) {
-          selectedSq = sqIdx;
-          refreshSelectedMoves();
+    } else {
+      const bool ended = chess::isGameOver(cachedStatus);
+      if (promoTo >= 0) {
+        if (back) {
+          promoTo = -1;
+          promoChoice = 5;
           dirty = true;
+        } else if (left || up) {
+          promoChoice = (promoChoice == 5) ? 2 : static_cast<uint8_t>(promoChoice + 1);
+          dirty = true;
+        } else if (right || down) {
+          promoChoice = (promoChoice == 2) ? 5 : static_cast<uint8_t>(promoChoice - 1);
+          dirty = true;
+        } else if (confirm) {
+          pendingMove = {static_cast<uint8_t>(selectedSq), static_cast<uint8_t>(promoTo), promoChoice};
+          hasPendingMove = true;
+        }
+      } else if (back) {
+        if (selectedSq >= 0) {
+          selectedSq = -1;
+          std::memset(legalDestMask, 0, sizeof(legalDestMask));
+        } else {
+          link.end();
+          screen = Screen::ModePicker;
+        }
+        dirty = true;
+      } else if (peerDisconnected) {
+        // Stay until Back returns to Menu.
+      } else if (ended) {
+        if (confirm) {
+          if (playMode == p2p::PlayMode::EspNowP2p) link.sendControl(p2p::MsgType::Rematch);
+          startNewMatchLocked();
+        }
+      } else if (up) {
+        GridNav::stepUp(curX, curY, 8, 8);
+        dirty = true;
+      } else if (down) {
+        GridNav::stepDown(curX, curY, 8, 8);
+        dirty = true;
+      } else if (left) {
+        GridNav::stepLeft(curX, curY, 8, 8);
+        dirty = true;
+      } else if (right) {
+        GridNav::stepRight(curX, curY, 8, 8);
+        dirty = true;
+      } else if (confirm && isLocalTurn()) {
+        const bool flip = (playMode == p2p::PlayMode::EspNowP2p && !localIsWhite);
+        const int br = flip ? (7 - curY) : curY;
+        const int bc = flip ? (7 - curX) : curX;
+        const int sqIdx = br * 8 + bc;
+
+        if (selectedSq >= 0 && legalDestMask[sqIdx]) {
+          const int8_t mover = pos.sq[selectedSq];
+          if (chess::Position::absType(mover) == 1 && (br == 0 || br == 7)) {
+            promoTo = sqIdx;
+            promoChoice = 5;
+            dirty = true;
+          } else {
+            pendingMove = {static_cast<uint8_t>(selectedSq), static_cast<uint8_t>(sqIdx), 0};
+            hasPendingMove = true;
+          }
+        } else if (sqIdx == selectedSq) {
+          selectedSq = -1;
+          std::memset(legalDestMask, 0, sizeof(legalDestMask));
+          dirty = true;
+        } else {
+          const int8_t p = pos.sq[sqIdx];
+          if (p != chess::EMPTY && chess::Position::isWhite(p) == pos.whiteToMove) {
+            selectedSq = sqIdx;
+            refreshSelectedMoves();
+            dirty = true;
+          }
         }
       }
     }
+  }
+  if (hasPendingMove) {
+    playLocalAndCpuMove(pendingMove);
   }
 
   if (dirty) {
@@ -259,7 +309,7 @@ void ChessActivity::loop() {
 void ChessActivity::render(RenderLock&&) {
   renderer.clearScreen();
   if (screen == Screen::ModePicker) {
-    p2p::drawModePickerScreen(renderer, mappedInput, "Chess", "Full Rules · 2-Ply AI · P2P", modeCursor);
+    p2p::drawModePickerScreen(renderer, mappedInput, "Chess", "2-Ply AI · Pass & Play · P2P", modeCursor);
     renderer.displayBuffer();
     return;
   }
@@ -368,25 +418,38 @@ void ChessActivity::render(RenderLock&&) {
   renderer.drawRoundedRect(cardX, cardY, cardW, 74, 2, 8, true);
 
   const auto st = cachedStatus;
-  const char* turnStr = "";
-  if (st == chess::Status::Checkmate) {
-    turnStr = pos.whiteToMove ? "CHECKMATE! Black wins — Select: Rematch" : "CHECKMATE! White wins — Select: Rematch";
-  } else if (st == chess::Status::Stalemate) {
-    turnStr = "STALEMATE (Draw) — Select: Rematch";
-  } else if (st == chess::Status::Check) {
-    turnStr = pos.whiteToMove ? "CHECK! White to move" : "CHECK! Black to move";
-  } else if (!isLocalTurn()) {
-    turnStr = "Waiting for peer's move...";
+  if (promoTo >= 0) {
+    renderer.drawText(UI_10_FONT_ID, cardX + 14, cardY + 12, "Promote pawn — choose piece:", true, EpdFontFamily::BOLD);
+    char pbuf[48];
+    std::snprintf(pbuf, sizeof(pbuf), "%s  %s  %s  %s", promoChoice == 5 ? "[Q]" : " Q ",
+                  promoChoice == 4 ? "[R]" : " R ", promoChoice == 3 ? "[B]" : " B ",
+                  promoChoice == 2 ? "[N]" : " N ");
+    renderer.drawText(SMALL_FONT_ID, cardX + 14, cardY + 42, pbuf, true, EpdFontFamily::BOLD);
   } else {
-    turnStr = pos.whiteToMove ? "White to move (White discs)" : "Black to move (Black discs)";
+    const char* turnStr = "";
+    if (st == chess::Status::Checkmate) {
+      turnStr = pos.whiteToMove ? "CHECKMATE! Black wins — Select: Rematch" : "CHECKMATE! White wins — Select: Rematch";
+    } else if (st == chess::Status::Stalemate) {
+      turnStr = "STALEMATE (Draw) — Select: Rematch";
+    } else if (st == chess::Status::Draw50Move) {
+      turnStr = "DRAW (50-move rule) — Select: Rematch";
+    } else if (st == chess::Status::DrawInsufficient) {
+      turnStr = "DRAW (Insufficient material) — Select: Rematch";
+    } else if (st == chess::Status::Check) {
+      turnStr = pos.whiteToMove ? "CHECK! White to move" : "CHECK! Black to move";
+    } else if (!isLocalTurn()) {
+      turnStr = "Waiting for peer's move...";
+    } else {
+      turnStr = pos.whiteToMove ? "White to move (White discs)" : "Black to move (Black discs)";
+    }
+    renderer.drawText(UI_10_FONT_ID, cardX + 14, cardY + 12, turnStr, true, EpdFontFamily::BOLD);
+    renderer.drawText(SMALL_FONT_ID, cardX + 14, cardY + 42, lastMoveText.c_str(), true);
   }
-  renderer.drawText(UI_10_FONT_ID, cardX + 14, cardY + 12, turnStr, true, EpdFontFamily::BOLD);
-  renderer.drawText(SMALL_FONT_ID, cardX + 14, cardY + 42, lastMoveText.c_str(), true);
 
-  const bool ended = (st == chess::Status::Checkmate || st == chess::Status::Stalemate);
+  const bool ended = chess::isGameOver(st);
   const auto hints = mappedInput.mapDirectionalMenuHints(
-      selectedSq >= 0 ? "Cancel" : "Menu", ended ? "Rematch" : (selectedSq >= 0 ? "Move" : "Pick"), "Up", "Down", "<",
-      ">");
+      (promoTo >= 0 || selectedSq >= 0) ? "Cancel" : "Menu",
+      promoTo >= 0 ? "Promote" : (ended ? "Rematch" : (selectedSq >= 0 ? "Move" : "Pick")), "Up", "Down", "<", ">");
   GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
   GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);

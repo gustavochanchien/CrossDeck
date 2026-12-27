@@ -47,6 +47,7 @@ void CalculatorActivity::onEnter() {
 }
 
 void CalculatorActivity::pressCurrentKey() {
+  RenderLock lock(*this);
   const KeyDef& k = KEYPAD[selRow][selCol];
   if (std::strcmp(k.label, "AC") == 0) {
     expr.clear();
@@ -105,31 +106,23 @@ void CalculatorActivity::loop() {
   const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
-  if (mappedInput.wasPressed(navUp)) {
-    GridNav::stepUp(selCol, selRow, COLS, ROWS);
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasPressed(navDown)) {
-    GridNav::stepDown(selCol, selRow, COLS, ROWS);
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasPressed(navLeft)) {
-    GridNav::stepLeft(selCol, selRow, COLS, ROWS);
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasPressed(navRight)) {
-    GridNav::stepRight(selCol, selRow, COLS, ROWS);
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+  const bool up = mappedInput.wasPressed(navUp);
+  const bool down = mappedInput.wasPressed(navDown);
+  const bool left = mappedInput.wasPressed(navLeft);
+  const bool right = mappedInput.wasPressed(navRight);
+  const bool confirm = mappedInput.wasReleased(MappedInputManager::Button::Confirm);
+  if (!up && !down && !left && !right && !confirm) return;
+
+  if (confirm) {
     pressCurrentKey();
-    requestUpdate();
-    return;
+  } else {
+    RenderLock lock(*this);
+    if (up) GridNav::stepUp(selCol, selRow, COLS, ROWS);
+    else if (down) GridNav::stepDown(selCol, selRow, COLS, ROWS);
+    else if (left) GridNav::stepLeft(selCol, selRow, COLS, ROWS);
+    else GridNav::stepRight(selCol, selRow, COLS, ROWS);
   }
+  requestUpdate();
 }
 
 void CalculatorActivity::render(RenderLock&&) {

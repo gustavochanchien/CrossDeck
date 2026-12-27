@@ -24,7 +24,7 @@ void drawChevronTriangle(GfxRenderer& renderer, const int cx, const int cy, cons
 }
 }  // namespace
 
-void AppManagerActivity::reload() {
+void AppManagerActivity::reloadLocked() {
   auto& reg = AppRegistry::instance();
   reg.reloadAll();
   seenGeneration = reg.generation();
@@ -35,119 +35,123 @@ void AppManagerActivity::reload() {
   }
 }
 
+void AppManagerActivity::reload() {
+  RenderLock lock(*this);
+  reloadLocked();
+}
+
 void AppManagerActivity::onEnter() {
   Activity::onEnter();
-  pendingDeleteId.clear();
-  statusBanner.clear();
-  reload();
+  {
+    RenderLock lock(*this);
+    pendingDeleteId.clear();
+    statusBanner.clear();
+    reloadLocked();
+  }
   requestUpdate();
 }
 
 void AppManagerActivity::loop() {
   if (AppRegistry::instance().generation() != seenGeneration) {
-    auto& reg = AppRegistry::instance();
-    seenGeneration = reg.generation();
-    allItems = reg.allApps();
-    const int totalRows = static_cast<int>(allItems.size()) + 1;
-    if (selectedIdx >= totalRows) selectedIdx = std::max(0, totalRows - 1);
+    {
+      RenderLock lock(*this);
+      auto& reg = AppRegistry::instance();
+      seenGeneration = reg.generation();
+      allItems = reg.allApps();
+      const int totalRows = static_cast<int>(allItems.size()) + 1;
+      if (selectedIdx >= totalRows) selectedIdx = std::max(0, totalRows - 1);
+    }
     requestUpdate();
   }
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-    if (!pendingDeleteId.empty()) {
-      pendingDeleteId.clear();
-      statusBanner = "Uninstall cancelled";
-      requestUpdate();
-      return;
-    }
+
+  const bool back = mappedInput.wasPressed(MappedInputManager::Button::Back);
+  if (back && pendingDeleteId.empty()) {
     finishAfterBackPress();
     return;
   }
-
-  if (allItems.empty()) return;
 
   const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
   const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
   const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
+  const bool confirm = mappedInput.wasPressed(MappedInputManager::Button::Confirm);
+  const bool up = mappedInput.wasPressed(navUp);
+  const bool down = mappedInput.wasPressed(navDown);
+  const bool left = mappedInput.wasPressed(navLeft);
+  const bool right = mappedInput.wasPressed(navRight);
+  if (!back && !confirm && !up && !down && !left && !right) return;
 
-  const int totalRows = static_cast<int>(allItems.size()) + 1;
-  if (mappedInput.wasPressed(navDown)) {
-    pendingDeleteId.clear();
-    selectedIdx = (selectedIdx + 1) % totalRows;
-    requestUpdate();
-    return;
-  }
-  if (mappedInput.wasPressed(navUp)) {
-    pendingDeleteId.clear();
-    selectedIdx = (selectedIdx + totalRows - 1) % totalRows;
-    requestUpdate();
-    return;
-  }
-
-  auto& reg = AppRegistry::instance();
-  if (selectedIdx == 0) {
-    if (mappedInput.wasPressed(MappedInputManager::Button::Confirm) || mappedInput.wasPressed(navLeft) ||
-        mappedInput.wasPressed(navRight)) {
-      const bool nextCompact = !reg.isCompactDrawer();
-      reg.setCompactDrawer(nextCompact);
-      statusBanner = nextCompact ? "Drawer set to Compact List" : "Drawer set to Card Grid";
-      requestUpdate();
-    }
-    return;
-  }
-
-  const AppDescriptor* app = allItems[static_cast<size_t>(selectedIdx - 1)];
-  if (!app) return;
-
-  // Confirm: toggle enabled/disabled in App Drawer (or confirm pending WASM delete)
-  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
-    if (!pendingDeleteId.empty() && pendingDeleteId == app->id) {
-      const std::string delName = app->name;
-      if (deleteWasmApp(app->id)) {
-        statusBanner = "Removed " + delName;
-      } else {
-        statusBanner = "Failed to remove " + delName;
-      }
+  std::string delId;
+  std::string delName;
+  bool changed = false;
+  {
+    RenderLock lock(*this);
+    if (back) {
       pendingDeleteId.clear();
-      reload();
-      requestUpdate();
-      return;
+      statusBanner = "Uninstall cancelled";
+      changed = true;
+    } else if (!allItems.empty()) {
+      const int totalRows = static_cast<int>(allItems.size()) + 1;
+      auto& reg = AppRegistry::instance();
+      if (down || up) {
+        pendingDeleteId.clear();
+        selectedIdx = (selectedIdx + (down ? 1 : totalRows - 1)) % totalRows;
+        changed = true;
+      } else if (selectedIdx == 0) {
+        if (confirm || left || right) {
+          const bool nextCompact = !reg.isCompactDrawer();
+          reg.setCompactDrawer(nextCompact);
+          statusBanner = nextCompact ? "Drawer set to Compact List" : "Drawer set to Card Grid";
+          changed = true;
+        }
+      } else {
+        const AppDescriptor* app = allItems[static_cast<size_t>(selectedIdx - 1)];
+        if (app) {
+          if (confirm) {
+            if (!pendingDeleteId.empty() && pendingDeleteId == app->id) {
+              delId = app->id;
+              delName = app->name;
+              pendingDeleteId.clear();
+            } else {
+              const bool nextEnabled = !reg.isEnabled(app->id);
+              reg.setEnabled(app->id, nextEnabled);
+              statusBanner = app->name + (nextEnabled ? " shown in Apps" : " hidden from Apps");
+              reloadLocked();
+              changed = true;
+            }
+          } else if (right) {
+            pendingDeleteId.clear();
+            reg.togglePinned(app->id);
+            statusBanner = app->name + (reg.isPinned(app->id) ? " pinned to top" : " unpinned");
+            reloadLocked();
+            changed = true;
+          } else if (left) {
+            if (app->source == AppSource::Wasm) {
+              pendingDeleteId = app->id;
+              statusBanner = "Press Select to uninstall " + app->name + " (Back cancels)";
+              changed = true;
+            } else if (app->supportsWidget) {
+              const bool already = (reg.userConfig().activeWidgetId == app->id);
+              reg.setActiveWidget(already ? "" : app->id);
+              statusBanner = already ? "Dashboard widget cleared" : (app->name + " set as Dashboard widget");
+              reloadLocked();
+              changed = true;
+            }
+          }
+        }
+      }
     }
-    const bool nextEnabled = !reg.isEnabled(app->id);
-    reg.setEnabled(app->id, nextEnabled);
-    statusBanner = app->name + (nextEnabled ? " shown in Apps" : " hidden from Apps");
-    reload();
-    requestUpdate();
-    return;
   }
-
-  // Right (>): pin/unpin to top of App Drawer
-  if (mappedInput.wasPressed(navRight)) {
-    pendingDeleteId.clear();
-    reg.togglePinned(app->id);
-    statusBanner = app->name + (reg.isPinned(app->id) ? " pinned to top" : " unpinned");
-    reload();
-    requestUpdate();
-    return;
-  }
-
-  // Left (<): delete WASM app (2-step) or select Dashboard widget for widget-capable native app
-  if (mappedInput.wasPressed(navLeft)) {
-    if (app->source == AppSource::Wasm) {
-      pendingDeleteId = app->id;
-      statusBanner = "Press Select to uninstall " + app->name + " (Back cancels)";
-      requestUpdate();
-      return;
+  if (!delId.empty()) {
+    const bool removed = deleteWasmApp(delId);
+    {
+      RenderLock lock(*this);
+      statusBanner = removed ? ("Removed " + delName) : ("Failed to remove " + delName);
+      reloadLocked();
     }
-    if (app->supportsWidget) {
-      const bool already = (reg.userConfig().activeWidgetId == app->id);
-      reg.setActiveWidget(already ? "" : app->id);
-      statusBanner = already ? "Dashboard widget cleared" : (app->name + " set as Dashboard widget");
-      reload();
-      requestUpdate();
-      return;
-    }
+    changed = true;
   }
+  if (changed) requestUpdate();
 }
 
 void AppManagerActivity::render(RenderLock&&) {

@@ -494,6 +494,67 @@ TEST_F(WeatherAnkiStoreTest, DailyQuotesMultiFileSelectionAndCadence) {
   EXPECT_EQ(files.size(), 4u);
 }
 
+TEST_F(WeatherAnkiStoreTest, DailyQuotesBufferedReadCachedCountsAndSizeCap) {
+  std::vector<daily::QuoteSourceFile> files;
+  fake_storage::resetReadCounters();
+
+  // First scan uses buffered block reads (never single-byte file.read()) and caches counts in daily_quotes.json.
+  ASSERT_TRUE(daily::listSourceFiles(files));
+  ASSERT_EQ(files.size(), 3u);
+  EXPECT_EQ(fake_storage::singleByteReadCalls, 0u);
+  EXPECT_GT(fake_storage::blockReadCalls, 0u);
+  EXPECT_EQ(fake_storage::openReadCalls, 3u);
+
+  daily::DailyConfig loadedCfg;
+  ASSERT_TRUE(daily::loadConfig(loadedCfg));
+  ASSERT_EQ(loadedCfg.fileCounts.size(), 3u);
+
+  // Second listSourceFiles() hits cached counts -> ZERO quote file opens/reads!
+  fake_storage::resetReadCounters();
+  ASSERT_TRUE(daily::listSourceFiles(files));
+  ASSERT_EQ(files.size(), 3u);
+  EXPECT_EQ(fake_storage::openReadCalls, 0u);
+  EXPECT_EQ(fake_storage::blockReadCalls, 0u);
+  EXPECT_EQ(fake_storage::singleByteReadCalls, 0u);
+
+  // resolveCurrentSnippet() only opens the ONE selected file (not all 3) to read the chosen entry.
+  fake_storage::resetReadCounters();
+  daily::DailySnippet sn;
+  ASSERT_TRUE(daily::resolveCurrentSnippet(true, sn));
+  EXPECT_TRUE(sn.valid);
+  EXPECT_EQ(fake_storage::openReadCalls, 1u);
+  EXPECT_EQ(fake_storage::singleByteReadCalls, 0u);
+
+  // Updating a file's mtime (same size) invalidates ONLY that file's cached count.
+  fake_storage::mtimes["/quotes/Quotes.txt"] = 0x5A001234u;
+  fake_storage::resetReadCounters();
+  ASSERT_TRUE(daily::listSourceFiles(files));
+  EXPECT_EQ(fake_storage::openReadCalls, 1u);
+
+  // Updating a file's size invalidates ONLY that file and updates its entry count.
+  const uint32_t oldQuotesCount = [&]() {
+    for (const auto& f : files)
+      if (f.fileName == "Quotes.txt") return f.entryCount;
+    return 0u;
+  }();
+  fake_storage::files["/quotes/Quotes.txt"] += "Stay curious. -- CrossDeck\n";
+  fake_storage::resetReadCounters();
+  ASSERT_TRUE(daily::listSourceFiles(files));
+  EXPECT_EQ(fake_storage::openReadCalls, 1u);
+  uint32_t newQuotesCount = 0;
+  for (const auto& f : files)
+    if (f.fileName == "Quotes.txt") newQuotesCount = f.entryCount;
+  EXPECT_EQ(newQuotesCount, oldQuotesCount + 1u);
+
+  // Oversized file (> MAX_QUOTE_FILE_BYTES) is skipped without reading its contents.
+  fake_storage::files["/quotes/Huge.txt"] = std::string(daily::MAX_QUOTE_FILE_BYTES + 128, 'A');
+  fake_storage::resetReadCounters();
+  ASSERT_TRUE(daily::listSourceFiles(files));
+  EXPECT_EQ(files.size(), 3u);
+  EXPECT_EQ(fake_storage::openReadCalls, 0u);
+  EXPECT_EQ(fake_storage::blockReadCalls, 0u);
+}
+
 TEST_F(WeatherAnkiStoreTest, QrWalletAndTodoSyncMerge) {
   // QR Wallet Wi-Fi formatting & pin ordering
   EXPECT_EQ(qrwallet::formatWifiQrPayload("My;Net", "p:ss\\1", "WPA"), "WIFI:T:WPA;S:My\\;Net;P:p\\:ss\\\\1;;");
