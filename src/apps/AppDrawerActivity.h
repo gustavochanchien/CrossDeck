@@ -93,6 +93,7 @@ class AppDrawerActivity final : public UiTabListActivity {
 
   void reloadAllData();
   void reloadAllDataLocked();
+  void releaseDataForChild();
   void refreshStoreInstalledFlagsLocked();
   void applyStoreFilterLocked();
   void rebuildRowItemsLocked();

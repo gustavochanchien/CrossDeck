@@ -1,7 +1,10 @@
 #pragma once
 
+#include <Memory.h>
+
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -102,6 +105,11 @@ struct XtInputEvent {
   uint32_t durationMs = 0;
 };
 
+struct XtScriptStream {
+  virtual ~XtScriptStream() = default;
+  virtual const char* read(size_t& outLen) = 0;
+};
+
 struct XtHostLimits {
   size_t memoryLimitBytes = 112 * 1024;
   uint32_t maxInstructionsPerCall = 2000000;
@@ -155,6 +163,25 @@ class XtAppPlatform {
 
   // App script & state I/O
   virtual bool loadAppScript(const std::string& relPath, std::string& out) = 0;
+  // Optional streaming script reader (avoids buffering full script text in RAM during Lua compile).
+  virtual std::unique_ptr<XtScriptStream> openAppScriptStream(const std::string& relPath) {
+    struct StringScriptStream final : XtScriptStream {
+      std::string data;
+      bool done = false;
+      const char* read(size_t& outLen) override {
+        if (done || data.empty()) {
+          outLen = 0;
+          return nullptr;
+        }
+        done = true;
+        outLen = data.size();
+        return data.data();
+      }
+    };
+    auto s = makeUniqueNoThrow<StringScriptStream>();
+    if (!s || !loadAppScript(relPath, s->data) || s->data.empty()) return nullptr;
+    return s;
+  }
   virtual bool loadStateJson(std::string& out) = 0;
   virtual bool saveStateJson(const std::string& json) = 0;
 

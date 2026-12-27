@@ -43,6 +43,7 @@ add_executable(XtAppRuntimeTest
 target_include_directories(XtAppRuntimeTest PRIVATE
   stubs
   ${REPO_ROOT}/src
+  ${REPO_ROOT}/lib/Memory
   ${REPO_ROOT}/lib/lua/src
 )
 target_link_libraries(XtAppRuntimeTest PRIVATE

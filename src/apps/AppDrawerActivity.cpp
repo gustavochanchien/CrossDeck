@@ -360,6 +360,27 @@ void AppDrawerActivity::stepTab(const int direction) {
   switchTabTo((activeTabIndex + TAB_COUNT + direction) % TAB_COUNT);
 }
 
+void AppDrawerActivity::releaseDataForChild() {
+  RenderLock lock(*this);
+  installedEntries.clear();
+  installedEntries.shrink_to_fit();
+  storePackages.clear();
+  storePackages.shrink_to_fit();
+  storeInstalled.clear();
+  storeInstalled.shrink_to_fit();
+  filteredStoreIndices.clear();
+  filteredStoreIndices.shrink_to_fit();
+  rowLabels.clear();
+  rowLabels.shrink_to_fit();
+  rowSubtitles.clear();
+  rowSubtitles.shrink_to_fit();
+  rowValues.clear();
+  rowValues.shrink_to_fit();
+  rowItems.clear();
+  rowItems.shrink_to_fit();
+  rowsDirty = true;
+}
+
 void AppDrawerActivity::launchXtAppById(const std::string& xtId) {
   xtapp::XtAppManifest manifest;
   const xtapp::XtAppManifest* cached = AppRegistry::instance().findXtManifest("xtapp:" + xtId);
@@ -369,9 +390,12 @@ void AppDrawerActivity::launchXtAppById(const std::string& xtId) {
     LOG_ERR("APPS", "XTApp manifest not found: %s", xtId.c_str());
     return;
   }
+  // Free Apps/Store vectors before entering Lua so ESP32-C3 gets maximum SRAM.
+  releaseDataForChild();
   auto act = makeUniqueNoThrow<XtAppActivity>(renderer, mappedInput, manifest);
   if (!act) {
     LOG_ERR("APPS", "OOM: XtAppActivity");
+    reloadAllData();
     return;
   }
   app.clearTapFlash();

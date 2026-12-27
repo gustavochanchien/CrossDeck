@@ -1,6 +1,7 @@
 #include "XtAppActivity.h"
 
 #include <Arduino.h>
+#include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <HalClock.h>
 #include <HalGPIO.h>
@@ -40,9 +41,38 @@ constexpr size_t MAX_STATE_BYTES = 32 * 1024;
 constexpr size_t XTAPP_LUA_MEM_LIMIT = 768 * 1024;
 constexpr size_t XTAPP_HTTP_MAX_BYTES = 128 * 1024;
 #else
-constexpr size_t XTAPP_LUA_MEM_LIMIT = 112 * 1024;
+constexpr size_t XTAPP_LUA_MEM_LIMIT_MAX = 180 * 1024;
+constexpr size_t XTAPP_LUA_SYSTEM_RESERVE = 18 * 1024;
 constexpr size_t XTAPP_HTTP_MAX_BYTES = 32 * 1024;
 #endif
+
+size_t computeXtAppLuaMemLimit() {
+#ifdef BOARD_HAS_PSRAM
+  return XTAPP_LUA_MEM_LIMIT;
+#else
+  const size_t freeHeap = ESP.getFreeHeap();
+  if (freeHeap <= XTAPP_LUA_SYSTEM_RESERVE + 32 * 1024) {
+    return 48 * 1024;
+  }
+  return std::min<size_t>(XTAPP_LUA_MEM_LIMIT_MAX, freeHeap - XTAPP_LUA_SYSTEM_RESERVE);
+#endif
+}
+
+std::string appendXtHeapDiag(const std::string& msg, const xtapp::XtAppHost* host) {
+  char buf[96];
+  if (host) {
+    std::snprintf(buf, sizeof(buf), " [Lua %u/%u/%uKB, Free %uKB]",
+                  static_cast<unsigned>(host->memoryUsed() / 1024),
+                  static_cast<unsigned>(host->memoryPeak() / 1024),
+                  static_cast<unsigned>(host->memoryLimit() / 1024),
+                  static_cast<unsigned>(ESP.getFreeHeap() / 1024));
+  } else {
+    std::snprintf(buf, sizeof(buf), " [Free %uKB, max %uKB]",
+                  static_cast<unsigned>(ESP.getFreeHeap() / 1024),
+                  static_cast<unsigned>(ESP.getMaxAllocHeap() / 1024));
+  }
+  return msg + buf;
+}
 
 int fontIdForSlot(const xtapp::XtFontSlot slot) {
   switch (slot) {
@@ -403,6 +433,36 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
     return Storage.readFileToString("XTAPP", resolved, MAX_SCRIPT_BYTES, out);
   }
 
+  std::unique_ptr<xtapp::XtScriptStream> openAppScriptStream(const std::string& relPath) override {
+    struct HalFileScriptStream final : xtapp::XtScriptStream {
+      HalFile file;
+      char buf[512] = {};
+      ~HalFileScriptStream() override {
+        if (file) file.close();
+      }
+      const char* read(size_t& outLen) override {
+        if (!file) {
+          outLen = 0;
+          return nullptr;
+        }
+        const int n = file.read(reinterpret_cast<uint8_t*>(buf), sizeof(buf));
+        if (n <= 0) {
+          file.close();
+          outLen = 0;
+          return nullptr;
+        }
+        outLen = static_cast<size_t>(n);
+        return buf;
+      }
+    };
+    const std::string resolved = xtapp::resolveScriptPath(manifest_.rootDir, relPath);
+    if (resolved.empty()) return nullptr;
+    auto stream = makeUniqueNoThrow<HalFileScriptStream>();
+    if (!stream) return nullptr;
+    if (!Storage.openFileForRead("XTAPP", resolved, stream->file)) return nullptr;
+    return stream;
+  }
+
   bool loadStateJson(std::string& out) override {
     const std::string p = manifest_.rootDir + "/state.json";
     if (Storage.readFileToString("XTAPP", p, MAX_STATE_BYTES, out)) return true;
@@ -598,25 +658,31 @@ void XtAppActivity::onEnter() {
   touchActive_ = false;
   fatalError_.clear();
 
+  // Release rebuildable SD font caches before starting Lua on ESP32-C3 so
+  // the app gets maximum contiguous SRAM for compilation and gameplay.
+  if (auto* fcm = renderer.getFontCacheManager()) {
+    fcm->releaseSdFontCaches();
+  }
+
   platform_ = makeUniqueNoThrow<Esp32Platform>(*this, renderer, manifest_, viewW_, viewH_, offsetX_, offsetY_,
                                                /*pointerCap=*/true);
   if (!platform_) {
-    fatalError_ = "Out of memory starting XTApp platform";
+    fatalError_ = appendXtHeapDiag("Out of memory starting XTApp platform", nullptr);
     requestUpdate();
     return;
   }
 
   xtapp::XtHostLimits limits;
-  limits.memoryLimitBytes = XTAPP_LUA_MEM_LIMIT;
+  limits.memoryLimitBytes = computeXtAppLuaMemLimit();
   host_ = makeUniqueNoThrow<xtapp::XtAppHost>(*platform_, manifest_, limits);
   if (!host_) {
-    fatalError_ = "Out of memory starting Lua runtime";
+    fatalError_ = appendXtHeapDiag("Out of memory starting Lua runtime", nullptr);
     requestUpdate();
     return;
   }
 
   if (!host_->start()) {
-    fatalError_ = host_->lastError();
+    fatalError_ = appendXtHeapDiag(host_->lastError(), host_.get());
     LOG_ERR("XTAPP", "Failed to start '%s': %s", manifest_.id.c_str(), fatalError_.c_str());
   }
   requestUpdate();
@@ -1113,10 +1179,14 @@ bool renderActiveXtAppLockscreen(GfxRenderer& renderer) {
 
   renderer.clearScreen();
 
+  if (auto* fcm = renderer.getFontCacheManager()) {
+    fcm->releaseSdFontCaches();
+  }
+
   // Scoped platform + VM: destroyed immediately after draw() so heap stays spotless during sleep.
   SharedEsp32Platform platform(renderer, manifest, viewW, viewH, offsetX, offsetY, /*pointerCap=*/false);
   xtapp::XtHostLimits limits;
-  limits.memoryLimitBytes = XTAPP_LUA_MEM_LIMIT;
+  limits.memoryLimitBytes = computeXtAppLuaMemLimit();
   xtapp::XtAppHost host(platform, manifest, limits);
 
   if (!host.start(manifest.lockscreenEntry)) {

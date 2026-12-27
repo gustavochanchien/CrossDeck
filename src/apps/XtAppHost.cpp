@@ -1,6 +1,9 @@
 #include "XtAppHost.h"
 
 #include <ArduinoJson.h>
+#if defined(ESP_PLATFORM)
+#include <Arduino.h>
+#endif
 
 #include <algorithm>
 #include <cctype>
@@ -708,6 +711,16 @@ void* XtAppHost::luaAlloc(void* ud, void* ptr, size_t osize, size_t nsize) {
   if (nsize > oldBytes && (nsize - oldBytes) > (tracker->limit - tracker->used)) {
     return nullptr;
   }
+#if defined(ESP_PLATFORM) && !defined(BOARD_HAS_PSRAM)
+  if (nsize > oldBytes) {
+    const size_t delta = nsize - oldBytes;
+    const size_t freeHeap = ESP.getFreeHeap();
+    constexpr size_t kMinSystemReserve = 12 * 1024;
+    if (freeHeap <= kMinSystemReserve + delta) {
+      return nullptr;
+    }
+  }
+#endif
   void* p = std::realloc(ptr, nsize);
   if (!p) return nullptr;
   tracker->used = (tracker->used >= oldBytes) ? (tracker->used - oldBytes + nsize) : nsize;
@@ -776,6 +789,11 @@ bool XtAppHost::start(const std::string& entryOverride) {
     return false;
   }
 
+  // Keep GC proactive on 400 KB SRAM ESP32-C3 so parser temporaries are reclaimed
+  // continuously during compilation instead of spiking heap.
+  lua_gc(L_, LUA_GCSETPAUSE, 110);
+  lua_gc(L_, LUA_GCSETSTEPMUL, 300);
+
   lua_pushlightuserdata(L_, this);
   lua_setfield(L_, LUA_REGISTRYINDEX, kHostRegistryKey);
 
@@ -783,6 +801,7 @@ bool XtAppHost::start(const std::string& entryOverride) {
   registerMetatables();
   buildContextTable();
   loadStateIntoContext();
+  lua_gc(L_, LUA_GCCOLLECT, 0);
 
   // Set global `ctx` (and global `g` for API 0.8 apps).
   lua_rawgeti(L_, LUA_REGISTRYINDEX, ctxRef_);
@@ -793,16 +812,26 @@ bool XtAppHost::start(const std::string& entryOverride) {
   }
 
   const std::string entryRel = entryOverride.empty() ? manifest_.entry : entryOverride;
-  std::string script;
-  if (!platform_.loadAppScript(entryRel, script) || script.empty()) {
+  auto stream = platform_.openAppScriptStream(entryRel);
+  if (!stream) {
     lastError_ = "Failed to load script: " + entryRel;
     lua_close(L_);
     L_ = nullptr;
     return false;
   }
 
+  auto streamReader = [](lua_State*, void* ud, size_t* size) -> const char* {
+    auto* s = static_cast<XtScriptStream*>(ud);
+    size_t n = 0;
+    const char* ptr = s->read(n);
+    *size = n;
+    return ptr;
+  };
+
   const std::string chunkName = "@" + entryRel;
-  if (luaL_loadbufferx(L_, script.data(), script.size(), chunkName.c_str(), "bt") != LUA_OK) {
+  const int loadRc = lua_load(L_, streamReader, stream.get(), chunkName.c_str(), "bt");
+  stream.reset();
+  if (loadRc != LUA_OK) {
     const char* err = lua_tostring(L_, -1);
     lastError_ = std::string("compile: ") + (err ? err : "syntax error");
     lua_pop(L_, 1);
@@ -810,16 +839,14 @@ bool XtAppHost::start(const std::string& entryOverride) {
     L_ = nullptr;
     return false;
   }
-
-  // Free raw script string before running chunk so peak RAM stays tight on C3.
-  script.clear();
-  script.shrink_to_fit();
+  lua_gc(L_, LUA_GCCOLLECT, 0);
 
   if (!protectedCall(0, 0, "load")) {
     lua_close(L_);
     L_ = nullptr;
     return false;
   }
+  lua_gc(L_, LUA_GCCOLLECT, 0);
 
   lastTickMs_ = platform_.millis();
   if (!invokeGlobalCallback("on_load", false)) {
