@@ -169,4 +169,5 @@ add_test(NAME IdleWaitDeadlineRegression
 add_test(NAME WebSettingsStreamingRegression
   COMMAND ${Python3_EXECUTABLE} ${REPO_ROOT}/test/scripts/test_web_settings_streaming.py)
 add_subdirectory(app_platform)
+add_subdirectory(xtapp_runtime)
 add_test(NAME PatchQrCode COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_patch_qrcode.py)

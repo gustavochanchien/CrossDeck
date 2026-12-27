@@ -1,0 +1,1139 @@
+#include "XtAppActivity.h"
+
+#include <Arduino.h>
+#include <GfxRenderer.h>
+#include <HalClock.h>
+#include <HalGPIO.h>
+#include <HalPowerManager.h>
+#include <HalStorage.h>
+#include <Logging.h>
+#include <Memory.h>
+#include <WiFi.h>
+#include <qrcode.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <ctime>
+
+#include "CrossPointSettings.h"
+#include "RecentBooksStore.h"
+#include "activities/util/ConfirmationActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
+#include "fontIds.h"
+#include "util/PluginHttp.h"
+#include "util/QrCapacity.h"
+#include "util/ReadingStats.h"
+
+namespace apps {
+namespace {
+
+constexpr unsigned long HOLD_BACK_EXIT_MS = 1200;
+constexpr unsigned long HOLD_CONFIRM_CURSOR_MS = 500;
+constexpr unsigned long TOAST_DURATION_MS = 2500;
+constexpr int CURSOR_STEP_PX = 24;
+constexpr size_t MAX_STORAGE_READ_BYTES = 128 * 1024;
+constexpr size_t MAX_SCRIPT_BYTES = 192 * 1024;
+constexpr size_t MAX_STATE_BYTES = 32 * 1024;
+#ifdef BOARD_HAS_PSRAM
+constexpr size_t XTAPP_LUA_MEM_LIMIT = 768 * 1024;
+constexpr size_t XTAPP_HTTP_MAX_BYTES = 128 * 1024;
+#else
+constexpr size_t XTAPP_LUA_MEM_LIMIT = 112 * 1024;
+constexpr size_t XTAPP_HTTP_MAX_BYTES = 32 * 1024;
+#endif
+
+int fontIdForSlot(const xtapp::XtFontSlot slot) {
+  switch (slot) {
+    case xtapp::XtFontSlot::Small:
+      return SMALL_FONT_ID;
+    case xtapp::XtFontSlot::Large:
+      return UI_12_FONT_ID;
+    case xtapp::XtFontSlot::Medium:
+    default:
+      return UI_10_FONT_ID;
+  }
+}
+
+bool writeAtomicFile(const std::string& dstPath, const std::string& content) {
+  const std::string tmpPath = dstPath + ".tmp";
+  HalFile f;
+  if (!Storage.openFileForWrite("XTAPP", tmpPath, f)) return false;
+  const size_t written = f.write(reinterpret_cast<const uint8_t*>(content.data()), content.size());
+  f.flush();
+  const bool closed = f.close();
+  if (written != content.size() || !closed) {
+    Storage.remove(tmpPath.c_str());
+    return false;
+  }
+  if (!Storage.replaceFile(tmpPath.c_str(), dstPath.c_str())) {
+    Storage.remove(tmpPath.c_str());
+    return false;
+  }
+  return true;
+}
+
+class SharedEsp32Platform : public xtapp::XtAppPlatform {
+ public:
+  SharedEsp32Platform(GfxRenderer& renderer, const xtapp::XtAppManifest& manifest, int viewW, int viewH, int offsetX,
+                      int offsetY, bool pointerCap)
+      : renderer_(renderer),
+        manifest_(manifest),
+        viewW_(viewW),
+        viewH_(viewH),
+        offsetX_(offsetX),
+        offsetY_(offsetY),
+        pointerCap_(pointerCap) {}
+
+  int screenWidth() const override { return viewW_; }
+  int screenHeight() const override { return viewH_; }
+
+  void clear(const bool black) override { renderer_.fillRect(offsetX_, offsetY_, viewW_, viewH_, black); }
+
+  void drawRect(const int x, const int y, const int w, const int h, const bool fill, const int thickness,
+                const bool black) override {
+    if (w <= 0 || h <= 0) return;
+    if (fill) {
+      renderer_.fillRect(offsetX_ + x, offsetY_ + y, w, h, black);
+    } else {
+      renderer_.drawRect(offsetX_ + x, offsetY_ + y, w, h, thickness, black);
+    }
+  }
+
+  void drawRoundRect(const int x, const int y, const int w, const int h, const int r, const bool fill,
+                     const int thickness, const bool black) override {
+    if (w <= 0 || h <= 0) return;
+    const int radius = std::max(0, std::min(r, std::min(w, h) / 2));
+    if (fill) {
+      renderer_.fillRoundedRect(offsetX_ + x, offsetY_ + y, w, h, radius, black ? Color::Black : Color::White);
+    } else {
+      renderer_.drawRoundedRect(offsetX_ + x, offsetY_ + y, w, h, thickness, radius, black);
+    }
+  }
+
+  void drawLine(const int x1, const int y1, const int x2, const int y2, const int thickness,
+                const bool black) override {
+    renderer_.drawLine(offsetX_ + x1, offsetY_ + y1, offsetX_ + x2, offsetY_ + y2, thickness, black);
+  }
+
+  void drawPolyline(const int* xs, const int* ys, const int count, const int thickness, const bool black) override {
+    for (int i = 0; i + 1 < count; ++i) {
+      renderer_.drawLine(offsetX_ + xs[i], offsetY_ + ys[i], offsetX_ + xs[i + 1], offsetY_ + ys[i + 1], thickness,
+                         black);
+    }
+  }
+
+  void drawPolygon(const int* xs, const int* ys, const int count, const bool fill, const int thickness,
+                   const bool black) override {
+    if (count < 3) return;
+    if (fill && count <= 64) {
+      int tx[64];
+      int ty[64];
+      for (int i = 0; i < count; ++i) {
+        tx[i] = offsetX_ + xs[i];
+        ty[i] = offsetY_ + ys[i];
+      }
+      renderer_.fillPolygon(tx, ty, count, black);
+      return;
+    }
+    drawPolyline(xs, ys, count, thickness, black);
+    renderer_.drawLine(offsetX_ + xs[count - 1], offsetY_ + ys[count - 1], offsetX_ + xs[0], offsetY_ + ys[0],
+                       thickness, black);
+  }
+
+  void drawCircle(const int cx, const int cy, const int r, const bool fill, const int thickness,
+                  const bool black) override {
+    if (r <= 0) {
+      renderer_.drawPixel(offsetX_ + cx, offsetY_ + cy, black);
+      return;
+    }
+    const int ox = offsetX_ + cx;
+    const int oy = offsetY_ + cy;
+    if (fill) {
+      int x = r;
+      int y = 0;
+      int err = 1 - r;
+      while (x >= y) {
+        renderer_.drawLine(ox - x, oy + y, ox + x, oy + y, black);
+        renderer_.drawLine(ox - x, oy - y, ox + x, oy - y, black);
+        renderer_.drawLine(ox - y, oy + x, ox + y, oy + x, black);
+        renderer_.drawLine(ox - y, oy - x, ox + y, oy - x, black);
+        ++y;
+        if (err < 0) {
+          err += 2 * y + 1;
+        } else {
+          --x;
+          err += 2 * (y - x) + 1;
+        }
+      }
+      return;
+    }
+    const int rings = std::max(1, std::min(thickness, r));
+    for (int t = 0; t < rings; ++t) {
+      int x = r - t;
+      int y = 0;
+      int err = 1 - x;
+      while (x >= y) {
+        renderer_.drawPixel(ox + x, oy + y, black);
+        renderer_.drawPixel(ox + y, oy + x, black);
+        renderer_.drawPixel(ox - y, oy + x, black);
+        renderer_.drawPixel(ox - x, oy + y, black);
+        renderer_.drawPixel(ox - x, oy - y, black);
+        renderer_.drawPixel(ox - y, oy - x, black);
+        renderer_.drawPixel(ox + y, oy - x, black);
+        renderer_.drawPixel(ox + x, oy - y, black);
+        ++y;
+        if (err < 0) {
+          err += 2 * y + 1;
+        } else {
+          --x;
+          err += 2 * (y - x) + 1;
+        }
+      }
+    }
+  }
+
+  void drawArc(const int cx, const int cy, const int r, const float a0Deg, const float a1Deg, const int thickness,
+               const bool black) override {
+    if (r <= 0) return;
+    const float span = a1Deg - a0Deg;
+    const int steps = std::max(4, std::min(64, static_cast<int>(std::ceil(std::fabs(span) / 6.0f))));
+    constexpr float kDegToRad = 3.14159265f / 180.0f;
+    int prevX = offsetX_ + cx + static_cast<int>(std::lround(r * std::cos(a0Deg * kDegToRad)));
+    int prevY = offsetY_ + cy + static_cast<int>(std::lround(r * std::sin(a0Deg * kDegToRad)));
+    for (int i = 1; i <= steps; ++i) {
+      const float deg = a0Deg + (span * static_cast<float>(i)) / static_cast<float>(steps);
+      const int nx = offsetX_ + cx + static_cast<int>(std::lround(r * std::cos(deg * kDegToRad)));
+      const int ny = offsetY_ + cy + static_cast<int>(std::lround(r * std::sin(deg * kDegToRad)));
+      renderer_.drawLine(prevX, prevY, nx, ny, thickness, black);
+      prevX = nx;
+      prevY = ny;
+    }
+  }
+
+  void drawPatternRect(const int x, const int y, const int w, const int h, const int pattern,
+                       const bool black) override {
+    if (w <= 0 || h <= 0) return;
+    const Color c = !black ? Color::White : ((pattern <= 1) ? Color::LightGray : Color::DarkGray);
+    renderer_.fillRectDither(offsetX_ + x, offsetY_ + y, w, h, c);
+  }
+
+  void drawText(const int x, const int y, const char* text, const xtapp::XtFontSlot font, const bool black,
+                const bool bold) override {
+    if (!text || !text[0]) return;
+    renderer_.drawText(fontIdForSlot(font), offsetX_ + x, offsetY_ + y, text, black,
+                       bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+  }
+
+  int measureTextWidth(const char* text, const xtapp::XtFontSlot font, const bool bold) const override {
+    if (!text || !text[0]) return 0;
+    return renderer_.getTextWidth(fontIdForSlot(font), text, bold ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+  }
+
+  xtapp::XtFontMetrics fontMetrics(const xtapp::XtFontSlot font) const override {
+    const int fid = fontIdForSlot(font);
+    const char* name =
+        (font == xtapp::XtFontSlot::Small) ? "small" : ((font == xtapp::XtFontSlot::Large) ? "large" : "medium");
+    return {renderer_.getLineHeight(fid), renderer_.getFontAscenderSize(fid), name};
+  }
+
+  void drawMonoImage(const int x, const int y, const int dstW, const int dstH, const int srcW, const int srcH,
+                     const uint8_t* pixels) override {
+    if (!pixels || dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0) return;
+    renderer_.fillRect(offsetX_ + x, offsetY_ + y, dstW, dstH, false);
+    if (dstW >= srcW && dstH >= srcH && (dstW % srcW) == 0 && (dstH % srcH) == 0) {
+      const int sx = dstW / srcW;
+      const int sy = dstH / srcH;
+      for (int py = 0; py < srcH; ++py) {
+        const uint8_t* row = pixels + static_cast<size_t>(py) * static_cast<size_t>(srcW);
+        for (int px = 0; px < srcW; ++px) {
+          if (row[px]) {
+            renderer_.fillRect(offsetX_ + x + px * sx, offsetY_ + y + py * sy, sx, sy, true);
+          }
+        }
+      }
+      return;
+    }
+    for (int dy = 0; dy < dstH; ++dy) {
+      const int sy = (dy * srcH) / dstH;
+      const uint8_t* row = pixels + static_cast<size_t>(sy) * static_cast<size_t>(srcW);
+      for (int dx = 0; dx < dstW; ++dx) {
+        const int sx = (dx * srcW) / dstW;
+        if (row[sx]) {
+          renderer_.drawPixel(offsetX_ + x + dx, offsetY_ + y + dy, true);
+        }
+      }
+    }
+  }
+
+  xtapp::XtClockNow clockNow() const override {
+    xtapp::XtClockNow out;
+    struct tm localTm = {};
+    time_t utcEpoch = 0;
+    bool ok = false;
+    if (halClock.isAvailable() && halClock.localTime(localTm) && (localTm.tm_year + 1900) >= 2024) {
+      halClock.utcNow(utcEpoch);
+      ok = true;
+    } else {
+      utcEpoch = std::time(nullptr);
+      if (utcEpoch >= 1700000000 && localtime_r(&utcEpoch, &localTm) != nullptr) {
+        ok = true;
+      }
+    }
+    if (ok) {
+      out.valid = true;
+      out.year = localTm.tm_year + 1900;
+      out.month = localTm.tm_mon + 1;
+      out.day = localTm.tm_mday;
+      out.weekday = localTm.tm_wday;
+      out.hour = localTm.tm_hour;
+      out.minute = localTm.tm_min;
+      out.second = localTm.tm_sec;
+      out.epochSec = static_cast<int64_t>(utcEpoch);
+      out.localSec = static_cast<int64_t>(utcEpoch);
+    }
+    out.hour12 = false;
+    return out;
+  }
+
+  uint32_t millis() const override { return static_cast<uint32_t>(::millis()); }
+
+  xtapp::XtBatteryInfo battery() const override {
+    xtapp::XtBatteryInfo b;
+    b.percent = static_cast<int>(powerManager.getBatteryPercentage());
+    b.charging = gpio.isUsbConnectedCached();
+    b.voltageMv = 3700 + (b.percent * 5);
+    b.temperatureC = 25;
+    return b;
+  }
+
+  std::string deviceModel() const override { return gpio.deviceIsX3() ? "CrossDeck X3" : "CrossDeck"; }
+  bool hasPointer() const override { return pointerCap_; }
+
+  bool storageRead(const std::string& name, std::string& out) override {
+    const std::string path = filesDir() + "/" + name;
+    return Storage.readFileToString("XTAPP", path, MAX_STORAGE_READ_BYTES, out);
+  }
+
+  bool storageWrite(const std::string& name, const std::string& data) override {
+    if (data.size() > MAX_STORAGE_READ_BYTES) return false;
+    Storage.ensureDirectoryExists(filesDir().c_str());
+    return writeAtomicFile(filesDir() + "/" + name, data);
+  }
+
+  bool storageExists(const std::string& name) override {
+    const std::string path = filesDir() + "/" + name;
+    return Storage.exists(path.c_str());
+  }
+
+  size_t storageSize(const std::string& name) override {
+    HalFile f;
+    if (!Storage.openFileForRead("XTAPP", filesDir() + "/" + name, f)) return 0;
+    const size_t sz = f.fileSize();
+    f.close();
+    return sz;
+  }
+
+  bool storageRemove(const std::string& name) override {
+    const std::string path = filesDir() + "/" + name;
+    return Storage.remove(path.c_str());
+  }
+
+  std::vector<std::string> storageList() override {
+    std::vector<std::string> out;
+    const std::string dirPath = filesDir();
+    if (!Storage.exists(dirPath.c_str())) return out;
+    HalFile dir = Storage.open(dirPath.c_str(), O_RDONLY);
+    if (!dir || !dir.isDirectory()) return out;
+    for (int guard = 0; guard < 256; ++guard) {
+      HalFile entry = dir.openNextFile();
+      if (!entry) break;
+      const bool isDir = entry.isDirectory();
+      char nameBuf[96] = {};
+      entry.getName(nameBuf, sizeof(nameBuf));
+      entry.close();
+      if (!isDir && nameBuf[0] && nameBuf[0] != '.') {
+        out.emplace_back(nameBuf);
+      }
+    }
+    dir.close();
+    return out;
+  }
+
+  bool packageExists(const std::string& name) override {
+    const std::string path = dataDir() + "/" + name;
+    return Storage.exists(path.c_str());
+  }
+
+  size_t packageSize(const std::string& name) override {
+    HalFile f;
+    if (!Storage.openFileForRead("XTAPP", dataDir() + "/" + name, f)) return 0;
+    const size_t sz = f.fileSize();
+    f.close();
+    return sz;
+  }
+
+  bool packageRead(const std::string& name, std::string& out) override {
+    return Storage.readFileToString("XTAPP", dataDir() + "/" + name, MAX_STORAGE_READ_BYTES, out);
+  }
+
+  bool packageReadChunk(const std::string& name, const size_t offset, const size_t maxBytes,
+                        std::string& out) override {
+    HalFile f;
+    if (!Storage.openFileForRead("XTAPP", dataDir() + "/" + name, f)) return false;
+    if (offset > 0 && !f.seekSet(offset)) {
+      f.close();
+      return false;
+    }
+    out.resize(maxBytes);
+    const int n = f.read(out.data(), maxBytes);
+    f.close();
+    if (n <= 0) {
+      out.clear();
+      return false;
+    }
+    out.resize(static_cast<size_t>(n));
+    return true;
+  }
+
+  bool loadAppScript(const std::string& relPath, std::string& out) override {
+    const std::string resolved = xtapp::resolveScriptPath(manifest_.rootDir, relPath);
+    if (resolved.empty()) return false;
+    return Storage.readFileToString("XTAPP", resolved, MAX_SCRIPT_BYTES, out);
+  }
+
+  bool loadStateJson(std::string& out) override {
+    const std::string p = manifest_.rootDir + "/state.json";
+    if (Storage.readFileToString("XTAPP", p, MAX_STATE_BYTES, out)) return true;
+    return Storage.readFileToString("XTAPP", p + ".bak", MAX_STATE_BYTES, out);
+  }
+
+  bool saveStateJson(const std::string& json) override {
+    if (json.size() > MAX_STATE_BYTES) return false;
+    return writeAtomicFile(manifest_.rootDir + "/state.json", json);
+  }
+
+  bool encodeQr(const std::string& text, xtapp::XtQrBitmap& out) override {
+    const uint8_t version = QrUtils::selectVersionForBytes(text.size());
+    if (version == 0) return false;
+    const uint32_t bufSize = qrcode_getBufferSize(version);
+    auto buf = makeUniqueNoThrow<uint8_t[]>(bufSize);
+    if (!buf) return false;
+    QRCode qr;
+    if (qrcode_initBytes(&qr, buf.get(), version, ECC_LOW,
+                         const_cast<uint8_t*>(reinterpret_cast<const uint8_t*>(text.data())),
+                         static_cast<uint16_t>(text.size())) != 0) {
+      return false;
+    }
+    out.width = qr.size;
+    out.height = qr.size;
+    out.modules.assign(static_cast<size_t>(qr.size) * static_cast<size_t>(qr.size), 0);
+    for (uint8_t cy = 0; cy < qr.size; ++cy) {
+      for (uint8_t cx = 0; cx < qr.size; ++cx) {
+        if (qrcode_getModule(&qr, cx, cy)) {
+          out.modules[static_cast<size_t>(cy) * qr.size + cx] = 1;
+        }
+      }
+    }
+    return true;
+  }
+
+  bool httpRequest(const xtapp::XtHttpRequest& req, xtapp::XtHttpResponse& resp) override {
+    if (!manifest_.permNet) {
+      resp.error = "permission_denied";
+      return false;
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+      resp.error = "no_network";
+      return false;
+    }
+    String bodyOut;
+    pluginhttp::Headers respHeaders;
+    const int status = pluginhttp::request(nullptr, req.url, req.method, req.body, req.headers, bodyOut,
+                                           XTAPP_HTTP_MAX_BYTES, &respHeaders);
+    if (status < 0) {
+      resp.error = "request_failed";
+      return false;
+    }
+    resp.status = status;
+    resp.body.assign(bodyOut.c_str(), bodyOut.length());
+    resp.headers = std::move(respHeaders);
+    return true;
+  }
+
+  xtapp::XtReaderSummary readerSummary() const override {
+    xtapp::XtReaderSummary out;
+    auto summary = makeUniqueNoThrow<readingstats::Summary>();
+    if (summary && readingstats::loadFromSd(*summary)) {
+      out.streakDays = summary->currentStreak;
+      out.longestStreakDays = summary->longestStreak;
+      out.totalSec = summary->totalSeconds;
+      out.todaySec = summary->todaySeconds;
+      out.weekSec = summary->weekSeconds;
+      out.pagesRead = summary->pagesRead;
+      if (summary->current.title[0]) {
+        out.hasCurrent = true;
+        out.current.title = summary->current.title;
+        out.current.percent = summary->current.progressBp / 100;
+        out.current.readSec = summary->current.seconds;
+        out.current.format = "epub";
+      }
+    }
+    const auto& recent = RECENT_BOOKS.getBooks();
+    out.booksCount = static_cast<uint32_t>(recent.size());
+    if (!recent.empty()) {
+      out.hasCurrent = true;
+      out.current.id = recent[0].path;
+      if (out.current.title.empty()) out.current.title = recent[0].title;
+      out.current.author = recent[0].author;
+      if (out.current.format.empty()) out.current.format = "epub";
+    }
+    return out;
+  }
+
+  std::vector<xtapp::XtReaderBook> readerBooks() const override {
+    std::vector<xtapp::XtReaderBook> out;
+    const auto& recent = RECENT_BOOKS.getBooks();
+    out.reserve(recent.size());
+    for (const auto& b : recent) {
+      xtapp::XtReaderBook item;
+      item.id = b.path;
+      item.title = b.title;
+      item.author = b.author;
+      item.format = "epub";
+      out.push_back(std::move(item));
+    }
+    return out;
+  }
+
+  bool isDefaultLockscreen(const std::string& appId) const override {
+    xtapp::XtLockscreenSelection sel;
+    return xtapp::loadLockscreenSelection(sel) && sel.appId == appId;
+  }
+
+  bool setDefaultLockscreen(const std::string& appId, const uint32_t intervalSec) override {
+    return xtapp::saveLockscreenSelection({appId, intervalSec});
+  }
+
+  bool clearDefaultLockscreen(const std::string& appId) override {
+    xtapp::XtLockscreenSelection sel;
+    if (xtapp::loadLockscreenSelection(sel) && sel.appId == appId) {
+      return xtapp::clearLockscreenSelection();
+    }
+    return true;
+  }
+
+  void setOrientation(const std::string& orient) override {
+    if (orient == "landscape") {
+      renderer_.setOrientation(GfxRenderer::Orientation::LandscapeClockwise);
+    } else {
+      renderer_.setOrientation(GfxRenderer::Orientation::Portrait);
+    }
+  }
+
+  void logMessage(const std::string& msg) override { LOG_INF("XTAPP", "[%s] %s", manifest_.id.c_str(), msg.c_str()); }
+
+ protected:
+  GfxRenderer& renderer_;
+  xtapp::XtAppManifest manifest_;
+  int viewW_;
+  int viewH_;
+  int offsetX_;
+  int offsetY_;
+  bool pointerCap_;
+
+  std::string filesDir() const { return manifest_.rootDir + "/files"; }
+  std::string dataDir() const { return manifest_.rootDir + "/data"; }
+};
+
+}  // namespace
+
+class XtAppActivity::Esp32Platform final : public SharedEsp32Platform {
+ public:
+  Esp32Platform(XtAppActivity& owner, GfxRenderer& renderer, const xtapp::XtAppManifest& manifest, int viewW, int viewH,
+                int offsetX, int offsetY, bool pointerCap)
+      : SharedEsp32Platform(renderer, manifest, viewW, viewH, offsetX, offsetY, pointerCap), owner_(owner) {}
+
+  void requestTextInput(const std::string& title, const std::string& initialText, const size_t maxBytes,
+                        const int token) override {
+    owner_.pendingText_ = {true, token, title, initialText, maxBytes};
+  }
+
+  void requestConfirm(const std::string& title, const std::string& text, const int token) override {
+    owner_.pendingConfirm_ = {true, token, title, text};
+  }
+
+  void showToast(const std::string& msg) override {
+    owner_.toastMsg_ = msg;
+    owner_.toastUntilMs_ = ::millis() + TOAST_DURATION_MS;
+  }
+
+ private:
+  XtAppActivity& owner_;
+};
+
+XtAppActivity::XtAppActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, xtapp::XtAppManifest manifest)
+    : Activity("XtApp", renderer, mappedInput), manifest_(std::move(manifest)) {}
+
+XtAppActivity::~XtAppActivity() = default;
+
+void XtAppActivity::onEnter() {
+  Activity::onEnter();
+  renderer.setOrientation(GfxRenderer::Orientation::Portrait);
+
+  const int screenW = renderer.getScreenWidth();
+  const int screenH = renderer.getScreenHeight();
+  viewW_ = std::min(480, screenW);
+  viewH_ = std::min(800, screenH);
+  offsetX_ = std::max(0, (screenW - viewW_) / 2);
+  offsetY_ = std::max(0, (screenH - viewH_) / 2);
+  cursorX_ = viewW_ / 2;
+  cursorY_ = viewH_ / 2;
+  cursorMode_ = false;
+  backHeldSinceMs_ = 0;
+  backLongTriggered_ = false;
+  confirmPressed_ = false;
+  confirmLongHandled_ = false;
+  touchActive_ = false;
+  fatalError_.clear();
+
+  platform_ = makeUniqueNoThrow<Esp32Platform>(*this, renderer, manifest_, viewW_, viewH_, offsetX_, offsetY_,
+                                               /*pointerCap=*/true);
+  if (!platform_) {
+    fatalError_ = "Out of memory starting XTApp platform";
+    requestUpdate();
+    return;
+  }
+
+  xtapp::XtHostLimits limits;
+  limits.memoryLimitBytes = XTAPP_LUA_MEM_LIMIT;
+  host_ = makeUniqueNoThrow<xtapp::XtAppHost>(*platform_, manifest_, limits);
+  if (!host_) {
+    fatalError_ = "Out of memory starting Lua runtime";
+    requestUpdate();
+    return;
+  }
+
+  if (!host_->start()) {
+    fatalError_ = host_->lastError();
+    LOG_ERR("XTAPP", "Failed to start '%s': %s", manifest_.id.c_str(), fatalError_.c_str());
+  }
+  requestUpdate();
+}
+
+void XtAppActivity::onExit() {
+  if (host_) {
+    host_->stop();
+    host_.reset();
+  }
+  platform_.reset();
+  Activity::onExit();
+}
+
+void XtAppActivity::launchPendingPrompts() {
+  if (pendingText_.active) {
+    auto p = std::move(pendingText_);
+    pendingText_ = PendingTextPrompt{};
+    auto kb = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, p.title, p.initial, p.maxBytes,
+                                                       InputType::Text);
+    if (!kb) {
+      if (host_) host_->deliverTextResult(p.token, false, "");
+      requestUpdate();
+      return;
+    }
+    const int token = p.token;
+    startActivityForResult(std::move(kb), [this, token](const ActivityResult& res) {
+      std::string out;
+      if (!res.isCancelled && std::holds_alternative<KeyboardResult>(res.data)) {
+        out = std::get<KeyboardResult>(res.data).text;
+      }
+      if (host_) {
+        RenderLock lock(*this);
+        host_->deliverTextResult(token, !res.isCancelled, out);
+      }
+      requestUpdate();
+    });
+    return;
+  }
+
+  if (pendingConfirm_.active) {
+    auto p = std::move(pendingConfirm_);
+    pendingConfirm_ = PendingConfirmPrompt{};
+    auto dlg = makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, p.title, p.text);
+    if (!dlg) {
+      if (host_) host_->deliverConfirmResult(p.token, false);
+      requestUpdate();
+      return;
+    }
+    const int token = p.token;
+    startActivityForResult(std::move(dlg), [this, token](const ActivityResult& res) {
+      if (host_) {
+        RenderLock lock(*this);
+        host_->deliverConfirmResult(token, !res.isCancelled);
+      }
+      requestUpdate();
+    });
+  }
+}
+
+bool XtAppActivity::handleTouchInput() {
+  if (!mappedInput.hasTouch() || !host_ || !host_->isRunning()) return false;
+  bool acted = false;
+
+  int sx = 0, sy = 0;
+  const auto swipe = mappedInput.wasSwipe(&sx, &sy);
+  if (swipe != MappedInputManager::SwipeDir::None) {
+    xtapp::XtInputEvent ev;
+    ev.type = xtapp::XtInputEvent::Type::Pointer;
+    ev.phase = "up";
+    ev.x = std::clamp(sx - offsetX_, 0, viewW_ - 1);
+    ev.y = std::clamp(sy - offsetY_, 0, viewH_ - 1);
+    ev.downX = ev.x;
+    ev.downY = ev.y;
+    switch (swipe) {
+      case MappedInputManager::SwipeDir::Left:
+        ev.gesture = "swipe_left";
+        break;
+      case MappedInputManager::SwipeDir::Right:
+        ev.gesture = "swipe_right";
+        break;
+      case MappedInputManager::SwipeDir::Up:
+        ev.gesture = "swipe_up";
+        break;
+      case MappedInputManager::SwipeDir::Down:
+        ev.gesture = "swipe_down";
+        break;
+      default:
+        break;
+    }
+    touchActive_ = false;
+    host_->handleInput(ev);
+    return true;
+  }
+
+  if (mappedInput.wasScreenLongPress(sx, sy)) {
+    xtapp::XtInputEvent ev;
+    ev.type = xtapp::XtInputEvent::Type::Pointer;
+    ev.phase = "hold";
+    ev.gesture = "long";
+    ev.x = std::clamp(sx - offsetX_, 0, viewW_ - 1);
+    ev.y = std::clamp(sy - offsetY_, 0, viewH_ - 1);
+    ev.downX = touchDownX_;
+    ev.downY = touchDownY_;
+    host_->handleInput(ev);
+    touchActive_ = false;
+    return true;
+  }
+
+  if (mappedInput.wasScreenTouchPressed(sx, sy)) {
+    const int vx = std::clamp(sx - offsetX_, 0, viewW_ - 1);
+    const int vy = std::clamp(sy - offsetY_, 0, viewH_ - 1);
+    touchDownX_ = vx;
+    touchDownY_ = vy;
+    lastMoveX_ = vx;
+    lastMoveY_ = vy;
+    touchActive_ = true;
+    xtapp::XtInputEvent ev;
+    ev.type = xtapp::XtInputEvent::Type::Pointer;
+    ev.phase = "down";
+    ev.x = vx;
+    ev.y = vy;
+    ev.downX = vx;
+    ev.downY = vy;
+    host_->handleInput(ev);
+    acted = true;
+  } else if (touchActive_ && mappedInput.isScreenTouchHeld(sx, sy)) {
+    const int vx = std::clamp(sx - offsetX_, 0, viewW_ - 1);
+    const int vy = std::clamp(sy - offsetY_, 0, viewH_ - 1);
+    if (std::abs(vx - lastMoveX_) >= 4 || std::abs(vy - lastMoveY_) >= 4) {
+      lastMoveX_ = vx;
+      lastMoveY_ = vy;
+      xtapp::XtInputEvent ev;
+      ev.type = xtapp::XtInputEvent::Type::Pointer;
+      ev.phase = "move";
+      ev.x = vx;
+      ev.y = vy;
+      ev.downX = touchDownX_;
+      ev.downY = touchDownY_;
+      host_->handleInput(ev);
+      acted = true;
+    }
+  }
+
+  if (mappedInput.wasScreenTapped(sx, sy)) {
+    const int vx = std::clamp(sx - offsetX_, 0, viewW_ - 1);
+    const int vy = std::clamp(sy - offsetY_, 0, viewH_ - 1);
+    xtapp::XtInputEvent ev;
+    ev.type = xtapp::XtInputEvent::Type::Pointer;
+    ev.phase = "up";
+    ev.gesture = "tap";
+    ev.x = vx;
+    ev.y = vy;
+    ev.downX = touchDownX_;
+    ev.downY = touchDownY_;
+    touchActive_ = false;
+    host_->handleInput(ev);
+    return true;
+  }
+
+  if (touchActive_ && mappedInput.wasScreenTouchReleased()) {
+    xtapp::XtInputEvent ev;
+    ev.type = xtapp::XtInputEvent::Type::Pointer;
+    ev.phase = "up";
+    ev.x = lastMoveX_;
+    ev.y = lastMoveY_;
+    ev.downX = touchDownX_;
+    ev.downY = touchDownY_;
+    touchActive_ = false;
+    host_->handleInput(ev);
+    acted = true;
+  }
+
+  return acted;
+}
+
+void XtAppActivity::dispatchDirectionKey(const char* keyName, const char* swipeGesture) {
+  if (!host_ || !host_->isRunning()) return;
+  host_->clearDirty();
+
+  xtapp::XtInputEvent keyEv;
+  keyEv.type = xtapp::XtInputEvent::Type::Key;
+  keyEv.phase = "down";
+  keyEv.key = keyName;
+  const bool handled = host_->handleInput(keyEv);
+
+  // If the app ignored the key (or accepted key without updating, e.g. 2048 on left/right),
+  // synthesize a pointer swipe so swipe-based games play naturally with buttons on X3/X4.
+  if (!handled || !host_->isDirty()) {
+    xtapp::XtInputEvent swipeEv;
+    swipeEv.type = xtapp::XtInputEvent::Type::Pointer;
+    swipeEv.phase = "up";
+    swipeEv.gesture = swipeGesture;
+    swipeEv.x = viewW_ / 2;
+    swipeEv.y = viewH_ / 2;
+    swipeEv.downX = swipeEv.x;
+    swipeEv.downY = swipeEv.y;
+    host_->handleInput(swipeEv);
+  }
+}
+
+bool XtAppActivity::handleButtonInput() {
+  const unsigned long now = ::millis();
+
+  // Un-overrideable Hold Back (1.2 s) always saves state and exits cleanly.
+  if (mappedInput.isPressed(MappedInputManager::Button::Back)) {
+    if (backHeldSinceMs_ == 0) backHeldSinceMs_ = now;
+    if (!backLongTriggered_ && (now - backHeldSinceMs_) >= HOLD_BACK_EXIT_MS) {
+      backLongTriggered_ = true;
+      mappedInput.suppressNextBackRelease();
+      finish();
+      return false;
+    }
+  } else {
+    backHeldSinceMs_ = 0;
+  }
+
+  if (!fatalError_.empty()) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back) && !backLongTriggered_) {
+      finish();
+    }
+    return false;
+  }
+
+  if (!host_ || !host_->isRunning()) return false;
+
+  // Toggle Virtual Cursor mode via Power short-click or Hold Confirm (0.5 s) on non-touch boards.
+  if (!mappedInput.hasTouch() && mappedInput.wasPowerSingleClick()) {
+    mappedInput.consumePowerGesture();
+    cursorMode_ = !cursorMode_;
+    toastMsg_ = cursorMode_ ? "Cursor ON (OK=Tap, Back=Exit)" : "Cursor OFF (D-Pad/Swipe)";
+    toastUntilMs_ = now + TOAST_DURATION_MS;
+    return true;
+  }
+
+  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
+    confirmPressed_ = true;
+    confirmLongHandled_ = false;
+    confirmDownMs_ = now;
+  }
+  if (confirmPressed_ && mappedInput.isPressed(MappedInputManager::Button::Confirm)) {
+    if (!confirmLongHandled_ && !mappedInput.hasTouch() && (now - confirmDownMs_) >= HOLD_CONFIRM_CURSOR_MS) {
+      confirmLongHandled_ = true;
+      cursorMode_ = !cursorMode_;
+      toastMsg_ = cursorMode_ ? "Cursor ON (OK=Tap, Back=Exit)" : "Cursor OFF (D-Pad/Swipe)";
+      toastUntilMs_ = now + TOAST_DURATION_MS;
+      return true;
+    }
+  }
+
+  const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
+  const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
+  const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
+  const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
+
+  if (cursorMode_) {
+    bool moved = false;
+    if (mappedInput.wasPressed(navUp)) {
+      cursorY_ = std::max(4, cursorY_ - CURSOR_STEP_PX);
+      moved = true;
+    } else if (mappedInput.wasPressed(navDown)) {
+      cursorY_ = std::min(viewH_ - 4, cursorY_ + CURSOR_STEP_PX);
+      moved = true;
+    } else if (mappedInput.wasPressed(navLeft)) {
+      cursorX_ = std::max(4, cursorX_ - CURSOR_STEP_PX);
+      moved = true;
+    } else if (mappedInput.wasPressed(navRight)) {
+      cursorX_ = std::min(viewW_ - 4, cursorX_ + CURSOR_STEP_PX);
+      moved = true;
+    }
+    if (moved) return true;
+
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      const bool wasLong = confirmLongHandled_;
+      confirmPressed_ = false;
+      confirmLongHandled_ = false;
+      if (!wasLong) {
+        xtapp::XtInputEvent downEv;
+        downEv.type = xtapp::XtInputEvent::Type::Pointer;
+        downEv.phase = "down";
+        downEv.x = cursorX_;
+        downEv.y = cursorY_;
+        downEv.downX = cursorX_;
+        downEv.downY = cursorY_;
+        host_->handleInput(downEv);
+
+        xtapp::XtInputEvent upEv = downEv;
+        upEv.phase = "up";
+        upEv.gesture = "tap";
+        host_->handleInput(upEv);
+        return true;
+      }
+    }
+
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      if (backLongTriggered_) {
+        backLongTriggered_ = false;
+        return false;
+      }
+      cursorMode_ = false;
+      return true;
+    }
+    return false;
+  }
+
+  // D-Pad / Swipe Mode
+  if (mappedInput.wasPressed(navUp)) {
+    dispatchDirectionKey("up", "swipe_up");
+    return true;
+  }
+  if (mappedInput.wasPressed(navDown)) {
+    dispatchDirectionKey("down", "swipe_down");
+    return true;
+  }
+  if (mappedInput.wasPressed(navLeft)) {
+    dispatchDirectionKey("left", "swipe_left");
+    return true;
+  }
+  if (mappedInput.wasPressed(navRight)) {
+    dispatchDirectionKey("right", "swipe_right");
+    return true;
+  }
+
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    const bool wasLong = confirmLongHandled_;
+    confirmPressed_ = false;
+    confirmLongHandled_ = false;
+    if (!wasLong) {
+      xtapp::XtInputEvent ev;
+      ev.type = xtapp::XtInputEvent::Type::Key;
+      ev.phase = "down";
+      ev.key = "ok";
+      host_->handleInput(ev);
+      return true;
+    }
+  }
+
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    if (backLongTriggered_) {
+      backLongTriggered_ = false;
+      return false;
+    }
+    xtapp::XtInputEvent ev;
+    ev.type = xtapp::XtInputEvent::Type::Key;
+    ev.phase = "up";
+    ev.key = "back";
+    const bool handled = host_->handleInput(ev);
+    if (!handled) {
+      finish();
+      return false;
+    }
+    return true;
+  }
+
+  return false;
+}
+
+void XtAppActivity::loop() {
+  if (pendingText_.active || pendingConfirm_.active) {
+    launchPendingPrompts();
+    return;
+  }
+
+  bool needsRender = false;
+  {
+    RenderLock lock(*this);
+    if (handleTouchInput()) needsRender = true;
+    if (handleButtonInput()) needsRender = true;
+    if (host_ && host_->isRunning()) {
+      if (host_->pollTimers()) needsRender = true;
+      if (host_->isDirty()) needsRender = true;
+      if (host_->quitRequested()) {
+        finish();
+        return;
+      }
+    }
+    if (!toastMsg_.empty() && ::millis() >= toastUntilMs_) {
+      toastMsg_.clear();
+      needsRender = true;
+    }
+  }
+
+  if (pendingText_.active || pendingConfirm_.active) {
+    launchPendingPrompts();
+    return;
+  }
+
+  if (needsRender) {
+    requestUpdate();
+  }
+}
+
+void XtAppActivity::drawVirtualCursor() const {
+  const int cx = offsetX_ + cursorX_;
+  const int cy = offsetY_ + cursorY_;
+  // High-contrast crosshair readable on both white and black backgrounds
+  renderer.fillRect(cx - 10, cy - 2, 21, 5, false);
+  renderer.fillRect(cx - 2, cy - 10, 5, 21, false);
+  renderer.drawLine(cx - 9, cy, cx + 9, cy, 1, true);
+  renderer.drawLine(cx, cy - 9, cx, cy + 9, 1, true);
+  renderer.drawRect(cx - 4, cy - 4, 9, 9, 1, true);
+
+  // Compact bottom hint bar while cursor mode is active
+  const char* hint = "CURSOR  OK:Tap  Arrows:Move  Back:Exit";
+  const int tw = renderer.getTextWidth(SMALL_FONT_ID, hint);
+  const int bw = std::min(viewW_ - 16, tw + 20);
+  const int bh = renderer.getLineHeight(SMALL_FONT_ID) + 8;
+  const int bx = offsetX_ + (viewW_ - bw) / 2;
+  const int by = offsetY_ + viewH_ - bh - 6;
+  renderer.fillRoundedRect(bx, by, bw, bh, 6, Color::White);
+  renderer.drawRoundedRect(bx, by, bw, bh, 2, 6, true);
+  renderer.drawText(SMALL_FONT_ID, bx + (bw - tw) / 2, by + 4, hint, true);
+}
+
+void XtAppActivity::drawToastBanner() const {
+  if (toastMsg_.empty()) return;
+  const int maxW = viewW_ - 40;
+  const std::string clipped = renderer.truncatedText(SMALL_FONT_ID, toastMsg_.c_str(), maxW);
+  const int tw = renderer.getTextWidth(SMALL_FONT_ID, clipped.c_str());
+  const int bw = tw + 24;
+  const int bh = renderer.getLineHeight(SMALL_FONT_ID) + 10;
+  const int bx = offsetX_ + (viewW_ - bw) / 2;
+  const int by = offsetY_ + viewH_ - bh - (cursorMode_ ? 38 : 10);
+  renderer.fillRoundedRect(bx, by, bw, bh, 8, Color::White);
+  renderer.drawRoundedRect(bx, by, bw, bh, 2, 8, true);
+  renderer.drawText(SMALL_FONT_ID, bx + 12, by + 5, clipped.c_str(), true, EpdFontFamily::BOLD);
+}
+
+void XtAppActivity::render(RenderLock&&) {
+  renderer.clearScreen();
+
+  if (!fatalError_.empty()) {
+    const int x = offsetX_ + 24;
+    const int w = viewW_ - 48;
+    renderer.drawRoundedRect(x, 180, w, 240, 2, 10, true);
+    renderer.drawText(UI_12_FONT_ID, x + 16, 200, manifest_.displayName.c_str(), true, EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, x + 16, 240, "XTApp failed to run:", true);
+    const auto lines = renderer.wrappedText(SMALL_FONT_ID, fatalError_.c_str(), w - 32, 4);
+    int y = 272;
+    for (const auto& l : lines) {
+      renderer.drawText(SMALL_FONT_ID, x + 16, y, l.c_str(), true);
+      y += renderer.getLineHeight(SMALL_FONT_ID) + 2;
+    }
+    renderer.drawText(SMALL_FONT_ID, x + 16, 388, "Press Back to return to Apps", true, EpdFontFamily::BOLD);
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    return;
+  }
+
+  bool fullRefresh = false;
+  if (host_ && host_->isRunning()) {
+    renderer.setClipRect(offsetX_, offsetY_, viewW_, viewH_);
+    if (!host_->draw()) {
+      fatalError_ = host_->lastError();
+    }
+    renderer.setClipRect(0, 0, renderer.getScreenWidth(), renderer.getScreenHeight());
+    fullRefresh = host_->consumeFullRefreshRequest();
+  }
+
+  // Crisp subtle viewport frame on wider screens like X3 (528x792)
+  if (offsetX_ > 0) {
+    renderer.drawLine(offsetX_ - 1, offsetY_, offsetX_ - 1, offsetY_ + viewH_ - 1, true);
+    renderer.drawLine(offsetX_ + viewW_, offsetY_, offsetX_ + viewW_, offsetY_ + viewH_ - 1, true);
+  }
+
+  if (cursorMode_) drawVirtualCursor();
+  drawToastBanner();
+
+  renderer.displayBuffer(fullRefresh ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH);
+}
+
+bool renderActiveXtAppLockscreen(GfxRenderer& renderer) {
+  xtapp::XtLockscreenSelection sel;
+  if (!xtapp::loadLockscreenSelection(sel) || sel.appId.empty()) {
+    return false;
+  }
+
+  xtapp::XtAppManifest manifest;
+  if (!xtapp::findAppById(sel.appId, manifest) || !manifest.lockscreenEnabled) {
+    LOG_ERR("XTAPP", "Configured lockscreen app '%s' not found or disabled", sel.appId.c_str());
+    return false;
+  }
+
+  if (xtapp::resolveScriptPath(manifest.rootDir, manifest.lockscreenEntry).empty()) {
+    LOG_ERR("XTAPP", "Missing lockscreen entry '%s' for '%s'", manifest.lockscreenEntry.c_str(), manifest.id.c_str());
+    return false;
+  }
+
+  const int screenW = renderer.getScreenWidth();
+  const int screenH = renderer.getScreenHeight();
+  const int viewW = std::min(480, screenW);
+  const int viewH = std::min(800, screenH);
+  const int offsetX = std::max(0, (screenW - viewW) / 2);
+  const int offsetY = std::max(0, (screenH - viewH) / 2);
+
+  renderer.clearScreen();
+
+  // Scoped platform + VM: destroyed immediately after draw() so heap stays spotless during sleep.
+  SharedEsp32Platform platform(renderer, manifest, viewW, viewH, offsetX, offsetY, /*pointerCap=*/false);
+  xtapp::XtHostLimits limits;
+  limits.memoryLimitBytes = XTAPP_LUA_MEM_LIMIT;
+  xtapp::XtAppHost host(platform, manifest, limits);
+
+  if (!host.start(manifest.lockscreenEntry)) {
+    LOG_ERR("XTAPP", "Lockscreen start failed (%s): %s", manifest.id.c_str(), host.lastError().c_str());
+    return false;
+  }
+
+  renderer.setClipRect(offsetX, offsetY, viewW, viewH);
+  const bool ok = host.draw();
+  renderer.setClipRect(0, 0, screenW, screenH);
+  host.stop();
+
+  if (!ok) {
+    LOG_ERR("XTAPP", "Lockscreen draw failed (%s): %s", manifest.id.c_str(), host.lastError().c_str());
+    return false;
+  }
+  return true;
+}
+
+}  // namespace apps

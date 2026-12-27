@@ -32,6 +32,7 @@
 #include "RecentBooksStore.h"
 #include "activities/RenderLock.h"
 #include "activities/reader/ReaderUtils.h"
+#include "apps/XtAppActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "images/Logo120.h"
@@ -1253,6 +1254,10 @@ void drawReadingGoalGlance(const GfxRenderer& renderer, const int left, const in
 
 void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentBookPath, const bool isMidnightRefresh) {
   (void)isMidnightRefresh;
+  if (apps::renderActiveXtAppLockscreen(renderer)) {
+    renderer.displayBuffer(sleepCleanMode());
+    return;
+  }
   const int screenW = renderer.getScreenWidth();
   const int screenH = renderer.getScreenHeight();
   const bool fg = true;

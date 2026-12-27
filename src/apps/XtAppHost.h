@@ -1,0 +1,377 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "XtAppStore.h"
+
+struct lua_State;
+struct lua_Debug;
+
+namespace xtapp {
+
+struct XtClockNow {
+  bool valid = false;
+  int year = 2026;
+  int month = 1;
+  int day = 1;
+  int weekday = 0;  // 0 = Sunday .. 6 = Saturday
+  int hour = 0;
+  int minute = 0;
+  int second = 0;
+  int64_t epochSec = 0;
+  int64_t localSec = 0;
+  bool hour12 = false;
+};
+
+struct XtBatteryInfo {
+  int percent = 100;
+  bool charging = false;
+  int voltageMv = 4000;
+  int temperatureC = 25;
+};
+
+enum class XtFontSlot : uint8_t {
+  Small = 0,
+  Medium = 1,
+  Large = 2,
+};
+
+struct XtFontMetrics {
+  int lineHeight = 24;
+  int ascent = 18;
+  const char* name = "medium";
+};
+
+struct XtQrBitmap {
+  int width = 0;
+  int height = 0;
+  std::vector<uint8_t> modules;  // width * height, 0 = white, 1 = black
+};
+
+struct XtHttpRequest {
+  std::string url;
+  std::string method = "GET";
+  std::string body;
+  std::vector<std::pair<std::string, std::string>> headers;
+  int timeoutMs = 15000;
+};
+
+struct XtHttpResponse {
+  int status = 0;
+  std::string body;
+  std::vector<std::pair<std::string, std::string>> headers;
+  std::string error;
+};
+
+struct XtReaderBook {
+  std::string id;
+  std::string title;
+  std::string author;
+  std::string format;
+  int percent = 0;
+  uint32_t readSec = 0;
+};
+
+struct XtReaderSummary {
+  uint32_t streakDays = 0;
+  uint32_t longestStreakDays = 0;
+  uint32_t totalSec = 0;
+  uint32_t todaySec = 0;
+  uint32_t weekSec = 0;
+  uint32_t booksCount = 0;
+  uint32_t pagesRead = 0;
+  XtReaderBook current;
+  bool hasCurrent = false;
+};
+
+struct XtInputEvent {
+  enum class Type : uint8_t { Key, Pointer, Touch };
+  Type type = Type::Pointer;
+  std::string phase;    // "down", "move", "hold", "up"
+  std::string gesture;  // "tap", "long", "swipe_left", "swipe_right", "swipe_up", "swipe_down"
+  std::string key;      // "up", "down", "left", "right", "ok", "back"
+  int x = 0;
+  int y = 0;
+  int downX = 0;
+  int downY = 0;
+  uint32_t timeMs = 0;
+  uint32_t durationMs = 0;
+};
+
+struct XtHostLimits {
+  size_t memoryLimitBytes = 112 * 1024;
+  uint32_t maxInstructionsPerCall = 2000000;
+  uint32_t maxCallbackMs = 3000;
+  uint32_t instructionHookStep = 50000;
+};
+
+// Platform abstraction implemented by ESP32 hardware (GfxRenderer + HalStorage + SecureHttpClient + QrUtils)
+// and by headless host C++ test harnesses.
+class XtAppPlatform {
+ public:
+  virtual ~XtAppPlatform() = default;
+
+  // Canvas & fonts
+  virtual int screenWidth() const = 0;
+  virtual int screenHeight() const = 0;
+  virtual void clear(bool black) = 0;
+  virtual void drawRect(int x, int y, int w, int h, bool fill, int thickness, bool black) = 0;
+  virtual void drawRoundRect(int x, int y, int w, int h, int r, bool fill, int thickness, bool black) = 0;
+  virtual void drawLine(int x1, int y1, int x2, int y2, int thickness, bool black) = 0;
+  virtual void drawPolyline(const int* xs, const int* ys, int count, int thickness, bool black) = 0;
+  virtual void drawPolygon(const int* xs, const int* ys, int count, bool fill, int thickness, bool black) = 0;
+  virtual void drawCircle(int cx, int cy, int r, bool fill, int thickness, bool black) = 0;
+  virtual void drawArc(int cx, int cy, int r, float a0Deg, float a1Deg, int thickness, bool black) = 0;
+  virtual void drawPatternRect(int x, int y, int w, int h, int pattern, bool black) = 0;
+  virtual void drawText(int x, int y, const char* text, XtFontSlot font, bool black, bool bold) = 0;
+  virtual int measureTextWidth(const char* text, XtFontSlot font, bool bold) const = 0;
+  virtual XtFontMetrics fontMetrics(XtFontSlot font) const = 0;
+  virtual void drawMonoImage(int x, int y, int dstW, int dstH, int srcW, int srcH, const uint8_t* pixels) = 0;
+
+  // Clock & device
+  virtual XtClockNow clockNow() const = 0;
+  virtual uint32_t millis() const = 0;
+  virtual XtBatteryInfo battery() const = 0;
+  virtual std::string deviceModel() const { return "CrossDeck"; }
+  virtual bool hasPointer() const { return true; }
+
+  // Sandboxed app file I/O (names are validated by XtAppHost before calling these)
+  virtual bool storageRead(const std::string& name, std::string& out) = 0;
+  virtual bool storageWrite(const std::string& name, const std::string& data) = 0;
+  virtual bool storageExists(const std::string& name) = 0;
+  virtual size_t storageSize(const std::string& name) = 0;
+  virtual bool storageRemove(const std::string& name) = 0;
+  virtual std::vector<std::string> storageList() = 0;
+
+  // Read-only package data files (<app_dir>/data/<name>)
+  virtual bool packageExists(const std::string& name) = 0;
+  virtual size_t packageSize(const std::string& name) = 0;
+  virtual bool packageRead(const std::string& name, std::string& out) = 0;
+  virtual bool packageReadChunk(const std::string& name, size_t offset, size_t maxBytes, std::string& out) = 0;
+
+  // App script & state I/O
+  virtual bool loadAppScript(const std::string& relPath, std::string& out) = 0;
+  virtual bool loadStateJson(std::string& out) = 0;
+  virtual bool saveStateJson(const std::string& json) = 0;
+
+  // Optional services
+  virtual bool encodeQr(const std::string&, XtQrBitmap&) { return false; }
+  virtual bool httpRequest(const XtHttpRequest&, XtHttpResponse& resp) {
+    resp.error = "no_network";
+    return false;
+  }
+  virtual void keepWifi(uint32_t) {}
+  virtual void requestTextInput(const std::string&, const std::string&, size_t, int) {}
+  virtual void requestConfirm(const std::string&, const std::string&, int) {}
+  virtual void showToast(const std::string&) {}
+  virtual XtReaderSummary readerSummary() const { return {}; }
+  virtual std::vector<XtReaderBook> readerBooks() const { return {}; }
+  virtual bool isDefaultLockscreen(const std::string&) const { return false; }
+  virtual bool setDefaultLockscreen(const std::string&, uint32_t) { return false; }
+  virtual bool clearDefaultLockscreen(const std::string&) { return false; }
+  virtual void setOrientation(const std::string&) {}
+  virtual void logMessage(const std::string&) {}
+};
+
+class XtAppHost final {
+ public:
+  XtAppHost(XtAppPlatform& platform, XtAppManifest manifest, XtHostLimits limits = {});
+  ~XtAppHost();
+
+  XtAppHost(const XtAppHost&) = delete;
+  XtAppHost& operator=(const XtAppHost&) = delete;
+
+  // Initializes Lua VM, loads script (entryRel defaults to manifest.entry), runs chunk and on_load(ctx).
+  bool start(const std::string& entryOverride = "");
+  // Runs on_draw(ctx, g) against platform canvas.
+  bool draw();
+  // Dispatches an input event to on_input(ctx, ev). Returns true if handled by app.
+  bool handleInput(const XtInputEvent& ev);
+  // Fires expired ctx:after timers and periodic on_tick(ctx). Returns true if any ran.
+  bool pollTimers();
+  // Calls on_resume(ctx).
+  bool resume();
+  // Calls on_leave(ctx) and persists ctx.state to state.json.
+  void stop();
+
+  // Delivers async UI results back into registered Lua callbacks.
+  bool deliverTextResult(int callbackToken, bool accepted, const std::string& text);
+  bool deliverConfirmResult(int callbackToken, bool confirmed);
+
+  // Persists ctx.state immediately.
+  bool saveStateNow();
+
+  bool isRunning() const { return L_ != nullptr; }
+  bool isDirty() const { return dirty_; }
+  void clearDirty() { dirty_ = false; }
+  bool consumeFullRefreshRequest() {
+    const bool r = fullRefreshRequested_;
+    fullRefreshRequested_ = false;
+    return r;
+  }
+  bool quitRequested() const { return quitRequested_; }
+  uint32_t tickIntervalMs() const { return tickIntervalMs_; }
+  const std::string& lastError() const { return lastError_; }
+  size_t memoryUsed() const { return alloc_.used; }
+  size_t memoryPeak() const { return alloc_.peak; }
+  size_t memoryLimit() const { return alloc_.limit; }
+
+ private:
+  struct AllocTracker {
+    size_t used = 0;
+    size_t peak = 0;
+    size_t limit = 112 * 1024;
+  };
+
+  struct ScheduledTimer {
+    int id = 0;
+    uint32_t fireAtMs = 0;
+    int funcRef = -2;  // LUA_NOREF
+    bool cancelled = false;
+  };
+
+  struct PendingCallback {
+    int token = 0;
+    int funcRef = -2;
+  };
+
+  XtAppPlatform& platform_;
+  XtAppManifest manifest_;
+  XtHostLimits limits_;
+  AllocTracker alloc_;
+  lua_State* L_ = nullptr;
+
+  int ctxRef_ = -2;
+  int canvasRef_ = -2;
+  int fontRefs_[3] = {-2, -2, -2};
+  int packageLoadedRef_ = -2;
+
+  uint32_t hookInstructions_ = 0;
+  uint32_t callStartMs_ = 0;
+
+  bool dirty_ = true;
+  bool fullRefreshRequested_ = false;
+  bool quitRequested_ = false;
+  int deferFullRefresh_ = 0;
+  uint32_t tickIntervalMs_ = 0;
+  uint32_t lastTickMs_ = 0;
+  int nextTimerId_ = 1;
+  int nextCallbackToken_ = 1;
+  uint32_t rngState_ = 0x9E3779B9u;
+  std::vector<ScheduledTimer> timers_;
+  std::vector<PendingCallback> pendingCallbacks_;
+  std::string lastError_;
+
+  static void* luaAlloc(void* ud, void* ptr, size_t osize, size_t nsize);
+  static void watchdogHook(lua_State* L, lua_Debug* ar);
+  static XtAppHost* fromState(lua_State* L);
+
+  void armWatchdog();
+  void disarmWatchdog();
+  bool protectedCall(int nargs, int nresults, const char* stage);
+  bool invokeGlobalCallback(const char* name, bool passCanvas);
+
+  void registerGlobals();
+  void registerMetatables();
+  void buildContextTable();
+  void loadStateIntoContext();
+  void releasePendingCallback(int token);
+  int registerPendingCallback(int funcIndex);
+
+  // Lua C bindings
+  static int l_require(lua_State* L);
+  // Canvas methods
+  static int l_canvas_size(lua_State* L);
+  static int l_canvas_clear(lua_State* L);
+  static int l_canvas_rect(lua_State* L);
+  static int l_canvas_round_rect(lua_State* L);
+  static int l_canvas_line(lua_State* L);
+  static int l_canvas_polyline(lua_State* L);
+  static int l_canvas_polygon(lua_State* L);
+  static int l_canvas_circle(lua_State* L);
+  static int l_canvas_arc(lua_State* L);
+  static int l_canvas_text(lua_State* L);
+  static int l_canvas_text_box(lua_State* L);
+  static int l_canvas_measure(lua_State* L);
+  static int l_canvas_image(lua_State* L);
+  static int l_canvas_pattern_rect(lua_State* L);
+  // Font userdata
+  static int l_font_index(lua_State* L);
+  static int l_font_measure(lua_State* L);
+  static int l_fonts_size(lua_State* L);
+  // Image userdata
+  static int l_image_index(lua_State* L);
+  static int l_image_release(lua_State* L);
+  static int l_image_gc(lua_State* L);
+  // Text reader userdata
+  static int l_reader_read_line(lua_State* L);
+  static int l_reader_seek(lua_State* L);
+  static int l_reader_close(lua_State* L);
+  // Timer handle
+  static int l_timer_cancel(lua_State* L);
+  // Layer handle
+  static int l_layers_create(lua_State* L);
+  static int l_layer_draw(lua_State* L);
+  static int l_layer_release(lua_State* L);
+  // ctx.* APIs
+  static int l_clock_now(lua_State* L);
+  static int l_clock_millis(lua_State* L);
+  static int l_device_battery(lua_State* L);
+  static int l_device_display(lua_State* L);
+  static int l_storage_read(lua_State* L);
+  static int l_storage_write(lua_State* L);
+  static int l_storage_exists(lua_State* L);
+  static int l_storage_size(lua_State* L);
+  static int l_storage_remove(lua_State* L);
+  static int l_storage_list(lua_State* L);
+  static int l_storage_usage(lua_State* L);
+  static int l_package_exists(lua_State* L);
+  static int l_package_size(lua_State* L);
+  static int l_package_read(lua_State* L);
+  static int l_package_open_text(lua_State* L);
+  static int l_json_decode(lua_State* L);
+  static int l_json_encode(lua_State* L);
+  static int l_qr_encode(lua_State* L);
+  static int l_base64_encode(lua_State* L);
+  static int l_base64_decode(lua_State* L);
+  static int l_hex_encode(lua_State* L);
+  static int l_hex_decode(lua_State* L);
+  static int l_url_encode(lua_State* L);
+  static int l_url_decode(lua_State* L);
+  static int l_hash_sha256(lua_State* L);
+  static int l_hash_sha1(lua_State* L);
+  static int l_random_uuid(lua_State* L);
+  static int l_reader_summary(lua_State* L);
+  static int l_reader_current(lua_State* L);
+  static int l_reader_books(lua_State* L);
+  static int l_dialog_confirm(lua_State* L);
+  static int l_dialog_toast(lua_State* L);
+  static int l_input_text(lua_State* L);
+  static int l_net_keep_wifi(lua_State* L);
+  static int l_net_request(lua_State* L);
+  static int l_lockscreen_set_default(lua_State* L);
+  static int l_lockscreen_clear_default(lua_State* L);
+  static int l_lockscreen_is_default(lua_State* L);
+  static int l_ctx_invalidate(lua_State* L);
+  static int l_ctx_after(lua_State* L);
+  static int l_ctx_set_tick(lua_State* L);
+  static int l_ctx_defer_full_refresh(lua_State* L);
+  static int l_ctx_quit(lua_State* L);
+  static int l_ctx_gc(lua_State* L);
+  static int l_ctx_save_state(lua_State* L);
+  static int l_ctx_log(lua_State* L);
+  static int l_display_full_refresh(lua_State* L);
+  static int l_screen_set_orientation(lua_State* L);
+  static int l_perf_info(lua_State* L);
+  static int l_sys_epoch_sec(lua_State* L);
+  static int l_sys_local_sec(lua_State* L);
+  static int l_sys_status(lua_State* L);
+  static int l_system_can_open(lua_State* L);
+  static int l_system_open(lua_State* L);
+};
+
+}  // namespace xtapp

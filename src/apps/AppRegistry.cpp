@@ -3,6 +3,7 @@
 #include <Memory.h>
 
 #include "BenchmarkActivity.h"
+#include "XtAppActivity.h"
 #include "activities/plugins/PluginCatalogActivity.h"
 #include "activities/reader/ReadingStatsActivity.h"
 #include "util/CompactSort.h"
@@ -46,6 +47,7 @@ AppRegistry& AppRegistry::instance() {
 void AppRegistry::ensureInitialized() {
   if (initialized) return;
   registerNativeApps();
+  scanXtApps();
   loadAppConfig(config);
   ++generation_;
   initialized = true;
@@ -56,8 +58,28 @@ void AppRegistry::reloadAll() {
     ensureInitialized();
     return;
   }
+  scanXtApps();
   loadAppConfig(config);
   ++generation_;
+}
+
+void AppRegistry::scanXtApps() {
+  xtManifests = xtapp::discoverApps();
+  xtApps.clear();
+  xtApps.reserve(xtManifests.size());
+  for (const auto& m : xtManifests) {
+    AppDescriptor d;
+    d.id = "xtapp:" + m.id;
+    d.name = m.displayName;
+    d.subtitle = !m.description.empty() ? m.description : ("Lua XTApp" + (m.author.empty() ? "" : " · " + m.author));
+    d.author = m.author.empty() ? "Community" : m.author;
+    d.version = m.version.empty() ? "1.0" : m.version;
+    d.category = AppCategory::Plugins;
+    d.source = AppSource::XtApp;
+    d.icon = AppIconId::XtApp;
+    d.createActivity = nullptr;
+    xtApps.push_back(std::move(d));
+  }
 }
 
 void AppRegistry::registerNativeApps() {
@@ -80,8 +102,9 @@ void AppRegistry::registerNativeApps() {
 
 std::vector<const AppDescriptor*> AppRegistry::allApps() const {
   std::vector<const AppDescriptor*> list;
-  list.reserve(nativeApps.size());
+  list.reserve(nativeApps.size() + xtApps.size());
   for (const auto& a : nativeApps) list.push_back(&a);
+  for (const auto& a : xtApps) list.push_back(&a);
 
   compact::stableSort(list.begin(), list.end(), [this](const AppDescriptor* a, const AppDescriptor* b) {
     const int ra = config.pinnedRank(a->id);
@@ -110,6 +133,9 @@ const AppDescriptor* AppRegistry::findById(const std::string& id) const {
   for (const auto& a : nativeApps) {
     if (a.id == id) return &a;
   }
+  for (const auto& a : xtApps) {
+    if (a.id == id) return &a;
+  }
   return nullptr;
 }
 
@@ -117,6 +143,11 @@ std::unique_ptr<Activity> AppRegistry::createAppActivity(const std::string& id, 
                                                          MappedInputManager& mappedInput) const {
   for (const auto& a : nativeApps) {
     if (a.id == id && a.createActivity) return a.createActivity(renderer, mappedInput);
+  }
+  for (size_t i = 0; i < xtApps.size() && i < xtManifests.size(); ++i) {
+    if (xtApps[i].id == id) {
+      return makeUniqueNoThrow<XtAppActivity>(renderer, mappedInput, xtManifests[i]);
+    }
   }
   return nullptr;
 }
@@ -145,6 +176,9 @@ void AppRegistry::setCompactDrawer(const bool compact) {
 size_t AppRegistry::enabledCount() const {
   size_t c = 0;
   for (const auto& a : nativeApps) {
+    if (!config.isDisabled(a.id)) ++c;
+  }
+  for (const auto& a : xtApps) {
     if (!config.isDisabled(a.id)) ++c;
   }
   return c;

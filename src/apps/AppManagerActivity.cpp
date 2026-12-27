@@ -160,8 +160,8 @@ void AppManagerActivity::render(RenderLock&&) {
   int y = listTop;
   for (int row = scroll.startIdx; row < scroll.startIdx + scroll.visibleCount; ++row) {
     const bool selected = (row == selectedIdx);
-    const bool fg = efficientui::drawSelectableCard(renderer, safe.x + OUTER_X, y, listW, rowH, CARD_RADIUS,
-                                                    selected, /*drawUnselectedBorder=*/true,
+    const bool fg = efficientui::drawSelectableCard(renderer, safe.x + OUTER_X, y, listW, rowH, CARD_RADIUS, selected,
+                                                    /*drawUnselectedBorder=*/true,
                                                     /*unselectedBorderWidth=*/2);
 
     if (row == 0) {
@@ -180,15 +180,15 @@ void AppManagerActivity::render(RenderLock&&) {
 
     std::string title = app->name;
     if (pinned) title = "* " + title;
-    const std::string truncTitle = renderer.truncatedText(UI_10_FONT_ID, title.c_str(), listW - 140, EpdFontFamily::BOLD);
+    const std::string truncTitle =
+        renderer.truncatedText(UI_10_FONT_ID, title.c_str(), listW - 140, EpdFontFamily::BOLD);
     renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, truncTitle.c_str(), fg, EpdFontFamily::BOLD);
 
     const char* stateLabel = enabled ? "ON" : "HIDDEN";
     const int stW = renderer.getTextWidth(SMALL_FONT_ID, stateLabel, EpdFontFamily::BOLD);
-    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + listW - 14 - stW, y + 12, stateLabel, fg,
-                      EpdFontFamily::BOLD);
+    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + listW - 14 - stW, y + 12, stateLabel, fg, EpdFontFamily::BOLD);
 
-    std::string meta = "Native · ";
+    std::string meta = (app->source == AppSource::XtApp) ? "XTApp · " : "Native · ";
     meta += categoryLabel(app->category);
     if (!app->version.empty()) {
       meta += " · v";
