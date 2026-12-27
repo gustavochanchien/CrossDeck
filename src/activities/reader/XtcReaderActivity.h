@@ -1,5 +1,6 @@
 #pragma once
 
+#include <BoardConfig.h>
 #include <Xtc.h>
 
 #include <memory>
@@ -7,6 +8,9 @@
 
 #include "ProgressPersistence.h"
 #include "ReaderActivity.h"
+#if FREEINK_CAP_FRONTLIGHT
+#include "FrontlightEdgeSwipe.h"
+#endif
 #include "util/ChapterEndStats.h"
 #include "util/MangaZoom.h"
 
@@ -19,6 +23,10 @@ class XtcReaderActivity final : public ReaderActivity {
   bool endReachedZoomed = false;
   bool markedMangaRead = false;
   readerprogress::ProgressDebouncer progressDebouncer;
+#if FREEINK_CAP_FRONTLIGHT
+  frontlightedge::Controller frontlightEdgeSwipe;
+  frontlightedge::FeedbackState frontlightEdgeFeedback;
+#endif
 
   // End-of-chapter summary for a chapter in a /Manga/<series>/ folder (mangaChapter).
   // dwell is shared between pageTurn() (main task) and render (render task); both hold

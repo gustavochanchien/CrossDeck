@@ -104,7 +104,11 @@ bool belongsToControlsGroup(const SettingInfo& setting, ControlsGroup group) {
       return advancedButton;
     case ControlsGroup::Touch:
       return field == &CrossPointSettings::touchReaderControls || field == &CrossPointSettings::pageTurnGesture ||
-             field == &CrossPointSettings::previousPageGesture || field == &CrossPointSettings::showReaderMenu;
+             field == &CrossPointSettings::previousPageGesture || field == &CrossPointSettings::showReaderMenu
+#if FREEINK_CAP_FRONTLIGHT
+             || field == &CrossPointSettings::frontlightEdgeSwipe
+#endif
+          ;
     case ControlsGroup::Root:
       return coreFront || coreSide ||
              (!power && !advancedButton && !belongsToControlsGroup(setting, ControlsGroup::Touch));
