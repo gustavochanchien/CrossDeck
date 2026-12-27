@@ -540,8 +540,13 @@ void CrossPointWebServerActivity::renderServerRunning() const {
   }
 
   int startY = metrics.topPadding + metrics.headerHeight + metrics.tabBarHeight + metrics.verticalSpacing * 2;
-  int height10 = renderer.getLineHeight(UI_10_FONT_ID);
+  const int height10 = renderer.getLineHeight(UI_10_FONT_ID);
+  const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
   if (isApMode) {
+    const int labelX = metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing;
+    const int labelMaxW = std::max(0, pageWidth - labelX - metrics.contentSidePadding);
+    constexpr int lineGap = 8;
+
     // AP mode display
     renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding, startY, tr(STR_CONNECT_WIFI_HINT), true,
                       EpdFontFamily::BOLD);
@@ -555,12 +560,18 @@ void CrossPointWebServerActivity::renderServerRunning() const {
     const Rect qrBoundsWifi(metrics.contentSidePadding, startY, QR_CODE_WIDTH, QR_CODE_HEIGHT);
     QrUtils::drawQrCode(renderer, qrBoundsWifi, wifiConfig);
 
-    // Show network name and per-session WPA2 password
-    const int labelX = metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing;
-    renderer.drawText(UI_10_FONT_ID, labelX, startY + 68, connectedSSID.c_str());
+    // Show network name and per-session WPA2 password with clean font-derived line spacing
+    const int wifiBlockH = apPassword.empty() ? height10 : (height10 + lineGap + 4 + smallH + 4 + height10);
+    int textY = startY + std::max(0, (QR_CODE_HEIGHT - wifiBlockH) / 2);
+    const std::string ssidFit = renderer.truncatedText(UI_10_FONT_ID, connectedSSID.c_str(), labelMaxW);
+    renderer.drawText(UI_10_FONT_ID, labelX, textY, ssidFit.c_str());
     if (!apPassword.empty()) {
-      renderer.drawText(UI_10_FONT_ID, labelX, startY + 94, "Pass:", true);
-      renderer.drawText(UI_10_FONT_ID, labelX, startY + 114, apPassword.c_str(), true, EpdFontFamily::BOLD);
+      textY += height10 + lineGap + 4;
+      renderer.drawText(SMALL_FONT_ID, labelX, textY, "Pass:", true);
+      textY += smallH + 4;
+      const std::string passFit =
+          renderer.truncatedText(UI_10_FONT_ID, apPassword.c_str(), labelMaxW, EpdFontFamily::BOLD);
+      renderer.drawText(UI_10_FONT_ID, labelX, textY, passFit.c_str(), true, EpdFontFamily::BOLD);
     }
 
     startY += QR_CODE_HEIGHT + 2 * metrics.verticalSpacing;
@@ -578,10 +589,12 @@ void CrossPointWebServerActivity::renderServerRunning() const {
     QrUtils::drawQrCode(renderer, qrBoundsUrl, ipUrl);
 
     // Show numeric IP prominently, mDNS hostname as secondary fallback
-    renderer.drawText(UI_10_FONT_ID, metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing, startY + 80,
-                      ipUrl.c_str());
-    renderer.drawText(SMALL_FONT_ID, metrics.contentSidePadding + QR_CODE_WIDTH + metrics.verticalSpacing, startY + 100,
-                      hostnameUrl.c_str());
+    const int urlBlockH = height10 + lineGap + smallH;
+    int urlY = startY + std::max(0, (QR_CODE_HEIGHT - urlBlockH) / 2);
+    const std::string ipFit = renderer.truncatedText(UI_10_FONT_ID, ipUrl.c_str(), labelMaxW);
+    const std::string hostFit = renderer.truncatedText(SMALL_FONT_ID, hostnameUrl.c_str(), labelMaxW);
+    renderer.drawText(UI_10_FONT_ID, labelX, urlY, ipFit.c_str());
+    renderer.drawText(SMALL_FONT_ID, labelX, urlY + height10 + lineGap, hostFit.c_str());
   } else {
     startY += metrics.verticalSpacing * 2;
 

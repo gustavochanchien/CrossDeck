@@ -302,7 +302,12 @@ void TextSettingsActivity::drawChrome() {
   char labelBuf[128];
   snprintf(labelBuf, sizeof(labelBuf), "%s \"%s, %s\"", tr(STR_PREVIEW), familyName, sizeName);
   const Rect safeArea = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  const Rect previewBounds{safeArea.x, afterHeader, safeArea.width, previewHeight};
+  const int sideHintInset =
+      (!mappedInput.hasTouch() && BoardConfig::hasHorizontalKeys() && mappedInput.hasEdgeSideButtons())
+          ? (metrics_.sideButtonHintsWidth + 4)
+          : 0;
+  const Rect previewBounds{safeArea.x + sideHintInset, afterHeader, std::max(0, safeArea.width - 2 * sideHintInset),
+                           previewHeight};
   const auto [savedX, savedY, savedWidth, savedHeight] = renderer.getClipRect();
   const int clipLeft = std::max(previewBounds.x, savedX);
   const int clipTop = std::max(previewBounds.y, savedY);

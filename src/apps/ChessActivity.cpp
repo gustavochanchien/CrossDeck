@@ -282,7 +282,7 @@ void ChessActivity::render(RenderLock&&) {
     link.formatPeerShort(pid, sizeof(pid));
     std::snprintf(sub, sizeof(sub), "P2P X3-%s · %s", pid, localIsWhite ? "White" : "Black");
   }
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, w, metrics.headerHeight}, "Chess", sub);
+  p2p::drawGameHeader(renderer, "Chess", sub);
 
   // 8x8 board (52px squares = 416x416 centered)
   const int cell = 52;

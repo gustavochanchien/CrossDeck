@@ -302,6 +302,206 @@ int main() {
         subprocess.run(cmd, check=True)
         subprocess.run([str(bin_path)], check=True)
 
+    # 3. X3 (528px) layout regression checks (Issue #91: L-07, L-13, L-28).
+    tokens_h = (REPO / "src" / "components" / "UIThemeTokens.h").read_text(encoding="utf-8")
+    text_act_cpp = (REPO / "src" / "activities" / "settings" / "TextSettingsActivity.cpp").read_text(encoding="utf-8")
+    wifi_cpp = (REPO / "src" / "activities" / "network" / "WifiSelectionActivity.cpp").read_text(encoding="utf-8")
+    web_cpp = (REPO / "src" / "activities" / "network" / "CrossPointWebServerActivity.cpp").read_text(encoding="utf-8")
+    lib_cpp = (REPO / "src" / "activities" / "library" / "LibraryListActivity.cpp").read_text(encoding="utf-8")
+    p2p_cpp = (REPO / "src" / "apps" / "P2pUi.cpp").read_text(encoding="utf-8")
+    settings_act_cpp = (REPO / "src" / "activities" / "settings" / "SettingsActivity.cpp").read_text(encoding="utf-8")
+    bench_cpp = (REPO / "src" / "apps" / "BenchmarkActivity.cpp").read_text(encoding="utf-8")
+
+    # L-07: TextSettings preview insets away from edge side-button hint pills on X3.
+    assert "metrics_.sideButtonHintsWidth + 4" in text_act_cpp
+    # L-13: Universal X3 list/scroll inset, crisp Wi-Fi signal icons, Forget confirmation, Hotspot spacing.
+    assert "metrics.sideButtonHintsWidth + 4" in tokens_h
+    assert "tokens.listScrollInset = std::max<int16_t>(tokens.listScrollInset, sideClearance);" in tokens_h
+    assert "SIGNAL_BAR_ICONS" in wifi_cpp and '"||||"' not in wifi_cpp
+    assert "props.partialTrailingRow = false;" in wifi_cpp
+    assert "completeForgetPrompt(" in wifi_cpp
+    assert "WifiSelectionState::FORGET_PROMPT" in wifi_cpp
+    assert "const int wifiBlockH =" in web_cpp and "const int urlBlockH =" in web_cpp
+    assert "startY + 114" not in web_cpp and "startY + 100" not in web_cpp
+    # L-28: Subtitle-first truncation in P2P game headers, Library non-clipping, Hotspot Name hint, Benchmark hints.
+    tab_list_cpp = (REPO / "src" / "activities" / "UiTabListActivity.cpp").read_text(encoding="utf-8")
+    assert "void drawGameHeader(" in p2p_cpp
+    assert "renderer.truncatedText(SMALL_FONT_ID, subtitle, maxSubW)" in p2p_cpp
+    assert "tabPillMaxPad = 4;" in lib_cpp
+    assert "tabPillMaxPad > 0 && !metrics.tabPillFullSlot" in tab_list_cpp
+    assert "props.partialTrailingRow = false;" in lib_cpp
+    assert "settings[selected].type == SettingType::STRING" in settings_act_cpp
+    assert "upDownLbl, upDownLbl" not in bench_cpp
+
+    # Compile and exercise real FreeInkUI tabBar() and list() at X3 portrait width (528px).
+    x3_harness = r"""
+#include <FreeInkUI.h>
+#include <EpdFont.h>
+#include <builtinFonts/ubuntu_10_regular.h>
+#include <builtinFonts/ubuntu_12_regular.h>
+#include <cassert>
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace fui = freeink::ui;
+
+struct TestTarget : fui::DrawTarget {
+  struct DrawnText { fui::Rect rect; std::string text; };
+  std::vector<DrawnText> texts;
+  std::vector<fui::Rect> bitmaps;
+  std::vector<fui::Rect> fills;
+  fui::Rect clip{0, 0, 32767, 32767};
+  fui::Rect clipRect() const override { return clip; }
+  bool setClipRect(fui::Rect r) override { clip = r; return true; }
+  fui::Size measureText(fui::FontId font, const char* text, fui::TextStyle) const override {
+    EpdFont epd(font == 0 ? &ubuntu_10_regular : &ubuntu_12_regular);
+    int w = 0, h = 0;
+    epd.getTextDimensions(text, &w, &h);
+    return {static_cast<int16_t>(w), lineHeight(font)};
+  }
+  int16_t lineHeight(fui::FontId font) const override {
+    return font == 0 ? ubuntu_10_regular.advanceY : ubuntu_12_regular.advanceY;
+  }
+  void fill(fui::Rect r, fui::Paint, uint8_t, uint8_t) override { fills.push_back(r); }
+  void stroke(fui::Rect, fui::Paint, uint8_t, uint8_t, uint8_t) override {}
+  void line(fui::Point, fui::Point, uint8_t, fui::Paint) override {}
+  void triangle(fui::Point, fui::Point, fui::Point, fui::Paint) override {}
+  void text(fui::Rect r, const char* t, fui::TextStyle) override { texts.push_back({r, t}); }
+  void bitmap(fui::Rect r, fui::BitmapRef, fui::BitmapMode, fui::Paint, fui::Rotation) override {
+    bitmaps.push_back(r);
+  }
+};
+
+int main() {
+  constexpr int16_t kX3W = 528;
+  constexpr int16_t kX3H = 792;
+  constexpr int16_t kSideClear = 34;
+
+  // 1) Library 4-tab bar at 528px X3 width (Lyra tabPillMaxPad=4 and RoundedRaff full-slot):
+  //    "Favorites" + sort indicator must never be squeezed below its full text width.
+  for (int16_t pad : {int16_t{4}, int16_t{0}}) {
+    TestTarget target;
+    fui::DeviceContext dev;
+    dev.width = kX3W;
+    dev.height = kX3H;
+    fui::InputSnapshot in;
+    fui::InteractionBuffer<16> ix;
+    fui::Frame<16> frame(target, dev, in, ix);
+
+    fui::TabItem tabs[4];
+    tabs[0] = { "Recent", {}, {}, 0, false, true, fui::TabIndicator::None };
+    tabs[1] = { "Title", {}, {}, 1, false, true, fui::TabIndicator::None };
+    tabs[2] = { "Author", {}, {}, 2, false, true, fui::TabIndicator::None };
+    tabs[3] = { "Favorites", {}, {}, 3, true, true, fui::TabIndicator::Down };
+
+    fui::TabBarProps props;
+    props.tabs = tabs;
+    props.count = 4;
+    props.action = 1;
+    props.text.font = (pad == 0) ? 1 : 0;  // bodyText (RoundedRaff) vs smallText (Lyra)
+    props.gap = (pad == 0) ? 0 : 8;
+    props.tabInset = (pad == 0) ? fui::Insets{4, 2, 7, 2} : fui::Insets{2, 2, 4, 2};
+    props.contentInset = fui::Insets{2, pad, 2, pad};
+    fui::tabBar(frame, fui::Rect{20, 94, static_cast<int16_t>(kX3W - 40), 45}, props);
+
+    assert(target.texts.size() == 4);
+    for (const auto& dt : target.texts) {
+      const int16_t needed = target.measureText(props.text.font, dt.text.c_str(), props.text).width;
+      assert(dt.rect.width >= needed);
+    }
+  }
+
+  // 2) Wi-Fi list at 528px X3 width with X3 side-hint clearance (34px) and crisp 16x14 valueIcon:
+  //    rows, labels, signal bar bitmap, and scroll track must stay strictly inside [34, 494].
+  {
+    TestTarget target;
+    fui::DeviceContext dev;
+    dev.width = kX3W;
+    dev.height = kX3H;
+    fui::InputSnapshot in;
+    fui::InteractionBuffer<32> ix;
+    fui::Frame<32> frame(target, dev, in, ix);
+
+    static const uint8_t dummyBits[28] = {0xEE};
+    const fui::BitmapRef sigIcon{dummyBits, 16, 14, fui::BitmapFormat::BW1, true};
+    std::vector<fui::ListItem> items(20);
+    for (size_t i = 0; i < items.size(); ++i) {
+      items[i].label = "HomeNetwork_24G  + *";
+      items[i].valueIcon = &sigIcon;
+      items[i].actionValue = static_cast<int16_t>(i);
+    }
+
+    fui::ListProps props;
+    props.items = items.data();
+    props.count = static_cast<uint16_t>(items.size());
+    props.selectedIndex = 0;
+    props.action = 1;
+    props.rowHeight = 40;
+    props.rowGap = 0;
+    props.rowInset = kSideClear;
+    props.sidePadding = 8;
+    props.valueInset = 8;
+    props.scrollIndicator = true;
+    props.scrollIndicatorWidth = 4;
+    props.scrollIndicatorInset = kSideClear;
+    props.partialTrailingRow = false;
+    fui::list(frame, fui::Rect{0, 158, kX3W, 560}, props);
+
+    assert(!target.texts.empty());
+    assert(!target.bitmaps.empty());
+    assert(target.texts.size() == target.bitmaps.size());
+    for (size_t i = 0; i < target.texts.size(); ++i) {
+      const auto& dt = target.texts[i];
+      const auto& bm = target.bitmaps[i];
+      assert(dt.rect.x >= kSideClear);
+      assert(dt.rect.right() <= bm.x);
+      assert(bm.x >= kSideClear);
+      assert(bm.right() <= kX3W - kSideClear);
+      assert(bm.width == 16 && bm.height == 14);
+    }
+    // Scroll track stays inside [34, 494].
+    bool foundTrack = false;
+    for (const auto& f : target.fills) {
+      if (f.width == 4 && f.height == 560) {
+        assert(f.x >= kSideClear && f.right() <= kX3W - kSideClear);
+        foundTrack = true;
+      }
+    }
+    assert(foundTrack);
+  }
+
+  std::cout << "X3LayoutRegression528px PASSED\n";
+  return 0;
+}
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        src_path = Path(tmp) / "test_x3_layout.cpp"
+        bin_path = Path(tmp) / "test_x3_layout"
+        src_path.write_text(x3_harness, encoding="utf-8")
+        subprocess.run(
+            [
+                "c++",
+                "-std=c++17",
+                "-I",
+                str(REPO / "freeink-sdk/libs/ui/FreeInkUI/include"),
+                "-I",
+                str(REPO / "lib/EpdFont"),
+                "-I",
+                str(REPO / "lib/Utf8"),
+                "-I",
+                str(REPO / "src"),
+                str(REPO / "freeink-sdk/libs/ui/FreeInkUI/src/FreeInkUI.cpp"),
+                str(REPO / "lib/EpdFont/EpdFont.cpp"),
+                str(REPO / "lib/Utf8/Utf8.cpp"),
+                str(src_path),
+                "-o",
+                str(bin_path),
+            ],
+            check=True,
+        )
+        subprocess.run([str(bin_path)], check=True)
+
 
 if __name__ == "__main__":
     main()

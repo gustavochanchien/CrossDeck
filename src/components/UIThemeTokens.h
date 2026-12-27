@@ -58,5 +58,18 @@ inline freeink::ui::ThemeTokens uiThemeTokens(const freeink::ui::GfxRendererTarg
     tokens.sheetRadius = 0;
     tokens.capsuleRadius = 0;
   }
+
+  // Keep list rows, Efficient Mode selection triangles, and scroll tracks clear
+  // of edge side-button hint pills on non-touch edge-button boards (X3, X4 Classic).
+  const bool edgeSideHints =
+      !BoardConfig::hasTouch() && BoardConfig::hasHorizontalKeys() &&
+      (BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3 ||
+       BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX3Uc8279 ||
+       BoardConfig::ACTIVE.board == BoardConfig::Board::XteinkX4Classic);
+  if (edgeSideHints) {
+    const int16_t sideClearance = static_cast<int16_t>(metrics.sideButtonHintsWidth + 4);
+    tokens.listInset = std::max<int16_t>(tokens.listInset, sideClearance);
+    tokens.listScrollInset = std::max<int16_t>(tokens.listScrollInset, sideClearance);
+  }
   return tokens;
 }

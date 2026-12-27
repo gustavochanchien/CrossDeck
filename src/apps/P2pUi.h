@@ -15,6 +15,10 @@ enum class PlayMode : uint8_t {
   EspNowP2p = 2,
 };
 
+// Draws a game header that truncates the trailing subtitle before the title
+// so the game title stays readable on narrow screens (e.g. 528px X3 / 480px X4).
+void drawGameHeader(GfxRenderer& renderer, const char* title, const char* subtitle);
+
 // Shared out-of-line mode-picker & P2P lobby renderers used by all 4 Phase 4 games.
 void drawModePickerScreen(GfxRenderer& renderer, const MappedInputManager& mappedInput, const char* title,
                           const char* subtitle, int selectedIdx);

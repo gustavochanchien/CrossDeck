@@ -290,7 +290,7 @@ void MastermindActivity::render(RenderLock&&) {
 
   if (screen == Screen::SetSecret || screen == Screen::PassHandoff || screen == Screen::WaitPeerSecret) {
     const char* sub = (playMode == p2p::PlayMode::PassAndPlay) ? "Player 1 Secret" : "P2P Secret Code";
-    GUI.drawHeader(renderer, Rect{0, metrics.topPadding, w, metrics.headerHeight}, "Code Breaker", sub);
+    p2p::drawGameHeader(renderer, "Code Breaker", sub);
 
     if (screen == Screen::PassHandoff) {
       renderer.drawRoundedRect(38, h / 2 - 80, w - 76, 150, 2, 10, true);
@@ -347,7 +347,7 @@ void MastermindActivity::render(RenderLock&&) {
   } else {
     std::snprintf(sub, sizeof(sub), "Try %d/%d · B=Exact W=Close", game.count(), mastermind::MAX_GUESSES);
   }
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, w, metrics.headerHeight}, "Code Breaker", sub);
+  p2p::drawGameHeader(renderer, "Code Breaker", sub);
 
   // 10-row guess ledger
   const int listX = 36;

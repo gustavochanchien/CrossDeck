@@ -26,6 +26,36 @@ namespace {
 constexpr fui::ActionId ACTION_ROW = 1;
 constexpr fui::ActionId ACTION_SCAN = 2;
 constexpr fui::ActionId ACTION_PROMPT = 3;
+
+// Crisp 16x14 1-bit (BW1, 1=ink) 4-bar Wi-Fi signal icons (1..4 filled bars,
+// unfilled bars drawn as hollow outlines matching CrossPointWebServerActivity).
+constexpr uint8_t SIGNAL_BARS_1_BITS[28] = {
+    0x00, 0x00, 0x00, 0x0E, 0x00, 0x0A, 0x00, 0x0A, 0x00, 0xEA, 0x00, 0xAA, 0x00, 0xAA,
+    0x0E, 0xAA, 0x0A, 0xAA, 0x0A, 0xAA, 0xEA, 0xAA, 0xEA, 0xAA, 0xEA, 0xAA, 0xEE, 0xEE,
+};
+constexpr uint8_t SIGNAL_BARS_2_BITS[28] = {
+    0x00, 0x00, 0x00, 0x0E, 0x00, 0x0A, 0x00, 0x0A, 0x00, 0xEA, 0x00, 0xAA, 0x00, 0xAA,
+    0x0E, 0xAA, 0x0E, 0xAA, 0x0E, 0xAA, 0xEE, 0xAA, 0xEE, 0xAA, 0xEE, 0xAA, 0xEE, 0xEE,
+};
+constexpr uint8_t SIGNAL_BARS_3_BITS[28] = {
+    0x00, 0x00, 0x00, 0x0E, 0x00, 0x0A, 0x00, 0x0A, 0x00, 0xEA, 0x00, 0xEA, 0x00, 0xEA,
+    0x0E, 0xEA, 0x0E, 0xEA, 0x0E, 0xEA, 0xEE, 0xEA, 0xEE, 0xEA, 0xEE, 0xEA, 0xEE, 0xEE,
+};
+constexpr uint8_t SIGNAL_BARS_4_BITS[28] = {
+    0x00, 0x00, 0x00, 0x0E, 0x00, 0x0E, 0x00, 0x0E, 0x00, 0xEE, 0x00, 0xEE, 0x00, 0xEE,
+    0x0E, 0xEE, 0x0E, 0xEE, 0x0E, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE, 0xEE,
+};
+constexpr fui::BitmapRef SIGNAL_BAR_ICONS[4] = {
+    {SIGNAL_BARS_1_BITS, 16, 14, fui::BitmapFormat::BW1, true},
+    {SIGNAL_BARS_2_BITS, 16, 14, fui::BitmapFormat::BW1, true},
+    {SIGNAL_BARS_3_BITS, 16, 14, fui::BitmapFormat::BW1, true},
+    {SIGNAL_BARS_4_BITS, 16, 14, fui::BitmapFormat::BW1, true},
+};
+
+const fui::BitmapRef& signalBarBitmap(const int32_t rssi) {
+  const int idx = rssi >= -55 ? 3 : (rssi >= -65 ? 2 : (rssi >= -75 ? 1 : 0));
+  return SIGNAL_BAR_ICONS[idx];
+}
 }  // namespace
 
 WifiSelectionActivity::WifiSelectionActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -76,16 +106,7 @@ void WifiSelectionActivity::onPromptEvent(const fui::ActionEvent& event, void* u
   if (self->state == WifiSelectionState::FORGET_PROMPT) {
     self->forgetPromptSelection = event.value;
     self->app.clearTapFlash();  // the action leaves this screen
-    if (self->forgetPromptSelection == 1) {
-      RenderLock lock(*self);
-      WIFI_STORE.removeCredential(self->selectedSSID);
-      const auto network = find_if(self->networks.begin(), self->networks.end(),
-                                   [self](const WifiNetworkInfo& net) { return net.ssid == self->selectedSSID; });
-      if (network != self->networks.end()) {
-        network->hasSavedPassword = false;
-      }
-    }
-    self->startWifiScan();
+    self->completeForgetPrompt(self->forgetPromptSelection == 1);
   }
 }
 
@@ -286,24 +307,45 @@ void WifiSelectionActivity::appendHiddenNetworkEntry() {
 }
 
 // Derives networkStatuses/networkRowItems from `networks`. Called whenever
-// `networks` changes (both branches of processWifiScanResults()) so
-// buildListScreen() reuses the cached rows on every repaint instead of
-// re-deriving a "+ * ||||" status string per network each time.
+// `networks` changes (processWifiScanResults() / forget) so buildListScreen()
+// reuses the cached rows on every repaint.
 void WifiSelectionActivity::rebuildNetworkRowItems() {
   networkStatuses.assign(networks.size(), std::string());
   networkRowItems.clear();
   networkRowItems.reserve(networks.size());
   for (size_t i = 0; i < networks.size(); i++) {
     const auto& network = networks[i];
-    if (!network.isHiddenPlaceholder) {
-      networkStatuses[i] = std::string(network.hasSavedPassword ? "+ " : "") + (network.isEncrypted ? "* " : "") +
-                           getSignalStrengthIndicator(network.rssi);
-    }
     fui::ListItem item;
-    item.label = network.isHiddenPlaceholder ? tr(STR_ADD_HIDDEN_NETWORK) : network.ssid.c_str();
-    if (!networkStatuses[i].empty()) item.value = networkStatuses[i].c_str();
+    if (network.isHiddenPlaceholder) {
+      item.label = tr(STR_ADD_HIDDEN_NETWORK);
+    } else {
+      networkStatuses[i] = network.ssid;
+      if (network.hasSavedPassword) networkStatuses[i] += "  +";
+      if (network.isEncrypted) networkStatuses[i] += network.hasSavedPassword ? " *" : "  *";
+      item.label = networkStatuses[i].c_str();
+      item.valueIcon = &signalBarBitmap(network.rssi);
+    }
     item.actionValue = static_cast<int16_t>(i);
     networkRowItems.push_back(item);
+  }
+}
+
+void WifiSelectionActivity::completeForgetPrompt(const bool confirmForget) {
+  if (confirmForget) {
+    RenderLock lock(*this);
+    WIFI_STORE.removeCredential(selectedSSID);
+    const auto network = std::find_if(networks.begin(), networks.end(),
+                                      [this](const WifiNetworkInfo& net) { return net.ssid == selectedSSID; });
+    if (network != networks.end()) {
+      network->hasSavedPassword = false;
+    }
+    rebuildNetworkRowItems();
+  }
+  if (!networks.empty()) {
+    state = WifiSelectionState::NETWORK_LIST;
+    requestUpdate();
+  } else {
+    startWifiScan();
   }
 }
 
@@ -708,22 +750,9 @@ void WifiSelectionActivity::loop() {
         requestUpdate();
       }
     } else if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
-      if (forgetPromptSelection == 1) {
-        RenderLock lock(*this);
-        // User chose "Forget network" - forget the network
-        WIFI_STORE.removeCredential(selectedSSID);
-        // Update the network list to reflect the change
-        const auto network = find_if(networks.begin(), networks.end(),
-                                     [this](const WifiNetworkInfo& net) { return net.ssid == selectedSSID; });
-        if (network != networks.end()) {
-          network->hasSavedPassword = false;
-        }
-      }
-      // Go back to network list (whether Cancel or Forget network was selected)
-      startWifiScan();
+      completeForgetPrompt(forgetPromptSelection == 1);
     } else if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-      // Skip forgetting, go back to network list
-      startWifiScan();
+      completeForgetPrompt(false);
     }
     return;
   }
@@ -848,20 +877,6 @@ void WifiSelectionActivity::loop() {
   }
 }
 
-std::string WifiSelectionActivity::getSignalStrengthIndicator(const int32_t rssi) {
-  // Convert RSSI to signal bars representation
-  if (rssi >= -50) {
-    return "||||";  // Excellent
-  }
-  if (rssi >= -60) {
-    return " |||";  // Good
-  }
-  if (rssi >= -70) {
-    return "  ||";  // Fair
-  }
-  return "   |";  // Very weak
-}
-
 void WifiSelectionActivity::render(RenderLock&&) {
   // Don't render if we're in a keyboard-entry state - we're just transitioning
   // from the keyboard subactivity back to the main activity
@@ -912,10 +927,11 @@ void WifiSelectionActivity::render(RenderLock&&) {
     case WifiSelectionState::FORGET_PROMPT: {
       // The app's screen builder draws the option dialog panel itself.
       renderUi();
-      const auto labels =
-          mappedInput.mapLabels(state == WifiSelectionState::SAVE_PROMPT ? tr(STR_CANCEL) : tr(STR_BACK),
-                                tr(STR_SELECT), tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
-      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+      const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+      const auto hints = mappedInput.mapMenuHints(
+          state == WifiSelectionState::SAVE_PROMPT ? tr(STR_CANCEL) : tr(STR_BACK), tr(STR_SELECT),
+          sideHoriz ? tr(STR_DIR_UP) : "^", sideHoriz ? tr(STR_DIR_DOWN) : "v");
+      GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
       break;
     }
     case WifiSelectionState::CONNECTION_FAILED:
@@ -981,7 +997,7 @@ void WifiSelectionActivity::buildListScreen(UiScreen& screen) {
   props.labelText.maxLines = 2;
   props.balanceWrappedLabelWithValue = false;
   listNav.selected = static_cast<int>(selectedNetworkIndex);
-  props.partialTrailingRow = true;
+  props.partialTrailingRow = false;
   screen.syncListViewport(listNav, props, static_cast<int>(networks.size()));
   screen.list(props);
 }
