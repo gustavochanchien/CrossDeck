@@ -28,10 +28,6 @@ CPP_HARNESS = r"""
 #include "network/OtaRelease.h"
 #include "network/ProtectedPaths.h"
 #include "network/WebServerSecurity.h"
-#include "apps/P2pLink.h"
-#include "apps/BattleshipGame.h"
-#include "apps/ChessEngine.h"
-#include "apps/MastermindGame.h"
 
 static void testHostAllowlist() {
   // Local IPs, mDNS, device hostname, and localhost stay allowed
@@ -194,66 +190,6 @@ static void testProtectedPathsHardening() {
   assert(!protectedpaths::isProtectedUserPath("/Books/novel.epub"));
 }
 
-static void testP2pReplayAndSpoofingGuards() {
-  p2p::P2pLink link;
-  assert(link.begin(p2p::GameId::Chess));
-
-  // Unsolicited Accept before we ever invited anyone must NOT connect
-  const uint8_t attackerMac[6] = {0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01};
-  p2p::Packet fakeAccept{};
-  fakeAccept.gameId = static_cast<uint8_t>(p2p::GameId::Chess);
-  fakeAccept.type = static_cast<uint8_t>(p2p::MsgType::Accept);
-  fakeAccept.seq = 1;
-  uint8_t wire[p2p::PACKET_SIZE];
-  p2p::serializePacket(fakeAccept, wire);
-  link.injectRawFrame(attackerMac, wire, sizeof(wire));
-  link.poll(50);
-  assert(!link.isConnected());
-
-  // Legitimate Invite connects as Guest
-  const uint8_t peerMac[6] = {0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x02};
-  p2p::Packet inv{};
-  inv.gameId = static_cast<uint8_t>(p2p::GameId::Chess);
-  inv.type = static_cast<uint8_t>(p2p::MsgType::Invite);
-  inv.seq = 1;
-  p2p::serializePacket(inv, wire);
-  link.injectRawFrame(peerMac, wire, sizeof(wire));
-  link.poll(100);
-  assert(link.isConnected());
-
-  // Move seq=10 accepted; older replayed seq=9 and duplicate seq=10 rejected; seq=11 accepted
-  auto sendMove = [&](const uint8_t mac[6], uint16_t seq, uint8_t b0) {
-    p2p::Packet mv{};
-    mv.gameId = static_cast<uint8_t>(p2p::GameId::Chess);
-    mv.type = static_cast<uint8_t>(p2p::MsgType::Move);
-    mv.seq = seq;
-    mv.payloadLen = 1;
-    mv.payload[0] = b0;
-    p2p::serializePacket(mv, wire);
-    link.injectRawFrame(mac, wire, sizeof(wire));
-  };
-
-  sendMove(peerMac, 10, 0x11);
-  sendMove(peerMac, 10, 0x22);      // duplicate -> drop
-  sendMove(peerMac, 9, 0x33);       // older replay -> drop
-  sendMove(attackerMac, 11, 0x44);  // wrong MAC -> drop
-  sendMove(peerMac, 11, 0x55);      // valid next seq -> accept
-  link.poll(200);
-
-  p2p::Packet out{};
-  assert(link.popIncoming(out) && out.seq == 10 && out.payload[0] == 0x11);
-  assert(link.popIncoming(out) && out.seq == 11 && out.payload[0] == 0x55);
-  assert(!link.popIncoming(out));
-
-  // Verify OOB chess / battleship moves cannot crash or mutate board
-  chess::Position pos;
-  pos.resetStart();
-  assert(!pos.makeMove({255, 255, 0}));
-  battleship::Board board;
-  board.randomizeFleet(1u);
-  assert(!board.receiveShot(250, 250).valid);
-}
-
 static void testOtaUrlAllowlist() {
   assert(ota_release::isAllowedOtaUrl(
       "https://github.com/gustavochanchien/CrossDeck/releases/download/v2.0.0/crossdeck-x3-x4-v2.0.0.bin"));
@@ -273,7 +209,6 @@ int main() {
   testWebSocketHeaderValidator();
   testHeaderAndFilenameSanitizers();
   testProtectedPathsHardening();
-  testP2pReplayAndSpoofingGuards();
   testOtaUrlAllowlist();
   std::puts("C++ security hardening harness (ASan/UBSan) passed.");
   return 0;
@@ -304,7 +239,6 @@ def run_cpp_harness() -> None:
                 "-fsanitize=address,undefined",
                 "-I" + str(ROOT / "src"),
                 str(harness),
-                str(ROOT / "src/apps/P2pLink.cpp"),
                 str(ROOT / "src/network/OtaRelease.cpp"),
                 "-o",
                 str(exe),
@@ -322,7 +256,6 @@ def check_static_security_invariants() -> None:
         "Web server must collect Referer and Sec-Fetch-Mode headers for CSRF checks."
     )
     assert "String((char*)payload)" not in ws_cpp, "Unsafe NUL-dependent WebSocket payload cast found."
-    assert "websec::redactQrPayload(" in ws_cpp, "/api/qr must redact WIFI passwords."
     assert ws_cpp.count("protectedpaths::isProtectedUserPath(") >= 8, (
         "All file endpoints (/api/files, /download, /upload, /mkdir, /rename, /move, /delete, WS) must use "
         "protectedpaths::isProtectedUserPath()."
@@ -382,27 +315,6 @@ def check_static_security_invariants() -> None:
         dav_raw_body.find("isRequestAllowed(") != -1
         and dav_raw_body.find("isRequestAllowed(") < dav_raw_body.find("openFileForWrite")
     ), "WebDAVHandler::raw must check isRequestAllowed() before opening .davtmp."
-
-    wasm_cpp = strip_cpp_comments((ROOT / "src/apps/WasmAppActivity.cpp").read_text(encoding="utf-8"))
-    assert "memoryInfo.initPages > 1" in wasm_cpp and "memoryInfo.maxPages = 1" in wasm_cpp, (
-        "WasmAppActivity must enforce 1-page linear memory limit before loading modules."
-    )
-
-    app_store = strip_cpp_comments((ROOT / "src/apps/AppStore.cpp").read_text(encoding="utf-8"))
-    assert "manifest.id = folderId;" in app_store, (
-        "AppStore::scanInstalledWasmApps must pin manifest.id to folderId to isolate per-app KV storage."
-    )
-    assert "wasmLen > 65536" in app_store, "AppStore::installWasmApp must enforce 64 KB binary cap."
-
-    chess_cpp = strip_cpp_comments((ROOT / "src/apps/ChessActivity.cpp").read_text(encoding="utf-8"))
-    assert "m.from >= 64 || m.to >= 64" in chess_cpp, (
-        "ChessActivity::commitMove must bounds-check m.from/m.to before indexing pos.sq[]."
-    )
-
-    zvm_cpp = strip_cpp_comments((ROOT / "src/util/ZMachine.cpp").read_text(encoding="utf-8"))
-    assert "tmpFrames[i].stackBase > newSp" in zvm_cpp, (
-        "ZMachine::restoreSnapshot must validate CallFrame stackBase/returnPc/numLocals bounds."
-    )
 
     # Companion PWA & Web Flasher XSS guards: no raw dynamic err.message or w.location in innerHTML / HTML banners
     for rel in [

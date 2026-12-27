@@ -172,29 +172,8 @@ class CrossPointWebServer {
   void handlePostWifiNetwork();
   void handleDeleteWifiNetwork();
 
-  // CrossDeck Personal Hub, Anki, Weather, WASM Apps, Quotes, QR Wallet & To-Do handlers
-  void handleGetWeather() const;
-  void handlePostWeather();
+  // Clock sync handler
   void handlePostTime();
-  void handleGetAnkiDecks() const;
-  void handlePostAnkiDeck();
-  void handleDeleteAnkiDeck();
-  void handleGetAnkiReviews() const;
-  void handleDeleteAnkiReviews();
-  void handlePostAnkiStats();
-  void handleGetApps() const;
-  void handlePostAppInstall();
-  void handleDeleteApp();
-  void handlePostAppConfig();
-  void handleGetQuotes() const;
-  void handlePostQuotesConfig();
-  void handlePostQuotesNext();
-  void handleGetQrWallet() const;
-  void handlePostQrWallet();
-  void handleDeleteQrWallet();
-  void handleGetTodos() const;
-  void handlePostTodos();
-  void handleDeleteTodo();
 
   friend class CompanionAppRequestHandler;
 

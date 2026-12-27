@@ -6,7 +6,6 @@
 #include <cstdio>
 
 #include "AppRegistry.h"
-#include "AppStore.h"
 #include "ListScrollHelper.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
@@ -44,7 +43,6 @@ void AppManagerActivity::onEnter() {
   Activity::onEnter();
   {
     RenderLock lock(*this);
-    pendingDeleteId.clear();
     statusBanner.clear();
     reloadLocked();
   }
@@ -64,8 +62,7 @@ void AppManagerActivity::loop() {
     requestUpdate();
   }
 
-  const bool back = mappedInput.wasPressed(MappedInputManager::Button::Back);
-  if (back && pendingDeleteId.empty()) {
+  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
     finishAfterBackPress();
     return;
   }
@@ -79,22 +76,15 @@ void AppManagerActivity::loop() {
   const bool down = mappedInput.wasPressed(navDown);
   const bool left = mappedInput.wasPressed(navLeft);
   const bool right = mappedInput.wasPressed(navRight);
-  if (!back && !confirm && !up && !down && !left && !right) return;
+  if (!confirm && !up && !down && !left && !right) return;
 
-  std::string delId;
-  std::string delName;
   bool changed = false;
   {
     RenderLock lock(*this);
-    if (back) {
-      pendingDeleteId.clear();
-      statusBanner = "Uninstall cancelled";
-      changed = true;
-    } else if (!allItems.empty()) {
+    if (!allItems.empty()) {
       const int totalRows = static_cast<int>(allItems.size()) + 1;
       auto& reg = AppRegistry::instance();
       if (down || up) {
-        pendingDeleteId.clear();
         selectedIdx = (selectedIdx + (down ? 1 : totalRows - 1)) % totalRows;
         changed = true;
       } else if (selectedIdx == 0) {
@@ -108,48 +98,20 @@ void AppManagerActivity::loop() {
         const AppDescriptor* app = allItems[static_cast<size_t>(selectedIdx - 1)];
         if (app) {
           if (confirm) {
-            if (!pendingDeleteId.empty() && pendingDeleteId == app->id) {
-              delId = app->id;
-              delName = app->name;
-              pendingDeleteId.clear();
-            } else {
-              const bool nextEnabled = !reg.isEnabled(app->id);
-              reg.setEnabled(app->id, nextEnabled);
-              statusBanner = app->name + (nextEnabled ? " shown in Apps" : " hidden from Apps");
-              reloadLocked();
-              changed = true;
-            }
+            const bool nextEnabled = !reg.isEnabled(app->id);
+            reg.setEnabled(app->id, nextEnabled);
+            statusBanner = app->name + (nextEnabled ? " shown in Apps" : " hidden from Apps");
+            reloadLocked();
+            changed = true;
           } else if (right) {
-            pendingDeleteId.clear();
             reg.togglePinned(app->id);
             statusBanner = app->name + (reg.isPinned(app->id) ? " pinned to top" : " unpinned");
             reloadLocked();
             changed = true;
-          } else if (left) {
-            if (app->source == AppSource::Wasm) {
-              pendingDeleteId = app->id;
-              statusBanner = "Press Select to uninstall " + app->name + " (Back cancels)";
-              changed = true;
-            } else if (app->supportsWidget) {
-              const bool already = (reg.userConfig().activeWidgetId == app->id);
-              reg.setActiveWidget(already ? "" : app->id);
-              statusBanner = already ? "Dashboard widget cleared" : (app->name + " set as Dashboard widget");
-              reloadLocked();
-              changed = true;
-            }
           }
         }
       }
     }
-  }
-  if (!delId.empty()) {
-    const bool removed = deleteWasmApp(delId);
-    {
-      RenderLock lock(*this);
-      statusBanner = removed ? ("Removed " + delName) : ("Failed to remove " + delName);
-      reloadLocked();
-    }
-    changed = true;
   }
   if (changed) requestUpdate();
 }
@@ -215,27 +177,23 @@ void AppManagerActivity::render(RenderLock&&) {
     const AppDescriptor* app = allItems[static_cast<size_t>(row - 1)];
     const bool enabled = reg.isEnabled(app->id);
     const bool pinned = reg.isPinned(app->id);
-    const bool isWidget = (reg.userConfig().activeWidgetId == app->id);
 
     std::string title = app->name;
     if (pinned) title = "* " + title;
     const std::string truncTitle = renderer.truncatedText(UI_10_FONT_ID, title.c_str(), listW - 140, EpdFontFamily::BOLD);
     renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, truncTitle.c_str(), fg, EpdFontFamily::BOLD);
 
-    // Status pill on right
     const char* stateLabel = enabled ? "ON" : "HIDDEN";
     const int stW = renderer.getTextWidth(SMALL_FONT_ID, stateLabel, EpdFontFamily::BOLD);
     renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + listW - 14 - stW, y + 12, stateLabel, fg,
                       EpdFontFamily::BOLD);
 
-    std::string meta = (app->source == AppSource::Wasm) ? "WASM" : "Native";
-    meta += " · ";
+    std::string meta = "Native · ";
     meta += categoryLabel(app->category);
     if (!app->version.empty()) {
       meta += " · v";
       meta += app->version;
     }
-    if (isWidget) meta += " · Widget";
     const std::string truncMeta = renderer.truncatedText(SMALL_FONT_ID, meta.c_str(), listW - 28);
     renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + 14, y + 36, truncMeta.c_str(), fg);
 
@@ -278,13 +236,10 @@ void AppManagerActivity::render(RenderLock&&) {
     }
   }
 
-  // Action help strip above bottom hints
-  const char* sideHelp = "< Widget / Remove     > Pin to Top";
-  renderer.drawCenteredText(SMALL_FONT_ID, helpY, sideHelp, true);
+  renderer.drawCenteredText(SMALL_FONT_ID, helpY, "Select Toggle     > Pin to Top", true);
   (void)metrics;
 
-  const auto hints = mappedInput.mapDirectionalMenuHints("Back", pendingDeleteId.empty() ? "Toggle" : "Delete", "Up",
-                                                         "Down", "<", ">");
+  const auto hints = mappedInput.mapDirectionalMenuHints("Back", "Toggle", "Up", "Down", "<", ">");
   GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
   GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
   renderer.displayBuffer();

@@ -16,14 +16,12 @@
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "sync/ReadingSessionLog.h"
-#include "util/NekoReadStore.h"
 
 namespace chapterend {
 namespace {
 // RAM only, never persisted: a session ends with a sleep or a reboot.
 CarryHandoff carrySlot;
 
-constexpr size_t NAME_BUFFER_SIZE = 256;
 constexpr int SUMMARY_LINE_GAP = 4;
 
 int readFile(void* context, char* buffer, const size_t size) {
@@ -104,48 +102,10 @@ void stashCarry(const std::string& nextPath, const SessionCarry& carry) { carryS
 SessionCarry takeCarry(const std::string& bookPath) { return carrySlot.take(bookPath); }
 
 bool markReadAndCountSeries(const std::string& xtcPath, uint16_t& read, uint16_t& total) {
+  (void)xtcPath;
   read = 0;
   total = 0;
-  const std::string key = neko::extractMangaKey(xtcPath);
-  const size_t keySlash = key.find('/');
-  if (key.empty() || keySlash == std::string::npos) return false;
-  const std::string seriesDir = key.substr(0, keySlash);
-
-  neko::NekoReadStore store;
-  store.load();
-  if (store.setReadKey(key, true) && !store.save()) {
-    LOG_ERR("CHEND", "Failed to save read state for %s", xtcPath.c_str());
-  }
-
-  const std::string folder = FsHelpers::extractFolderPath(xtcPath);
-  auto dir = Storage.open(folder.c_str());
-  if (!dir || !dir.isDirectory()) {
-    LOG_ERR("CHEND", "Cannot open series folder: %s", folder.c_str());
-    if (dir) dir.close();
-    return false;
-  }
-  const auto name = makeUniqueNoThrow<char[]>(NAME_BUFFER_SIZE);
-  if (!name) {
-    LOG_ERR("CHEND", "OOM: series folder scan");
-    dir.close();
-    return false;
-  }
-  // Counts the chapters on the card, not the read list: chapters deleted after reading
-  // stay in the read list but are no longer part of this folder.
-  uint32_t chapters = 0;
-  uint32_t readChapters = 0;
-  dir.rewindDirectory();
-  for (auto file = dir.openNextFile(); file; file = dir.openNextFile()) {
-    if (file.isDirectory()) continue;
-    file.getName(name.get(), NAME_BUFFER_SIZE);
-    if ((!SETTINGS.showHiddenFiles && name[0] == '.') || !FsHelpers::hasXtcExtension(name.get())) continue;
-    ++chapters;
-    if (store.isReadKey(neko::makeMangaKey(seriesDir, name.get()))) ++readChapters;
-  }
-  dir.close();
-  total = static_cast<uint16_t>(std::min<uint32_t>(chapters, 0xFFFF));
-  read = static_cast<uint16_t>(std::min<uint32_t>(readChapters, total));
-  return true;
+  return false;
 }
 
 }  // namespace chapterend

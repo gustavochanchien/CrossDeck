@@ -21,7 +21,6 @@
 #include "fontIds.h"
 #include "util/ParagraphIndentMigration.h"
 #include "util/PluginLocations.h"
-#include "util/WeatherStore.h"
 
 namespace {
 
@@ -240,14 +239,6 @@ bool CrossPointSettings::fromJson(JsonVariantConst doc) {
   // default disabled on clean installs.
   if (doc["pluginsEnabled"].isNull()) {
     pluginsEnabled = PluginLocations::anyPluginInstalledOnDisk() ? 1 : 0;
-    needsResave = true;
-  }
-
-  // Weather opt-in did not exist in older settings files. Preserve weather for
-  // users who already have cached weather data on SD, while keeping clean
-  // installs disabled.
-  if (doc["weatherEnabled"].isNull()) {
-    weatherEnabled = weather::hasCachedFileOnDisk() ? 1 : 0;
     needsResave = true;
   }
 

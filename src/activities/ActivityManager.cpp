@@ -19,7 +19,6 @@
 #include "HapticFeedback.h"
 #include "OpdsServerStore.h"
 #include "SdCardFontSystem.h"
-#include "anki/AnkiActivity.h"
 #include "apps/AppDrawerActivity.h"
 #include "boot_sleep/BootActivity.h"
 #include "boot_sleep/SleepActivity.h"
@@ -371,15 +370,6 @@ void ActivityManager::goToFileTransfer() {
 void ActivityManager::goToHotspot() {
   replaceActivity(std::make_unique<CrossPointWebServerActivity>(renderer, mappedInput, /*startInJoinNetwork=*/false,
                                                                 /*startInHotspot=*/true));
-}
-
-void ActivityManager::goToAnki() {
-  auto activity = makeUniqueNoThrow<AnkiActivity>(renderer, mappedInput);
-  if (!activity) {
-    LOG_ERR("ACT", "OOM: Anki activity");
-    return;
-  }
-  replaceActivity(std::move(activity));
 }
 
 void ActivityManager::goToAppDrawer() {

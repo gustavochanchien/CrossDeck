@@ -17,14 +17,14 @@ class AppRegistry final {
  public:
   static AppRegistry& instance();
 
-  // Register built-in C++ apps once, load /.crossink/apps.json, and scan /.crossink/apps/*.
+  // Register built-in apps once and load /.crossink/apps.json.
   void ensureInitialized();
 
-  // Re-read /.crossink/apps.json and re-scan /.crossink/apps/ (e.g. after web install/delete).
+  // Re-read /.crossink/apps.json and refresh dynamic app sources.
   void reloadAll();
 
-  // Monotonically increases whenever wasmApps is rebuilt, so UI activities can
-  // detect external reloads and drop stale AppDescriptor* pointers (APP-17).
+  // Monotonically increases whenever the registry is reloaded so UI activities
+  // can detect external reloads and drop stale AppDescriptor* pointers.
   uint32_t generation() const { return generation_; }
 
   // Filter: categoryFilter < 0 returns all enabled apps; >= 0 filters to that AppCategory.
@@ -47,22 +47,17 @@ class AppRegistry final {
   void setEnabled(const std::string& id, bool enabled);
   void togglePinned(const std::string& id);
   bool movePinned(const std::string& id, int delta);
-  void setActiveWidget(const std::string& id);
   void setCompactDrawer(bool compact);
 
   size_t enabledCount() const;
-  size_t wasmCount() const;
 
  private:
   AppRegistry() = default;
   void registerNativeApps();
-  void loadWasmApps();
 
   bool initialized = false;
   uint32_t generation_ = 0;
   std::vector<AppDescriptor> nativeApps;
-  std::vector<AppDescriptor> wasmApps;
-  std::vector<WasmAppManifest> wasmManifests;
   AppUserConfig config;
 };
 

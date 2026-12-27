@@ -113,13 +113,13 @@ void LibraryListActivity::clearProgressCache() {
 }
 
 int LibraryListActivity::cachedBookProgress(const std::string& path, bool* outMarkedRead) {
-  const bool marked = !path.empty() && readStore.isReadPath(path);
-  if (outMarkedRead) *outMarkedRead = marked;
+  if (outMarkedRead) *outMarkedRead = false;
   if (path.empty()) return -1;
 
   const uint64_t hash = library::clixPathHash(path.data(), path.size());
   for (const auto& e : progressCache) {
     if (e.percent != -2 && e.pathHash == hash) {
+      if (outMarkedRead) *outMarkedRead = (e.percent >= 100);
       return e.percent;
     }
   }
@@ -127,6 +127,7 @@ int LibraryListActivity::cachedBookProgress(const std::string& path, bool* outMa
   int pct = loadBookProgress(path);
   if (pct > 100) pct = 100;
   if (pct < -1) pct = -1;
+  if (outMarkedRead) *outMarkedRead = (pct >= 100);
   progressCache[progressCacheNext] = {hash, static_cast<int8_t>(pct)};
   progressCacheNext = (progressCacheNext + 1) % PROGRESS_CACHE_SIZE;
   return pct;
@@ -193,7 +194,6 @@ void LibraryListActivity::onEnter() {
 
 void LibraryListActivity::onExit() {
   index.close();
-  readStore.clearMemory();
   FAVORITE_BOOKS.releaseMemory();
   Activity::onExit();
 }
@@ -219,7 +219,6 @@ void LibraryListActivity::buildSeriesFolders() {
   folderIdToSeries.clear();
   topEntries.clear();
   clearProgressCache();
-  readStore.load();
 
   if (!index.isOpen() || index.bookCount() == 0 || index.folderCount() == 0) {
     return;
@@ -286,25 +285,6 @@ void LibraryListActivity::buildSeriesFolders() {
   if (seriesFolders.empty()) {
     folderIdToSeries.clear();
     return;
-  }
-
-  // Count completed chapters on disk for each grouped series using the in-memory read store.
-  if (readStore.size() > 0) {
-    std::string name;
-    name.reserve(64);
-    for (uint16_t ordinal = 0; ordinal < totalBooks; ordinal++) {
-      library::ClixRecord record{};
-      if (!index.readRecord(ordinal, record)) continue;
-      if (record.folderId >= folderIdToSeries.size()) continue;
-      const uint16_t sIdx = folderIdToSeries[record.folderId];
-      if (sIdx == 0xFFFF) continue;
-      if (index.readName(record, name)) {
-        const std::string fullPath = library::joinLibraryPath(seriesFolders[sIdx].folderPath, name);
-        if (readStore.isReadPath(fullPath)) {
-          seriesFolders[sIdx].readCount++;
-        }
-      }
-    }
   }
 
   // Attach the most-recently-opened chapter from RECENT_BOOKS to each series.
@@ -499,7 +479,7 @@ bool LibraryListActivity::reloadActiveSeriesFolder(const bool autoSelectContinue
     if (record.folderId != targetFolderId) continue;
     if (!index.readName(record, name)) continue;
     const std::string fullPath = library::joinLibraryPath(activeSeriesFolderPath, name);
-    const bool markedRead = readStore.isReadPath(fullPath);
+    const bool markedRead = cachedBookProgress(fullPath) >= 100;
     seriesChapters.push_back({ordinal, name, markedRead});
   }
 
@@ -584,7 +564,7 @@ void LibraryListActivity::continueSeries(const uint16_t seriesIdx) {
       if (!index.readRecord(ordinal, record) || record.folderId != s.folderId) continue;
       if (!index.readName(record, name)) continue;
       const std::string fullPath = library::joinLibraryPath(s.folderPath, name);
-      chapters.push_back({ordinal, name, readStore.isReadPath(fullPath)});
+      chapters.push_back({ordinal, name, cachedBookProgress(fullPath) >= 100});
     }
     if (chapters.empty()) return;
     compact::sort(chapters.begin(), chapters.end(), [](const SeriesChapterEntry& a, const SeriesChapterEntry& b) {
@@ -798,42 +778,16 @@ void LibraryListActivity::showSeriesChapterOptions(const int entry) {
       if (index.readRecord(ch.ordinal, rec)) index.readTitle(rec, bookTitle);
     }
     const std::string label = library::formatSeriesChapterLabel(ch.fileName, bookTitle, activeSeriesName);
-    const bool isRead = ch.markedRead;
-    const char* OPTIONS[] = {tr(STR_OPEN), isRead ? "Mark as Unread" : "Mark as Read", tr(STR_DELETE)};
+    const char* OPTIONS[] = {tr(STR_OPEN), tr(STR_DELETE)};
     app.clearTapFlash();
-    optionPopup.show(activeSeriesName.c_str(), label.c_str(), OPTIONS, 3, 0,
-                     [this, entry, fullPath, label, isRead](const int choice) {
+    optionPopup.show(activeSeriesName.c_str(), label.c_str(), OPTIONS, 2, 0,
+                     [this, fullPath, label](const int choice) {
                        swallowHeldReleases();
                        switch (choice) {
                          case 0:
                            openBookByPath(fullPath);
                            break;
-                         case 1: {
-                           {
-                             RenderLock innerLock(*this);
-                             const bool nextRead = !isRead;
-                             if (readStore.setReadPath(fullPath, nextRead)) {
-                               readStore.save();
-                             }
-                             if (entry >= 0 && entry < static_cast<int>(seriesChapters.size())) {
-                               seriesChapters[static_cast<size_t>(entry)].markedRead = nextRead;
-                             }
-                             for (auto& s : seriesFolders) {
-                               if (s.folderPath == activeSeriesFolderPath) {
-                                 if (nextRead && s.readCount < s.chapterCount) s.readCount++;
-                                 if (!nextRead && s.readCount > 0) s.readCount--;
-                                 if (s.activeChapterPath == fullPath) {
-                                   s.activeChapterProgress =
-                                       nextRead ? 100 : static_cast<int8_t>(cachedBookProgress(fullPath));
-                                 }
-                                 break;
-                               }
-                             }
-                           }
-                           requestUpdate();
-                           break;
-                         }
-                         case 2:
+                         case 1:
                            promptDeleteBookByPath(fullPath, label);
                            break;
                          default:

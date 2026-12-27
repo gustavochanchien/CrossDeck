@@ -222,8 +222,6 @@ CPP_HARNESS = r"""
 
 #include "WifiCredentialStore.h"
 #include "apps/AppStore.h"
-#include "util/QrWalletStore.h"
-#include "util/TodoStore.h"
 
 namespace {
 
@@ -273,49 +271,13 @@ int main() {
   assert(Storage.readFile("/.crosspoint/demo.json") == String("{not-valid-json"));
   store.clearLoadFailed();
 
-  // 4. APP-11: QR wallet with 30 large (500-byte) items (>16 KB) survives save + upsert + reload
-  fake_storage::clear();
-  std::vector<qrwallet::QrItem> bigWallet;
-  for (int i = 0; i < 30; ++i) {
-    qrwallet::QrItem it;
-    it.id = "item_" + std::to_string(i);
-    it.label = "Wallet Item " + std::to_string(i);
-    it.category = "text";
-    it.payload = std::string(500, static_cast<char>('a' + (i % 26)));
-    bigWallet.push_back(it);
-  }
-  assert(qrwallet::saveItems(bigWallet));
-  qrwallet::QrItem extra;
-  extra.id = "extra_31";
-  extra.label = "Extra 31";
-  extra.category = "link";
-  extra.payload = "https://example.org/31";
-  assert(qrwallet::upsertItem(extra));
-  std::vector<qrwallet::QrItem> reloaded;
-  assert(qrwallet::loadItems(reloaded));
-  assert(reloaded.size() == 31);
-
-  // 5. PER-02: Corrupt QR wallet file on disk -> upsertItem refuses instead of wiping
-  fake_storage::clear();
-  Storage.writeFile(qrwallet::QR_WALLET_FILE, String("{corrupt-wallet"));
-  assert(!qrwallet::upsertItem(extra));
-  assert(Storage.readFile(qrwallet::QR_WALLET_FILE) == String("{corrupt-wallet"));
-
-  // 6. PER-02: Corrupt To-Do file on disk -> addItem & merge syncList refuse instead of wiping
-  fake_storage::clear();
-  Storage.writeFile(todo::TODOS_FILE, String("{corrupt-todos"));
-  assert(!todo::addItem("Buy milk", 1));
-  todo::TodoList incoming;
-  assert(!todo::syncList(incoming, /*replaceAll=*/false));
-  assert(Storage.readFile(todo::TODOS_FILE) == String("{corrupt-todos"));
-
-  // 7. PER-09: sanitizeKvKey never ends with .bak or .tmp
+  // 4. PER-09: sanitizeKvKey never ends with .bak or .tmp
   const std::string k1 = apps::sanitizeKvKey("state.bak");
   const std::string k2 = apps::sanitizeKvKey("state.tmp");
   assert(k1.size() < 4 || k1.substr(k1.size() - 4) != ".bak");
   assert(k2.size() < 4 || k2.substr(k2.size() - 4) != ".tmp");
 
-  // 8. PER-04: Moving SD card from Device A to Device B preserves Device A's Wi-Fi credentials
+  // 5. PER-04: Moving SD card from Device A to Device B preserves Device A's Wi-Fi credentials
   fake_storage::clear();
   obfuscation::g_devicePrefix = "devA:";
   assert(WIFI_STORE.addCredential("HomeNet", "supersecret"));
@@ -376,8 +338,6 @@ def main() -> None:
                 str(src),
                 str(ROOT / "lib/Serialization/PersistableStore.cpp"),
                 str(ROOT / "src/WifiCredentialStore.cpp"),
-                str(ROOT / "src/util/QrWalletStore.cpp"),
-                str(ROOT / "src/util/TodoStore.cpp"),
                 str(ROOT / "src/apps/AppStore.cpp"),
                 "-o",
                 str(exe),
@@ -386,7 +346,7 @@ def main() -> None:
         )
         subprocess.run([str(exe)], check=True)
 
-    print("ALL saved-data recovery tests PASSED (8/8 scenarios under ASan/UBSan).")
+    print("ALL saved-data recovery tests PASSED (5/5 scenarios under ASan/UBSan).")
 
 
 if __name__ == "__main__":

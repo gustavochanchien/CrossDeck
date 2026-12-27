@@ -27,10 +27,8 @@
 #include "apps/AppRegistry.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
-#include "network/WeatherSync.h"
 #include "util/BookProgress.h"
 #include "util/EfficientUi.h"
-#include "util/TodoStore.h"
 
 int HomeActivity::getMenuItemCount() const {
   int count = 5;  // File Browser, Library, Apps, File transfer, Settings
@@ -343,15 +341,6 @@ void HomeActivity::onEnter() {
     hubLastCol = 0;
     apps::AppRegistry::instance().ensureInitialized();
     hubEnabledAppCount = static_cast<uint16_t>(apps::AppRegistry::instance().enabledCount());
-    hubAnkiSummary = anki::loadSummary();
-    hubOpenTodoCount = todo::loadSummary().openCount;
-    hubWeather = {};
-    if (SETTINGS.weatherEnabled) {
-      weather::WeatherData wd;
-      if (weather::load(wd)) {
-        hubWeather = weather::resolveForData(wd);
-      }
-    }
     hubSdTotalBytes = Storage.sdTotalBytes();
     hubSdUsedBytes = 0;  // Avoid 4.7s FAT32 full-card scan blocking Home boot; HubHomeUi shows "<N> GB SD" instantaneously.
     if (hasContinueReading) {
@@ -362,7 +351,7 @@ void HomeActivity::onEnter() {
     else if (initialMenuItem == HomeMenuItem::APPS) selectorIndex = 2;
     else if (initialMenuItem == HomeMenuItem::FILE_TRANSFER) selectorIndex = 3;
     else if (initialMenuItem == HomeMenuItem::FILE_BROWSER) selectorIndex = 4;
-    else if (initialMenuItem == HomeMenuItem::ANKI) selectorIndex = 5;
+    else if (initialMenuItem == HomeMenuItem::PLUGINS) selectorIndex = 5;
     else if (initialMenuItem == HomeMenuItem::SETTINGS_MENU) selectorIndex = 6;
     requestUpdate();
     return;
@@ -437,17 +426,6 @@ void HomeActivity::freeCoverBuffer() {
 
 void HomeActivity::loop() {
   if (hubHomeUi) {
-    if (!hubWifiSyncTried && firstRenderDone) {
-      hubWifiSyncTried = true;
-      if (SETTINGS.weatherEnabled && weather::tryDailyHomeWifiSync(false)) {
-        weather::WeatherData wd;
-        if (weather::load(wd)) {
-          hubWeather = weather::resolveForData(wd);
-          requestUpdate();
-        }
-      }
-    }
-
     auto activateHubSelection = [this] {
       if (selectorIndex == 0) {
         if (!recentBooks.empty()) {
@@ -471,8 +449,8 @@ void HomeActivity::loop() {
         case HubHomeUi::TileAction::Files:
           onFileBrowserOpen();
           break;
-        case HubHomeUi::TileAction::Anki:
-          activityManager.goToAnki();
+        case HubHomeUi::TileAction::Plugins:
+          onPluginsOpen();
           break;
         case HubHomeUi::TileAction::Settings:
           onSettingsOpen();
@@ -794,11 +772,7 @@ void HomeActivity::render(RenderLock&&) {
     st.bookIndex = hubBookIndex;
     st.selectorIndex = selectorIndex;
     st.bookProgressPercent = continueReadingProgress >= 0 ? static_cast<float>(continueReadingProgress) : -1.0f;
-    st.ankiSummary = hubAnkiSummary;
     st.enabledAppCount = hubEnabledAppCount;
-    st.openTodoCount = hubOpenTodoCount;
-    st.weatherEnabled = SETTINGS.weatherEnabled != 0;
-    st.weather = hubWeather;
     st.sdTotalBytes = hubSdTotalBytes;
     st.sdUsedBytes = hubSdUsedBytes;
 

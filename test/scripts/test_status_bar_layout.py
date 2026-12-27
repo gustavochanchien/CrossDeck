@@ -308,7 +308,6 @@ int main() {
     wifi_cpp = (REPO / "src" / "activities" / "network" / "WifiSelectionActivity.cpp").read_text(encoding="utf-8")
     web_cpp = (REPO / "src" / "activities" / "network" / "CrossPointWebServerActivity.cpp").read_text(encoding="utf-8")
     lib_cpp = (REPO / "src" / "activities" / "library" / "LibraryListActivity.cpp").read_text(encoding="utf-8")
-    p2p_cpp = (REPO / "src" / "apps" / "P2pUi.cpp").read_text(encoding="utf-8")
     settings_act_cpp = (REPO / "src" / "activities" / "settings" / "SettingsActivity.cpp").read_text(encoding="utf-8")
     bench_cpp = (REPO / "src" / "apps" / "BenchmarkActivity.cpp").read_text(encoding="utf-8")
 
@@ -323,10 +322,8 @@ int main() {
     assert "WifiSelectionState::FORGET_PROMPT" in wifi_cpp
     assert "const int wifiBlockH =" in web_cpp and "const int urlBlockH =" in web_cpp
     assert "startY + 114" not in web_cpp and "startY + 100" not in web_cpp
-    # L-28: Subtitle-first truncation in P2P game headers, Library non-clipping, Hotspot Name hint, Benchmark hints.
+    # L-28: Library non-clipping, Hotspot Name hint, Benchmark hints.
     tab_list_cpp = (REPO / "src" / "activities" / "UiTabListActivity.cpp").read_text(encoding="utf-8")
-    assert "void drawGameHeader(" in p2p_cpp
-    assert "renderer.truncatedText(SMALL_FONT_ID, subtitle, maxSubW)" in p2p_cpp
     assert "tabPillMaxPad = 4;" in lib_cpp
     assert "tabPillMaxPad > 0 && !metrics.tabPillFullSlot" in tab_list_cpp
     assert "props.partialTrailingRow = false;" in lib_cpp

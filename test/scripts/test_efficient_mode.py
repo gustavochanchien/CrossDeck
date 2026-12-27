@@ -110,14 +110,6 @@ def test_sd_io_caches():
         "AppDrawer tab switching must avoid reloadAll() SD rescan in Efficient Mode"
     )
 
-    neko_h = read_text("src/apps/NekoLiteActivity.h")
-    neko_cpp = read_text("src/apps/NekoLiteActivity.cpp")
-    assert "chapterDownloadedCache" in neko_h
-    assert "rebuildChapterDownloadedCache()" in neko_h
-    assert "chapterDownloadedCache.size() == chapterList.size()" in neko_cpp, (
-        "NekoLite chapter list must read downloaded badge from RAM cache in Efficient Mode"
-    )
-
 
 def test_telemetry_and_analyzer():
     gfx_h = read_text("lib/GfxRenderer/GfxRenderer.h")

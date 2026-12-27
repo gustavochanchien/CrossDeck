@@ -10,8 +10,6 @@ enum class AppControlScope : uint8_t {
   Home,
   Keyboard,
   Reader,
-  NekoLite,
-  Anki,
   GamesAndApps,
   Count,
 };

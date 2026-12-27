@@ -1,7 +1,7 @@
 #pragma once
 
 // End-of-chapter reading summary for manga chapters: the offline .xtc end screen
-// (EndOfBookOptions, fed by XtcReaderActivity) and Neko-Lite's streamed chapters.
+// (EndOfBookOptions, fed by XtcReaderActivity).
 //
 // Data comes from two places, neither of them a new store:
 //  - the sitting in progress, timed in RAM by DwellTimer (same per-page rule as
@@ -204,9 +204,9 @@ bool loadChapterHistory(const std::string& bookPath, History& out);
 void stashCarry(const std::string& nextPath, const SessionCarry& carry);
 SessionCarry takeCarry(const std::string& bookPath);
 
-// Marks a /Manga/ chapter read (as NekoReadStore::markReadAndSave does) and counts the
-// .xtc chapters in its folder and how many of those are read. False for a path outside
-// /Manga/ or when the folder can't be listed; read/total are then left at 0.
+// Counts series progress for a /Manga/ chapter when a read-state store is
+// attached. Returns false with read/total = 0 when no series read-state store
+// is active.
 bool markReadAndCountSeries(const std::string& xtcPath, uint16_t& read, uint16_t& total);
 
 }  // namespace chapterend

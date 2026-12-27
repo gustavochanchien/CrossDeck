@@ -14,9 +14,11 @@
 namespace fui = freeink::ui;
 
 namespace {
-constexpr std::array<AppControlScope, 6> kAppScopes = {
-    AppControlScope::Home,     AppControlScope::Keyboard, AppControlScope::Reader,
-    AppControlScope::NekoLite, AppControlScope::Anki,     AppControlScope::GamesAndApps,
+constexpr std::array<AppControlScope, 4> kAppScopes = {
+    AppControlScope::Home,
+    AppControlScope::Keyboard,
+    AppControlScope::Reader,
+    AppControlScope::GamesAndApps,
 };
 
 constexpr std::array<StrId, 6> kFrontOptions = {
@@ -53,10 +55,6 @@ StrId AppControlsActivity::scopeLabelId(const AppControlScope scope) {
       return StrId::STR_APP_SCOPE_KEYBOARD;
     case AppControlScope::Reader:
       return StrId::STR_APP_SCOPE_READER;
-    case AppControlScope::NekoLite:
-      return StrId::STR_APP_SCOPE_NEKO;
-    case AppControlScope::Anki:
-      return StrId::STR_APP_SCOPE_ANKI;
     case AppControlScope::GamesAndApps:
       return StrId::STR_APP_SCOPE_APPS;
     default:

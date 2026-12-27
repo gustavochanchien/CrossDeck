@@ -25,12 +25,6 @@ AppControlScope AppControlsStore::scopeForActivity(const char* name) {
   if (std::strcmp(name, "KeyboardEntry") == 0) {
     return AppControlScope::Keyboard;
   }
-  if (std::strcmp(name, "NekoLite") == 0) {
-    return AppControlScope::NekoLite;
-  }
-  if (std::strcmp(name, "Anki") == 0) {
-    return AppControlScope::Anki;
-  }
   if (std::strcmp(name, "Home") == 0 || std::strcmp(name, "Library") == 0 || std::strcmp(name, "FileBrowser") == 0 ||
       std::strcmp(name, "AppDrawer") == 0 || std::strcmp(name, "AppManager") == 0) {
     return AppControlScope::Home;
@@ -44,13 +38,8 @@ AppControlScope AppControlsStore::scopeForActivity(const char* name) {
       std::strcmp(name, "EpubReaderFootnoteSelect") == 0) {
     return AppControlScope::Reader;
   }
-  if (std::strcmp(name, "Chess") == 0 || std::strcmp(name, "Minesweeper") == 0 ||
-      std::strcmp(name, "Battleship") == 0 || std::strcmp(name, "TicTacToe") == 0 ||
-      std::strcmp(name, "Mastermind") == 0 || std::strcmp(name, "Calculator") == 0 ||
-      std::strcmp(name, "Todo") == 0 || std::strcmp(name, "Benchmark") == 0 || std::strcmp(name, "Magic8Ball") == 0 ||
-      std::strcmp(name, "DailyQuotes") == 0 || std::strcmp(name, "FreeBooks") == 0 ||
-      std::strcmp(name, "QrWallet") == 0 || std::strcmp(name, "QrExport") == 0 || std::strcmp(name, "ZMachine") == 0 ||
-      std::strcmp(name, "WasmApp") == 0) {
+  if (std::strcmp(name, "Benchmark") == 0 || std::strcmp(name, "PluginCatalog") == 0 ||
+      std::strcmp(name, "ReadingStats") == 0) {
     return AppControlScope::GamesAndApps;
   }
 
@@ -66,10 +55,6 @@ const char* AppControlsStore::scopeKey(const AppControlScope scope) {
       return "keyboard";
     case AppControlScope::Reader:
       return "reader";
-    case AppControlScope::NekoLite:
-      return "neko_lite";
-    case AppControlScope::Anki:
-      return "anki";
     case AppControlScope::GamesAndApps:
       return "apps";
     case AppControlScope::Global:

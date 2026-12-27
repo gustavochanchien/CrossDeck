@@ -6,10 +6,32 @@
 #include <cctype>
 #include <cstdio>
 
-#include "util/NekoReadStore.h"
-
 namespace library {
 namespace {
+
+std::string formatOfflineChapterTitle(const std::string& filename) {
+  std::string base = filename;
+  if (base.size() > 4) {
+    const std::string ext = base.substr(base.size() - 4);
+    if ((ext[0] == '.') && (ext[1] == 'x' || ext[1] == 'X') && (ext[2] == 't' || ext[2] == 'T') &&
+        (ext[3] == 'c' || ext[3] == 'C')) {
+      base.resize(base.size() - 4);
+    }
+  }
+  if (base.compare(0, 11, "Ch_Oneshot_") == 0 || base == "Ch_Oneshot") {
+    return "Oneshot";
+  }
+  if (base.compare(0, 3, "Ch_") == 0 && base.size() > 3) {
+    std::string num = base.substr(3);
+    size_t nonZero = 0;
+    while (nonZero + 1 < num.size() && num[nonZero] == '0' && num[nonZero + 1] != '.') {
+      nonZero++;
+    }
+    num.erase(0, nonZero);
+    return "Ch. " + num;
+  }
+  return base.empty() ? filename : base;
+}
 
 bool equalsIgnoreCaseAscii(const std::string_view a, const std::string_view b) {
   if (a.size() != b.size()) return false;
@@ -95,7 +117,7 @@ bool chapterNameNaturalLess(const std::string& a, const std::string& b) {
 std::string formatSeriesChapterLabel(const std::string& fileName, const std::string& bookTitle,
                                      const std::string& seriesName) {
   if (startsWithIgnoreCaseAscii(fileName, "ch_")) {
-    const std::string formatted = neko::formatOfflineChapterTitle(fileName);
+    const std::string formatted = formatOfflineChapterTitle(fileName);
     if (!formatted.empty()) return formatted;
   }
   if (!bookTitle.empty()) {

@@ -8,8 +8,6 @@
 
 #include "RecentBooksStore.h"
 #include "components/themes/BaseTheme.h"
-#include "util/AnkiStore.h"
-#include "util/WeatherStore.h"
 
 class GfxRenderer;
 
@@ -25,7 +23,7 @@ class HubHomeUi final {
     Apps = 1,
     FileTransfer = 2,
     Files = 3,
-    Anki = 4,
+    Plugins = 4,
     Settings = 5,
   };
 
@@ -41,11 +39,7 @@ class HubHomeUi final {
     int selectorIndex = 0;
     float bookProgressPercent = -1.0f;
     const char* chapterTitle = nullptr;
-    anki::Summary ankiSummary;
     uint16_t enabledAppCount = 1;
-    uint16_t openTodoCount = 0;
-    bool weatherEnabled = false;
-    weather::ResolvedWeather weather;
     uint64_t sdTotalBytes = 0;
     uint64_t sdUsedBytes = 0;
   };

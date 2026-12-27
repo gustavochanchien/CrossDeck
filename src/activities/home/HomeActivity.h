@@ -16,13 +16,9 @@ class HomeActivity final : public Activity {
   std::unique_ptr<HubHomeUi> hubHomeUi;
   int hubBookIndex = 0;
   int hubLastCol = 0;
-  anki::Summary hubAnkiSummary;
   uint16_t hubEnabledAppCount = 1;
-  uint16_t hubOpenTodoCount = 0;
-  weather::ResolvedWeather hubWeather;
   uint64_t hubSdTotalBytes = 0;
   uint64_t hubSdUsedBytes = 0;
-  bool hubWifiSyncTried = false;
   ButtonNavigator buttonNavigator;
   int selectorIndex = 0;
   bool recentsLoading = false;

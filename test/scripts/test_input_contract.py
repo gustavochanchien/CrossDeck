@@ -18,9 +18,6 @@ APPS = REPO / "src" / "apps"
 PRESS_ALLOWLIST = {
     "AppDrawerActivity.cpp": "launcher rewrite in progress",
     "AppManagerActivity.cpp": "launcher rewrite in progress",
-    "MinesweeperActivity.cpp": "hold-to-flag measures from the press",
-    "NekoLiteActivity.cpp": "streaming screens; migrate with their own device test",
-    "WasmAppActivity.cpp": "host exit gesture; WASM apps get raw key events via the ABI",
 }
 
 PRESS_CONFIRM_BACK = re.compile(r"wasPressed\(\s*(?:MappedInputManager::)?Button::(?:Confirm|Back)\s*\)")

@@ -66,7 +66,6 @@
 #include "util/BootDiag.h"
 #include "util/EfficientUi.h"
 #include <HalEpdTrace.h>
-#include "network/WeatherSync.h"
 #include "platform/UsbSerialJtagHandoff.h"
 #include "sync/SyncEngine.h"
 #include "util/AppControls.h"
@@ -952,10 +951,6 @@ void setup() {
     HalPowerManager::Lock powerLock;
     const bool isDashboard = SETTINGS.sleepScreen == CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP;
     if (isDashboard) {
-      if (SETTINGS.weatherEnabled) {
-        // Pull fresh weather & NTP before display/font setup so C3 keeps max TLS heap.
-        weather::tryDailyHomeWifiSync(false);
-      }
       trustedtime::note();
       setupDisplayAndFonts(false);
       {

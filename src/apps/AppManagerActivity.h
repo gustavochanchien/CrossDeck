@@ -21,7 +21,6 @@ class AppManagerActivity final : public Activity {
   std::vector<const AppDescriptor*> allItems;
   uint32_t seenGeneration = 0;
   int selectedIdx = 0;
-  std::string pendingDeleteId;  // 2-step confirmation for deleting a WASM app
   std::string statusBanner;
 
   void reload();

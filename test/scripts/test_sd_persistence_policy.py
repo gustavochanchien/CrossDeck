@@ -59,8 +59,8 @@ def check_no_unauthorized_flash_storage() -> None:
             if not path.is_file() or path.suffix not in SOURCE_SUFFIXES:
                 continue
             rel = path.relative_to(REPO).as_posix()
-            # Skip third-party vendored interpreter sources.
-            if rel.startswith("lib/wasm3/") or rel.startswith("lib/miniz/"):
+            # Skip third-party vendored compression sources.
+            if rel.startswith("lib/miniz/"):
                 continue
             code = strip_cpp_comments(path.read_text(encoding="utf-8", errors="ignore"))
             if rel not in ALLOWED_INTERNAL_FLASH_FILES:
@@ -79,49 +79,9 @@ def check_no_unauthorized_flash_storage() -> None:
 
 
 def check_atomic_sd_writers() -> None:
-    wasm_cpp = strip_cpp_comments((REPO / "src/apps/WasmAppActivity.cpp").read_text(encoding="utf-8"))
-    assert "Storage.replaceFile(" in wasm_cpp, "WasmAppActivity host_kv_write must atomically swap via Storage.replaceFile()"
-    assert '.bak"' in wasm_cpp, "WasmAppActivity host_kv_read must recover .bak if a write was interrupted"
-
-    app_store_cpp = strip_cpp_comments((REPO / "src/apps/AppStore.cpp").read_text(encoding="utf-8"))
-    assert "Storage.replaceFile(" in app_store_cpp, "AppStore::installWasmApp must atomically swap .wasm via Storage.replaceFile()"
-    assert '.bak"' in app_store_cpp, "AppStore::scanInstalledWasmApps must recover .bak if an update was interrupted"
-
-    anki_cpp = strip_cpp_comments((REPO / "src/util/AnkiStore.cpp").read_text(encoding="utf-8"))
-    assert "Storage.replaceFile(" in anki_cpp, "AnkiStore must atomically swap deck files via Storage.replaceFile()"
-    assert "Storage.remove(dstPath.c_str());\n  if (!Storage.rename(" not in anki_cpp, (
-        "AnkiStore must not delete an existing deck before renaming .tmp"
-    )
-    assert "Storage.remove(path.c_str());\n  if (!Storage.rename(" not in anki_cpp, (
-        "AnkiStore must not delete an existing deck before renaming .tmp"
-    )
-
-    zvm_cpp = strip_cpp_comments((REPO / "src/util/ZMachine.cpp").read_text(encoding="utf-8"))
-    assert "Storage.replaceFile(" in zvm_cpp, "ZMachine::saveSnapshot must atomically swap saves via Storage.replaceFile()"
-    assert '.bak"' in zvm_cpp, "ZMachine::restoreSnapshot must recover .bak if a save was interrupted"
-
-    neko_cpp = strip_cpp_comments((REPO / "src/apps/NekoLiteActivity.cpp").read_text(encoding="utf-8"))
-    assert "Storage.replaceFile(" in neko_cpp, "NekoLiteActivity must atomically swap library.json via Storage.replaceFile()"
-    assert '.bak"' in neko_cpp, "NekoLiteActivity must recover library.json.bak if a write was interrupted"
-
-    neko_read_cpp = strip_cpp_comments((REPO / "src/util/NekoReadStore.cpp").read_text(encoding="utf-8"))
-    assert "Storage.replaceFile(" in neko_read_cpp, "NekoReadStore must atomically swap read_state.txt via Storage.replaceFile()"
-    neko_read_h = strip_cpp_comments((REPO / "src/util/NekoReadStore.h").read_text(encoding="utf-8"))
-    assert '.bak"' in neko_read_h, "NekoReadStore must recover read_state.txt.bak if a write was interrupted"
-
-    xtc_builder_cpp = strip_cpp_comments((REPO / "src/util/MangaXtcBuilder.cpp").read_text(encoding="utf-8"))
-    assert "Storage.replaceFile(" in xtc_builder_cpp, "MangaXtcBuilder must atomically swap .xtc chapters via Storage.replaceFile()"
-
     app_controls_cpp = strip_cpp_comments((REPO / "src/util/AppControls.cpp").read_text(encoding="utf-8"))
     assert "Storage.replaceFile(" in app_controls_cpp, "AppControlsStore must atomically swap app_controls.json via Storage.replaceFile()"
     assert '.bak"' in app_controls_cpp, "AppControlsStore must recover app_controls.json.bak if a write was interrupted"
-
-    freebooks_cpp = strip_cpp_comments((REPO / "src/apps/FreeBooksActivity.cpp").read_text(encoding="utf-8"))
-    assert "Storage.replaceFile(" in freebooks_cpp, "FreeBooksActivity must atomically swap SD JSON stores via Storage.replaceFile()"
-    assert '.bak"' in freebooks_cpp, "FreeBooksActivity must recover .bak if a write was interrupted"
-
-    freebooks_client_cpp = strip_cpp_comments((REPO / "src/util/FreeBooksClient.cpp").read_text(encoding="utf-8"))
-    assert "Storage.replaceFile(" in freebooks_client_cpp, "FreeBooksClient must atomically commit verified EPUBs via Storage.replaceFile()"
 
 
 def check_docs() -> None:

@@ -31,7 +31,6 @@ def main() -> None:
         encoding="utf-8"
     )
     ivl_cpp = (REPO / "src" / "activities" / "util" / "IntervalSelectionActivity.cpp").read_text(encoding="utf-8")
-    qr_exp_cpp = (REPO / "src" / "apps" / "QrExportActivity.cpp").read_text(encoding="utf-8")
 
     # 1. Static invariants: persistence, one-time migration, settings UI, web UI, upright edge arrows.
     assert 'doc["crossdeckNavVersion"] = crossdeckNavVersion;' in settings_cpp
@@ -53,7 +52,6 @@ def main() -> None:
     assert "mappedInput.mapMenuHints(" in wifi_cpp
     assert "mappedInput.usesHorizontalSideButtonsInMenus()" in pct_cpp
     assert "mappedInput.usesHorizontalSideButtonsInMenus()" in ivl_cpp
-    assert "mappedInput.menuButton(MappedInputManager::Button::Left)" in qr_exp_cpp
 
     # Every app and activity must route side button hints through mapMenuHints/mapDirectionalMenuHints
     # rather than hardcoding "<" / ">" or "QR>".
@@ -292,7 +290,7 @@ int main() {
   APP_CONTROLS.resetAll();
   assert(AppControlsStore::scopeForActivity("KeyboardEntry") == AppControlScope::Keyboard);
   assert(AppControlsStore::scopeForActivity("Home") == AppControlScope::Home);
-  assert(AppControlsStore::scopeForActivity("NekoLite") == AppControlScope::NekoLite);
+  assert(AppControlsStore::scopeForActivity("Benchmark") == AppControlScope::GamesAndApps);
   assert(AppControlsStore::scopeForActivity("Settings") == AppControlScope::Global);
   assert(AppControlsStore::scopeForActivity("AppControls") == AppControlScope::Global);
   assert(APP_CONTROLS.customScopeCount() == 0);
@@ -379,16 +377,6 @@ int main() {
     ):
         opt_text = (REPO / opt_out_rel).read_text(encoding="utf-8")
         assert "acceptsRemoteInput() const override { return false; }" in opt_text, f"Missing BLE opt-out in {opt_out_rel}"
-
-    anki_cpp = (REPO / "src/activities/anki/AnkiActivity.cpp").read_text(encoding="utf-8")
-    for token in (
-        "switch (mappedInput.remoteButton())",
-        "case RemoteButton::Back:",
-        "case RemoteButton::Previous:",
-        "case RemoteButton::AltPrevious:",
-        "case RemoteButton::AltNext:",
-    ):
-        assert token in anki_cpp, f"Missing Anki remote control handler: {token}"
 
     home_cpp = (REPO / "src/activities/home/HomeActivity.cpp").read_text(encoding="utf-8")
     assert "mappedInput.remoteButton()" in home_cpp and "RemoteButton::Next" in home_cpp

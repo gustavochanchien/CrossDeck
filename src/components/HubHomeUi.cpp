@@ -52,15 +52,6 @@ void drawFreeInkIcon(GfxRenderer& renderer, const freeink::Icon& icon, const int
   }
 }
 
-void drawAnkiIcon(GfxRenderer& renderer, const int x, const int y, const bool fgBlack) {
-  // Stacked flashcards glyph
-  renderer.drawRoundedRect(x + 7, y + 4, 21, 16, 2, 3, fgBlack);
-  renderer.fillRoundedRect(x + 4, y + 10, 21, 17, 3, fgBlack ? Color::White : Color::Black);
-  renderer.drawRoundedRect(x + 4, y + 10, 21, 17, 2, 3, fgBlack);
-  renderer.drawLine(x + 9, y + 16, x + 20, y + 16, 2, fgBlack);
-  renderer.drawLine(x + 9, y + 21, x + 17, y + 21, 2, fgBlack);
-}
-
 void drawSettingsIcon(GfxRenderer& renderer, const int x, const int y, const bool fgBlack) {
   // Crisp mechanical sliders / settings glyph
   const Color c = fgBlack ? Color::Black : Color::White;
@@ -80,6 +71,8 @@ const freeink::Icon* iconForTileAction(const HubHomeUi::TileAction action) {
       return &icon_folder_32;
     case HubHomeUi::TileAction::FileTransfer:
       return &icon_upload_32;
+    case HubHomeUi::TileAction::Plugins:
+      return &icon_blocks_32;
     default:
       return nullptr;
   }
@@ -96,29 +89,6 @@ void formatGb(const uint64_t bytes, char* buf, const size_t len) {
     std::snprintf(buf, len, "%.0f MB", mb);
   }
 }
-
-bool formatActivityGlance(const HubHomeUi::State& state, char* buf, const size_t len) {
-  const unsigned ready = static_cast<unsigned>(state.ankiSummary.totalDue + state.ankiSummary.totalNew);
-  if (ready > 0 && state.openTodoCount > 0) {
-    std::snprintf(buf, len, tr(STR_HUB_GLANCE_CARDS_TASKS_FORMAT), ready, static_cast<unsigned>(state.openTodoCount));
-    return true;
-  }
-  if (ready > 0) {
-    std::snprintf(buf, len, tr(STR_HUB_GLANCE_ANKI_DUE_FORMAT), ready);
-    return true;
-  }
-  if (state.openTodoCount > 0) {
-    std::snprintf(buf, len, tr(STR_HUB_GLANCE_OPEN_TASKS_FORMAT), static_cast<unsigned>(state.openTodoCount));
-    return true;
-  }
-  if (state.ankiSummary.streakDays > 0) {
-    std::snprintf(buf, len, tr(STR_HUB_GLANCE_ANKI_STREAK_FORMAT),
-                  static_cast<unsigned>(state.ankiSummary.streakDays));
-    return true;
-  }
-  buf[0] = '\0';
-  return false;
-}
 }  // namespace
 
 HubHomeUi::TileAction HubHomeUi::tileActionAt(const int tileIndex) const {
@@ -132,7 +102,7 @@ HubHomeUi::TileAction HubHomeUi::tileActionAt(const int tileIndex) const {
     case 3:
       return TileAction::Files;
     case 4:
-      return TileAction::Anki;
+      return TileAction::Plugins;
     case 5:
     default:
       return TileAction::Settings;
@@ -183,81 +153,30 @@ void HubHomeUi::invalidateCoverCache() {
 }
 
 void HubHomeUi::drawGlanceStrip(const State& state) {
+  (void)state;
   efficientui::drawStaticCard(renderer, glanceRect.x, glanceRect.y, glanceRect.width, glanceRect.height, 8, 1,
                               /*fillWhite=*/true);
 
   const int textH = renderer.getLineHeight(SMALL_FONT_ID);
   const int textY = glanceRect.y + (glanceRect.height - textH) / 2;
-  const unsigned ready = static_cast<unsigned>(state.ankiSummary.totalDue + state.ankiSummary.totalNew);
 
   char leftBuf[64] = {0};
-  char rightBuf[48] = {0};
-  int leftPad = 12;
-  int leftX = glanceRect.x + leftPad;
+  const int leftPad = 12;
+  const int leftX = glanceRect.x + leftPad;
 
-  if (!state.weatherEnabled) {
-    struct tm localTm = {};
-    const bool hasDate = halClock.isAvailable() && halClock.localTime(localTm) && (localTm.tm_year + 1900) >= 2024 &&
-                         std::strftime(leftBuf, sizeof(leftBuf), "%a, %b %d", &localTm) > 0;
-    if (hasDate) {
-      formatActivityGlance(state, rightBuf, sizeof(rightBuf));
-    } else if (ready > 0 && state.openTodoCount > 0) {
-      std::snprintf(leftBuf, sizeof(leftBuf), tr(STR_HUB_GLANCE_ANKI_DUE_FORMAT), ready);
-      std::snprintf(rightBuf, sizeof(rightBuf), tr(STR_HUB_GLANCE_OPEN_TASKS_FORMAT),
-                    static_cast<unsigned>(state.openTodoCount));
-    } else if (!formatActivityGlance(state, leftBuf, sizeof(leftBuf))) {
-      std::snprintf(leftBuf, sizeof(leftBuf), "%s", tr(STR_HUB_PERSONAL_HUB));
-    }
-  } else {
-    if (!formatActivityGlance(state, rightBuf, sizeof(rightBuf))) {
-      std::snprintf(rightBuf, sizeof(rightBuf), "CrossDeck");
-    }
-
-    // Left side: weather icon + temp/condition (or connect prompt)
-    leftPad = 10;
-    leftX = glanceRect.x + leftPad;
-    const auto& w = state.weather;
-    if (w.freshness == weather::Freshness::LiveToday || w.freshness == weather::Freshness::CachedDay) {
-      const int iconS = 20;
-      weather::drawIcon(renderer, leftX, glanceRect.y + (glanceRect.height - iconS) / 2, iconS, w.code, false);
-      leftX += iconS + 6;
-      const char unitCh = w.useCelsius ? 'C' : 'F';
-      if (w.freshness == weather::Freshness::LiveToday) {
-        if (w.aqi >= 0 && w.uvMax >= 0) {
-          std::snprintf(leftBuf, sizeof(leftBuf), "%d°%c %s  AQI:%d UV:%d", static_cast<int>(w.displayTemp), unitCh,
-                        weather::shortCodeLabel(w.code), static_cast<int>(w.aqi), static_cast<int>(w.uvMax));
-        } else if (w.aqi >= 0) {
-          std::snprintf(leftBuf, sizeof(leftBuf), "%d°%c %s  AQI:%d", static_cast<int>(w.displayTemp), unitCh,
-                        weather::shortCodeLabel(w.code), static_cast<int>(w.aqi));
-        } else if (w.uvMax >= 0) {
-          std::snprintf(leftBuf, sizeof(leftBuf), "%d°%c %s  H:%d L:%d UV:%d", static_cast<int>(w.displayTemp), unitCh,
-                        weather::shortCodeLabel(w.code), static_cast<int>(w.tempHi), static_cast<int>(w.tempLo),
-                        static_cast<int>(w.uvMax));
-        } else {
-          std::snprintf(leftBuf, sizeof(leftBuf), "%d°%c %s  H:%d L:%d", static_cast<int>(w.displayTemp), unitCh,
-                        weather::codeLabel(w.code), static_cast<int>(w.tempHi), static_cast<int>(w.tempLo));
-        }
-      } else {
-        std::snprintf(leftBuf, sizeof(leftBuf), "%d/%d°%c %s (%ud)", static_cast<int>(w.tempHi),
-                      static_cast<int>(w.tempLo), unitCh, weather::codeLabel(w.code),
-                      static_cast<unsigned>(w.cacheAgeDays));
-      }
-    } else if (w.freshness == weather::Freshness::Expired) {
-      std::snprintf(leftBuf, sizeof(leftBuf), "Weather expired - Sync App/Wi-Fi");
-    } else {
-      std::snprintf(leftBuf, sizeof(leftBuf), "Weather: Connect App or Wi-Fi");
-    }
+  struct tm localTm = {};
+  const bool hasDate = halClock.isAvailable() && halClock.localTime(localTm) && (localTm.tm_year + 1900) >= 2024 &&
+                       std::strftime(leftBuf, sizeof(leftBuf), "%a, %b %d", &localTm) > 0;
+  if (!hasDate) {
+    std::snprintf(leftBuf, sizeof(leftBuf), "%s", tr(STR_HUB_PERSONAL_HUB));
   }
 
-  int rightW = 0;
-  if (rightBuf[0] != '\0') {
-    rightW = renderer.getTextWidth(SMALL_FONT_ID, rightBuf);
-    renderer.drawText(SMALL_FONT_ID, glanceRect.x + glanceRect.width - 12 - rightW, textY, rightBuf, true);
-  }
+  const char* rightBuf = "CrossDeck";
+  const int rightW = renderer.getTextWidth(SMALL_FONT_ID, rightBuf);
+  renderer.drawText(SMALL_FONT_ID, glanceRect.x + glanceRect.width - 12 - rightW, textY, rightBuf, true);
 
-  const int maxLeftW = std::max(60, glanceRect.width - rightW - (rightW > 0 ? 34 : 24));
-  const int availLeftW = std::max(40, maxLeftW - (leftX - glanceRect.x - leftPad));
-  const std::string clippedLeft = renderer.truncatedText(SMALL_FONT_ID, leftBuf, availLeftW);
+  const int maxLeftW = std::max(60, glanceRect.width - rightW - 34);
+  const std::string clippedLeft = renderer.truncatedText(SMALL_FONT_ID, leftBuf, maxLeftW);
   renderer.drawText(SMALL_FONT_ID, leftX, textY, clippedLeft.c_str(), true);
 }
 
@@ -449,7 +368,7 @@ void HubHomeUi::drawHeroCard(const State& state, const bool selected) {
       renderer.drawText(SMALL_FONT_ID, textX + barW + 8, barY - (smallLineH - barH) / 2, pctBuf, true);
     }
   } else {
-    const char* hint = state.weatherEnabled ? tr(STR_HUB_EMPTY_HINT_WEATHER) : tr(STR_HUB_EMPTY_HINT);
+    const char* hint = tr(STR_HUB_EMPTY_HINT);
     const auto hintLines = renderer.wrappedText(UI_10_FONT_ID, hint, textW, 3);
     for (const auto& line : hintLines) {
       if (curY + authorLineH > innerY + innerH) break;
@@ -476,8 +395,6 @@ void HubHomeUi::drawTile(const int tileIndex, const TileSpec& spec, const bool s
   const int iconX = r.x + (r.width - iconSize) / 2;
   if (spec.action == TileAction::Apps) {
     drawAppsGlyph(renderer, iconX, curY, fgBlack);
-  } else if (spec.action == TileAction::Anki) {
-    drawAnkiIcon(renderer, iconX, curY, fgBlack);
   } else if (spec.action == TileAction::Settings) {
     drawSettingsIcon(renderer, iconX, curY, fgBlack);
   } else if (const freeink::Icon* icon = iconForTileAction(spec.action)) {
@@ -510,7 +427,7 @@ void HubHomeUi::render(const State& state) {
   if (state.enabledAppCount > 1) {
     std::snprintf(appsSub, sizeof(appsSub), "%u apps", static_cast<unsigned>(state.enabledAppCount));
   } else {
-    std::snprintf(appsSub, sizeof(appsSub), "WASM & Games");
+    std::snprintf(appsSub, sizeof(appsSub), "Apps & Tools");
   }
 
   char filesSub[32];
@@ -526,23 +443,12 @@ void HubHomeUi::render(const State& state) {
     std::snprintf(filesSub, sizeof(filesSub), "SD Card");
   }
 
-  char ankiSub[32];
-  const unsigned ready = static_cast<unsigned>(state.ankiSummary.totalDue + state.ankiSummary.totalNew);
-  if (state.ankiSummary.deckCount == 0) {
-    std::snprintf(ankiSub, sizeof(ankiSub), "Flashcards");
-  } else if (ready > 0) {
-    std::snprintf(ankiSub, sizeof(ankiSub), "%u due", ready);
-  } else {
-    std::snprintf(ankiSub, sizeof(ankiSub), "%u/%u done", static_cast<unsigned>(state.ankiSummary.doneToday),
-                  static_cast<unsigned>(state.ankiSummary.dailyGoal));
-  }
-
   const std::array<TileSpec, TILE_COUNT> tiles = {{
       {tr(STR_LIBRARY), "Books", TileAction::Library},
       {tr(STR_APPS), appsSub, TileAction::Apps},
       {tr(STR_FILE_TRANSFER), "Wi-Fi & Hotspot", TileAction::FileTransfer},
       {tr(STR_BROWSE_FILES), filesSub, TileAction::Files},
-      {tr(STR_ANKI), ankiSub, TileAction::Anki},
+      {tr(STR_PLUGINS), "Plugin Hub", TileAction::Plugins},
       {tr(STR_SETTINGS_TITLE), "Device", TileAction::Settings},
   }};
 
