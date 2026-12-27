@@ -1,7 +1,5 @@
 #include "PluginCatalogActivity.h"
 
-#include "util/CompactSort.h"
-
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <FreeInkUIIcon.h>
@@ -17,6 +15,7 @@
 #include <SecureHttpClient.h>
 #include <WiFi.h>
 #include <XmlListParser.h>
+#include <base64.h>
 #include <strings.h>
 
 #include <algorithm>
@@ -38,7 +37,10 @@
 #include "network/HttpDownloader.h"
 #include "network/ProtectedPaths.h"
 #include "util/BookCacheUtils.h"
+#include "util/CompactSort.h"
 #include "util/FirmwareIdentity.h"
+#include "util/HoldGestures.h"
+#include "util/HtmlLinkScanner.h"
 #include "util/PluginEvents.h"
 #include "util/PluginHttp.h"
 #include "util/PluginLocations.h"
@@ -46,7 +48,6 @@
 #include "util/QrUtils.h"
 #include "util/StringUtils.h"
 #include "util/UrlUtils.h"
-#include "util/HoldGestures.h"
 
 namespace fui = freeink::ui;
 
@@ -96,6 +97,12 @@ std::string md5Hex(const std::string& text) {
 // Returns `override` unless it's empty, in which case `fallback` applies.
 const std::string& pick(const std::string& override, const std::string& fallback) {
   return override.empty() ? fallback : override;
+}
+
+// Treat an unresolved "{cfg.KEY}" credential template as unset so manifests can
+// declare optional config credentials without sending literal placeholder text.
+std::string resolvedCredential(const std::string& value) {
+  return value.rfind("{cfg.", 0) == 0 && !value.empty() && value.back() == '}' ? std::string{} : value;
 }
 
 std::string_view trimCsvToken(std::string_view token) {
@@ -292,8 +299,7 @@ bool catalogItemHasUpdate(const std::string& id, const std::string& version) {
   filter["version"] = true;
   JsonDocument doc;
   std::string installed;
-  if (PersistableStoreBase::parseJsonFiltered(doc, raw.c_str(), raw.size(), filter))
-    installed = doc["version"] | "";
+  if (PersistableStoreBase::parseJsonFiltered(doc, raw.c_str(), raw.size(), filter)) installed = doc["version"] | "";
   return PluginLocations::isNewerVersion(version, installed);
 }
 }  // namespace
@@ -344,8 +350,10 @@ bool PluginCatalogActivity::loadManifest() {
   JsonVariantConst browse = doc["browse"];
   manifest.browseFormat = browse["format"] | "json";
   pluginhttp::readRequest(browse, "GET", manifest.browseReq);
+  manifest.browseUser = browse["username"] | "";
+  manifest.browsePass = browse["password"] | "";
   manifest.itemsPath = browse["items"] | "";
-  manifest.titlePath = browse["fields"]["title"] | (manifest.isXmlList() ? "" : "title");
+  manifest.titlePath = browse["fields"]["title"] | (manifest.isFolderList() ? "" : "title");
   manifest.authorPath = browse["fields"]["author"] | "";
   manifest.idPath = browse["fields"]["id"] | "";
   manifest.urlPath = browse["fields"]["url"] | "";
@@ -403,7 +411,7 @@ bool PluginCatalogActivity::loadManifest() {
   manifest.searchBody = browse["search"]["body"] | "";
   manifest.xmlItem = browse["item"] | "";
   manifest.xmlContainer = browse["container_element"] | "";
-  manifest.xmlSkipSelf = browse["skip_self"] | false;
+  manifest.xmlSkipSelf = browse["skip_self"] | manifest.isHtmlList();
   manifest.xmlResolveUrls = browse["resolve_urls"] | false;
   manifest.xmlExtensions.reserve(browse["extensions"].size());
   for (JsonVariantConst ext : browse["extensions"].as<JsonArrayConst>()) {
@@ -420,13 +428,13 @@ bool PluginCatalogActivity::loadManifest() {
     LOG_ERR("PCAT", "dest_dir outside plugin space: %s", manifest.destDir.c_str());
     return false;
   }
-  manifest.filenameTpl = dl["filename"] | "{title}.epub";
+  manifest.filenameTpl = dl["filename"] | (manifest.isHtmlList() ? "" : "{title}.epub");
   // Multi-file bundle install (generic): base URL + a files array per item.
   manifest.bundleBasePath = dl["bundle"]["base"] | "";
   manifest.bundleFilesPath = dl["bundle"]["files"] | "";
   manifest.bundleSubdir = dl["bundle"]["subdir"] | "{id}";
-  // XML-list items already carry the file URL; default the template to it.
-  if (manifest.isXmlList() && manifest.downloadReq.url.empty()) manifest.downloadReq.url = "{url}";
+  // Folder-list items (XML/HTML) already carry the file URL; default the template to it.
+  if (manifest.isFolderList() && manifest.downloadReq.url.empty()) manifest.downloadReq.url = "{url}";
   manifest.sidecarPath = dl["sidecar"]["path"] | "";
   manifest.sidecarBody = dl["sidecar"]["body"] | "";
 
@@ -734,6 +742,8 @@ void PluginCatalogActivity::resetBrowse() {
   currentList = -1;
   searchActive = false;
   searchQuery.clear();
+  browseHistory.clear();
+  browseCurrentUrl.clear();
   releaseRows();
   nav.reset();
 }
@@ -744,6 +754,8 @@ void PluginCatalogActivity::openList(const int index) {
   const auto& list = manifest.browseLists[index];
   const std::string marker = noticeMarkerPath(manifestPath, list.noticeId);
   if (!list.hasNotice() || (!marker.empty() && Storage.exists(marker.c_str()))) {
+    browseHistory.clear();
+    browseCurrentUrl.clear();
     currentList = index;
     startBrowse();
     return;
@@ -770,6 +782,8 @@ void PluginCatalogActivity::openList(const int index) {
           !Storage.writeFile(marker.c_str(), String("1")))
         LOG_ERR("PCAT", "Failed to persist browse-list notice: %s", marker.c_str());
     }
+    browseHistory.clear();
+    browseCurrentUrl.clear();
     currentList = index;
     startBrowse();
   });
@@ -846,6 +860,8 @@ void PluginCatalogActivity::performSearch(const std::string& query) {
   searchQuery = query;
   searchActive = true;
   currentList = -1;  // search spans the whole catalog, not a single list
+  browseHistory.clear();
+  browseCurrentUrl.clear();
   releaseRows();
   nav.reset();
   beginLoading();
@@ -879,14 +895,62 @@ bool PluginCatalogActivity::fetchBrowseResponse() {
       return false;
     }
     if (browseCurrentUrl.empty()) browseCurrentUrl = substituted(manifest.browseReq.url, nullptr);
+  } else if (manifest.isHtmlList()) {
+    if (browseCurrentUrl.empty()) browseCurrentUrl = substituted(activeBrowseUrl(), nullptr);
   }
+  const auto buildHeaders = [&] {
+    pluginhttp::Headers headers = substitutedHeaders(manifest.browseReq.headers, nullptr);
+    const std::string user = resolvedCredential(substituted(manifest.browseUser, nullptr));
+    if (!user.empty()) {
+      const bool hasAuth = std::any_of(headers.begin(), headers.end(),
+                                       [](const auto& h) { return strcasecmp(h.first.c_str(), "Authorization") == 0; });
+      if (!hasAuth) {
+        const std::string pass = resolvedCredential(substituted(manifest.browsePass, nullptr));
+        headers.emplace_back("Authorization",
+                             std::string("Basic ") + base64::encode((user + ":" + pass).c_str()).c_str());
+      }
+    }
+    return headers;
+  };
   const auto run = [&] {
-    const pluginhttp::RequestSpec req = {
-        substituted(manifest.isXmlList() ? browseCurrentUrl : activeBrowseUrl(), nullptr), manifest.browseReq.method,
-        substituted(manifest.isXmlList() ? manifest.browseReq.body : activeBrowseBody(), nullptr),
-        substitutedHeaders(manifest.browseReq.headers, nullptr)};
-    return pluginhttp::requestToFile(session.get(), req.url, req.method, req.body, req.headers, BROWSE_TMP_PATH,
-                                     MAX_BROWSE_RESPONSE);
+    pluginhttp::Headers headers = buildHeaders();
+    const std::string body = substituted(manifest.isXmlList() ? manifest.browseReq.body : activeBrowseBody(), nullptr);
+    if (!manifest.isHtmlList()) {
+      const std::string url = manifest.isXmlList() ? browseCurrentUrl : substituted(activeBrowseUrl(), nullptr);
+      return pluginhttp::requestToFile(session.get(), url, manifest.browseReq.method, body, headers, BROWSE_TMP_PATH,
+                                       MAX_BROWSE_RESPONSE);
+    }
+    // HTML link pages commonly redirect "/dir" -> "/dir/"; follow up to 5 hops
+    // while updating browseCurrentUrl so relative <a href> links resolve cleanly.
+    std::string method = manifest.browseReq.method;
+    std::string reqBody = body;
+    for (int hop = 0; hop <= 5; ++hop) {
+      const int status = pluginhttp::requestToFile(session.get(), browseCurrentUrl, method, reqBody, headers,
+                                                   BROWSE_TMP_PATH, MAX_BROWSE_RESPONSE);
+      if (!session || hop == 5 || (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)) {
+        return status;
+      }
+      const std::string loc = session->getHeader("location");
+      const std::string next = loc.empty() ? std::string{} : html_links::resolveUrl(browseCurrentUrl, loc);
+      std::string_view curScheme, curOrigin, curPath, curQuery;
+      std::string_view nxtScheme, nxtOrigin, nxtPath, nxtQuery;
+      if (next.empty() || !html_links::splitAbsoluteUrl(browseCurrentUrl, curScheme, curOrigin, curPath, curQuery) ||
+          !html_links::splitAbsoluteUrl(next, nxtScheme, nxtOrigin, nxtPath, nxtQuery)) {
+        return status;
+      }
+      // Refuse silent https -> http downgrade.
+      if (html_links::detail::equalsIgnoreCase(curScheme, "https") &&
+          html_links::detail::equalsIgnoreCase(nxtScheme, "http")) {
+        return status;
+      }
+      if (!html_links::detail::equalsIgnoreCase(curOrigin, nxtOrigin)) headers.clear();
+      browseCurrentUrl = next;
+      if ((status == 301 || status == 302 || status == 303) && method != "GET" && method != "HEAD") {
+        method = "GET";
+        reqBody.clear();
+      }
+    }
+    return -1;
   };
   int status = run();
   // Rebuild templates with the refreshed token; retry only once.
@@ -944,12 +1008,48 @@ bool PluginCatalogActivity::parseXmlList() {
   return true;
 }
 
+bool PluginCatalogActivity::parseHtmlList() {
+  releaseRows();
+  items.clear();
+  auto append = [&](html_links::Link& link) {
+    Item item;
+    item.isDir = link.isFolder;
+    item.url = std::move(link.url);
+    item.title = std::move(link.label);
+    item.status = std::move(link.ext);
+    if (items.size() == items.capacity()) {
+      items.reserve(
+          std::min(html_links::HtmlLinkScanner::MAX_ITEMS, std::max<size_t>(manifest.pageSize, items.capacity() * 2)));
+    }
+    items.push_back(std::move(item));
+  };
+  html_links::Options opts;
+  opts.baseUrl = browseCurrentUrl;
+  opts.skipSelf = manifest.xmlSkipSelf;
+  opts.extensions = manifest.xmlExtensions;
+  auto scanner = makeUniqueNoThrow<html_links::HtmlLinkScanner>(
+      std::move(opts), [](void* context, html_links::Link& link) { (*static_cast<decltype(append)*>(context))(link); },
+      &append);
+  if (!streamBrowseFile(scanner.get())) {
+    fail(StrId::STR_PARSE_FEED_FAILED);
+    return false;
+  }
+
+  // Folders first, then files, each alphabetical — matches how file managers list.
+  compact::sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+    if (a.isDir != b.isDir) return a.isDir;
+    return strcasecmp(a.title.c_str(), b.title.c_str()) < 0;
+  });
+  hasMore = false;
+  return true;
+}
+
 bool PluginCatalogActivity::prevRowVisible() const {
-  return state == State::BROWSING && !manifest.isXmlList() && page > 1;
+  return state == State::BROWSING && !manifest.isFolderList() && page > 1;
 }
 
 bool PluginCatalogActivity::nextRowVisible() const {
-  return state == State::BROWSING && !manifest.isXmlList() && hasMore;
+  return state == State::BROWSING && !manifest.isFolderList() && hasMore;
 }
 
 int PluginCatalogActivity::rowCount() const {
@@ -978,7 +1078,7 @@ plugincatalogpaging::Paging PluginCatalogActivity::browsePaging() const {
 }
 
 void PluginCatalogActivity::fetchPage(const int newPage) {
-  if (!manifest.isXmlList()) page = newPage;
+  if (!manifest.isFolderList()) page = newPage;
   if (!fetchBrowseResponse() || !parseBrowseResponse()) return;
   nav.reset();
   state = State::BROWSING;
@@ -1100,6 +1200,7 @@ bool PluginCatalogActivity::parseUpdateFirstBrowseResponse(const size_t pageOffs
 
 bool PluginCatalogActivity::parseBrowseResponse() {
   if (manifest.isXmlList()) return parseXmlList();
+  if (manifest.isHtmlList()) return parseHtmlList();
   if (manifest.tracksInstalls() && browsePaging() == plugincatalogpaging::Paging::Static) {
     const size_t offset = static_cast<size_t>(std::max(0, page - 1)) * manifest.pageSize;
     return parseUpdateFirstBrowseResponse(offset);
@@ -1317,7 +1418,7 @@ void PluginCatalogActivity::downloadItem(const int itemIndex) {
       if (matchCount > 1) break;
     }
     if (matchCount == 1)
-      nav.requestSelection(static_cast<int>(matchIndex) + (!manifest.isXmlList() && page > 1 ? 1 : 0));
+      nav.requestSelection(static_cast<int>(matchIndex) + (!manifest.isFolderList() && page > 1 ? 1 : 0));
   }
   session = makeUniqueNoThrow<freeink::SecureHttpClient>();
   if (!session) LOG_ERR("PCAT", "OOM: browse client; using per-request connections");
@@ -1462,8 +1563,13 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBook(const Item& it
 
   // Sanitize after substitution so the byte limit applies to the complete
   // filename and does not remove an extension already present in {title}.
-  const std::string filename =
-      StringUtils::sanitizeFilenamePreservingExtension(substituted(manifest.filenameTpl, &item));
+  // In HTML link mode, when filename is omitted or "{title}", infer cleanly
+  // from the URL basename / link label while preserving the file extension.
+  const std::string rawFilename =
+      (manifest.isHtmlList() && (manifest.filenameTpl.empty() || manifest.filenameTpl == "{title}"))
+          ? html_links::inferFilename(fileUrl, item.title, manifest.filenameTpl == "{title}")
+          : substituted(manifest.filenameTpl, &item);
+  const std::string filename = StringUtils::sanitizeFilenamePreservingExtension(rawFilename);
   if (filename.empty() || filename.find("..") != std::string::npos || filename.find('/') != std::string::npos) {
     LOG_ERR("PCAT", "unsafe filename rejected: %s", filename.c_str());
     return HttpDownloader::FILE_ERROR;
@@ -1482,8 +1588,8 @@ HttpDownloader::DownloadError PluginCatalogActivity::downloadBook(const Item& it
     const std::vector<HttpDownloader::Header> fileHeaders =
         sendDownloadHeaders ? substitutedHeaders(manifest.downloadReq.headers, &item)
                             : std::vector<HttpDownloader::Header>{};
-    return downloadFile(pluginhttp::escapeUrl(fileUrl), dest, substituted(manifest.dlUser, &item),
-                        substituted(manifest.dlPass, &item), fileHeaders);
+    return downloadFile(pluginhttp::escapeUrl(fileUrl), dest, resolvedCredential(substituted(manifest.dlUser, &item)),
+                        resolvedCredential(substituted(manifest.dlPass, &item)), fileHeaders);
   };
   session.reset();  // free browse TLS before the large file GET
   auto result = fetchFile();
@@ -1627,17 +1733,20 @@ void PluginCatalogActivity::onBackButton() {
     // Leave the results and return to the pre-search view (picker or page 1).
     searchActive = false;
     searchQuery.clear();
+    browseHistory.clear();
+    browseCurrentUrl.clear();
     if (manifest.browseLists.size() == 1) currentList = 0;  // its notice was already accepted
     startBrowse();
     return;
   }
-  if (manifest.isXmlList() && !browseHistory.empty()) {
+  if (manifest.isFolderList() && !browseHistory.empty()) {
     browseCurrentUrl = browseHistory.back();
     browseHistory.pop_back();
     beginLoading();
     fetchPage(page);
   } else if (state == State::BROWSING && currentList >= 0 && manifest.browseLists.size() > 1) {
     // Browsing a picked list: Back returns to the list picker, not out.
+    browseCurrentUrl.clear();
     currentList = -1;
     startBrowse();
   } else {
@@ -1725,14 +1834,14 @@ void PluginCatalogActivity::activateIndex(const int index) {
 void PluginCatalogActivity::activateItem(const int itemIndex) {
   if (itemIndex < 0 || itemIndex >= static_cast<int>(items.size())) return;
   const Item& item = items[itemIndex];
-  if (manifest.isXmlList() && item.isDir) {
+  if (manifest.isFolderList() && item.isDir) {
     browseHistory.push_back(browseCurrentUrl);
     browseCurrentUrl = item.url;
     beginLoading();
     fetchPage(page);
     return;
   }
-  if (!manifest.isXmlList() && manifest.hasItemDetails()) {
+  if (!manifest.isFolderList() && manifest.hasItemDetails()) {
     showItemDetails(itemIndex);
     return;
   }
@@ -1862,8 +1971,8 @@ void PluginCatalogActivity::drawFooter() {
         confirmLabel = count > 0 ? tr(STR_OPEN) : "";
       } else {
         const bool onItem = itemSel >= 0 && itemSel < static_cast<int>(items.size());
-        const bool onDir = manifest.isXmlList() && onItem && items[itemSel].isDir;
-        const bool onDetails = !manifest.isXmlList() && onItem && manifest.hasItemDetails();
+        const bool onDir = manifest.isFolderList() && onItem && items[itemSel].isDir;
+        const bool onDetails = !manifest.isFolderList() && onItem && manifest.hasItemDetails();
         confirmLabel = count == 0 ? "" : (onDir ? tr(STR_OPEN) : (onDetails ? tr(STR_DETAILS) : tr(STR_FETCH)));
       }
       // On the top row of a searchable catalog the previous-nav slot becomes
@@ -1982,7 +2091,7 @@ void PluginCatalogActivity::buildBrowsingScreen(UiScreen& screen) {
     // Mark the subtitle style caller-owned before resolving the theme.
     props.subtitleText = screen.theme().smallText;
     props.subtitleText.maxLines = 2;
-  } else if (state == State::BROWSING && !manifest.isXmlList()) {
+  } else if (state == State::BROWSING && !manifest.isFolderList()) {
     // Catalog descriptions get enough room to be useful without replacing
     // the explicit Details page.
     props.subtitleText = screen.theme().smallText;

@@ -198,6 +198,7 @@ Stock CrossPoint currently advertises these catalog capabilities:
 | `catalog.list_index_mapping` | `browse.lists_url` can be fetched with `lists_headers` and read with `lists_items`/`lists_fields`, and lists can carry an `id` that fills `{list_id}` and `{list_id_enc}`. | A catalog can build its lists from a service's own folder or tag API, with the token in a header, without a separate server to reshape the answer. |
 | `catalog.list_requirements` | Static and fetched browse lists can declare an optional `requires` array of firmware capabilities; fetched lists can map its path via `lists_fields.requires`. | List discovery hides sections that require unsupported firmware behavior, without tying the index format to any specific plugin or firmware. |
 | `catalog.server_paths` | A JSON catalog accepts server paths (`/path`) where a response supplies a URL: the `download.url_path` answer, a fetched list `url`, and an item `details_url`. Each path is joined to the origin (scheme, host, and port) of the request that returned it. A `url_path` answer that is a server path is fetched with the download headers. | A catalog whose API answers with paths on its own server, rather than full URLs, works without a proxy that rewrites them. |
+| `catalog.html_links` | `browse.format` supports `"html"`, streaming plain HTML pages and directory listings (Apache, Nginx, Caddy, `python3 -m http.server`) in 2 KB chunks to extract navigable folder/page links and downloadable book links. | Any plain HTML directory or link page works directly as an on-device book browser and downloader with optional `config.file`, HTTP Basic auth, and `browse.lists` bookmarks. |
 
 Capability names describe firmware behavior available to the entire plugin system.
 They must not encode Plugin Hub policy or ownership, and another plugin may use the
@@ -239,7 +240,7 @@ All other printable ASCII characters are kept, including `&`, `?`, `#`, `/`,
 `+`, `=` and `%`, so use the `_enc` forms for values inside a query string or
 a single path segment.
 
-Two browse formats:
+Three browse formats:
 - **`"json"`** (default) — a paged JSON list, using `items`/`fields` below.
 - **`"xml"`** — walks a repeating XML element with optional folder navigation
   (Confirm opens a folder, Back goes up). No paging; the JSON `items`/
@@ -247,6 +248,17 @@ Two browse formats:
   `PROPFIND` multistatus, an OPDS/Atom feed, or any XML list is all manifest
   config. XML field selectors are `"elem"` (child element text), `"elem@attr"`
   (child element attribute), or `"@attr"` (attribute on the item element).
+- **`"html"`** (capability `catalog.html_links`) — streams an HTML page or
+  directory listing in 2 KB chunks, extracting `<a href="...">` links (capped
+  at 200 entries per page). Links whose path matches `extensions` (default
+  `[".epub", ".xtc", ".xtch", ".txt", ".md"]`) download directly to `dest_dir`
+  (inferring the filename from the URL basename or `{title}` when `filename` is
+  omitted or `"{title}"`); links ending in `/`, `.html`/`.htm`, or with no
+  non-HTML asset extension navigate like folders on the Back-stack. Supports
+  `config.file` (`{cfg.url}`, `{cfg.user}`, `{cfg.pass}`), optional `browse.username`/
+  `browse.password` HTTP Basic auth, `skip_self` (defaults to `true`), and
+  `browse.lists` for multiple bookmarked servers/URLs. See
+  `examples/plugins/html-book-browser/` for a ready-to-use plugin.
 
 For JSON catalogs, `browse.compatibility` maps optional catalog-entry fields to firmware checks. If a catalog entry omits compatibility metadata, it is accepted and displayed normally. When an entry declares restrictions, `firmware_family` is a comma-separated allow-list, `plugin_api_min` requires the device API to be at least that value, and every comma-separated `requires` capability must be advertised by the firmware. Any mismatch silently omits that entry.
 
@@ -268,7 +280,7 @@ JSON catalogs may also map `description`, `detail_author`, and `repository` for 
   },
 
   "browse": {                               // required
-    "format": "json",                       // or "xml"
+    "format": "json",                       // "json", "xml", or "html"
     "url": "https://.../search",             // required only for an openable catalog
     "method": "POST",                       // default GET
     "headers": { "Authorization": "Bearer {token}" },

@@ -1,0 +1,21 @@
+{
+  "title": "HTML Book Browser",
+  "description": "Browse & download EPUBs from any HTML link server",
+  "config": {
+    "file": "config.json"
+  },
+  "browse": {
+    "format": "html",
+    "url": "{cfg.url}",
+    "username": "{cfg.user}",
+    "password": "{cfg.pass}",
+    "skip_self": true,
+    "extensions": [".epub", ".xtc", ".xtch", ".txt", ".md"]
+  },
+  "download": {
+    "url": "{url}",
+    "username": "{cfg.user}",
+    "password": "{cfg.pass}",
+    "dest_dir": "/Books"
+  }
+}

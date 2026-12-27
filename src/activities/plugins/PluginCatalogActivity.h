@@ -56,6 +56,8 @@ class PluginCatalogActivity final : public CatalogActivity {
     std::string browseFormat;
     // Browse request: templates may use {token}, {cfg.KEY}, {page}, {offset}, {limit}.
     pluginhttp::RequestSpec browseReq;
+    // Optional HTTP Basic credentials for browse GET/PROPFIND; templates.
+    std::string browseUser, browsePass;
     std::string itemsPath;  // JSON: dotted path to the item array; "" = response root
     // JSON field paths (dotted); XML field selectors ("elem", "elem@attr", "@attr").
     std::string titlePath, authorPath, idPath, urlPath;
@@ -102,6 +104,8 @@ class PluginCatalogActivity final : public CatalogActivity {
     std::vector<std::string> xmlExtensions;  // allowed file extensions ("" = all)
 
     bool isXmlList() const { return browseFormat == "xml"; }
+    bool isHtmlList() const { return browseFormat == "html"; }
+    bool isFolderList() const { return isXmlList() || isHtmlList(); }
     // Empty dlUrlPath means a direct URL; otherwise resolve it through an API hop.
     pluginhttp::RequestSpec downloadReq;
     std::string dlUrlPath;
@@ -232,6 +236,7 @@ class PluginCatalogActivity final : public CatalogActivity {
   // Read installed versions once per page, outside the render path.
   void computeInstallStatus();
   bool parseXmlList();
+  bool parseHtmlList();
   bool parseUpdateFirstBrowseResponse(size_t pageOffset);
   bool parseBrowseResponse();
   void activateItem(int itemIndex);  // XML list: navigate into a folder, else show details/download
