@@ -40,6 +40,8 @@ class CatalogActivity : public UiListActivity {
   // Error status the server sent to the last downloadFile() GET; 0 when it
   // sent none (success, no answer, or a local failure). Read it right after the call.
   int lastDownloadStatus = 0;
+  // Short human-readable diagnostic from the last downloadFile() failure.
+  std::string lastDownloadErrorDetail;
 
   virtual void startBrowse() = 0;
   virtual void retryBrowse() { startBrowse(); }

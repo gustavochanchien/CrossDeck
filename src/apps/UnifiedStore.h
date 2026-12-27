@@ -59,6 +59,11 @@ std::vector<std::string> resolvePackageFiles(const StorePackage& pkg);
 bool parsePluginHubCatalogJson(const char* json, size_t len, std::vector<StorePackage>& out,
                                size_t maxEntries = MAX_PLUGIN_HUB_ENTRIES);
 
+// Streaming parser reading directly from an SD file with a 256 B buffer (no full-file
+// RAM buffer, safe on ESP32-C3 even while Wi-Fi is active).
+bool parsePluginHubCatalogFile(const char* path, std::vector<StorePackage>& out, std::string* errOut = nullptr,
+                               size_t maxEntries = MAX_PLUGIN_HUB_ENTRIES);
+
 // SD-card cache helpers for the CrossPoint Plugin Hub catalog.
 bool hasCachedPluginHubCatalog();
 bool loadCachedPluginHubCatalog(std::vector<StorePackage>& out);

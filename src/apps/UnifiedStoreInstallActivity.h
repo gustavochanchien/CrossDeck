@@ -33,6 +33,9 @@ class UnifiedStoreInstallActivity final : public CatalogActivity {
   Mode mode = Mode::SyncPluginHubCatalog;
   StorePackage package;
   std::string doneTitle;
+  std::string lastErrorReason;
+  std::string wifiDiagLine;
+  std::string heapDiagLine;
 
   int listCount() const override { return 0; }
   bool hasSearch() const override { return false; }

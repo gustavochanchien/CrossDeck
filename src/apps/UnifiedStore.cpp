@@ -167,6 +167,126 @@ void populateEntryFilter(JsonObject entryFilter) {
   entryFilter["compatibility"]["requires"] = true;
 }
 
+bool extractPluginHubPackages(const JsonDocument& doc, std::vector<StorePackage>& out, const size_t maxEntries,
+                              std::string* errOut) {
+  JsonArrayConst arr;
+  if (doc.is<JsonArrayConst>()) {
+    arr = doc.as<JsonArrayConst>();
+  } else if (doc["plugins"].is<JsonArrayConst>()) {
+    arr = doc["plugins"].as<JsonArrayConst>();
+  } else if (doc["items"].is<JsonArrayConst>()) {
+    arr = doc["items"].as<JsonArrayConst>();
+  } else {
+    if (errOut) *errOut = "Missing plugins array";
+    return false;
+  }
+
+  out.reserve(std::min<size_t>(arr.size(), maxEntries));
+  for (JsonVariantConst item : arr) {
+    if (out.size() >= maxEntries) break;
+    if (!item.is<JsonObjectConst>()) continue;
+
+    const char* rawName = item["name"].as<const char*>();
+    if (!rawName || !rawName[0]) rawName = item["id"].as<const char*>();
+    if (!rawName || !rawName[0]) continue;
+
+    const std::string id(rawName);
+    if (asciiEqualsIgnoreCase(id, "pluginhub")) continue;
+    if (!isSafeCatalogId(id)) continue;
+
+    // Compatibility check: malformed or unsupported requirements exclude the entry.
+    JsonVariantConst compat = item["compatibility"];
+    if (!compat.isUnbound() && !compat.isNull()) {
+      if (!compat.is<JsonObjectConst>()) continue;
+      const std::string family = variantToCsv(compat["firmware_family"]);
+      const std::string apiMin = variantToApiMin(compat["plugin_api_min"]);
+      const std::string reqs = variantToCsv(compat["requires"]);
+      if (!isPluginHubEntryCompatible(family, apiMin, reqs)) continue;
+    }
+
+    const char* rawBase = item["base"].as<const char*>();
+    if (!rawBase || !rawBase[0]) continue;
+    std::string baseUrl(rawBase);
+    if (!isSafeCatalogBaseUrl(baseUrl)) continue;
+    if (baseUrl.back() != '/') baseUrl.push_back('/');
+
+    JsonArrayConst filesArr = item["files"].as<JsonArrayConst>();
+    if (filesArr.isNull() || filesArr.size() == 0 || filesArr.size() > MAX_FILES_PER_PACKAGE) continue;
+
+    std::vector<std::string> files;
+    files.reserve(filesArr.size());
+    bool allFilesSafe = true;
+    for (JsonVariantConst fv : filesArr) {
+      const char* f = fv.as<const char*>();
+      if (!f || !isSafeCatalogRelPath(f)) {
+        allFilesSafe = false;
+        break;
+      }
+      files.emplace_back(f);
+    }
+    if (!allFilesSafe || files.empty()) continue;
+
+    StorePackage pkg;
+    pkg.kind = StorePackageKind::CrossPointPlugin;
+    pkg.id = id;
+    const char* rawTitle = item["title"].as<const char*>();
+    pkg.title = (rawTitle && rawTitle[0]) ? truncateUtf8Safe(rawTitle, MAX_TITLE_LEN) : id;
+    pkg.description = truncateUtf8Safe(item["description"].as<const char*>(), MAX_DESC_LEN);
+    pkg.version = truncateUtf8Safe(item["version"].as<const char*>(), MAX_VERSION_LEN);
+    pkg.baseUrl = std::move(baseUrl);
+    pkg.files = std::move(files);
+    out.push_back(std::move(pkg));
+  }
+
+  return true;
+}
+
+struct HalFileJsonReader {
+  HalFile& file;
+  uint8_t buf[256] = {};
+  size_t pos = 0;
+  size_t len = 0;
+
+  int read() {
+    if (pos >= len) {
+      const int n = file.read(buf, sizeof(buf));
+      if (n <= 0) return -1;
+      pos = 0;
+      len = static_cast<size_t>(n);
+    }
+    return buf[pos++];
+  }
+
+  size_t readBytes(char* dst, size_t count) {
+    size_t copied = 0;
+    while (copied < count) {
+      if (pos >= len) {
+        const int n = file.read(buf, sizeof(buf));
+        if (n <= 0) break;
+        pos = 0;
+        len = static_cast<size_t>(n);
+      }
+      const size_t avail = len - pos;
+      const size_t take = std::min(avail, count - copied);
+      std::memcpy(dst + copied, buf + pos, take);
+      pos += take;
+      copied += take;
+    }
+    return copied;
+  }
+
+  char peekFirstNonSpace() {
+    while (true) {
+      const int c = read();
+      if (c < 0) return '\0';
+      if (!std::isspace(static_cast<unsigned char>(c))) {
+        --pos;
+        return static_cast<char>(c);
+      }
+    }
+  }
+};
+
 }  // namespace
 
 bool isSafeCatalogId(const std::string& id) {
@@ -294,75 +414,54 @@ bool parsePluginHubCatalogJson(const char* json, const size_t len, std::vector<S
     return false;
   }
 
-  JsonArrayConst arr;
-  if (doc.is<JsonArrayConst>()) {
-    arr = doc.as<JsonArrayConst>();
-  } else if (doc["plugins"].is<JsonArrayConst>()) {
-    arr = doc["plugins"].as<JsonArrayConst>();
-  } else if (doc["items"].is<JsonArrayConst>()) {
-    arr = doc["items"].as<JsonArrayConst>();
-  } else {
+  return extractPluginHubPackages(doc, out, maxEntries, nullptr);
+}
+
+bool parsePluginHubCatalogFile(const char* path, std::vector<StorePackage>& out, std::string* errOut,
+                               const size_t maxEntries) {
+  out.clear();
+  if (!path || !path[0] || maxEntries == 0) {
+    if (errOut) *errOut = "Invalid path";
+    return false;
+  }
+  HalFile file = Storage.open(path, O_RDONLY);
+  if (!file) {
+    if (errOut) *errOut = "Cannot open file";
+    return false;
+  }
+  const size_t fileSize = file.size();
+  if (fileSize == 0 || fileSize > MAX_PLUGIN_HUB_CACHE_BYTES) {
+    file.close();
+    if (errOut) *errOut = (fileSize == 0) ? "Empty response" : "Catalog too large";
     return false;
   }
 
-  out.reserve(std::min<size_t>(arr.size(), maxEntries));
-  for (JsonVariantConst item : arr) {
-    if (out.size() >= maxEntries) break;
-    if (!item.is<JsonObjectConst>()) continue;
-
-    const char* rawName = item["name"].as<const char*>();
-    if (!rawName || !rawName[0]) rawName = item["id"].as<const char*>();
-    if (!rawName || !rawName[0]) continue;
-
-    const std::string id(rawName);
-    if (asciiEqualsIgnoreCase(id, "pluginhub")) continue;
-    if (!isSafeCatalogId(id)) continue;
-
-    // Compatibility check: malformed or unsupported requirements exclude the entry.
-    JsonVariantConst compat = item["compatibility"];
-    if (!compat.isUnbound() && !compat.isNull()) {
-      if (!compat.is<JsonObjectConst>()) continue;
-      const std::string family = variantToCsv(compat["firmware_family"]);
-      const std::string apiMin = variantToApiMin(compat["plugin_api_min"]);
-      const std::string reqs = variantToCsv(compat["requires"]);
-      if (!isPluginHubEntryCompatible(family, apiMin, reqs)) continue;
-    }
-
-    const char* rawBase = item["base"].as<const char*>();
-    if (!rawBase || !rawBase[0]) continue;
-    std::string baseUrl(rawBase);
-    if (!isSafeCatalogBaseUrl(baseUrl)) continue;
-    if (baseUrl.back() != '/') baseUrl.push_back('/');
-
-    JsonArrayConst filesArr = item["files"].as<JsonArrayConst>();
-    if (filesArr.isNull() || filesArr.size() == 0 || filesArr.size() > MAX_FILES_PER_PACKAGE) continue;
-
-    std::vector<std::string> files;
-    files.reserve(filesArr.size());
-    bool allFilesSafe = true;
-    for (JsonVariantConst fv : filesArr) {
-      const char* f = fv.as<const char*>();
-      if (!f || !isSafeCatalogRelPath(f)) {
-        allFilesSafe = false;
-        break;
-      }
-      files.emplace_back(f);
-    }
-    if (!allFilesSafe || files.empty()) continue;
-
-    StorePackage pkg;
-    pkg.kind = StorePackageKind::CrossPointPlugin;
-    pkg.id = id;
-    const char* rawTitle = item["title"].as<const char*>();
-    pkg.title = (rawTitle && rawTitle[0]) ? truncateUtf8Safe(rawTitle, MAX_TITLE_LEN) : id;
-    pkg.description = truncateUtf8Safe(item["description"].as<const char*>(), MAX_DESC_LEN);
-    pkg.version = truncateUtf8Safe(item["version"].as<const char*>(), MAX_VERSION_LEN);
-    pkg.baseUrl = std::move(baseUrl);
-    pkg.files = std::move(files);
-    out.push_back(std::move(pkg));
+  HalFileJsonReader reader{file};
+  const char lead = reader.peekFirstNonSpace();
+  if (lead != '[' && lead != '{') {
+    file.close();
+    if (errOut) *errOut = "Not JSON";
+    return false;
   }
 
-  return true;
+  JsonDocument filter;
+  if (lead == '[') {
+    populateEntryFilter(filter[0].to<JsonObject>());
+  } else {
+    populateEntryFilter(filter["plugins"][0].to<JsonObject>());
+    populateEntryFilter(filter["items"][0].to<JsonObject>());
+  }
+
+  JsonDocument doc;
+  const auto err = deserializeJson(doc, reader, DeserializationOption::Filter(filter));
+  file.close();
+  if (err != DeserializationError::Ok) {
+    LOG_ERR("STORE", "Plugin Hub catalog stream parse error: %s", err.c_str());
+    if (errOut) *errOut = err.c_str();
+    return false;
+  }
+
+  return extractPluginHubPackages(doc, out, maxEntries, errOut);
 }
 
 bool hasCachedPluginHubCatalog() { return Storage.exists(PLUGIN_HUB_CACHE_FILE); }
@@ -370,11 +469,7 @@ bool hasCachedPluginHubCatalog() { return Storage.exists(PLUGIN_HUB_CACHE_FILE);
 bool loadCachedPluginHubCatalog(std::vector<StorePackage>& out) {
   out.clear();
   if (!hasCachedPluginHubCatalog()) return false;
-  std::string raw;
-  if (!Storage.readFileToString("STORE", PLUGIN_HUB_CACHE_FILE, MAX_PLUGIN_HUB_CACHE_BYTES, raw) || raw.empty()) {
-    return false;
-  }
-  return parsePluginHubCatalogJson(raw.c_str(), raw.size(), out);
+  return parsePluginHubCatalogFile(PLUGIN_HUB_CACHE_FILE, out);
 }
 
 const char* storeFilterLabel(const StoreFilter filter) {

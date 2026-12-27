@@ -46,6 +46,13 @@ class HttpDownloader {
   static int lastStatus();
 
   /**
+   * Short human-readable diagnostic for the last failed request (e.g.
+   * "Wi-Fi disconnected", "Network/TLS connect failed", "HTTP 404",
+   * "Incomplete (1200/47000 B)", "SD write failed"), or "" on success.
+   */
+  static const std::string& lastErrorDetail();
+
+  /**
    * True when the last answer came from a different origin (scheme, host or
    * port) than the URL asked for, after a redirect. Credentials are withheld
    * from such a hop, so a 401 there is not a wrong password.

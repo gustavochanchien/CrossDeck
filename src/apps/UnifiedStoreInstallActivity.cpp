@@ -38,6 +38,37 @@ bool ensureParentDirForFile(const std::string& filePath) {
   return Storage.exists(dir.c_str()) || Storage.ensureDirectoryExists(dir.c_str());
 }
 
+const char* rssiQualityLabel(const int32_t rssi) {
+  if (rssi >= -55) return "Excellent";
+  if (rssi >= -67) return "Good";
+  if (rssi >= -77) return "Fair";
+  return "Weak";
+}
+
+std::string formatWifiDiagLine() {
+  if (WiFi.status() != WL_CONNECTED) {
+    return "Wi-Fi: Not connected";
+  }
+  const String ssid = WiFi.SSID();
+  const int32_t rssi = WiFi.RSSI();
+  char buf[80];
+  if (ssid.length() > 0) {
+    std::snprintf(buf, sizeof(buf), "Wi-Fi: %.24s  ·  %ld dBm (%s)", ssid.c_str(), static_cast<long>(rssi),
+                  rssiQualityLabel(rssi));
+  } else {
+    std::snprintf(buf, sizeof(buf), "Wi-Fi: %ld dBm (%s)", static_cast<long>(rssi), rssiQualityLabel(rssi));
+  }
+  return buf;
+}
+
+std::string formatHeapDiagLine() {
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "Free RAM: %u KB (max block %u KB)",
+                static_cast<unsigned>(ESP.getFreeHeap() / 1024),
+                static_cast<unsigned>(ESP.getMaxAllocHeap() / 1024));
+  return buf;
+}
+
 }  // namespace
 
 UnifiedStoreInstallActivity::UnifiedStoreInstallActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
@@ -75,11 +106,19 @@ void UnifiedStoreInstallActivity::onExit() {
 }
 
 void UnifiedStoreInstallActivity::startBrowse() {
+  lastErrorReason.clear();
+  wifiDiagLine = formatWifiDiagLine();
+  heapDiagLine.clear();
+
   if (mode == Mode::SyncPluginHubCatalog) {
-    beginDownload("Syncing Plugin Hub...");
+    beginDownload("Syncing Plugin Hub... (" + wifiDiagLine + ")");
     requestUpdateAndWait();
     const auto result = syncPluginHubCatalog();
-    if (result == HttpDownloader::HTTP_ERROR && lastDownloadStatus > 0) {
+    wifiDiagLine = formatWifiDiagLine();
+    heapDiagLine = formatHeapDiagLine();
+    if (!lastErrorReason.empty()) {
+      finishDownload(result, lastErrorReason);
+    } else if (result == HttpDownloader::HTTP_ERROR && lastDownloadStatus > 0) {
       char detail[24];
       std::snprintf(detail, sizeof(detail), "HTTP %d", lastDownloadStatus);
       finishDownload(result, detail);
@@ -89,12 +128,16 @@ void UnifiedStoreInstallActivity::startBrowse() {
     return;
   }
 
-  char initMsg[80];
-  std::snprintf(initMsg, sizeof(initMsg), "%s - Preparing...", package.title.c_str());
+  char initMsg[144];
+  std::snprintf(initMsg, sizeof(initMsg), "%s - Preparing... (%s)", package.title.c_str(), wifiDiagLine.c_str());
   beginDownload(initMsg);
   requestUpdateAndWait();
   const auto result = installPackage();
-  if (result == HttpDownloader::HTTP_ERROR && lastDownloadStatus > 0) {
+  wifiDiagLine = formatWifiDiagLine();
+  heapDiagLine = formatHeapDiagLine();
+  if (!lastErrorReason.empty()) {
+    finishDownload(result, lastErrorReason);
+  } else if (result == HttpDownloader::HTTP_ERROR && lastDownloadStatus > 0) {
     char detail[24];
     std::snprintf(detail, sizeof(detail), "HTTP %d", lastDownloadStatus);
     finishDownload(result, detail);
@@ -106,6 +149,7 @@ void UnifiedStoreInstallActivity::startBrowse() {
 HttpDownloader::DownloadError UnifiedStoreInstallActivity::syncPluginHubCatalog() {
   if (!Storage.exists("/.crosspoint") && !Storage.ensureDirectoryExists("/.crosspoint")) {
     LOG_ERR("STORE", "Unable to create /.crosspoint");
+    lastErrorReason = "SD mkdir /.crosspoint failed";
     return HttpDownloader::FILE_ERROR;
   }
 
@@ -118,20 +162,19 @@ HttpDownloader::DownloadError UnifiedStoreInstallActivity::syncPluginHubCatalog(
     return err;
   }
 
-  // Validate downloaded JSON before atomically replacing any existing cache.
-  std::string raw;
+  // Stream-validate downloaded JSON directly from SD (zero 47 KB raw buffer in DRAM).
   std::vector<StorePackage> parsed;
-  if (!Storage.readFileToString("STORE", staged, MAX_PLUGIN_HUB_CACHE_BYTES, raw) ||
-      !parsePluginHubCatalogJson(raw.c_str(), raw.size(), parsed)) {
-    LOG_ERR("STORE", "Downloaded Plugin Hub catalog failed validation");
+  std::string parseErr;
+  if (!parsePluginHubCatalogFile(staged.c_str(), parsed, &parseErr)) {
+    LOG_ERR("STORE", "Downloaded Plugin Hub catalog failed validation: %s", parseErr.c_str());
+    lastErrorReason = parseErr.empty() ? "Invalid catalog JSON" : ("Catalog parse: " + parseErr);
     Storage.remove(staged.c_str());
     return HttpDownloader::HTTP_ERROR;
   }
-  raw.clear();
-  raw.shrink_to_fit();
 
   if (!Storage.replaceFile(staged.c_str(), PLUGIN_HUB_CACHE_FILE)) {
     LOG_ERR("STORE", "Atomic swap failed for %s", PLUGIN_HUB_CACHE_FILE);
+    lastErrorReason = "SD save failed";
     Storage.remove(staged.c_str());
     return HttpDownloader::FILE_ERROR;
   }
@@ -216,6 +259,11 @@ HttpDownloader::DownloadError UnifiedStoreInstallActivity::installPackage() {
     const auto err = downloadFile(url, staged);
     if (err != HttpDownloader::OK) {
       LOG_ERR("STORE", "Failed downloading %s (%d)", url.c_str(), static_cast<int>(err));
+      if (!lastDownloadErrorDetail.empty()) {
+        lastErrorReason = rel + ": " + lastDownloadErrorDetail;
+      } else {
+        lastErrorReason = "Failed: " + rel;
+      }
       cleanupStagedFiles(targetDir, files);
       if (!dirExisted) Storage.removeDir(targetDir.c_str());
       return err;
@@ -329,6 +377,24 @@ void UnifiedStoreInstallActivity::drawFooter() {
 void UnifiedStoreInstallActivity::buildScreen(UiScreen& screen) {
   const char* header = (mode == Mode::SyncPluginHubCatalog) ? "Plugin Hub" : package.title.c_str();
   screenHeader(screen, header);
+
+  if (state == State::ERROR) {
+    if (mappedInput.hasTouch()) {
+      catalogCenteredBlock(screen, {{tr(STR_ERROR_MSG), true},
+                                    {errorMessage.c_str()},
+                                    {wifiDiagLine.c_str()},
+                                    {heapDiagLine.c_str()},
+                                    {tr(STR_TAP_TO_RETRY)}});
+    } else {
+      catalogCenteredBlock(screen, {{tr(STR_ERROR_MSG), true},
+                                    {errorMessage.c_str()},
+                                    {wifiDiagLine.c_str()},
+                                    {heapDiagLine.c_str()},
+                                    {"Press Select to retry"}});
+    }
+    return;
+  }
+
   if (buildStatusScreen(screen, true, mode == Mode::InstallPackage)) return;
 
   if (state == State::DONE) {

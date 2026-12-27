@@ -4,8 +4,10 @@
 #include <Logging.h>
 #include <ResumableFetch.h>
 #include <TlsTrust.h>
+#include <WiFi.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <functional>
 #include <string>
 
@@ -40,6 +42,8 @@ int g_lastStatus = 0;
 bool g_lastRedirected = false;
 // Content-Disposition of the last successful GET response ("" when absent).
 std::string g_lastContentDisposition;
+// Short human-readable reason for the last failed request ("" on OK/abort).
+std::string g_lastErrorDetail;
 
 // All HTTP(S) fetches go through wolfSSL (the firmware's only TLS stack: it
 // speaks TLS 1.3 and reads large bodies reliably). Plain-http URLs still use a
@@ -75,18 +79,38 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
   // FetchResult::status is -1 when no response arrived (bad URL, DNS, connect, TLS).
   g_lastStatus = result.status < 0 ? 0 : result.status;
   g_lastRedirected = !answeredBySameOrigin;
+  g_lastErrorDetail.clear();
 
   if (result.aborted) return HttpDownloader::ABORTED;
-  if (result.stopped) return HttpDownloader::FILE_ERROR;
+  if (result.stopped) {
+    g_lastErrorDetail = "SD write failed";
+    return HttpDownloader::FILE_ERROR;
+  }
   if (result.status == 401 || result.status == 403) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "HTTP %d", result.status);
+    g_lastErrorDetail = buf;
     LOG_ERR("HTTP", "wolfSSL request unauthorized: status %d: %s", result.status, url.c_str());
     return HttpDownloader::UNAUTHORIZED;
   }
   if (result.status < 200 || result.status >= 300) {
-    LOG_ERR("HTTP", "wolfSSL request failed: status %d: %s", result.status, url.c_str());
+    if (result.status < 0) {
+      g_lastErrorDetail =
+          (WiFi.status() != WL_CONNECTED) ? "Wi-Fi disconnected" : "Network / TLS connect failed";
+    } else {
+      char buf[32];
+      std::snprintf(buf, sizeof(buf), "HTTP %d", result.status);
+      g_lastErrorDetail = buf;
+    }
+    LOG_ERR("HTTP", "wolfSSL request failed: status %d (%s): %s", result.status, g_lastErrorDetail.c_str(),
+            url.c_str());
     return HttpDownloader::HTTP_ERROR;
   }
   if (!result.complete) {
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "Incomplete (%u/%u B)", static_cast<unsigned>(result.bytes),
+                  static_cast<unsigned>(result.total));
+    g_lastErrorDetail = buf;
     LOG_ERR("HTTP", "wolfSSL incomplete: got %zu of %zu bytes", result.bytes, result.total);
     return HttpDownloader::HTTP_ERROR;
   }
@@ -96,6 +120,8 @@ HttpDownloader::DownloadError runGetSecure(const std::string& url, const std::st
 }  // namespace
 
 int HttpDownloader::lastStatus() { return g_lastStatus; }
+
+const std::string& HttpDownloader::lastErrorDetail() { return g_lastErrorDetail; }
 
 bool HttpDownloader::lastAnswerRedirected() { return g_lastRedirected; }
 

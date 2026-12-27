@@ -177,6 +177,7 @@ HttpDownloader::DownloadError CatalogActivity::downloadFile(const std::string& u
                                                             const std::string* postBody, const char* postContentType) {
   downloadProgress = downloadTotal = 0;
   lastDownloadStatus = 0;
+  lastDownloadErrorDetail.clear();
   lastRenderedPercent = -1;
   lastProgressUpdateMs = 0;
   // Rebuildable SD-font caches can hold tens of KB the TLS session needs for
@@ -186,13 +187,21 @@ HttpDownloader::DownloadError CatalogActivity::downloadFile(const std::string& u
   if (auto* fcm = renderer.getFontCacheManager()) fcm->releaseSdFontCaches();
   if (ESP.getFreeHeap() < HttpDownloader::MIN_TLS_FREE_HEAP ||
       ESP.getMaxAllocHeap() < HttpDownloader::MIN_TLS_MAX_ALLOC) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "Low RAM (%uKB free, %uKB max)", static_cast<unsigned>(ESP.getFreeHeap() / 1024),
+                  static_cast<unsigned>(ESP.getMaxAllocHeap() / 1024));
+    lastDownloadErrorDetail = buf;
     LOG_ERR("CAT", "Low heap for download (%u free, %u max block)", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
     return HttpDownloader::HTTP_ERROR;
   }
   if (postBody) {
-    return HttpDownloader::postToFile(
+    const auto postResult = HttpDownloader::postToFile(
         url, *postBody, postContentType ? postContentType : "application/octet-stream", dest,
         [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); }, &cancelDownload);
+    if (postResult != HttpDownloader::OK && postResult != HttpDownloader::ABORTED) {
+      lastDownloadErrorDetail = HttpDownloader::lastErrorDetail();
+    }
+    return postResult;
   }
   const auto result = HttpDownloader::downloadToFile(
       url, dest, [this](size_t downloaded, size_t total) { onDownloadProgress(downloaded, total); }, &cancelDownload,
@@ -200,6 +209,12 @@ HttpDownloader::DownloadError CatalogActivity::downloadFile(const std::string& u
   // lastStatus() is only fresh when this request reached the server.
   if (result == HttpDownloader::HTTP_ERROR || result == HttpDownloader::UNAUTHORIZED) {
     lastDownloadStatus = HttpDownloader::lastStatus();
+  }
+  if (result != HttpDownloader::OK && result != HttpDownloader::ABORTED) {
+    lastDownloadErrorDetail = HttpDownloader::lastErrorDetail();
+    if (lastDownloadErrorDetail.empty() && result == HttpDownloader::FILE_ERROR) {
+      lastDownloadErrorDetail = "SD card write failed";
+    }
   }
   return result;
 }
@@ -210,8 +225,9 @@ void CatalogActivity::finishDownload(const HttpDownloader::DownloadError result,
   } else if (result == HttpDownloader::OK || result == HttpDownloader::ABORTED) {
     downloadFinished(result == HttpDownloader::ABORTED);
   } else {
-    LOG_ERR("CAT", "Download failed: %d %s", static_cast<int>(result), detail.c_str());
-    fail(StrId::STR_DOWNLOAD_FAILED, detail);
+    const std::string& effectiveDetail = !detail.empty() ? detail : lastDownloadErrorDetail;
+    LOG_ERR("CAT", "Download failed: %d %s", static_cast<int>(result), effectiveDetail.c_str());
+    fail(StrId::STR_DOWNLOAD_FAILED, effectiveDetail);
   }
 }
 
