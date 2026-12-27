@@ -9,8 +9,10 @@ import {
   CorruptStoreError,
   CrossDeckSdStore,
   FRONT_BUTTON_PRESETS,
+  LICORICE_XTAPPS,
   MAX_QR_ITEMS,
   MemoryDirectoryAdapter,
+  SLEEP_SCREEN_DASHBOARD,
   WASM_MAX_BYTES,
   WASM_MAX_KV_BYTES,
   applyFrontButtonPreset,
@@ -20,6 +22,7 @@ import {
   normalizePath,
   sanitizeAppId,
   sanitizeKvKey,
+  sanitizeXtAppId,
   validateWasmBinary,
 } from "../../flasher/sd-store.js";
 
@@ -377,4 +380,70 @@ console.log("PASS: opds.json credential exclusion and pre-write restore validati
   assert.equal((await v1Store.loadSettings()).data.uiTheme, 1);
 }
 console.log("PASS: Lossless Backup v2 export/restore, token exclusion, toggles, and v1 backward compatibility");
+
+// 13. Licorice Lua XTApps catalog, install, lockscreen activation, and uninstall
+{
+  assert.equal(LICORICE_XTAPPS.length, 12);
+  const litclockEntry = LICORICE_XTAPPS.find((a) => a.id === "litclock");
+  assert.ok(litclockEntry);
+  assert.equal(litclockEntry.files.length, 27); // manifest.json, index.lua, lockscreen.lua + data/h00..h23.txt
+  assert.equal(sanitizeXtAppId("..Word_Clock-1."), "word_clock-1");
+
+  const xtFs = new MemoryDirectoryAdapter("XTApps-SD");
+  const xtStore = new CrossDeckSdStore(xtFs);
+
+  // Reject path traversal in XTApp files
+  await assert.rejects(
+    () =>
+      xtStore.installXtApp({
+        id: "badapp",
+        manifest: { app_id: "badapp", display_name: "Bad" },
+        files: [{ path: "../escape.lua", data: "x" }],
+      }),
+    /Unsafe XTApp file path/
+  );
+
+  // Install a lockscreen XTApp with nested files (data/ & lib/)
+  const inst = await xtStore.installXtApp({
+    id: "tasks",
+    manifest: {
+      app_id: "tasks",
+      display_name: "Tasks",
+      version: "1.2",
+      author: "Licorice",
+      entry: "index.lua",
+      lockscreen: { enabled: true, entry: "lockscreen.lua", interval_sec: 120 },
+    },
+    files: [
+      { path: "index.lua", data: "function on_draw() end" },
+      { path: "lockscreen.lua", data: "function on_draw() end" },
+      { path: "lib/remote.lua", data: "return {}" },
+    ],
+  });
+  assert.equal(inst.dirPath, "/xtapps/tasks");
+  assert.equal(inst.fileCount, 4);
+  assert.equal(await xtFs.exists("/xtapps/tasks/lib/remote.lua"), true);
+
+  let listed = await xtStore.listXtApps();
+  assert.equal(listed.length, 1);
+  assert.equal(listed[0].lockscreenEnabled, true);
+  assert.equal(listed[0].activeLockscreen, false);
+
+  // Activating lockscreen writes xtapp_lockscreen.json and sets sleepScreen = DASHBOARD_SLEEP (9)
+  await xtStore.saveXtLockscreen("tasks", 120);
+  assert.equal((await xtStore.loadXtLockscreen()).appId, "tasks");
+  assert.equal((await xtStore.loadSettings()).data.sleepScreen, SLEEP_SCREEN_DASHBOARD);
+  listed = await xtStore.listXtApps();
+  assert.equal(listed[0].activeLockscreen, true);
+
+  // Uninstalling active lockscreen app removes directory and clears xtapp_lockscreen.json
+  assert.equal(await xtStore.uninstallXtApp("tasks"), true);
+  assert.equal(await xtFs.exists("/xtapps/tasks"), false);
+  assert.equal((await xtStore.loadXtLockscreen()).appId, "");
+  assert.equal((await xtStore.listXtApps()).length, 0);
+
+  // Reject uninstall outside /xtapps or /.xtapps
+  await assert.rejects(() => xtStore.uninstallXtApp("/Books"), /invalid XTApp directory/i);
+}
+console.log("PASS: Licorice XTApps catalog, install, lockscreen activation, and uninstall");
 console.log("ALL CrossDeck SD Manager tests PASSED.");

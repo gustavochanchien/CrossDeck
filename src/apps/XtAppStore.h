@@ -35,6 +35,9 @@ struct XtLockscreenSelection {
   uint32_t intervalSec = 60;
 };
 
+// Sanitizes an XTApp identifier to safe lowercase [a-z0-9._-] (max 48 chars, no leading/trailing '.').
+std::string sanitizeXtAppId(const std::string& raw);
+
 // Validates a sandboxed relative filename or path (rejects empty, leading '/', '..', '\\', control chars).
 bool isSafeRelativeName(const std::string& name, bool allowSlash = false);
 
@@ -51,6 +54,10 @@ std::vector<XtAppManifest> discoverApps();
 
 // Finds an installed XTApp by `app_id`.
 bool findAppById(const std::string& appId, XtAppManifest& out);
+
+// Recursively removes an installed XTApp directory under `/xtapps/` or `/.xtapps/` and clears
+// the active lockscreen selection if it pointed to this app.
+bool uninstallApp(const std::string& appId);
 
 // Loads / saves / clears the active XTApp lockscreen selection atomically at /.crosspoint/xtapp_lockscreen.json.
 bool loadLockscreenSelection(XtLockscreenSelection& out);

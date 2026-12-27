@@ -4,6 +4,7 @@
 
 #include "BenchmarkActivity.h"
 #include "XtAppActivity.h"
+#include "XtAppCatalogActivity.h"
 #include "activities/plugins/PluginCatalogActivity.h"
 #include "activities/reader/ReadingStatsActivity.h"
 #include "util/CompactSort.h"
@@ -31,6 +32,8 @@ struct NativeAppSpec {
 
 constexpr NativeAppSpec kNativeSpecs[] = {
     {"plugins", "Plugins & Hub", "SD plugins & Plugin Hub", AppCategory::Plugins, AppIconId::Plugins, &makePlugins},
+    {"licorice_store", "Get Licorice Apps", "1-click Lua apps & lockscreens", AppCategory::Plugins, AppIconId::Store,
+     &makeNative<XtAppCatalogActivity>},
     {"reading_stats", "Reading Stats", "Reading time, streaks & daily goal", AppCategory::Reading, AppIconId::Book,
      &makeNative<ReadingStatsActivity>},
     {"display_bench", "Display Bench", "Refresh, grayscale & diagnostics", AppCategory::Tools, AppIconId::Benchmark,
@@ -60,6 +63,15 @@ void AppRegistry::reloadAll() {
   }
   scanXtApps();
   loadAppConfig(config);
+  ++generation_;
+}
+
+void AppRegistry::refreshXtApps() {
+  if (!initialized) {
+    ensureInitialized();
+    return;
+  }
+  scanXtApps();
   ++generation_;
 }
 
@@ -135,6 +147,15 @@ const AppDescriptor* AppRegistry::findById(const std::string& id) const {
   }
   for (const auto& a : xtApps) {
     if (a.id == id) return &a;
+  }
+  return nullptr;
+}
+
+const xtapp::XtAppManifest* AppRegistry::findXtManifest(const std::string& id) const {
+  for (size_t i = 0; i < xtApps.size() && i < xtManifests.size(); ++i) {
+    if (xtApps[i].id == id || xtManifests[i].id == id) {
+      return &xtManifests[i];
+    }
   }
   return nullptr;
 }

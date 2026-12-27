@@ -18,6 +18,121 @@ export const BACKUP_FORMAT_V2 = "crossdeck-sd-backup-v2";
 export const BACKUP_FORMAT = BACKUP_FORMAT_V2;
 export const SUPPORTED_BACKUP_FORMATS = new Set([BACKUP_FORMAT_V1, BACKUP_FORMAT_V2]);
 
+export const XTAPP_LOCKSCREEN_PATH = "/.crosspoint/xtapp_lockscreen.json";
+export const SLEEP_SCREEN_DASHBOARD = 9;
+export const LICORICE_BASE_URL =
+  "https://raw.githubusercontent.com/omer-faruq-xteink/touch-licorice-apps/main/apps/";
+
+const LITCLOCK_HOUR_FILES = Array.from({ length: 24 }, (_, h) => `data/h${String(h).padStart(2, "0")}.txt`);
+
+export const LICORICE_XTAPPS = [
+  {
+    id: "game2048",
+    name: "2048",
+    category: "Games",
+    subtitle: "Classic 4x4 sliding tile puzzle",
+    lockscreen: false,
+    files: ["manifest.json", "index.lua"],
+  },
+  {
+    id: "minesweeper",
+    name: "Minesweeper",
+    category: "Games",
+    subtitle: "Minefield logic puzzle",
+    lockscreen: false,
+    files: ["manifest.json", "index.lua"],
+  },
+  {
+    id: "lightsout",
+    name: "Lights Out",
+    category: "Games",
+    subtitle: "5x5 toggle grid puzzle",
+    lockscreen: false,
+    files: ["manifest.json", "index.lua"],
+  },
+  {
+    id: "slidepuzzle",
+    name: "Slide Puzzle",
+    category: "Games",
+    subtitle: "15-tile sliding puzzle",
+    lockscreen: false,
+    files: ["manifest.json", "index.lua"],
+  },
+  {
+    id: "sudoku",
+    name: "Sudoku",
+    category: "Games",
+    subtitle: "4 difficulty packs included",
+    lockscreen: false,
+    files: ["manifest.json", "index.lua", "data/easy.txt", "data/medium.txt", "data/hard.txt", "data/diabolical.txt"],
+  },
+  {
+    id: "chess",
+    name: "Chess",
+    category: "Games",
+    subtitle: "Mate puzzles & chess engine",
+    lockscreen: false,
+    files: [
+      "manifest.json",
+      "index.lua",
+      "data/mate1.txt",
+      "data/mate2.txt",
+      "data/easy.txt",
+      "data/medium.txt",
+      "data/hard.txt",
+      "data/expert.txt",
+    ],
+  },
+  {
+    id: "wordclock",
+    name: "Word Clock",
+    category: "Lockscreen",
+    subtitle: "Typographic word clock",
+    lockscreen: true,
+    files: ["manifest.json", "index.lua", "lockscreen.lua"],
+  },
+  {
+    id: "litclock",
+    name: "Literary Clock",
+    category: "Lockscreen",
+    subtitle: "Book quotes for every minute of the day",
+    lockscreen: true,
+    files: ["manifest.json", "index.lua", "lockscreen.lua", ...LITCLOCK_HOUR_FILES],
+  },
+  {
+    id: "weather",
+    name: "Weather",
+    category: "Lockscreen",
+    subtitle: "Forecast & live weather lockscreen",
+    lockscreen: true,
+    files: ["manifest.json", "index.lua", "lockscreen.lua"],
+  },
+  {
+    id: "notes",
+    name: "Notes",
+    category: "Lockscreen",
+    subtitle: "Quick notes & lockscreen sticky",
+    lockscreen: true,
+    files: ["manifest.json", "index.lua", "lockscreen.lua"],
+  },
+  {
+    id: "tasks",
+    name: "Tasks",
+    category: "Lockscreen",
+    subtitle: "Checklist & lockscreen tasks",
+    lockscreen: true,
+    files: ["manifest.json", "index.lua", "lockscreen.lua", "lib/remote.lua"],
+  },
+  {
+    id: "xkcd",
+    name: "XKCD",
+    category: "Lockscreen",
+    subtitle: "Daily XKCD comic viewer & lockscreen",
+    lockscreen: true,
+    files: ["manifest.json", "index.lua", "lockscreen.lua"],
+  },
+];
+
 export class CorruptStoreError extends Error {
   constructor(path, reason) {
     super(`Refusing to overwrite unreadable file ${path}: ${reason}`);
@@ -88,6 +203,7 @@ const CORE_JSON_BACKUP_PATHS = [
   "/.crosspoint/state.json",
   "/.crosspoint/recent.json",
   "/.crosspoint/favorites.json",
+  "/.crosspoint/xtapp_lockscreen.json",
   "/.crossink/apps.json",
   "/.crossink/app_controls.json",
   "/.crossink/todos.json",
@@ -196,6 +312,33 @@ export function sanitizeAppId(raw) {
   }
   out = out.replace(/[_-]+$/, "");
   return out || "app";
+}
+
+export function sanitizeXtAppId(raw) {
+  let out = "";
+  for (const ch of String(raw || "")) {
+    if (/^[a-zA-Z0-9._-]$/.test(ch)) {
+      if (out.length === 0 && ch === ".") continue;
+      out += ch.toLowerCase();
+    }
+    if (out.length >= 48) break;
+  }
+  out = out.replace(/\.+$/, "");
+  return out;
+}
+
+export function isSafeXtRelativePath(relPath) {
+  if (typeof relPath !== "string" || relPath.length === 0 || relPath.length > 160) return false;
+  if (relPath.startsWith("/") || relPath.startsWith("\\")) return false;
+  const segments = relPath.split("/");
+  for (const seg of segments) {
+    if (!seg || seg === "." || seg === "..") return false;
+    for (let i = 0; i < seg.length; i++) {
+      const code = seg.charCodeAt(i);
+      if (code < 0x20 || code === 0x7f || seg[i] === "\\" || seg[i] === ":") return false;
+    }
+  }
+  return true;
 }
 
 export function sanitizeKvKey(rawKey) {
@@ -830,6 +973,162 @@ export class CrossDeckSdStore {
     return this.fs.removeFile(`/.crossink/apps/${sanitizeAppId(appId)}/data/${key}`);
   }
 
+  // --- Licorice Lua XTApps (/xtapps/<id>/ & /.crosspoint/xtapp_lockscreen.json) ---
+
+  async loadXtLockscreen() {
+    const raw = await this.readJson(XTAPP_LOCKSCREEN_PATH, null);
+    const appId = typeof raw?.app_id === "string" ? sanitizeXtAppId(raw.app_id) : "";
+    const intervalSec = Math.max(10, Math.min(86400, Number(raw?.interval_sec) || 60));
+    return { appId, intervalSec };
+  }
+
+  async saveXtLockscreen(appId, intervalSec = 60) {
+    const cleanId = sanitizeXtAppId(appId);
+    if (!cleanId) throw new Error("Invalid XTApp ID for lockscreen.");
+    const clampedInterval = Math.max(10, Math.min(86400, Number(intervalSec) || 60));
+    await this.fs.ensureDir("/.crosspoint");
+    await this.writeJson(XTAPP_LOCKSCREEN_PATH, { app_id: cleanId, interval_sec: clampedInterval }, true);
+    // Activate Dashboard Sleep mode so the XTApp lockscreen runs on the very next sleep.
+    const settingsInfo = await this.loadSettings();
+    if (!settingsInfo.corrupt) {
+      await this.saveSettings({ sleepScreen: SLEEP_SCREEN_DASHBOARD });
+    }
+    return { appId: cleanId, intervalSec: clampedInterval };
+  }
+
+  async clearXtLockscreen() {
+    await this.fs.ensureDir("/.crosspoint");
+    await this.writeJson(XTAPP_LOCKSCREEN_PATH, { app_id: "", interval_sec: 60 }, true);
+    return { appId: "", intervalSec: 60 };
+  }
+
+  async listXtApps() {
+    const lockCfg = await this.loadXtLockscreen();
+    const seenIds = new Set();
+    const apps = [];
+    for (const rootDir of ["/xtapps", "/.xtapps"]) {
+      const entries = await this.fs.listDir(rootDir);
+      for (const d of entries) {
+        if (d.kind !== "directory" || d.name.startsWith(".")) continue;
+        const manifest = await this.readJson(`${d.path}/manifest.json`, null);
+        if (!manifest || typeof manifest !== "object" || Array.isArray(manifest)) continue;
+        const id = sanitizeXtAppId(manifest.app_id || d.name);
+        if (!id || seenIds.has(id)) continue;
+        const entry =
+          typeof manifest.entry === "string" && isSafeXtRelativePath(manifest.entry) ? manifest.entry : "index.lua";
+        const hasLua = await this.fs.exists(`${d.path}/${entry}`);
+        const hasLuac = entry.endsWith(".lua") ? await this.fs.exists(`${d.path}/${entry}c`) : false;
+        if (!hasLua && !hasLuac) continue;
+        seenIds.add(id);
+        const ls = manifest.lockscreen && typeof manifest.lockscreen === "object" ? manifest.lockscreen : {};
+        const lockscreenEnabled = Boolean(ls.enabled);
+        const lockscreenEntry =
+          typeof ls.entry === "string" && isSafeXtRelativePath(ls.entry) ? ls.entry : "lockscreen.lua";
+        const lockscreenIntervalSec = Math.max(10, Math.min(86400, Number(ls.interval_sec) || 60));
+        apps.push({
+          id,
+          folderName: d.name,
+          dirPath: d.path,
+          name: String(manifest.display_name || manifest.name || id).slice(0, 48),
+          version: String(manifest.version || "1.0").slice(0, 24),
+          author: String(manifest.author || "").slice(0, 48),
+          description: String(manifest.description || "").slice(0, 120),
+          entry,
+          lockscreenEnabled,
+          lockscreenEntry,
+          lockscreenIntervalSec,
+          activeLockscreen: Boolean(lockCfg.appId && lockCfg.appId === id),
+        });
+      }
+    }
+    return apps.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async installXtApp({ id, manifest = null, files = [], onProgress = null }) {
+    const cleanId = sanitizeXtAppId(id || manifest?.app_id || manifest?.display_name || manifest?.name || "");
+    if (!cleanId) {
+      throw new Error("XTApp ID must contain letters or digits.");
+    }
+    const writeList = [];
+    const seenPaths = new Set();
+    for (const item of files) {
+      const rel = String(item?.path || "").replace(/\\/g, "/");
+      if (!isSafeXtRelativePath(rel)) {
+        throw new Error(`Unsafe XTApp file path "${rel}".`);
+      }
+      if (seenPaths.has(rel)) continue;
+      seenPaths.add(rel);
+      const bytes =
+        item.data instanceof Uint8Array ? item.data : new TextEncoder().encode(String(item.data ?? ""));
+      writeList.push({ path: rel, bytes });
+    }
+    if (manifest && typeof manifest === "object" && !seenPaths.has("manifest.json")) {
+      const jsonText = JSON.stringify(manifest, null, 2) + "\n";
+      writeList.unshift({ path: "manifest.json", bytes: new TextEncoder().encode(jsonText) });
+      seenPaths.add("manifest.json");
+    }
+    if (!seenPaths.has("manifest.json")) {
+      throw new Error("XTApp installation requires manifest.json.");
+    }
+
+    const appDir = `/xtapps/${cleanId}`;
+    await this.fs.ensureDir(appDir);
+    for (let i = 0; i < writeList.length; i++) {
+      const { path: rel, bytes } = writeList[i];
+      if (onProgress) onProgress({ index: i, total: writeList.length, path: rel });
+      const dst = `${appDir}/${rel}`;
+      const lastSlash = dst.lastIndexOf("/");
+      if (lastSlash > 0) {
+        await this.fs.ensureDir(dst.slice(0, lastSlash));
+      }
+      await this.fs.writeBytes(dst, bytes);
+    }
+    return { id: cleanId, dirPath: appDir, fileCount: writeList.length };
+  }
+
+  async uninstallXtApp(appIdOrDirPath) {
+    const raw = String(appIdOrDirPath || "");
+    let targetDir = "";
+    let matchedIds = new Set();
+
+    if (raw.startsWith("/")) {
+      const norm = normalizePath(raw);
+      const parts = splitPath(norm);
+      if (parts.length !== 2 || (parts[0] !== "xtapps" && parts[0] !== ".xtapps") || !parts[1]) {
+        throw new Error(`Refusing to uninstall invalid XTApp directory "${raw}".`);
+      }
+      targetDir = norm;
+      matchedIds.add(sanitizeXtAppId(parts[1]));
+      const manifest = await this.readJson(`${norm}/manifest.json`, null);
+      if (manifest?.app_id) matchedIds.add(sanitizeXtAppId(manifest.app_id));
+    } else {
+      const cleanId = sanitizeXtAppId(raw);
+      if (!cleanId) throw new Error(`Invalid XTApp ID "${raw}".`);
+      matchedIds.add(cleanId);
+      const installed = await this.listXtApps();
+      const found = installed.find((a) => a.id === cleanId || sanitizeXtAppId(a.folderName) === cleanId);
+      if (found) {
+        targetDir = found.dirPath;
+        matchedIds.add(found.id);
+      } else if (await this.fs.exists(`/xtapps/${cleanId}`)) {
+        targetDir = `/xtapps/${cleanId}`;
+      } else if (await this.fs.exists(`/.xtapps/${cleanId}`)) {
+        targetDir = `/.xtapps/${cleanId}`;
+      } else {
+        return false;
+      }
+    }
+
+    const removed = await this.fs.removeDir(targetDir);
+    if (removed) {
+      const lockCfg = await this.loadXtLockscreen();
+      if (lockCfg.appId && matchedIds.has(lockCfg.appId)) {
+        await this.clearXtLockscreen();
+      }
+    }
+    return removed;
+  }
+
   // --- To-Do List (/.crossink/todos.json) ---
 
   async loadTodos() {
@@ -1000,9 +1299,10 @@ export class CrossDeckSdStore {
   // --- Summary ---
 
   async summarize() {
-    const [settingsInfo, wasmApps, todos, qrItems, ankiInfo, books, quotes, hasCompanion] = await Promise.all([
+    const [settingsInfo, wasmApps, xtApps, todos, qrItems, ankiInfo, books, quotes, hasCompanion] = await Promise.all([
       this.loadSettings(),
       this.listWasmApps(),
+      this.listXtApps(),
       this.loadTodos(),
       this.loadQrWallet(),
       this.listAnkiDecks(),
@@ -1020,6 +1320,7 @@ export class CrossDeckSdStore {
       hasSettings: settingsInfo.exists,
       buttonLayoutLabel: presetObj ? presetObj.label.replace(/\s*\([^)]*\)/, "") : "Custom",
       wasmAppCount: wasmApps.length,
+      xtAppCount: xtApps.length,
       ankiDeckCount: ankiInfo.decks.length,
       flashcardDropCount: ankiInfo.sdDropFiles.length,
       openTodos: todos.items.filter((t) => !t.done).length,
@@ -1361,6 +1662,39 @@ export async function createDemoSdStore() {
   });
   await store.writeAppKv("hello_counter", "count", "42");
   await store.writeAppKv("hello_counter", "note", "Saved safely on SD!");
+
+  // Sample Licorice Lua XTApps for Demo SD preview
+  await store.installXtApp({
+    id: "wordclock",
+    manifest: {
+      app_id: "wordclock",
+      display_name: "Word Clock",
+      version: "1.0.0",
+      author: "Licorice Community",
+      description: "Typographic word clock with live e-ink lockscreen",
+      entry: "index.lua",
+      api: "2.9",
+      lockscreen: { enabled: true, entry: "lockscreen.lua", interval_sec: 60 },
+    },
+    files: [
+      { path: "index.lua", data: "function on_draw(c, g) g:clear(0) g:text(40, 80, 'Word Clock') end\n" },
+      { path: "lockscreen.lua", data: "function on_draw(c, g) g:clear(0) g:text(40, 80, 'IT IS TWELVE') end\n" },
+    ],
+  });
+  await store.installXtApp({
+    id: "game2048",
+    manifest: {
+      app_id: "game2048",
+      display_name: "2048",
+      version: "1.0.0",
+      author: "Licorice Community",
+      description: "Classic 4x4 sliding tile puzzle",
+      entry: "index.lua",
+      api: "2.2",
+    },
+    files: [{ path: "index.lua", data: "function on_draw(c, g) g:clear(0) g:text(40, 80, '2048') end\n" }],
+  });
+  await store.saveXtLockscreen("wordclock", 60);
 
   await store.saveTodos([
     { id: "t_demo1", text: "Flash CrossDeck via Web Flasher", done: true, priority: 1 },

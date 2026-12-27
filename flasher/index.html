@@ -312,8 +312,8 @@
         <img class="empty-icon" src="./icon.svg" alt="" aria-hidden="true" />
         <h1>Manage your CrossDeck reader over USB-C or SD</h1>
         <p class="empty-copy">
-          Plug in your Xteink X3 / X4 over USB-C (no SD ejection needed) or open a microSD folder to drag-and-drop
-          books, folders, WASM apps, settings, Hub data, and backups locally in your browser.
+          Plug in your Xteink X3 / X4 over USB-C (no SD ejection needed) or open a microSD folder to install
+          Licorice Lua XTApps, live lockscreens, books, folders, settings, Hub data, and backups locally in your browser.
         </p>
         <div class="empty-actions">
           <button id="sdUsbHeroBtn" class="btn btn-primary" type="button">Connect via USB-C</button>
@@ -330,8 +330,8 @@
         </div>
         <div class="empty-pillars">
           <div>
-            <strong>Apps &amp; KV Data</strong>
-            <span>Install <code>.wasm</code> apps, inspect per-app keys, pin or hide Hub apps.</span>
+            <strong>Licorice XTApps</strong>
+            <span>1-click install open-source Lua apps &amp; live lockscreens to <code>/xtapps/</code>.</span>
           </div>
           <div>
             <strong>Controls &amp; Settings</strong>
@@ -373,7 +373,7 @@
             <div class="nav-group">
               <div class="nav-group-label">Apps</div>
               <button id="sdTabBtn_apps" class="side-nav-btn active" type="button" aria-current="page">
-                <span>Installed Apps</span>
+                <span>Installed XTApps</span>
                 <span id="navCountApps" class="nav-count">0</span>
               </button>
               <button id="sdTabBtn_install" class="side-nav-btn" type="button">
@@ -416,106 +416,71 @@
           </aside>
 
           <div class="sd-content">
-            <!-- PANEL 1: INSTALLED WASM APPS & KV DATA -->
+            <!-- PANEL 1: INSTALLED XTAPPS (/xtapps/) -->
             <section id="sdPanel_apps" class="pane">
               <div class="pane-head">
                 <div>
-                  <h2>Installed WASM Apps</h2>
-                  <p>Sandboxed WebAssembly apps stored on your SD card.</p>
+                  <h2>Installed XTApps</h2>
+                  <p>Open-source Licorice Lua apps and live lockscreens stored on your SD card.</p>
                 </div>
                 <div class="action-group">
-                  <span class="path-tag">/.crossink/apps/</span>
-                  <button id="jumpInstallBtn" class="btn btn-sm btn-primary" type="button">+ Install App</button>
+                  <span class="path-tag">/xtapps/</span>
+                  <button id="jumpInstallBtn" class="btn btn-sm btn-primary" type="button">+ Install XTApp</button>
                 </div>
               </div>
-              <div id="installedWasmList" class="flat-list"></div>
-
-              <!-- Per-App KV Inspector (appears cleanly when inspecting an app) -->
-              <div id="kvInspectorCard" class="sub-panel hidden">
-                <div class="sub-panel-head">
-                  <div>
-                    <h3 id="kvInspectorTitle">KV Storage</h3>
-                    <p>Per-app keys (max 4 KB each) preserved across app and firmware updates.</p>
-                  </div>
-                  <div class="action-group">
-                    <button id="toggleKvAddBtn" class="btn btn-sm" type="button">+ Add Key</button>
-                    <button id="closeKvBtn" class="btn btn-sm btn-ghost" type="button">Done</button>
-                  </div>
-                </div>
-
-                <div id="kvEditorWrap" class="inline-drawer hidden">
-                  <div class="form-grid">
-                    <label class="field">
-                      <span>Key Name</span>
-                      <input id="kvKeyInput" class="text-input mono" type="text" placeholder="e.g. count or state" maxlength="32" />
-                    </label>
-                    <label class="field span-full">
-                      <span>Value (UTF-8, max 4 KB)</span>
-                      <textarea id="kvValueInput" class="text-input mono" rows="3" placeholder="Enter value…"></textarea>
-                    </label>
-                  </div>
-                  <div class="action-group" style="margin-top: 10px;">
-                    <button id="kvSaveBtn" class="btn btn-sm btn-primary" type="button">Save Key</button>
-                    <button id="kvCancelBtn" class="btn btn-sm btn-ghost" type="button">Cancel</button>
-                  </div>
-                </div>
-
-                <div id="kvKeysList" class="flat-list"></div>
-              </div>
+              <div id="installedXtAppsList" class="flat-list"></div>
             </section>
 
-            <!-- PANEL 2: INSTALL & STARTER APPS -->
+            <!-- PANEL 2: INSTALL & STARTER LICORICE XTAPPS -->
             <section id="sdPanel_install" class="pane hidden">
               <div class="pane-head">
                 <div>
-                  <h2>Starter WASM Apps</h2>
-                  <p>Install official example apps onto your SD card in one click.</p>
+                  <h2>Licorice XTApps (1-Click Install)</h2>
+                  <p>Verified open-source Lua apps fetched from <code>touch-licorice-apps</code> and installed straight to <code>/xtapps/</code>.</p>
                 </div>
               </div>
-              <div id="starterAppsList" class="flat-list"></div>
+              <div id="licoriceCatalogList" class="flat-list"></div>
 
               <div class="pane-divider"></div>
 
               <div class="pane-head">
                 <div>
-                  <h2>Install Custom WASM App</h2>
-                  <p>Validates <code>\0asm</code> header and 64 KB cap. Reinstalling preserves existing <code>data/</code> keys.</p>
+                  <h2>Install Custom Lua XTApp</h2>
+                  <p>Upload <code>index.lua</code> with an optional <code>manifest.json</code> and <code>lockscreen.lua</code> directly to <code>/xtapps/&lt;id&gt;/</code>.</p>
                 </div>
               </div>
               <div class="form-grid">
                 <label class="field">
-                  <span>Compiled <code>.wasm</code> Binary (Required)</span>
-                  <input id="wasmFileInput" class="file-input" type="file" accept=".wasm,application/wasm" />
+                  <span>Entry Script <code>index.lua</code> (Required)</span>
+                  <input id="xtIndexInput" class="file-input" type="file" accept=".lua,.luac,text/plain" />
                 </label>
                 <label class="field">
-                  <span>Manifest <code>app.json</code> (Optional)</span>
-                  <input id="manifestFileInput" class="file-input" type="file" accept=".json,application/json" />
+                  <span>Manifest <code>manifest.json</code> (Optional)</span>
+                  <input id="xtManifestInput" class="file-input" type="file" accept=".json,application/json" />
+                </label>
+                <label class="field">
+                  <span>Lockscreen <code>lockscreen.lua</code> (Optional)</span>
+                  <input id="xtLockscreenInput" class="file-input" type="file" accept=".lua,.luac,text/plain" />
                 </label>
                 <label class="field">
                   <span>App ID</span>
-                  <input id="wasmAppIdInput" class="text-input mono" type="text" placeholder="my_tool" maxlength="36" />
+                  <input id="xtAppIdInput" class="text-input mono" type="text" placeholder="my_xtapp" maxlength="48" />
                 </label>
                 <label class="field">
                   <span>Display Name</span>
-                  <input id="wasmAppNameInput" class="text-input" type="text" placeholder="My Tool" maxlength="36" />
+                  <input id="xtAppNameInput" class="text-input" type="text" placeholder="My XTApp" maxlength="48" />
                 </label>
                 <label class="field">
-                  <span>Subtitle</span>
-                  <input id="wasmAppSubInput" class="text-input" type="text" placeholder="Short description" maxlength="64" />
-                </label>
-                <label class="field">
-                  <span>Category</span>
-                  <select id="wasmAppCatInput" class="select-input">
-                    <option value="tools">Tools</option>
-                    <option value="study">Study</option>
-                    <option value="games">Games</option>
-                    <option value="wasm">WASM</option>
-                  </select>
+                  <span>Description</span>
+                  <input id="xtAppDescInput" class="text-input" type="text" placeholder="Short description" maxlength="120" />
                 </label>
               </div>
+              <div class="toggle-list" style="margin-top: 10px;">
+                <label class="check-row"><input id="xtLockscreenToggle" type="checkbox" /> <span>Enable Lockscreen (<code>lockscreen.lua</code>)</span></label>
+              </div>
               <div class="form-footer">
-                <span id="wasmInstallStatus" class="muted-line">Select a compiled <code>.wasm</code> binary (up to 64 KB).</span>
-                <button id="installWasmBtn" class="btn btn-primary" type="button" disabled>Install to SD</button>
+                <span id="xtInstallStatus" class="muted-line">Select an <code>index.lua</code> script to install.</span>
+                <button id="installXtAppBtn" class="btn btn-primary" type="button" disabled>Install to SD</button>
               </div>
             </section>
 

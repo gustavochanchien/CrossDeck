@@ -246,6 +246,22 @@ TEST(XtAppStoreTest, DiscoversAppsPrefersLuacAndPersistsLockscreenAtomically) {
 
   EXPECT_TRUE(clearLockscreenSelection());
   EXPECT_FALSE(loadLockscreenSelection(loaded));
+
+  // Strict ID sanitization & uninstallApp (including clearing active lockscreen and blocking traversal)
+  EXPECT_EQ(sanitizeXtAppId("..Word_Clock-1."), "word_clock-1");
+  EXPECT_FALSE(uninstallApp("../escape"));
+  EXPECT_FALSE(uninstallApp("nonexistent"));
+
+  // Re-activate litclock lockscreen, then uninstall it and verify directory + lockscreen are both cleared.
+  EXPECT_TRUE(saveLockscreenSelection({"litclock", 60}));
+  EXPECT_TRUE(uninstallApp("litclock"));
+  EXPECT_FALSE(Storage.exists("/.xtapps/litclock/manifest.json"));
+  EXPECT_FALSE(loadLockscreenSelection(loaded));
+
+  // Folder name ("game2048") differs from manifest app_id ("twentyfortyeight"): uninstall by app_id removes actual dir.
+  EXPECT_TRUE(uninstallApp("twentyfortyeight"));
+  EXPECT_FALSE(Storage.exists("/xtapps/game2048/manifest.json"));
+  EXPECT_TRUE(discoverApps().empty());
 }
 
 TEST(XtAppRuntimeTest, EnforcesMemoryCapWithoutCrash) {

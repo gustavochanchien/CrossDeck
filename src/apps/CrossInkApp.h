@@ -27,6 +27,7 @@ enum class AppIconId : uint8_t {
   Book = 2,
   Benchmark = 3,
   XtApp = 4,
+  Store = 5,
 };
 
 using ActivityFactoryFn = std::unique_ptr<Activity> (*)(GfxRenderer&, MappedInputManager&);

@@ -16,18 +16,18 @@ namespace {
 constexpr size_t MAX_MANIFEST_BYTES = 16 * 1024;
 constexpr size_t MAX_LOCKSCREEN_CFG_BYTES = 2048;
 
-std::string sanitizeId(const std::string& raw) {
-  std::string out;
-  out.reserve(std::min<size_t>(raw.size(), 48));
-  for (const unsigned char ch : raw) {
-    if (std::isalnum(ch) || ch == '-' || ch == '_' || ch == '.') {
-      if (out.empty() && ch == '.') continue;
-      out.push_back(static_cast<char>(std::tolower(ch)));
-    }
-    if (out.size() >= 48) break;
+bool isValidXtAppDirPath(const std::string& dirPath) {
+  static const std::string kPrefix1 = std::string(XTAPPS_DIR) + "/";
+  static const std::string kPrefix2 = std::string(XTAPPS_HIDDEN_DIR) + "/";
+  std::string leaf;
+  if (dirPath.rfind(kPrefix1, 0) == 0) {
+    leaf = dirPath.substr(kPrefix1.size());
+  } else if (dirPath.rfind(kPrefix2, 0) == 0) {
+    leaf = dirPath.substr(kPrefix2.size());
+  } else {
+    return false;
   }
-  while (!out.empty() && out.back() == '.') out.pop_back();
-  return out;
+  return isSafeRelativeName(leaf, false);
 }
 
 void parseApiVersion(const char* raw, int& major, int& minor) {
@@ -122,13 +122,27 @@ bool parseLockscreenConfig(const std::string& raw, XtLockscreenSelection& out) {
     return false;
   }
   const char* id = doc["app_id"].as<const char*>();
-  out.appId = (id && id[0]) ? sanitizeId(id) : "";
+  out.appId = (id && id[0]) ? sanitizeXtAppId(id) : "";
   const uint32_t interval = doc["interval_sec"] | 60u;
   out.intervalSec = std::max<uint32_t>(10u, std::min<uint32_t>(86400u, interval));
   return !out.appId.empty();
 }
 
 }  // namespace
+
+std::string sanitizeXtAppId(const std::string& raw) {
+  std::string out;
+  out.reserve(std::min<size_t>(raw.size(), 48));
+  for (const unsigned char ch : raw) {
+    if (std::isalnum(ch) || ch == '-' || ch == '_' || ch == '.') {
+      if (out.empty() && ch == '.') continue;
+      out.push_back(static_cast<char>(std::tolower(ch)));
+    }
+    if (out.size() >= 48) break;
+  }
+  while (!out.empty() && out.back() == '.') out.pop_back();
+  return out;
+}
 
 bool isSafeRelativeName(const std::string& name, const bool allowSlash) {
   if (name.empty() || name.size() > 160) return false;
@@ -165,7 +179,7 @@ bool parseManifestJson(const char* json, const size_t len, const std::string& fa
   out.rootDir = rootDir;
 
   const char* rawId = doc["app_id"].as<const char*>();
-  out.id = sanitizeId((rawId && rawId[0]) ? std::string(rawId) : fallbackId);
+  out.id = sanitizeXtAppId((rawId && rawId[0]) ? std::string(rawId) : fallbackId);
   if (out.id.empty()) return false;
 
   const char* disp = doc["display_name"].as<const char*>();
@@ -240,7 +254,7 @@ std::vector<XtAppManifest> discoverApps() {
 }
 
 bool findAppById(const std::string& appId, XtAppManifest& out) {
-  const std::string clean = sanitizeId(appId);
+  const std::string clean = sanitizeXtAppId(appId);
   if (clean.empty()) return false;
   for (const auto& m : discoverApps()) {
     if (m.id == clean) {
@@ -249,6 +263,42 @@ bool findAppById(const std::string& appId, XtAppManifest& out) {
     }
   }
   return false;
+}
+
+bool uninstallApp(const std::string& appId) {
+  if (!isSafeRelativeName(appId, false)) return false;
+  const std::string clean = sanitizeXtAppId(appId);
+  if (clean.empty() || clean != appId) return false;
+
+  std::string targetDir;
+  std::string manifestId = clean;
+  XtAppManifest manifest;
+  if (findAppById(clean, manifest) && isValidXtAppDirPath(manifest.rootDir)) {
+    targetDir = manifest.rootDir;
+    manifestId = manifest.id;
+  } else {
+    const std::string primary = std::string(XTAPPS_DIR) + "/" + clean;
+    const std::string hidden = std::string(XTAPPS_HIDDEN_DIR) + "/" + clean;
+    if (Storage.exists(primary.c_str())) {
+      targetDir = primary;
+    } else if (Storage.exists(hidden.c_str())) {
+      targetDir = hidden;
+    } else {
+      return false;
+    }
+  }
+
+  if (!isValidXtAppDirPath(targetDir)) return false;
+  if (!Storage.removeDir(targetDir.c_str())) {
+    LOG_ERR("XTAPP", "Failed to remove XTApp dir: %s", targetDir.c_str());
+    return false;
+  }
+
+  XtLockscreenSelection sel;
+  if (loadLockscreenSelection(sel) && (sel.appId == manifestId || sel.appId == clean)) {
+    clearLockscreenSelection();
+  }
+  return true;
 }
 
 bool loadLockscreenSelection(XtLockscreenSelection& out) {
@@ -268,7 +318,7 @@ bool loadLockscreenSelection(XtLockscreenSelection& out) {
 
 bool saveLockscreenSelection(const XtLockscreenSelection& sel) {
   JsonDocument doc;
-  doc["app_id"] = sanitizeId(sel.appId);
+  doc["app_id"] = sanitizeXtAppId(sel.appId);
   doc["interval_sec"] = std::max<uint32_t>(10u, std::min<uint32_t>(86400u, sel.intervalSec));
   std::string json;
   serializeJson(doc, json);

@@ -61,6 +61,17 @@ void drawAppBadgeIcon(GfxRenderer& renderer, const AppIconId icon, const int x, 
       renderer.fillPolygon(xs, ys, 3, fg);
       break;
     }
+    case AppIconId::Store: {
+      // App catalog download tray glyph
+      renderer.drawLine(x + 18, y + 8, x + 18, y + 21, 2, fg);
+      const int xs[3] = {x + 12, x + 24, x + 18};
+      const int ys[3] = {y + 17, y + 17, y + 24};
+      renderer.fillPolygon(xs, ys, 3, fg);
+      renderer.drawLine(x + 9, y + 27, x + 27, y + 27, 2, fg);
+      renderer.drawLine(x + 9, y + 22, x + 9, y + 27, 2, fg);
+      renderer.drawLine(x + 27, y + 22, x + 27, y + 27, 2, fg);
+      break;
+    }
     default: {
       renderer.fillRoundedRect(x + 7, y + 7, 9, 9, 2, fgCol);
       renderer.fillRoundedRect(x + 20, y + 7, 9, 9, 2, fgCol);

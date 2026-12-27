@@ -8,18 +8,17 @@ import {
   BrowserFsAdapter,
   CrossDeckSdStore,
   FRONT_BUTTON_PRESETS,
+  LICORICE_BASE_URL,
+  LICORICE_XTAPPS,
   MENU_NAV_AXIS_OPTIONS,
   REFRESH_FREQ_OPTIONS,
   UI_THEME_OPTIONS,
-  WASM_MAX_BYTES,
-  WASM_MAX_KV_BYTES,
   WebSerialFsAdapter,
   applyFrontButtonPreset,
   createDemoSdStore,
   detectFrontButtonPreset,
   formatWifiQrPayload,
-  sanitizeAppId,
-  validateWasmBinary,
+  sanitizeXtAppId,
 } from "./sd-store.js";
 
 const MANAGER_TABS = ["apps", "install", "drawer", "settings", "hub", "study", "files", "system"];
@@ -29,12 +28,13 @@ const state = {
   subTab: "apps",
   store: null,
   busy: false,
-  selectedKvAppId: null,
-  pendingWasmFile: null,
-  pendingWasmBytes: null,
-  pendingManifestObj: null,
+  installedXtApps: [],
+  pendingXtIndexBytes: null,
+  pendingXtIndexName: "",
+  pendingXtManifestObj: null,
+  pendingXtManifestBytes: null,
+  pendingXtLockscreenBytes: null,
   pendingBackupObj: null,
-  starterCatalog: [],
   companionFiles: [],
 };
 
@@ -115,48 +115,43 @@ function setManagerSubTab(tab) {
 
 async function loadOptionalCatalogs() {
   try {
-    const res = await fetch("./starter-apps/catalog.json", { cache: "no-store" });
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data?.apps)) state.starterCatalog = data.apps;
-    }
-  } catch {}
-  try {
     const res = await fetch("./companion-bundle/manifest-files.json", { cache: "no-store" });
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data?.files)) state.companionFiles = data.files;
     }
   } catch {}
-  renderStarterCatalog();
+  renderLicoriceCatalog();
 }
 
-function renderStarterCatalog() {
-  const wrap = $("starterAppsList");
+function renderLicoriceCatalog() {
+  const wrap = $("licoriceCatalogList");
   if (!wrap) return;
-  if (state.starterCatalog.length === 0) {
-    wrap.innerHTML = `<div class="empty-row">Starter WASM apps are bundled automatically by <code>scripts/build_flasher_pages.py</code>. You can install any custom <code>.wasm</code> binary below.</div>`;
-    return;
+  const installedSet = new Set();
+  for (const a of state.installedXtApps) {
+    installedSet.add(a.id);
+    installedSet.add(sanitizeXtAppId(a.folderName));
   }
-  wrap.innerHTML = state.starterCatalog
-    .map(
-      (app) => `
+  wrap.innerHTML = LICORICE_XTAPPS.map((app) => {
+    const isInstalled = installedSet.has(app.id);
+    return `
       <div class="list-row">
         <div class="row-main">
           <div class="row-title">
             <strong>${escapeHtml(app.name)}</strong>
-            <span class="tag">${escapeHtml(app.category || "wasm")}</span>
+            <span class="tag">${escapeHtml(app.category)}</span>
+            ${app.lockscreen ? `<span class="tag">Lockscreen</span>` : ""}
+            ${isInstalled ? `<span class="tag accent">Installed</span>` : ""}
           </div>
-          <div class="row-meta">${escapeHtml(app.subtitle || "")} &middot; <span class="mono">${escapeHtml(app.id)} (${formatBytes(app.wasmBytes || 0)})</span></div>
+          <div class="row-meta">${escapeHtml(app.subtitle)} &middot; <span class="mono">${escapeHtml(app.id)} (${app.files.length} ${app.files.length === 1 ? "file" : "files"})</span></div>
         </div>
         <div class="row-actions">
-          <button class="btn btn-sm btn-primary" type="button" data-starter-install="${escapeHtml(app.id)}" ${state.store ? "" : "disabled"}>
-            Install
+          <button class="btn btn-sm ${isInstalled ? "" : "btn-primary"}" type="button" data-licorice-install="${escapeHtml(app.id)}" ${state.store ? "" : "disabled"}>
+            ${isInstalled ? "Reinstall" : "Install"}
           </button>
         </div>
-      </div>`
-    )
-    .join("");
+      </div>`;
+  }).join("");
 }
 
 // --- Open / USB-C / Demo / Close SD Card ---
@@ -164,7 +159,7 @@ function renderStarterCatalog() {
 async function closeActiveAdapter() {
   const prevFs = state.store?.fs;
   state.store = null;
-  state.selectedKvAppId = null;
+  state.installedXtApps = [];
   state.pendingBackupObj = null;
   setSdProgress(null);
   if (prevFs && typeof prevFs.close === "function") {
@@ -228,7 +223,7 @@ async function connectViaUsbSerial() {
     onDisconnect: () => {
       if (state.store?.fs === adapter) {
         state.store = null;
-        state.selectedKvAppId = null;
+        state.installedXtApps = [];
         setSdProgress(null);
         renderConnectionState(null);
       }
@@ -322,7 +317,10 @@ function renderConnectionState(summary) {
     }
   }
 
-  renderStarterCatalog();
+  renderLicoriceCatalog();
+  if ($("installXtAppBtn")) {
+    $("installXtAppBtn").disabled = !state.store || !state.pendingXtIndexBytes;
+  }
 }
 
 // --- Full Refresh ---
@@ -359,7 +357,7 @@ function renderSidebarCounts(s) {
     const el = $(id);
     if (el) el.textContent = String(val);
   };
-  setText("navCountApps", s.wasmAppCount);
+  setText("navCountApps", s.xtAppCount ?? 0);
   setText("navCountHub", s.openTodos + s.qrCount);
   setText("navCountStudy", s.ankiDeckCount + s.flashcardDropCount);
   setText("navCountBooks", s.bookCount);
@@ -376,43 +374,43 @@ function renderSidebarCounts(s) {
   }
 }
 
-// --- Panel 1 & 3: Installed WASM Apps, KV Data & Hub Drawer ---
+// --- Panel 1 & 3: Installed XTApps (/xtapps/) & Hub Drawer ---
 
 async function renderAppsTab() {
   if (!state.store) return;
-  const [wasmApps, appCfg] = await Promise.all([state.store.listWasmApps(), state.store.loadAppConfig()]);
+  const [xtApps, appCfg] = await Promise.all([state.store.listXtApps(), state.store.loadAppConfig()]);
+  state.installedXtApps = xtApps;
   const pinnedSet = new Set(appCfg.pinned);
   const disabledSet = new Set(appCfg.disabled);
 
   const compactEl = $("compactDrawerToggle");
   if (compactEl) compactEl.checked = appCfg.compactDrawer !== false;
 
-  const wasmList = $("installedWasmList");
-  if (wasmList) {
-    if (wasmApps.length === 0) {
-      wasmList.innerHTML = `<div class="empty-row">No WASM apps installed yet. Click <strong>+ Install App</strong> to add a starter or custom <code>.wasm</code> app.</div>`;
+  const xtList = $("installedXtAppsList");
+  if (xtList) {
+    if (xtApps.length === 0) {
+      xtList.innerHTML = `<div class="empty-row">No XTApps installed yet. Click <strong>+ Install XTApp</strong> to 1-click install curated Licorice Lua apps or upload your own.</div>`;
     } else {
-      wasmList.innerHTML = wasmApps
+      xtList.innerHTML = xtApps
         .map((app) => {
-          const isPinned = pinnedSet.has(app.id);
-          const isDisabled = disabledSet.has(app.id);
-          const isInspecting = state.selectedKvAppId === app.id;
+          const desc = app.description || (app.author ? `By ${app.author}` : "Licorice Lua XTApp");
+          const lockBtn = app.lockscreenEnabled
+            ? app.activeLockscreen
+              ? `<button class="btn btn-sm" type="button" data-xt-lockscreen-clear="${escapeHtml(app.id)}">Clear Lockscreen</button>`
+              : `<button class="btn btn-sm btn-primary" type="button" data-xt-lockscreen-set="${escapeHtml(app.id)}" data-xt-interval="${escapeHtml(app.lockscreenIntervalSec)}">Set Lockscreen</button>`
+            : "";
           return `
-          <div class="list-row ${isInspecting ? "selected-row" : ""}">
+          <div class="list-row">
             <div class="row-main">
               <div class="row-title">
                 <strong>${escapeHtml(app.name)}</strong>
-                <span class="tag">${escapeHtml(app.category)}</span>
-                ${isPinned ? `<span class="tag accent">Pinned</span>` : ""}
-                ${isDisabled ? `<span class="tag warn">Hidden</span>` : ""}
+                ${app.activeLockscreen ? `<span class="tag accent">Active Lockscreen</span>` : app.lockscreenEnabled ? `<span class="tag">Lockscreen</span>` : `<span class="tag">Lua</span>`}
               </div>
-              <div class="row-meta">${escapeHtml(app.subtitle)} &middot; <span class="mono">v${escapeHtml(app.version)} &middot; ${formatBytes(app.wasmBytes)} &middot; ${app.kvCount} ${app.kvCount === 1 ? "key" : "keys"}</span></div>
+              <div class="row-meta">${escapeHtml(desc)} &middot; <span class="mono">${escapeHtml(app.dirPath)} &middot; v${escapeHtml(app.version)}</span></div>
             </div>
             <div class="row-actions">
-              <button class="btn btn-sm ${isInspecting ? "btn-primary" : ""}" type="button" data-inspect-kv="${escapeHtml(app.id)}">${isInspecting ? "Close KV" : "KV Data"}</button>
-              <button class="btn btn-sm btn-ghost" type="button" data-toggle-pin="${escapeHtml(app.id)}">${isPinned ? "Unpin" : "Pin"}</button>
-              <button class="btn btn-sm btn-ghost" type="button" data-toggle-hide="${escapeHtml(app.id)}">${isDisabled ? "Show" : "Hide"}</button>
-              <button class="btn btn-sm btn-danger-ghost" type="button" data-uninstall-app="${escapeHtml(app.id)}" data-uninstall-dir="${escapeHtml(app.dirPath)}">Remove</button>
+              ${lockBtn}
+              <button class="btn btn-sm btn-danger-ghost" type="button" data-xt-uninstall="${escapeHtml(app.id)}" data-xt-dir="${escapeHtml(app.dirPath)}" data-xt-name="${escapeHtml(app.name)}">Uninstall</button>
             </div>
           </div>`;
         })
@@ -420,7 +418,7 @@ async function renderAppsTab() {
     }
   }
 
-  await renderKvInspector();
+  renderLicoriceCatalog();
 
   const builtinList = $("builtinAppsList");
   if (builtinList) {
@@ -440,49 +438,6 @@ async function renderAppsTab() {
         </div>`;
     }).join("");
   }
-}
-
-async function renderKvInspector() {
-  const card = $("kvInspectorCard");
-  if (!card) return;
-  if (!state.store || !state.selectedKvAppId) {
-    card.classList.add("hidden");
-    return;
-  }
-  const appId = state.selectedKvAppId;
-  card.classList.remove("hidden");
-  $("kvInspectorTitle").textContent = `KV Data · ${appId}`;
-
-  const keys = await state.store.listAppKv(appId);
-  const tbody = $("kvKeysList");
-  if (keys.length === 0) {
-    tbody.innerHTML = `<div class="empty-row">No saved keys yet. Click <strong>+ Add Key</strong> or run this app on your CrossDeck device.</div>`;
-    return;
-  }
-  const rows = [];
-  for (const item of keys) {
-    const detail = await state.store.readAppKv(appId, item.key);
-    const preview =
-      detail?.text !== null && detail?.text !== undefined
-        ? detail.text.slice(0, 120)
-        : `[binary ${detail?.size || 0} bytes]`;
-    rows.push(`
-      <div class="list-row">
-        <div class="row-main">
-          <div class="row-title">
-            <code style="font-weight: 700;">${escapeHtml(item.key)}</code>
-            <span class="tag mono">${formatBytes(item.size)}</span>
-          </div>
-          <div class="row-meta mono">${escapeHtml(preview)}</div>
-        </div>
-        <div class="row-actions">
-          <button class="btn btn-sm btn-ghost" type="button" data-kv-edit="${escapeHtml(item.key)}">Edit</button>
-          <button class="btn btn-sm btn-ghost" type="button" data-kv-download="${escapeHtml(item.key)}">Export</button>
-          <button class="btn btn-sm btn-danger-ghost" type="button" data-kv-delete="${escapeHtml(item.key)}">Delete</button>
-        </div>
-      </div>`);
-  }
-  tbody.innerHTML = rows.join("");
 }
 
 // --- Panel 4: Controls & Settings ---
@@ -748,25 +703,38 @@ async function handleToggleAppHide(appId) {
   });
 }
 
-async function handleInstallStarterApp(appId) {
+async function handleInstallLicoriceApp(appId) {
   if (!state.store) return;
-  const entry = state.starterCatalog.find((a) => a.id === appId);
+  const entry = LICORICE_XTAPPS.find((a) => a.id === appId);
   if (!entry) return;
   try {
-    const [mRes, wRes] = await Promise.all([
-      fetch(entry.manifestUrl, { cache: "no-store" }),
-      fetch(entry.wasmUrl, { cache: "no-store" }),
-    ]);
-    if (!mRes.ok || !wRes.ok) throw new Error("Could not fetch starter app files from site.");
-    const manifest = await mRes.json();
-    const wasmBytes = new Uint8Array(await wRes.arrayBuffer());
-    const installed = await state.store.installWasmApp({ id: entry.id, manifest, wasmBytes });
-    state.selectedKvAppId = installed.id;
-    showSdBanner(`Installed "${installed.name}" (${formatBytes(installed.wasmBytes)}) to SD.`, "ok");
+    const fetchedFiles = [];
+    const total = entry.files.length;
+    for (let i = 0; i < total; i++) {
+      const rel = entry.files[i];
+      setSdProgress(`Fetching ${entry.name} (${i + 1}/${total}): ${rel}`, ((i + 0.2) / total) * 50);
+      const res = await fetch(`${LICORICE_BASE_URL}${entry.id}/${rel}`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`Failed fetching ${rel} (HTTP ${res.status})`);
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      fetchedFiles.push({ path: rel, data: bytes });
+    }
+    const installed = await state.store.installXtApp({
+      id: entry.id,
+      files: fetchedFiles,
+      onProgress: ({ index, total: writeTotal, path }) => {
+        setSdProgress(
+          `Writing ${entry.name} (${index + 1}/${writeTotal}): ${path}`,
+          50 + ((index + 1) / Math.max(1, writeTotal)) * 50
+        );
+      },
+    });
+    setSdProgress(null);
+    showSdBanner(`Installed "${entry.name}" (${installed.fileCount} files) to ${installed.dirPath}.`, "ok");
     await refreshAll();
     setManagerSubTab("apps");
   } catch (err) {
-    showSdBanner(`Starter app install failed: ${err?.message || err}`, "error");
+    setSdProgress(null);
+    showSdBanner(`Install failed for ${entry.name}: ${err?.message || err}`, "error");
   }
 }
 
@@ -933,28 +901,6 @@ function initEvents() {
     }
   });
 
-  // KV Inspector editor toggle
-  $("toggleKvAddBtn")?.addEventListener("click", () => {
-    const wrap = $("kvEditorWrap");
-    if (!wrap) return;
-    wrap.classList.toggle("hidden");
-    if (!wrap.classList.contains("hidden")) {
-      $("kvKeyInput")?.focus();
-    }
-  });
-  $("kvCancelBtn")?.addEventListener("click", () => {
-    $("kvEditorWrap")?.classList.add("hidden");
-    if ($("kvKeyInput")) $("kvKeyInput").value = "";
-    if ($("kvValueInput")) $("kvValueInput").value = "";
-  });
-  $("closeKvBtn")?.addEventListener("click", () =>
-    runSafe("Could not refresh apps", async () => {
-      state.selectedKvAppId = null;
-      $("kvEditorWrap")?.classList.add("hidden");
-      await renderAppsTab();
-    })
-  );
-
   // QR Wallet collapsible form
   $("toggleQrFormBtn")?.addEventListener("click", () => {
     const form = $("addQrForm");
@@ -983,86 +929,124 @@ function initEvents() {
     })
   );
 
-  // WASM App Installer inputs
-  $("wasmFileInput")?.addEventListener("change", (e) =>
-    runSafe("Could not read WASM file", async () => {
+  // Custom Lua XTApp Installer inputs
+  $("xtIndexInput")?.addEventListener("change", (e) =>
+    runSafe("Could not read index.lua", async () => {
       const file = e.target.files?.[0];
       if (!file) return;
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const check = validateWasmBinary(bytes);
-      if (!check.ok) {
-        state.pendingWasmFile = null;
-        state.pendingWasmBytes = null;
-        showSdBanner(check.error, "error");
+      if (bytes.length === 0) {
+        state.pendingXtIndexBytes = null;
+        showSdBanner("Selected Lua script is empty.", "error");
         return;
       }
-      state.pendingWasmFile = file;
-      state.pendingWasmBytes = bytes;
-      const baseName = file.name.replace(/\.wasm$/i, "");
-      if (!$("wasmAppIdInput").value.trim()) $("wasmAppIdInput").value = sanitizeAppId(baseName);
-      if (!$("wasmAppNameInput").value.trim()) $("wasmAppNameInput").value = baseName;
-      $("wasmInstallStatus").textContent = `Ready: ${file.name} (${formatBytes(bytes.length)} / ${formatBytes(WASM_MAX_BYTES)})`;
-      $("installWasmBtn").disabled = !state.store;
+      state.pendingXtIndexBytes = bytes;
+      state.pendingXtIndexName = file.name.toLowerCase().endsWith(".luac") ? "index.luac" : "index.lua";
+      const baseName = file.name.replace(/\.luac?$/i, "");
+      if (!$("xtAppIdInput").value.trim() && baseName.toLowerCase() !== "index") {
+        $("xtAppIdInput").value = sanitizeXtAppId(baseName);
+      }
+      if (!$("xtAppNameInput").value.trim() && baseName.toLowerCase() !== "index") {
+        $("xtAppNameInput").value = baseName;
+      }
+      $("xtInstallStatus").textContent = `Ready: ${file.name} (${formatBytes(bytes.length)})`;
+      $("installXtAppBtn").disabled = !state.store;
       showSdBanner("");
     })
   );
 
-  $("manifestFileInput")?.addEventListener("change", async (e) => {
+  $("xtManifestInput")?.addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const obj = JSON.parse(await file.text());
-      state.pendingManifestObj = obj;
-      if (obj.id) $("wasmAppIdInput").value = sanitizeAppId(obj.id);
-      if (obj.name) $("wasmAppNameInput").value = obj.name;
-      if (obj.subtitle || obj.description) $("wasmAppSubInput").value = obj.subtitle || obj.description;
-      if (obj.category) $("wasmAppCatInput").value = obj.category;
+      const rawText = await file.text();
+      const obj = JSON.parse(rawText);
+      if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+        throw new Error("manifest.json must be a JSON object.");
+      }
+      state.pendingXtManifestObj = obj;
+      state.pendingXtManifestBytes = new TextEncoder().encode(rawText);
+      if (obj.app_id) $("xtAppIdInput").value = sanitizeXtAppId(obj.app_id);
+      if (obj.display_name || obj.name) $("xtAppNameInput").value = obj.display_name || obj.name;
+      if (obj.description) $("xtAppDescInput").value = obj.description;
+      if ($("xtLockscreenToggle") && obj.lockscreen?.enabled) {
+        $("xtLockscreenToggle").checked = true;
+      }
       showSdBanner(`Loaded manifest ${file.name}.`, "ok");
     } catch (err) {
-      showSdBanner(`Invalid app.json: ${err?.message || err}`, "error");
+      state.pendingXtManifestObj = null;
+      state.pendingXtManifestBytes = null;
+      showSdBanner(`Invalid manifest.json: ${err?.message || err}`, "error");
     }
   });
 
-  $("installWasmBtn")?.addEventListener("click", async () => {
-    if (!state.store || !state.pendingWasmBytes) return;
+  $("xtLockscreenInput")?.addEventListener("change", (e) =>
+    runSafe("Could not read lockscreen.lua", async () => {
+      const file = e.target.files?.[0];
+      if (!file) return;
+      state.pendingXtLockscreenBytes = new Uint8Array(await file.arrayBuffer());
+      if ($("xtLockscreenToggle")) $("xtLockscreenToggle").checked = true;
+      showSdBanner(`Attached lockscreen script ${file.name} (${formatBytes(state.pendingXtLockscreenBytes.length)}).`, "ok");
+    })
+  );
+
+  $("installXtAppBtn")?.addEventListener("click", async () => {
+    if (!state.store || !state.pendingXtIndexBytes) return;
     try {
-      const id = sanitizeAppId($("wasmAppIdInput").value.trim() || state.pendingManifestObj?.id || "custom_app");
-      const manifest = {
-        ...(state.pendingManifestObj || {}),
+      const id = sanitizeXtAppId($("xtAppIdInput").value.trim() || state.pendingXtManifestObj?.app_id || "custom_xtapp");
+      if (!id) {
+        showSdBanner("Enter a valid App ID (letters, digits, hyphens, underscores).", "warn");
+        return;
+      }
+      const lockEnabled = Boolean($("xtLockscreenToggle")?.checked && state.pendingXtLockscreenBytes);
+      const manifest = state.pendingXtManifestObj
+        ? {
+            ...state.pendingXtManifestObj,
+            app_id: id,
+            display_name:
+              $("xtAppNameInput").value.trim() || state.pendingXtManifestObj.display_name || state.pendingXtManifestObj.name || id,
+            description: $("xtAppDescInput").value.trim() || state.pendingXtManifestObj.description || "",
+            ...(lockEnabled
+              ? {
+                  lockscreen: {
+                    ...(state.pendingXtManifestObj.lockscreen || {}),
+                    enabled: true,
+                    entry: state.pendingXtManifestObj.lockscreen?.entry || "lockscreen.lua",
+                    interval_sec: Number(state.pendingXtManifestObj.lockscreen?.interval_sec) || 60,
+                  },
+                }
+              : {}),
+          }
+        : {
+            app_id: id,
+            display_name: $("xtAppNameInput").value.trim() || id,
+            version: "1.0.0",
+            author: "Custom",
+            description: $("xtAppDescInput").value.trim() || "Custom Lua XTApp",
+            entry: "index.lua",
+            api: "2.9",
+            ...(lockEnabled ? { lockscreen: { enabled: true, entry: "lockscreen.lua", interval_sec: 60 } } : {}),
+          };
+
+      const files = [{ path: state.pendingXtIndexName || "index.lua", data: state.pendingXtIndexBytes }];
+      if (state.pendingXtLockscreenBytes) {
+        files.push({ path: manifest.lockscreen?.entry || "lockscreen.lua", data: state.pendingXtLockscreenBytes });
+      }
+      const installed = await state.store.installXtApp({
         id,
-        name: $("wasmAppNameInput").value.trim() || state.pendingManifestObj?.name || id,
-        subtitle: $("wasmAppSubInput").value.trim() || state.pendingManifestObj?.subtitle || "WASM App",
-        category: $("wasmAppCatInput").value || "wasm",
-        entry: state.pendingManifestObj?.entry || "app.wasm",
-      };
-      const installed = await state.store.installWasmApp({ id, manifest, wasmBytes: state.pendingWasmBytes });
-      state.selectedKvAppId = installed.id;
-      showSdBanner(`Installed "${installed.name}" to ${installed.dirPath} (existing data/ preserved).`, "ok");
+        manifest,
+        files,
+        onProgress: ({ index, total, path }) => {
+          setSdProgress(`Installing ${id} (${index + 1}/${total}): ${path}`, ((index + 1) / total) * 100);
+        },
+      });
+      setSdProgress(null);
+      showSdBanner(`Installed "${manifest.display_name}" (${installed.fileCount} files) to ${installed.dirPath}.`, "ok");
       await refreshAll();
       setManagerSubTab("apps");
     } catch (err) {
-      showSdBanner(`Install failed: ${err?.message || err}`, "error");
-    }
-  });
-
-  // KV Editor Save
-  $("kvSaveBtn")?.addEventListener("click", async () => {
-    if (!state.store || !state.selectedKvAppId) return;
-    const key = $("kvKeyInput").value.trim();
-    const val = $("kvValueInput").value;
-    if (!key) {
-      showSdBanner("Enter a key name first.", "warn");
-      return;
-    }
-    try {
-      const saved = await state.store.writeAppKv(state.selectedKvAppId, key, val);
-      $("kvKeyInput").value = "";
-      $("kvValueInput").value = "";
-      $("kvEditorWrap")?.classList.add("hidden");
-      showSdBanner(`Saved key "${saved.key}" (${formatBytes(saved.size)}).`, "ok");
-      await refreshAll();
-    } catch (err) {
-      showSdBanner(`Could not save KV key: ${err?.message || err}`, "error");
+      setSdProgress(null);
+      showSdBanner(`XTApp install failed: ${err?.message || err}`, "error");
     }
   });
 
@@ -1072,49 +1056,34 @@ function initEvents() {
       const btn = e.target.closest("button");
       if (!btn || !state.store) return;
 
-      if (btn.dataset.starterInstall) {
-        await handleInstallStarterApp(btn.dataset.starterInstall);
+      if (btn.dataset.licoriceInstall) {
+        await handleInstallLicoriceApp(btn.dataset.licoriceInstall);
+      } else if (btn.dataset.xtLockscreenSet) {
+        const appId = btn.dataset.xtLockscreenSet;
+        const interval = Number(btn.dataset.xtInterval) || 60;
+        await state.store.saveXtLockscreen(appId, interval);
+        showSdBanner(`Set "${appId}" as active XTApp Lockscreen (Dashboard Sleep enabled).`, "ok");
+        await refreshAll();
+      } else if (btn.dataset.xtLockscreenClear) {
+        await state.store.clearXtLockscreen();
+        showSdBanner("Cleared active XTApp Lockscreen.", "ok");
+        await refreshAll();
+      } else if (btn.dataset.xtUninstall) {
+        const appId = btn.dataset.xtUninstall;
+        const appName = btn.dataset.xtName || appId;
+        const dirPath = btn.dataset.xtDir || `/xtapps/${appId}`;
+        if (!confirm(`Uninstall "${appName}" and delete ${dirPath}/?`)) return;
+        const removed = await state.store.uninstallXtApp(dirPath);
+        if (!removed) {
+          showSdBanner(`Could not uninstall "${appName}" (${dirPath} not found).`, "error");
+          return;
+        }
+        showSdBanner(`Uninstalled "${appName}" from SD card.`, "ok");
+        await refreshAll();
       } else if (btn.dataset.togglePin) {
         await handleToggleAppPin(btn.dataset.togglePin);
       } else if (btn.dataset.toggleHide) {
         await handleToggleAppHide(btn.dataset.toggleHide);
-      } else if (btn.dataset.inspectKv) {
-        state.selectedKvAppId = state.selectedKvAppId === btn.dataset.inspectKv ? null : btn.dataset.inspectKv;
-        $("kvEditorWrap")?.classList.add("hidden");
-        await renderAppsTab();
-      } else if (btn.dataset.uninstallApp) {
-        const appId = btn.dataset.uninstallApp;
-        const dirPath = btn.dataset.uninstallDir || `/.crossink/apps/${appId}`;
-        if (!confirm(`Uninstall "${appId}" and delete ${dirPath}/ (including its data/)?`)) return;
-        const removed = await state.store.uninstallWasmApp(dirPath);
-        if (!removed) {
-          showSdBanner(`Could not remove "${appId}" (${dirPath} not found or could not be deleted).`, "error");
-          return;
-        }
-        if (state.selectedKvAppId === appId) state.selectedKvAppId = null;
-        showSdBanner(`Removed "${appId}" from SD card.`, "ok");
-        await refreshAll();
-      } else if (btn.dataset.kvEdit && state.selectedKvAppId) {
-        const detail = await state.store.readAppKv(state.selectedKvAppId, btn.dataset.kvEdit);
-        if (detail) {
-          $("kvEditorWrap")?.classList.remove("hidden");
-          $("kvKeyInput").value = detail.key;
-          $("kvValueInput").value = detail.text ?? "";
-          $("kvValueInput").focus();
-        }
-      } else if (btn.dataset.kvDownload && state.selectedKvAppId) {
-        const detail = await state.store.readAppKv(state.selectedKvAppId, btn.dataset.kvDownload);
-        if (detail) {
-          downloadBlob(new Blob([detail.bytes], { type: "application/octet-stream" }), `${state.selectedKvAppId}-${detail.key}`);
-        }
-      } else if (btn.dataset.kvDelete && state.selectedKvAppId) {
-        const removed = await state.store.deleteAppKv(state.selectedKvAppId, btn.dataset.kvDelete);
-        if (!removed) {
-          showSdBanner(`Could not delete KV key "${btn.dataset.kvDelete}".`, "error");
-          return;
-        }
-        showSdBanner(`Deleted KV key "${btn.dataset.kvDelete}".`, "ok");
-        await refreshAll();
       } else if (btn.dataset.todoDelete) {
         const list = await state.store.loadTodos();
         await state.store.saveTodos(list.items.filter((t) => t.id !== btn.dataset.todoDelete));

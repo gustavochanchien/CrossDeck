@@ -175,6 +175,11 @@ class CrossPointWebServer {
   // Clock sync handler
   void handlePostTime();
 
+  // XTApp (Licorice Lua apps) handlers
+  void handleXtAppList() const;  // GET    /api/xtapps
+  void handleXtAppLockscreen();  // POST   /api/xtapps/lockscreen
+  void handleXtAppDelete();      // DELETE /api/xtapps?id=...
+
   friend class CompanionAppRequestHandler;
 
   // Missing or malformed JSON sends a 400 response and returns false.

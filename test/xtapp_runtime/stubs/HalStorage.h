@@ -118,6 +118,31 @@ class HalStorage {
 
   bool remove(const char* p) { return fake_storage::files.erase(fake_storage::norm(p ? p : "")) > 0; }
 
+  bool removeDir(const char* p) {
+    if (!p || !p[0]) return false;
+    const std::string np = fake_storage::norm(p);
+    if (np.empty() || np == "/") return false;
+    const std::string prefix = np + "/";
+    bool removedAny = false;
+    for (auto it = fake_storage::files.begin(); it != fake_storage::files.end();) {
+      if (it->first == np || it->first.rfind(prefix, 0) == 0) {
+        it = fake_storage::files.erase(it);
+        removedAny = true;
+      } else {
+        ++it;
+      }
+    }
+    for (auto it = fake_storage::dirs.begin(); it != fake_storage::dirs.end();) {
+      if (*it == np || it->rfind(prefix, 0) == 0) {
+        it = fake_storage::dirs.erase(it);
+        removedAny = true;
+      } else {
+        ++it;
+      }
+    }
+    return removedAny;
+  }
+
   bool rename(const char* oldPath, const char* newPath) {
     const std::string o = fake_storage::norm(oldPath ? oldPath : "");
     const std::string n = fake_storage::norm(newPath ? newPath : "");

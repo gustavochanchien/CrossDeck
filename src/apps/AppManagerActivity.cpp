@@ -1,12 +1,19 @@
 #include "AppManagerActivity.h"
 
 #include <GfxRenderer.h>
+#include <I18n.h>
+#include <Logging.h>
+#include <Memory.h>
 
 #include <algorithm>
 #include <cstdio>
+#include <utility>
 
 #include "AppRegistry.h"
+#include "CrossPointSettings.h"
 #include "ListScrollHelper.h"
+#include "XtAppStore.h"
+#include "activities/util/ConfirmationActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/EfficientUi.h"
@@ -28,6 +35,8 @@ void AppManagerActivity::reloadLocked() {
   reg.reloadAll();
   seenGeneration = reg.generation();
   allItems = reg.allApps();
+  xtapp::XtLockscreenSelection sel;
+  activeLockscreenId = xtapp::loadLockscreenSelection(sel) ? sel.appId : "";
   const int totalRows = static_cast<int>(allItems.size()) + 1;  // row 0 = Drawer Layout toggle
   if (selectedIdx >= totalRows) {
     selectedIdx = std::max(0, totalRows - 1);
@@ -44,18 +53,127 @@ void AppManagerActivity::onEnter() {
   {
     RenderLock lock(*this);
     statusBanner.clear();
+    xtActionPopup.dismiss();
+    waitConfirmRelease = false;
     reloadLocked();
   }
   requestUpdate();
 }
 
+void AppManagerActivity::confirmUninstallXtApp(const std::string& xtAppId, const std::string& displayName) {
+  auto confirmation =
+      makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, "Uninstall XTApp",
+                                              "Remove " + displayName + " from SD card?", tr(STR_CANCEL), "Uninstall");
+  if (!confirmation) {
+    LOG_ERR("APPMGR", "OOM: uninstall confirmation");
+    return;
+  }
+
+  startActivityForResult(std::move(confirmation), [this, xtAppId, displayName](const ActivityResult& result) {
+    if (result.isCancelled) {
+      requestUpdate();
+      return;
+    }
+    const bool ok = xtapp::uninstallApp(xtAppId);
+    AppRegistry::instance().refreshXtApps();
+    {
+      RenderLock lock(*this);
+      reloadLocked();
+      statusBanner = ok ? ("Uninstalled " + displayName) : ("Uninstall failed: " + displayName);
+    }
+    requestUpdate();
+  });
+}
+
+void AppManagerActivity::openXtAppActions(const std::string& descriptorId) {
+  auto& reg = AppRegistry::instance();
+  const xtapp::XtAppManifest* manifestPtr = reg.findXtManifest(descriptorId);
+  if (!manifestPtr) return;
+  const xtapp::XtAppManifest manifest = *manifestPtr;
+  const bool enabled = reg.isEnabled(descriptorId);
+  const bool pinned = reg.isPinned(descriptorId);
+  const bool isActiveLock = !activeLockscreenId.empty() && activeLockscreenId == manifest.id;
+
+  enum class XtAction : uint8_t { ToggleLockscreen, ToggleVisible, TogglePin, Uninstall };
+  std::vector<XtAction> actions;
+  std::vector<const char*> labels;
+  actions.reserve(4);
+  labels.reserve(4);
+
+  if (manifest.lockscreenEnabled) {
+    actions.push_back(XtAction::ToggleLockscreen);
+    labels.push_back(isActiveLock ? "Clear Lockscreen" : "Set as Lockscreen");
+  }
+  actions.push_back(XtAction::ToggleVisible);
+  labels.push_back(enabled ? "Hide from Apps" : "Show in Apps");
+  actions.push_back(XtAction::TogglePin);
+  labels.push_back(pinned ? "Unpin from Top" : "Pin to Top");
+  actions.push_back(XtAction::Uninstall);
+  labels.push_back("Uninstall");
+
+  xtActionPopup.show(manifest.displayName.c_str(), labels.data(), static_cast<int>(labels.size()), 0,
+                     [this, actions, descriptorId, manifest, enabled, isActiveLock](const int choice) {
+                       if (choice < 0 || choice >= static_cast<int>(actions.size())) return;
+                       const XtAction action = actions[static_cast<size_t>(choice)];
+                       if (action == XtAction::Uninstall) {
+                         confirmUninstallXtApp(manifest.id, manifest.displayName);
+                         return;
+                       }
+                       {
+                         RenderLock lock(*this);
+                         auto& r = AppRegistry::instance();
+                         if (action == XtAction::ToggleLockscreen) {
+                           if (isActiveLock) {
+                             if (xtapp::clearLockscreenSelection()) {
+                               statusBanner = manifest.displayName + " lockscreen cleared";
+                             } else {
+                               statusBanner = "Failed clearing lockscreen";
+                             }
+                           } else {
+                             if (xtapp::saveLockscreenSelection({manifest.id, manifest.lockscreenIntervalSec})) {
+                               SETTINGS.sleepScreen = CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP;
+                               SETTINGS.saveToFile();
+                               statusBanner = manifest.displayName + " set as Lockscreen";
+                             } else {
+                               statusBanner = "Failed saving lockscreen";
+                             }
+                           }
+                         } else if (action == XtAction::ToggleVisible) {
+                           r.setEnabled(descriptorId, !enabled);
+                           statusBanner = manifest.displayName + (!enabled ? " shown in Apps" : " hidden from Apps");
+                         } else if (action == XtAction::TogglePin) {
+                           r.togglePinned(descriptorId);
+                           statusBanner =
+                               manifest.displayName + (r.isPinned(descriptorId) ? " pinned to top" : " unpinned");
+                         }
+                         reloadLocked();
+                       }
+                       requestUpdate();
+                     });
+  waitConfirmRelease = true;
+  requestUpdate();
+}
+
 void AppManagerActivity::loop() {
+  if (waitConfirmRelease) {
+    if (!mappedInput.isPressed(MappedInputManager::Button::Confirm)) {
+      waitConfirmRelease = false;
+    }
+    return;
+  }
+
+  if (xtActionPopup.handleInput(mappedInput, [this] { requestUpdate(); })) {
+    return;
+  }
+
   if (AppRegistry::instance().generation() != seenGeneration) {
     {
       RenderLock lock(*this);
       auto& reg = AppRegistry::instance();
       seenGeneration = reg.generation();
       allItems = reg.allApps();
+      xtapp::XtLockscreenSelection sel;
+      activeLockscreenId = xtapp::loadLockscreenSelection(sel) ? sel.appId : "";
       const int totalRows = static_cast<int>(allItems.size()) + 1;
       if (selectedIdx >= totalRows) selectedIdx = std::max(0, totalRows - 1);
     }
@@ -79,6 +197,7 @@ void AppManagerActivity::loop() {
   if (!confirm && !up && !down && !left && !right) return;
 
   bool changed = false;
+  std::string xtDescriptorToOpen;
   {
     RenderLock lock(*this);
     if (!allItems.empty()) {
@@ -97,7 +216,9 @@ void AppManagerActivity::loop() {
       } else {
         const AppDescriptor* app = allItems[static_cast<size_t>(selectedIdx - 1)];
         if (app) {
-          if (confirm) {
+          if (confirm && app->source == AppSource::XtApp) {
+            xtDescriptorToOpen = app->id;
+          } else if (confirm) {
             const bool nextEnabled = !reg.isEnabled(app->id);
             reg.setEnabled(app->id, nextEnabled);
             statusBanner = app->name + (nextEnabled ? " shown in Apps" : " hidden from Apps");
@@ -112,6 +233,10 @@ void AppManagerActivity::loop() {
         }
       }
     }
+  }
+  if (!xtDescriptorToOpen.empty()) {
+    openXtAppActions(xtDescriptorToOpen);
+    return;
   }
   if (changed) requestUpdate();
 }
@@ -177,19 +302,25 @@ void AppManagerActivity::render(RenderLock&&) {
     const AppDescriptor* app = allItems[static_cast<size_t>(row - 1)];
     const bool enabled = reg.isEnabled(app->id);
     const bool pinned = reg.isPinned(app->id);
+    const xtapp::XtAppManifest* xtManifest = (app->source == AppSource::XtApp) ? reg.findXtManifest(app->id) : nullptr;
+    const bool isActiveLock = xtManifest && !activeLockscreenId.empty() && activeLockscreenId == xtManifest->id;
 
     std::string title = app->name;
     if (pinned) title = "* " + title;
+    const char* stateLabel = isActiveLock ? "LOCKSCREEN" : (enabled ? "ON" : "HIDDEN");
+    const int stW = renderer.getTextWidth(SMALL_FONT_ID, stateLabel, EpdFontFamily::BOLD);
     const std::string truncTitle =
-        renderer.truncatedText(UI_10_FONT_ID, title.c_str(), listW - 140, EpdFontFamily::BOLD);
+        renderer.truncatedText(UI_10_FONT_ID, title.c_str(), std::max(80, listW - stW - 36), EpdFontFamily::BOLD);
     renderer.drawText(UI_10_FONT_ID, safe.x + OUTER_X + 14, y + 10, truncTitle.c_str(), fg, EpdFontFamily::BOLD);
 
-    const char* stateLabel = enabled ? "ON" : "HIDDEN";
-    const int stW = renderer.getTextWidth(SMALL_FONT_ID, stateLabel, EpdFontFamily::BOLD);
     renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + listW - 14 - stW, y + 12, stateLabel, fg, EpdFontFamily::BOLD);
 
     std::string meta = (app->source == AppSource::XtApp) ? "XTApp · " : "Native · ";
-    meta += categoryLabel(app->category);
+    if (xtManifest && xtManifest->lockscreenEnabled) {
+      meta += "Lockscreen";
+    } else {
+      meta += categoryLabel(app->category);
+    }
     if (!app->version.empty()) {
       meta += " · v";
       meta += app->version;
@@ -236,12 +367,23 @@ void AppManagerActivity::render(RenderLock&&) {
     }
   }
 
-  renderer.drawCenteredText(SMALL_FONT_ID, helpY, "Select Toggle     > Pin to Top", true);
+  const bool selectedIsXtApp = selectedIdx > 0 && selectedIdx <= static_cast<int>(allItems.size()) &&
+                               allItems[static_cast<size_t>(selectedIdx - 1)]->source == AppSource::XtApp;
+  renderer.drawCenteredText(SMALL_FONT_ID, helpY,
+                            selectedIsXtApp ? "Select Manage XTApp     > Pin to Top" : "Select Toggle     > Pin to Top",
+                            true);
   (void)metrics;
 
-  const auto hints = mappedInput.mapDirectionalMenuHints("Back", "Toggle", "Up", "Down", "<", ">");
-  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
-  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
+  if (xtActionPopup.isActive()) {
+    const auto popupLabels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+    GUI.drawButtonHints(renderer, popupLabels.btn1, popupLabels.btn2, popupLabels.btn3, popupLabels.btn4);
+    xtActionPopup.render(renderer);
+  } else {
+    const auto hints =
+        mappedInput.mapDirectionalMenuHints("Back", selectedIsXtApp ? "Manage" : "Toggle", "Up", "Down", "<", ">");
+    GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+    GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
+  }
   renderer.displayBuffer();
 }
 

@@ -24,6 +24,9 @@ class AppRegistry final {
   // Re-read /.crossink/apps.json and refresh dynamic app sources.
   void reloadAll();
 
+  // Rescan /xtapps and /.xtapps without reloading static app config.
+  void refreshXtApps();
+
   // Monotonically increases whenever the registry is reloaded so UI activities
   // can detect external reloads and drop stale AppDescriptor* pointers.
   uint32_t generation() const { return generation_; }
@@ -36,6 +39,7 @@ class AppRegistry final {
   std::vector<const AppDescriptor*> allApps() const;
 
   const AppDescriptor* findById(const std::string& id) const;
+  const xtapp::XtAppManifest* findXtManifest(const std::string& id) const;
 
   std::unique_ptr<Activity> createAppActivity(const std::string& id, GfxRenderer& renderer,
                                               MappedInputManager& mappedInput) const;

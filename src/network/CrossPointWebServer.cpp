@@ -57,6 +57,8 @@
 #include "WifiPowerSaveGuard.h"
 #include "WsUploadProtocol.h"
 #include "activities/RenderLock.h"
+#include "apps/AppRegistry.h"
+#include "apps/XtAppStore.h"
 #include "html/FilesPageHtml.generated.h"
 #include "html/FontsPageHtml.generated.h"
 #include "html/HomePageHtml.generated.h"
@@ -205,9 +207,7 @@ String normalizeWebPath(const String& inputPath) {
   return result;
 }
 
-bool isProtectedItemName(const String& name) {
-  return protectedpaths::isHiddenSegment(name.c_str(), name.length());
-}
+bool isProtectedItemName(const String& name) { return protectedpaths::isHiddenSegment(name.c_str(), name.length()); }
 
 // Collects a streamed reply into ~1 KB chunks. Each sendContent() is three
 // socket writes; hundreds of tiny writes fill lwIP's send queue (errno 11) and
@@ -448,6 +448,10 @@ class CrossPointWebServer::RouteHandler final : public RequestHandler {
         {"/api/wifi", HTTP_POST, [](S& s) { s.handlePostWifiNetwork(); }, nullptr},
         {"/api/wifi/delete", HTTP_POST, [](S& s) { s.handleDeleteWifiNetwork(); }, nullptr},
 
+        {"/api/xtapps", HTTP_GET, [](S& s) { s.handleXtAppList(); }, nullptr},
+        {"/api/xtapps/lockscreen", HTTP_POST, [](S& s) { s.handleXtAppLockscreen(); }, nullptr},
+        {"/api/xtapps", HTTP_DELETE, [](S& s) { s.handleXtAppDelete(); }, nullptr},
+
         {"/api/time", HTTP_POST, [](S& s) { s.handlePostTime(); }, nullptr},
     };
     for (const Route& route : ROUTES) {
@@ -550,9 +554,9 @@ void CrossPointWebServer::begin(GfxRenderer& renderer) {
 
   // Collect WebDAV and security headers (Host / Origin / Referer / Sec-Fetch-*) and
   // register handlers (companion app /app/* before catch-all WebDAV)
-  const char* collectedHeaders[] = {"Depth",          "Destination", "Overwrite",      "If",
-                                    "Lock-Token",     "Timeout",     "If-None-Match",  "Host",
-                                    "Origin",         "Referer",     "Sec-Fetch-Site", "Sec-Fetch-Mode"};
+  const char* collectedHeaders[] = {"Depth",      "Destination", "Overwrite",      "If",
+                                    "Lock-Token", "Timeout",     "If-None-Match",  "Host",
+                                    "Origin",     "Referer",     "Sec-Fetch-Site", "Sec-Fetch-Mode"};
   server->collectHeaders(collectedHeaders, sizeof(collectedHeaders) / sizeof(collectedHeaders[0]));
   if (auto* companionHandler = new (std::nothrow) CompanionAppRequestHandler(*this)) {
     server->addHandler(companionHandler);
@@ -3787,8 +3791,8 @@ void CrossPointWebServer::onWebSocketEvent(uint8_t num, WStype_t type, uint8_t* 
         String filePath = wsUploadPath;
         if (!filePath.endsWith("/")) filePath += "/";
         filePath += wsUploadFileName;
-        const bool promoted = closed && !wsUploadPartPath.isEmpty() &&
-                              Storage.replaceFile(wsUploadPartPath.c_str(), filePath.c_str());
+        const bool promoted =
+            closed && !wsUploadPartPath.isEmpty() && Storage.replaceFile(wsUploadPartPath.c_str(), filePath.c_str());
         if (!promoted) {
           if (!wsUploadPartPath.isEmpty()) Storage.remove(wsUploadPartPath.c_str());
           wsUploadPartPath = "";
@@ -4165,3 +4169,92 @@ void CrossPointWebServer::handlePostTime() {
   server->send(timeOk ? 200 : 400, "application/json", out);
 }
 
+void CrossPointWebServer::handleXtAppList() const {
+  xtapp::XtLockscreenSelection sel;
+  const std::string activeLockscreen = xtapp::loadLockscreenSelection(sel) ? sel.appId : "";
+  const auto appsList = xtapp::discoverApps();
+
+  JsonDocument doc;
+  JsonArray arr = doc["apps"].to<JsonArray>();
+  for (const auto& m : appsList) {
+    JsonObject obj = arr.add<JsonObject>();
+    obj["id"] = m.id;
+    obj["name"] = m.displayName;
+    obj["version"] = m.version;
+    obj["author"] = m.author;
+    obj["lockscreen"] = m.lockscreenEnabled;
+    obj["activeLockscreen"] = (!activeLockscreen.empty() && activeLockscreen == m.id);
+  }
+  doc["activeLockscreen"] = activeLockscreen;
+  sendJson(doc);
+}
+
+void CrossPointWebServer::handleXtAppLockscreen() {
+  JsonDocument req;
+  if (!readJsonBody(req)) return;
+
+  const char* idPtr = req["id"].as<const char*>();
+  const std::string rawId = idPtr ? idPtr : "";
+
+  if (rawId.empty()) {
+    if (!xtapp::clearLockscreenSelection()) {
+      server->send(500, "application/json", "{\"error\":\"failed to clear lockscreen\"}");
+      return;
+    }
+    JsonDocument resp;
+    resp["ok"] = true;
+    resp["activeLockscreen"] = "";
+    sendJson(resp);
+    return;
+  }
+
+  const std::string cleanId = xtapp::sanitizeXtAppId(rawId);
+  if (!xtapp::isSafeRelativeName(rawId, false) || cleanId.empty() || cleanId != rawId) {
+    server->send(400, "application/json", "{\"error\":\"invalid app id\"}");
+    return;
+  }
+
+  xtapp::XtAppManifest manifest;
+  if (!xtapp::findAppById(cleanId, manifest)) {
+    server->send(404, "application/json", "{\"error\":\"app not found\"}");
+    return;
+  }
+  if (!manifest.lockscreenEnabled) {
+    server->send(400, "application/json", "{\"error\":\"app does not support lockscreen\"}");
+    return;
+  }
+
+  if (!xtapp::saveLockscreenSelection({manifest.id, manifest.lockscreenIntervalSec})) {
+    server->send(500, "application/json", "{\"error\":\"failed to save lockscreen\"}");
+    return;
+  }
+
+  SETTINGS.sleepScreen = CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP;
+  SETTINGS.saveToFile();
+
+  JsonDocument resp;
+  resp["ok"] = true;
+  resp["activeLockscreen"] = manifest.id;
+  sendJson(resp);
+}
+
+void CrossPointWebServer::handleXtAppDelete() {
+  const std::string rawId = server->arg("id").c_str();
+  const std::string cleanId = xtapp::sanitizeXtAppId(rawId);
+  if (rawId.empty() || !xtapp::isSafeRelativeName(rawId, false) || cleanId.empty() || cleanId != rawId) {
+    server->send(400, "application/json", "{\"error\":\"invalid app id\"}");
+    return;
+  }
+
+  if (!xtapp::uninstallApp(cleanId)) {
+    server->send(404, "application/json", "{\"error\":\"app not found\"}");
+    return;
+  }
+
+  apps::AppRegistry::instance().refreshXtApps();
+
+  JsonDocument resp;
+  resp["ok"] = true;
+  resp["id"] = cleanId;
+  sendJson(resp);
+}
