@@ -1,0 +1,14 @@
+{
+  "name": "lua",
+  "version": "5.4.7",
+  "description": "Sandboxed Lua 5.4.7 (LUA_32BITS) core and safe standard libraries for CrossDeck XTApps",
+  "license": "MIT",
+  "build": {
+    "srcDir": "src",
+    "includeDir": "src",
+    "flags": [
+      "-Wno-unused-parameter",
+      "-Wno-implicit-fallthrough"
+    ]
+  }
+}

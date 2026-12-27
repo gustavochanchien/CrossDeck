@@ -53,6 +53,14 @@ void drawAppBadgeIcon(GfxRenderer& renderer, const AppIconId icon, const int x, 
       renderer.drawLine(x + 16, y + 11, x + 22, y + 13, 2, fg);
       break;
     }
+    case AppIconId::XtApp: {
+      // Lua XTApp card badge: framed play/script glyph
+      renderer.drawRoundedRect(x + 7, y + 7, 22, 22, 2, 4, fg);
+      const int xs[3] = {x + 14, x + 24, x + 14};
+      const int ys[3] = {y + 12, y + 18, y + 24};
+      renderer.fillPolygon(xs, ys, 3, fg);
+      break;
+    }
     default: {
       renderer.fillRoundedRect(x + 7, y + 7, 9, 9, 2, fgCol);
       renderer.fillRoundedRect(x + 20, y + 7, 9, 9, 2, fgCol);
@@ -395,7 +403,8 @@ void AppDrawerActivity::render(RenderLock&&) {
       } else {
         const AppDescriptor* app = items[static_cast<size_t>(slot)];
         drawAppBadgeIcon(renderer, app->icon, iconX, iconY, !fg);
-        const std::string titleStr = renderer.truncatedText(UI_10_FONT_ID, app->name.c_str(), textW, EpdFontFamily::BOLD);
+        const std::string titleStr =
+            renderer.truncatedText(UI_10_FONT_ID, app->name.c_str(), textW, EpdFontFamily::BOLD);
         renderer.drawText(UI_10_FONT_ID, textX, cy + 14, titleStr.c_str(), fg, EpdFontFamily::BOLD);
 
         std::string badge = categoryLabel(app->category);

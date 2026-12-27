@@ -6,6 +6,7 @@
 
 #include "AppStore.h"
 #include "CrossInkApp.h"
+#include "XtAppStore.h"
 
 class Activity;
 class GfxRenderer;
@@ -54,10 +55,13 @@ class AppRegistry final {
  private:
   AppRegistry() = default;
   void registerNativeApps();
+  void scanXtApps();
 
   bool initialized = false;
   uint32_t generation_ = 0;
   std::vector<AppDescriptor> nativeApps;
+  std::vector<xtapp::XtAppManifest> xtManifests;
+  std::vector<AppDescriptor> xtApps;
   AppUserConfig config;
 };
 

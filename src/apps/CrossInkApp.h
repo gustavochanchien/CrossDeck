@@ -18,6 +18,7 @@ enum class AppCategory : uint8_t {
 
 enum class AppSource : uint8_t {
   Native = 0,
+  XtApp = 1,
 };
 
 enum class AppIconId : uint8_t {
@@ -25,6 +26,7 @@ enum class AppIconId : uint8_t {
   Plugins = 1,
   Book = 2,
   Benchmark = 3,
+  XtApp = 4,
 };
 
 using ActivityFactoryFn = std::unique_ptr<Activity> (*)(GfxRenderer&, MappedInputManager&);
