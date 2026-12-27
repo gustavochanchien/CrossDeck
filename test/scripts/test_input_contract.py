@@ -15,9 +15,11 @@ APPS = REPO / "src" / "apps"
 
 # Apps not yet on the release contract, with the reason. Shrink this list;
 # never grow it without one.
-PRESS_ALLOWLIST = {
-    "AppDrawerActivity.cpp": "launcher rewrite in progress",
-    "AppManagerActivity.cpp": "launcher rewrite in progress",
+PRESS_ALLOWLIST: dict[str, str] = {
+    "XtAppActivity.cpp": "full-screen Lua XTApp VM canvas; tracks Confirm press for 500ms cursor-mode hold",
+}
+FULLSCREEN_CANVAS_ALLOWLIST: dict[str, str] = {
+    "XtAppActivity.cpp": "Lua XTApp VM owns the full framebuffer; draws its own exit/cursor toast overlay",
 }
 
 PRESS_CONFIRM_BACK = re.compile(r"wasPressed\(\s*(?:MappedInputManager::)?Button::(?:Confirm|Back)\s*\)")
@@ -46,7 +48,11 @@ def main() -> int:
             failures.append(f"{name}:{line}: read directions via menuButton() or Button::Screen*, not raw keys")
         if "drawButtonHints" in src and not MAPPED_HINTS.search(src):
             failures.append(f"{name}: button hints must come from mappedInput.map*Labels/Hints()")
-        if "void render(" in (APPS / name.replace(".cpp", ".h")).read_text(encoding="utf-8") and "drawButtonHints" not in src:
+        if (
+            name not in FULLSCREEN_CANVAS_ALLOWLIST
+            and "void render(" in (APPS / name.replace(".cpp", ".h")).read_text(encoding="utf-8")
+            and "drawButtonHints" not in src
+        ):
             failures.append(f"{name}: renders without a button hint bar")
 
     stale = [n for n in PRESS_ALLOWLIST if not (APPS / n).exists()]

@@ -1,6 +1,7 @@
 add_executable(AppPlatformTest
   AppPlatformTest.cpp
   ${REPO_ROOT}/src/apps/AppStore.cpp
+  ${REPO_ROOT}/src/apps/UnifiedStore.cpp
   ${REPO_ROOT}/lib/Serialization/PersistableStore.cpp
 )
 target_include_directories(AppPlatformTest PRIVATE

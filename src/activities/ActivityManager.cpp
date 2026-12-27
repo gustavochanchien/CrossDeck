@@ -34,6 +34,7 @@
 #include "network/UsbSerialTransferActivity.h"
 #include "plugins/PluginCatalogActivity.h"
 #include "reader/ReaderActivity.h"
+#include "reader/ReadingStatsActivity.h"
 #include "reader/RemoteTurnGate.h"
 #include "settings/OpdsServerListActivity.h"
 #include "settings/SettingsListActivity.h"
@@ -372,10 +373,19 @@ void ActivityManager::goToHotspot() {
                                                                 /*startInHotspot=*/true));
 }
 
-void ActivityManager::goToAppDrawer() {
-  auto activity = makeUniqueNoThrow<apps::AppDrawerActivity>(renderer, mappedInput);
+void ActivityManager::goToAppDrawer(const int initialTab) {
+  auto activity = makeUniqueNoThrow<apps::AppDrawerActivity>(renderer, mappedInput, initialTab);
   if (!activity) {
     LOG_ERR("ACT", "OOM: App Drawer activity");
+    return;
+  }
+  replaceActivity(std::move(activity));
+}
+
+void ActivityManager::goToReadingStats() {
+  auto activity = makeUniqueNoThrow<ReadingStatsActivity>(renderer, mappedInput);
+  if (!activity) {
+    LOG_ERR("ACT", "OOM: Reading Stats activity");
     return;
   }
   replaceActivity(std::move(activity));
@@ -495,6 +505,8 @@ void ActivityManager::goHome(HomeMenuItem initialMenuItem, bool cleanInitialRefr
       initialMenuItem = HomeMenuItem::SETTINGS_MENU;
     } else if (activityName == "AppDrawer") {
       initialMenuItem = HomeMenuItem::APPS;
+    } else if (activityName == "ReadingStats") {
+      initialMenuItem = HomeMenuItem::STATS;
     }
   }
   // EEGO A4: after a gray reader page, a fast refresh leaves the page ghosting

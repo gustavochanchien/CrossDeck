@@ -1,34 +1,123 @@
 #pragma once
 
+#include <cstdint>
+#include <string>
 #include <vector>
 
-#include "CrossInkApp.h"
-#include "activities/Activity.h"
+#include "UnifiedStore.h"
+#include "activities/UiTabListActivity.h"
+#include "components/OptionPopup.h"
 
 namespace apps {
 
-class AppDrawerActivity final : public Activity {
+// Unified 2-tab Apps Hub:
+//   Tab 0 (Installed): Licorice XTApps, CrossPoint Plugins, and built-in tools
+//                      with inline OptionPopup management (lockscreen, pin, hide/uninstall).
+//   Tab 1 (Store):     Search, filter, and 1-click install from both Licorice XTApps
+//                      and the cached CrossPoint Plugin Hub catalog.
+class AppDrawerActivity final : public UiTabListActivity {
  public:
-  explicit AppDrawerActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
-      : Activity("AppDrawer", renderer, mappedInput) {}
+  explicit AppDrawerActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, int initialTab = 0);
 
   void onEnter() override;
-  void loop() override;
-  void render(RenderLock&&) override;
+
+ protected:
+  int listCount() const override;
+  void buildScreen(UiScreen& screen) override;
+  void activateIndex(int index) override;
+  void onRowLongPress(int index) override;
+  int tabCount() const override { return TAB_COUNT; }
+  int activeTab() const override { return activeTabIndex; }
+  const char* tabLabel(int index) const override;
+  void onTabAction(int index) override;
+  void stepTab(int direction) override;
+  bool handleCustomInput() override;
+  bool handleButtons() override;
+  const char* headerTitle() const override;
+  void drawFooter() override;
+  void render(RenderLock&& lock) override;
 
  private:
-  static constexpr int TAB_COUNT = 3;  // All, Plugins, Tools
-  int activeTab = 0;
-  int selectedIdx = 0;  // 0..items.size()-1 = apps, items.size() = "App Manager" card
-  uint32_t seenGeneration = 0;
-  std::vector<const AppDescriptor*> items;
+  static constexpr int TAB_INSTALLED = 0;
+  static constexpr int TAB_STORE = 1;
+  static constexpr int TAB_COUNT = 2;
 
-  void reloadItems();
-  void filterItems();
-  void filterItemsLocked();
-  int tabCategoryFilter() const;
-  static const char* tabTitle(int tab);
-  void launchSelected();
+  enum class InstalledKind : uint8_t {
+    XtApp = 0,
+    CrossPointPlugin = 1,
+    BuiltinTool = 2,
+  };
+
+  struct InstalledEntry {
+    InstalledKind kind = InstalledKind::BuiltinTool;
+    std::string pinId;
+    std::string itemId;
+    std::string title;
+    std::string subtitle;
+    std::string badge;
+    std::string pluginDir;
+    bool lockscreenCapable = false;
+    bool isActiveLockscreen = false;
+    uint32_t lockscreenIntervalSec = 60;
+    bool isWebOnlyPlugin = false;
+  };
+
+  int initialTab = TAB_INSTALLED;
+  int activeTabIndex = TAB_INSTALLED;
+  uint32_t seenGeneration = 0;
+
+  // Tab 0 (Installed) state
+  std::vector<InstalledEntry> installedEntries;
+  std::string activeLockscreenId;
+  bool hasHiddenBuiltinTools = false;
+
+  // Tab 1 (Store) state
+  std::vector<StorePackage> storePackages;
+  std::vector<bool> storeInstalled;
+  std::vector<size_t> filteredStoreIndices;
+  bool hasPluginHubCache = false;
+  size_t pluginHubCachedCount = 0;
+  StoreFilter storeFilter = StoreFilter::All;
+  std::string storeQuery;
+
+  // Rendered row storage (kept alive across renders so ListItem const char* pointers stay valid)
+  std::vector<std::string> rowLabels;
+  std::vector<std::string> rowSubtitles;
+  std::vector<std::string> rowValues;
+  std::vector<freeink::ui::ListItem> rowItems;
+  bool rowsDirty = true;
+
+  bool lockNextConfirmRelease = false;
+  bool lockNextBackRelease = false;
+  OptionPopup optionPopup;
+
+  void reloadAllData();
+  void reloadAllDataLocked();
+  void refreshStoreInstalledFlagsLocked();
+  void applyStoreFilterLocked();
+  void rebuildRowItemsLocked();
+  void switchTabTo(int targetTab);
+
+  // Store row mapping
+  int storePackageRowOffset() const { return hasPluginHubCache ? 2 : 3; }
+  bool isStoreSyncRow(int index) const;
+  int storePackageIndexForRow(int index) const;
+
+  // Launch & manage actions
+  void launchInstalledEntry(const InstalledEntry& entry);
+  void launchXtAppById(const std::string& xtId);
+  void launchCrossPointPlugin(const std::string& pluginName);
+  void launchBuiltinTool(const std::string& toolId);
+  void launchStoreInstall(const StorePackage& pkg);
+  void launchPluginHubSync();
+  void openStoreSearch();
+  void showInstalledOptions(int rowIndex);
+  void showStorePackageOptions(size_t pkgIdx);
+  void confirmUninstallXtApp(const std::string& xtId, const std::string& title);
+  void confirmUninstallPlugin(const std::string& pluginName, const std::string& pluginDir, const std::string& title);
+
+  void drawPositionReadout() const;
+  void drawHoldHelp() const;
 };
 
 }  // namespace apps

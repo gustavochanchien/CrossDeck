@@ -40,8 +40,11 @@ std::vector<PluginRef> discoverPlugins(const std::vector<PluginLocations::Entry>
 class PluginCatalogActivity final : public CatalogActivity {
  public:
   // rootMode returns Home instead of popping to Settings.
+  // When directPluginName is non-empty, skips the picker and opens that single
+  // plugin directly (finishing straight back to the caller on exit).
   // Out-of-line construction/destruction needs the complete SecureHttpClient type.
-  explicit PluginCatalogActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool rootMode = false);
+  explicit PluginCatalogActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, bool rootMode = false,
+                                 std::string directPluginName = {});
   ~PluginCatalogActivity() override;
 
   void onEnter() override;
@@ -152,6 +155,7 @@ class PluginCatalogActivity final : public CatalogActivity {
   bool ignoreHubInstallerBackRelease = false;
   OptionPopup pluginHubPopup;
   bool rootMode = false;
+  std::string directPluginName;
   std::string pickerReturnName;  // plugin identity to reselect after leaving a catalog
   std::string downloadFailure;   // shown after "Download failed", e.g. "HTTP 404"
   std::vector<Item> items;

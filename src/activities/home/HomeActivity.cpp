@@ -29,6 +29,7 @@
 #include "fontIds.h"
 #include "util/BookProgress.h"
 #include "util/EfficientUi.h"
+#include "util/PluginLocations.h"
 
 int HomeActivity::getMenuItemCount() const {
   int count = 5;  // File Browser, Library, Apps, File transfer, Settings
@@ -340,7 +341,16 @@ void HomeActivity::onEnter() {
     hubBookIndex = 0;
     hubLastCol = 0;
     apps::AppRegistry::instance().ensureInitialized();
-    hubEnabledAppCount = static_cast<uint16_t>(apps::AppRegistry::instance().enabledCount());
+    size_t installedPluginCount = 0;
+    for (const auto& entry : PluginLocations::scanPluginsOnDisk()) {
+      if (entry.name == "pluginhub") continue;
+      if (PluginLocations::isDiscoverableEntry(PluginLocations::isPluginQuarantined(entry.dir), entry.hasPluginJs,
+                                               entry.hasDevice, entry.hasManifest)) {
+        ++installedPluginCount;
+      }
+    }
+    hubEnabledAppCount =
+        static_cast<uint16_t>(apps::AppRegistry::instance().enabledCount() + installedPluginCount);
     hubSdTotalBytes = Storage.sdTotalBytes();
     hubSdUsedBytes = 0;  // Avoid 4.7s FAT32 full-card scan blocking Home boot; HubHomeUi shows "<N> GB SD" instantaneously.
     if (hasContinueReading) {
@@ -348,10 +358,10 @@ void HomeActivity::onEnter() {
     }
     selectorIndex = 0;
     if (initialMenuItem == HomeMenuItem::LIBRARY) selectorIndex = 1;
-    else if (initialMenuItem == HomeMenuItem::APPS) selectorIndex = 2;
+    else if (initialMenuItem == HomeMenuItem::APPS || initialMenuItem == HomeMenuItem::PLUGINS) selectorIndex = 2;
     else if (initialMenuItem == HomeMenuItem::FILE_TRANSFER) selectorIndex = 3;
     else if (initialMenuItem == HomeMenuItem::FILE_BROWSER) selectorIndex = 4;
-    else if (initialMenuItem == HomeMenuItem::PLUGINS) selectorIndex = 5;
+    else if (initialMenuItem == HomeMenuItem::STATS) selectorIndex = 5;
     else if (initialMenuItem == HomeMenuItem::SETTINGS_MENU) selectorIndex = 6;
     requestUpdate();
     return;
@@ -449,8 +459,8 @@ void HomeActivity::loop() {
         case HubHomeUi::TileAction::Files:
           onFileBrowserOpen();
           break;
-        case HubHomeUi::TileAction::Plugins:
-          onPluginsOpen();
+        case HubHomeUi::TileAction::Stats:
+          onStatsOpen();
           break;
         case HubHomeUi::TileAction::Settings:
           onSettingsOpen();
@@ -910,3 +920,5 @@ Rect HomeActivity::listMenuRect(const Rect& content) const {
 void HomeActivity::onOpdsBrowserOpen() { activityManager.goToBrowser(); }
 
 void HomeActivity::onPluginsOpen() { activityManager.goToPlugins(); }
+
+void HomeActivity::onStatsOpen() { activityManager.goToReadingStats(); }

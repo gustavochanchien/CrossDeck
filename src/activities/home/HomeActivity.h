@@ -92,6 +92,7 @@ class HomeActivity final : public Activity {
   Rect listMenuRect(const Rect& content) const;
   void onOpdsBrowserOpen();
   void onPluginsOpen();
+  void onStatsOpen();
 
   int getMenuItemCount() const;
   bool storeCoverBuffer();    // Store frame buffer for cover image

@@ -23,7 +23,7 @@ class HubHomeUi final {
     Apps = 1,
     FileTransfer = 2,
     Files = 3,
-    Plugins = 4,
+    Stats = 4,
     Settings = 5,
   };
 

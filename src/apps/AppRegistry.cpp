@@ -4,8 +4,6 @@
 
 #include "BenchmarkActivity.h"
 #include "XtAppActivity.h"
-#include "XtAppCatalogActivity.h"
-#include "activities/plugins/PluginCatalogActivity.h"
 #include "activities/reader/ReadingStatsActivity.h"
 #include "util/CompactSort.h"
 
@@ -15,10 +13,6 @@ namespace {
 template <typename T>
 std::unique_ptr<Activity> makeNative(GfxRenderer& r, MappedInputManager& in) {
   return makeUniqueNoThrow<T>(r, in);
-}
-
-std::unique_ptr<Activity> makePlugins(GfxRenderer& r, MappedInputManager& in) {
-  return makeUniqueNoThrow<PluginCatalogActivity>(r, in, /*rootMode=*/false);
 }
 
 struct NativeAppSpec {
@@ -31,9 +25,6 @@ struct NativeAppSpec {
 };
 
 constexpr NativeAppSpec kNativeSpecs[] = {
-    {"plugins", "Plugins & Hub", "SD plugins & Plugin Hub", AppCategory::Plugins, AppIconId::Plugins, &makePlugins},
-    {"licorice_store", "Get Licorice Apps", "1-click Lua apps & lockscreens", AppCategory::Plugins, AppIconId::Store,
-     &makeNative<XtAppCatalogActivity>},
     {"reading_stats", "Reading Stats", "Reading time, streaks & daily goal", AppCategory::Reading, AppIconId::Book,
      &makeNative<ReadingStatsActivity>},
     {"display_bench", "Display Bench", "Refresh, grayscale & diagnostics", AppCategory::Tools, AppIconId::Benchmark,

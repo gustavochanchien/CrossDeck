@@ -18,7 +18,7 @@
 class Activity;    // forward declaration
 class RenderLock;  // forward declaration
 
-enum class HomeMenuItem { NONE, FILE_BROWSER, LIBRARY, PLUGINS, OPDS_BROWSER, FILE_TRANSFER, SETTINGS_MENU, APPS };
+enum class HomeMenuItem { NONE, FILE_BROWSER, LIBRARY, PLUGINS, OPDS_BROWSER, FILE_TRANSFER, SETTINGS_MENU, APPS, STATS };
 
 /**
  * ActivityManager
@@ -93,7 +93,8 @@ class ActivityManager {
   void goToFileTransfer();
   void goToHotspot();
   void goToJoinNetwork();  // File Transfer straight into Join Network (post heap-defrag reboot)
-  void goToAppDrawer();
+  void goToAppDrawer(int initialTab = 0);
+  void goToReadingStats();
   void goToUsbDrive();
   void goToUsbSerialTransfer();
   // openSection jumps straight into one group (End = the section list).

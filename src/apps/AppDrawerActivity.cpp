@@ -1,449 +1,900 @@
 #include "AppDrawerActivity.h"
 
+#include <BoardConfig.h>
 #include <GfxRenderer.h>
+#include <HalStorage.h>
+#include <I18n.h>
+#include <Logging.h>
 #include <Memory.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <utility>
 
-#include "AppManagerActivity.h"
 #include "AppRegistry.h"
-#include "ListScrollHelper.h"
+#include "CrossPointSettings.h"
+#include "UnifiedStoreInstallActivity.h"
+#include "XtAppActivity.h"
+#include "XtAppStore.h"
+#include "activities/plugins/PluginCatalogActivity.h"
+#include "activities/util/ConfirmationActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
-#include "util/EfficientUi.h"
+#include "util/CompactSort.h"
+#include "util/HoldGestures.h"
+#include "util/PluginEvents.h"
+#include "util/PluginLocations.h"
+
+namespace fui = freeink::ui;
 
 namespace apps {
 namespace {
 
-constexpr int OUTER_X = 32;
-constexpr int CARD_RADIUS = 10;
+constexpr int SIDE_PADDING = 12;
+constexpr unsigned long LONG_PRESS_MS = hold_gestures::LONG_MS;
 
-void drawAppBadgeIcon(GfxRenderer& renderer, const AppIconId icon, const int x, const int y, const bool inverted) {
-  const bool fg = !inverted;
-  const bool bg = inverted;
-  const Color fgCol = fg ? Color::Black : Color::White;
-  const Color bgCol = bg ? Color::Black : Color::White;
-  renderer.fillRoundedRect(x, y, 36, 36, 8, bgCol);
-  renderer.drawRoundedRect(x, y, 36, 36, 2, 8, fg);
-
-  switch (icon) {
-    case AppIconId::Plugins: {
-      // Interlocking blocks glyph for Plugins / Plugin Hub
-      renderer.fillRoundedRect(x + 7, y + 7, 10, 10, 2, fgCol);
-      renderer.drawRoundedRect(x + 19, y + 7, 10, 10, 2, 2, fg);
-      renderer.drawRoundedRect(x + 7, y + 19, 10, 10, 2, 2, fg);
-      renderer.fillRoundedRect(x + 19, y + 19, 10, 10, 2, fgCol);
-      break;
-    }
-    case AppIconId::Book: {
-      renderer.drawRoundedRect(x + 7, y + 7, 22, 22, 2, 3, fg);
-      renderer.drawLine(x + 12, y + 13, x + 24, y + 13, 2, fg);
-      renderer.drawLine(x + 12, y + 19, x + 24, y + 19, 1, fg);
-      renderer.drawLine(x + 12, y + 24, x + 20, y + 24, 1, fg);
-      break;
-    }
-    case AppIconId::Benchmark: {
-      renderer.drawRoundedRect(x + 6, y + 7, 24, 22, 2, 3, fg);
-      renderer.fillRect(x + 10, y + 21, 3, 5, fg);
-      renderer.fillRect(x + 15, y + 17, 3, 9, fg);
-      renderer.fillRect(x + 20, y + 13, 3, 13, fg);
-      renderer.fillRect(x + 25, y + 10, 2, 16, fg);
-      renderer.drawLine(x + 10, y + 15, x + 16, y + 11, 2, fg);
-      renderer.drawLine(x + 16, y + 11, x + 22, y + 13, 2, fg);
-      break;
-    }
-    case AppIconId::XtApp: {
-      // Lua XTApp card badge: framed play/script glyph
-      renderer.drawRoundedRect(x + 7, y + 7, 22, 22, 2, 4, fg);
-      const int xs[3] = {x + 14, x + 24, x + 14};
-      const int ys[3] = {y + 12, y + 18, y + 24};
-      renderer.fillPolygon(xs, ys, 3, fg);
-      break;
-    }
-    case AppIconId::Store: {
-      // App catalog download tray glyph
-      renderer.drawLine(x + 18, y + 8, x + 18, y + 21, 2, fg);
-      const int xs[3] = {x + 12, x + 24, x + 18};
-      const int ys[3] = {y + 17, y + 17, y + 24};
-      renderer.fillPolygon(xs, ys, 3, fg);
-      renderer.drawLine(x + 9, y + 27, x + 27, y + 27, 2, fg);
-      renderer.drawLine(x + 9, y + 22, x + 9, y + 27, 2, fg);
-      renderer.drawLine(x + 27, y + 22, x + 27, y + 27, 2, fg);
-      break;
-    }
-    default: {
-      renderer.fillRoundedRect(x + 7, y + 7, 9, 9, 2, fgCol);
-      renderer.fillRoundedRect(x + 20, y + 7, 9, 9, 2, fgCol);
-      renderer.fillRoundedRect(x + 7, y + 20, 9, 9, 2, fgCol);
-      renderer.drawRoundedRect(x + 20, y + 20, 9, 9, 2, 2, fg);
-      break;
-    }
-  }
+int bottomCornerClearance() {
+  const auto& board = BoardConfig::ACTIVE;
+  return board.bottomCornerRadius != 0 ? board.bottomCornerRadius : board.cornerRadius;
 }
 
-void drawManagerGlyph(GfxRenderer& renderer, const int x, const int y, const bool inverted) {
-  const bool fg = !inverted;
-  const bool bg = inverted;
-  renderer.fillRoundedRect(x, y, 36, 36, 8, bg ? Color::Black : Color::White);
-  renderer.drawRoundedRect(x, y, 36, 36, 2, 8, fg);
-  for (int row = 0; row < 3; ++row) {
-    const int ly = y + 10 + row * 8;
-    renderer.drawLine(x + 8, ly, x + 28, ly, 2, fg);
-    const int kx = (row == 1) ? (x + 20) : (x + 13);
-    renderer.fillRect(kx, ly - 3, 5, 7, fg);
+bool asciiEqualsIgnoreCase(const std::string& a, const char* b) {
+  size_t i = 0;
+  for (; i < a.size() && b[i] != '\0'; ++i) {
+    if (std::tolower(static_cast<unsigned char>(a[i])) != std::tolower(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
   }
+  return i == a.size() && b[i] == '\0';
 }
 
-void drawChevronTriangle(GfxRenderer& renderer, const int cx, const int cy, const bool down, const bool black = true) {
-  const int xs[3] = {cx - 5, cx + 5, cx};
-  const int ys[3] = {down ? (cy - 3) : (cy + 3), down ? (cy - 3) : (cy + 3), down ? (cy + 3) : (cy - 3)};
-  renderer.fillPolygon(xs, ys, 3, black);
+bool isSafePluginUninstallDir(const std::string& name, const std::string& dir) {
+  if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\") != std::string::npos) {
+    return false;
+  }
+  for (const char* root : PluginLocations::ROOTS) {
+    if (dir == std::string(root) + "/" + name) return true;
+  }
+  return false;
 }
 
-void drawVerticalScrollbar(GfxRenderer& renderer, const int x, const int y, const int w, const int h,
-                           const ListScrollMetrics& scroll) {
-  if (!scroll.overflows || h < 12) return;
-  renderer.drawRoundedRect(x, y, w, h, 1, 2, true);
-  if (scroll.thumbH > 0) {
-    renderer.fillRoundedRect(x, scroll.thumbY, w, scroll.thumbH, 2, Color::Black);
-  }
-}
-
-void drawOverflowFooter(GfxRenderer& renderer, const int areaX, const int areaW, const int footerY, const int footerH,
-                        const ListScrollMetrics& scroll) {
-  if (!scroll.overflows) return;
-
-  char label[64];
-  if (scroll.hiddenBelow > 0 && scroll.hiddenAbove > 0) {
-    std::snprintf(label, sizeof(label), "%d above · %d more below · %d/%d", scroll.hiddenAbove, scroll.hiddenBelow,
-                  scroll.curPage, scroll.numPages);
-  } else if (scroll.hiddenBelow > 0) {
-    std::snprintf(label, sizeof(label), "%d more below · Page %d/%d", scroll.hiddenBelow, scroll.curPage,
-                  scroll.numPages);
-  } else {
-    std::snprintf(label, sizeof(label), "%d above · Page %d/%d", scroll.hiddenAbove, scroll.curPage, scroll.numPages);
-  }
-
-  const auto style = (scroll.hiddenBelow > 0) ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
-  const int textW = renderer.getTextWidth(SMALL_FONT_ID, label, style);
-  const int chevronPad = 20;
-  const int pillW = std::min(areaW, textW + chevronPad * 2 + 12);
-  const int pillX = areaX + (areaW - pillW) / 2;
-  const int midY = footerY + footerH / 2;
-
-  renderer.fillRoundedRect(pillX, footerY, pillW, footerH, 10, Color::White);
-  renderer.drawRoundedRect(pillX, footerY, pillW, footerH, (scroll.hiddenBelow > 0) ? 2 : 1, 10, true);
-
-  const int textH = renderer.getLineHeight(SMALL_FONT_ID);
-  const int textY = footerY + std::max(1, (footerH - textH) / 2);
-  const std::string clipped = renderer.truncatedText(SMALL_FONT_ID, label, std::max(40, pillW - chevronPad * 2), style);
-  const int clippedW = renderer.getTextWidth(SMALL_FONT_ID, clipped.c_str(), style);
-  renderer.drawText(SMALL_FONT_ID, pillX + (pillW - clippedW) / 2, textY, clipped.c_str(), true, style);
-
-  if (scroll.hiddenAbove > 0 && scroll.hiddenBelow > 0) {
-    drawChevronTriangle(renderer, pillX + 12, midY, false, true);
-    drawChevronTriangle(renderer, pillX + pillW - 13, midY, true, true);
-  } else if (scroll.hiddenBelow > 0) {
-    drawChevronTriangle(renderer, pillX + 12, midY, true, true);
-    drawChevronTriangle(renderer, pillX + pillW - 13, midY, true, true);
-  } else if (scroll.hiddenAbove > 0) {
-    drawChevronTriangle(renderer, pillX + 12, midY, false, true);
-    drawChevronTriangle(renderer, pillX + pillW - 13, midY, false, true);
-  }
+std::string trimWhitespace(const std::string& s) {
+  size_t start = 0;
+  while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
+  size_t end = s.size();
+  while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) --end;
+  return s.substr(start, end - start);
 }
 
 }  // namespace
 
-int AppDrawerActivity::tabCategoryFilter() const {
-  switch (activeTab) {
-    case 1:
-      return static_cast<int>(AppCategory::Plugins);
-    case 2:
-      return static_cast<int>(AppCategory::Tools);
-    case 0:
-    default:
-      return -1;
-  }
+AppDrawerActivity::AppDrawerActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const int initialTab)
+    : UiTabListActivity("AppDrawer", renderer, mappedInput, /*wantsTouchLongPress=*/true),
+      initialTab(std::clamp(initialTab, TAB_INSTALLED, TAB_STORE)) {
+  tabPillMaxPad = 12;
 }
 
-const char* AppDrawerActivity::tabTitle(const int tab) {
-  switch (tab) {
-    case 1:
-      return "Plugins";
-    case 2:
-      return "Tools";
-    case 0:
-    default:
-      return "All";
-  }
+const char* AppDrawerActivity::headerTitle() const { return tr(STR_APPS); }
+
+const char* AppDrawerActivity::tabLabel(const int index) const {
+  return (index == TAB_STORE) ? "Store" : tr(STR_INSTALLED);
 }
 
-void AppDrawerActivity::filterItemsLocked() {
-  auto& reg = AppRegistry::instance();
-  seenGeneration = reg.generation();
-  items = reg.visibleApps(tabCategoryFilter());
-  const int totalSlots = static_cast<int>(items.size()) + 1;  // +1 for App Manager card
-  if (selectedIdx >= totalSlots) selectedIdx = std::max(0, totalSlots - 1);
+int AppDrawerActivity::listCount() const { return static_cast<int>(rowItems.size()); }
+
+bool AppDrawerActivity::isStoreSyncRow(const int index) const {
+  if (!hasPluginHubCache) return index == 2;
+  return index == 2 + static_cast<int>(filteredStoreIndices.size());
 }
 
-void AppDrawerActivity::filterItems() {
-  RenderLock lock(*this);
-  filterItemsLocked();
-}
-
-void AppDrawerActivity::reloadItems() {
-  RenderLock lock(*this);
-  AppRegistry::instance().reloadAll();
-  filterItemsLocked();
+int AppDrawerActivity::storePackageIndexForRow(const int index) const {
+  const int rel = index - storePackageRowOffset();
+  if (rel < 0 || rel >= static_cast<int>(filteredStoreIndices.size())) return -1;
+  return static_cast<int>(filteredStoreIndices[static_cast<size_t>(rel)]);
 }
 
 void AppDrawerActivity::onEnter() {
-  Activity::onEnter();
+  RenderLock lock(*this);
+  activeTabIndex = initialTab;
+  optionPopup.dismiss();
+  UiTabListActivity::onEnter();
   AppRegistry::instance().ensureInitialized();
-  reloadItems();
+  reloadAllDataLocked();
+  if (listCount() > 0) {
+    activeNav().reset(1);
+  }
+  lockNextConfirmRelease = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+  lockNextBackRelease = mappedInput.isPressed(MappedInputManager::Button::Back);
+  requestUpdate(true);
+}
+
+void AppDrawerActivity::reloadAllData() {
+  RenderLock lock(*this);
+  reloadAllDataLocked();
+}
+
+void AppDrawerActivity::reloadAllDataLocked() {
+  auto& reg = AppRegistry::instance();
+  reg.reloadAll();
+  seenGeneration = reg.generation();
+
+  xtapp::XtLockscreenSelection lockSel;
+  activeLockscreenId = xtapp::loadLockscreenSelection(lockSel) ? lockSel.appId : "";
+
+  installedEntries.clear();
+  hasHiddenBuiltinTools = false;
+
+  // 1. Installed Licorice XTApps
+  const auto allRegApps = reg.allApps();
+  for (const AppDescriptor* d : allRegApps) {
+    if (!d || d->source != AppSource::XtApp) continue;
+    const xtapp::XtAppManifest* m = reg.findXtManifest(d->id);
+    if (!m) continue;
+    InstalledEntry e;
+    e.kind = InstalledKind::XtApp;
+    e.pinId = d->id;
+    e.itemId = m->id;
+    e.title = m->displayName;
+    e.subtitle = !m->description.empty() ? m->description : (!m->author.empty() ? m->author : "Lua XTApp");
+    e.lockscreenCapable = m->lockscreenEnabled;
+    e.lockscreenIntervalSec = m->lockscreenIntervalSec;
+    e.isActiveLockscreen = (!activeLockscreenId.empty() && activeLockscreenId == m->id);
+    e.badge = e.isActiveLockscreen ? "Lockscreen" : "App";
+    installedEntries.push_back(std::move(e));
+  }
+
+  // 2. Installed CrossPoint Plugins (excluding pluginhub and quarantined .installing dirs)
+  const auto rawPlugins = PluginLocations::scanPluginsOnDisk();
+  std::vector<PluginLocations::Entry> validPlugins;
+  validPlugins.reserve(rawPlugins.size());
+  for (const auto& p : rawPlugins) {
+    if (asciiEqualsIgnoreCase(p.name, "pluginhub")) continue;
+    if (!PluginLocations::isDiscoverableEntry(PluginLocations::isPluginQuarantined(p.dir), p.hasPluginJs, p.hasDevice,
+                                              p.hasManifest)) {
+      continue;
+    }
+    validPlugins.push_back(p);
+  }
+  const auto pluginRefs = discoverPlugins(validPlugins);
+  for (const auto& ref : pluginRefs) {
+    InstalledEntry e;
+    e.kind = InstalledKind::CrossPointPlugin;
+    e.pinId = "plugin:" + ref.name;
+    e.itemId = ref.name;
+    e.title = ref.title;
+    e.isWebOnlyPlugin = (ref.deviceKind == PluginLocations::DeviceKind::None);
+    e.subtitle =
+        !ref.description.empty() ? ref.description : (e.isWebOnlyPlugin ? tr(STR_PLUGIN_WEB_ONLY) : "CrossPoint Plugin");
+    e.badge = e.isWebOnlyPlugin ? "Web" : "Plugin";
+    e.pluginDir = ref.dir;
+    installedEntries.push_back(std::move(e));
+  }
+
+  // 3. Built-in Tools (Reading Stats, Display Bench) if not hidden
+  for (const AppDescriptor* d : allRegApps) {
+    if (!d || d->source != AppSource::Native) continue;
+    if (!reg.isEnabled(d->id)) {
+      hasHiddenBuiltinTools = true;
+      continue;
+    }
+    InstalledEntry e;
+    e.kind = InstalledKind::BuiltinTool;
+    e.pinId = d->id;
+    e.itemId = d->id;
+    e.title = d->name;
+    e.subtitle = d->subtitle;
+    e.badge = "Tool";
+    installedEntries.push_back(std::move(e));
+  }
+
+  // Pinned items float to the top in pinned rank order.
+  compact::stableSort(installedEntries.begin(), installedEntries.end(),
+                      [&reg](const InstalledEntry& a, const InstalledEntry& b) {
+                        const int ra = reg.userConfig().pinnedRank(a.pinId);
+                        const int rb = reg.userConfig().pinnedRank(b.pinId);
+                        if (ra >= 0 && rb >= 0) return ra < rb;
+                        if (ra >= 0) return true;
+                        if (rb >= 0) return false;
+                        return false;
+                      });
+
+  // 4. Unified Store packages (12 curated Licorice XTApps + cached CrossPoint Plugin Hub catalog)
+  storePackages = curatedLicoricePackages();
+  hasPluginHubCache = hasCachedPluginHubCatalog();
+  pluginHubCachedCount = 0;
+  if (hasPluginHubCache) {
+    std::vector<StorePackage> hubPkgs;
+    if (loadCachedPluginHubCatalog(hubPkgs)) {
+      pluginHubCachedCount = hubPkgs.size();
+      storePackages.reserve(storePackages.size() + hubPkgs.size());
+      for (auto& p : hubPkgs) storePackages.push_back(std::move(p));
+    } else {
+      hasPluginHubCache = false;
+    }
+  }
+
+  refreshStoreInstalledFlagsLocked();
+  applyStoreFilterLocked();
+  rebuildRowItemsLocked();
+}
+
+void AppDrawerActivity::refreshStoreInstalledFlagsLocked() {
+  storeInstalled.assign(storePackages.size(), false);
+  for (size_t i = 0; i < storePackages.size(); ++i) {
+    const auto& pkg = storePackages[i];
+    const InstalledKind wantedKind =
+        (pkg.kind == StorePackageKind::CrossPointPlugin) ? InstalledKind::CrossPointPlugin : InstalledKind::XtApp;
+    for (const auto& inst : installedEntries) {
+      if (inst.kind == wantedKind && inst.itemId == pkg.id) {
+        storeInstalled[i] = true;
+        break;
+      }
+    }
+  }
+}
+
+void AppDrawerActivity::applyStoreFilterLocked() {
+  filteredStoreIndices = filterStorePackages(storePackages, storeFilter, storeQuery);
+}
+
+void AppDrawerActivity::rebuildRowItemsLocked() {
+  closeRouting();
+  rowLabels.clear();
+  rowSubtitles.clear();
+  rowValues.clear();
+  rowItems.clear();
+
+  const auto& reg = AppRegistry::instance();
+
+  if (activeTabIndex == TAB_INSTALLED) {
+    const size_t n = installedEntries.size();
+    rowLabels.reserve(n);
+    rowSubtitles.reserve(n);
+    rowValues.reserve(n);
+    rowItems.reserve(n);
+
+    for (size_t i = 0; i < n; ++i) {
+      const auto& e = installedEntries[i];
+      rowLabels.push_back(reg.isPinned(e.pinId) ? ("* " + e.title) : e.title);
+      rowSubtitles.push_back(e.subtitle);
+      rowValues.push_back(e.badge);
+    }
+  } else {
+    const size_t pkgCount = filteredStoreIndices.size();
+    const size_t total = 2 + pkgCount + 1;  // Search + Filter + packages + Sync/Refresh
+    rowLabels.reserve(total);
+    rowSubtitles.reserve(total);
+    rowValues.reserve(total);
+    rowItems.reserve(total);
+
+    // Row 0: Search
+    if (storeQuery.empty()) {
+      rowLabels.emplace_back("Search apps & plugins...");
+      rowSubtitles.emplace_back("");
+      rowValues.emplace_back(">");
+    } else {
+      rowLabels.push_back("Search: \"" + storeQuery + "\"");
+      rowSubtitles.emplace_back("Hold Select to clear");
+      rowValues.emplace_back("Clear");
+    }
+
+    // Row 1: Filter
+    rowLabels.push_back(std::string("Filter: ") + storeFilterLabel(storeFilter));
+    rowSubtitles.emplace_back("");
+    char countBuf[24];
+    std::snprintf(countBuf, sizeof(countBuf), "%u shown", static_cast<unsigned>(pkgCount));
+    rowValues.emplace_back(countBuf);
+
+    // Row 2 (when uncached): Sync CrossPoint Plugin Hub
+    if (!hasPluginHubCache) {
+      rowLabels.emplace_back("Sync CrossPoint Plugin Hub");
+      rowSubtitles.emplace_back("Download live plugin catalog over Wi-Fi");
+      rowValues.emplace_back("Wi-Fi");
+    }
+
+    // Matching packages from both Licorice XTApps and cached CrossPoint Plugin Hub
+    for (const size_t idx : filteredStoreIndices) {
+      const auto& pkg = storePackages[idx];
+      const bool installed = (idx < storeInstalled.size()) && storeInstalled[idx];
+      rowLabels.push_back(pkg.title);
+      rowSubtitles.push_back(pkg.description);
+      if (installed) {
+        rowValues.emplace_back("Installed");
+      } else if (pkg.kind == StorePackageKind::CrossPointPlugin) {
+        rowValues.emplace_back("Plugin");
+      } else if (pkg.isLockscreen) {
+        rowValues.emplace_back("Lockscreen");
+      } else {
+        rowValues.emplace_back("Licorice");
+      }
+    }
+
+    // Bottom row (when cached): compact Refresh Plugin Hub row
+    if (hasPluginHubCache) {
+      char refreshBuf[48];
+      std::snprintf(refreshBuf, sizeof(refreshBuf), "Refresh Plugin Hub (%u)",
+                    static_cast<unsigned>(pluginHubCachedCount));
+      rowLabels.emplace_back(refreshBuf);
+      rowSubtitles.emplace_back("Check GitHub for new CrossPoint plugins");
+      rowValues.emplace_back("Wi-Fi");
+    }
+  }
+
+  for (size_t i = 0; i < rowLabels.size(); ++i) {
+    fui::ListItem item;
+    item.label = rowLabels[i].c_str();
+    item.subtitle = rowSubtitles[i].empty() ? nullptr : rowSubtitles[i].c_str();
+    item.value = rowValues[i].empty() ? nullptr : rowValues[i].c_str();
+    item.actionValue = static_cast<int16_t>(i);
+    rowItems.push_back(item);
+  }
+
+  const int maxRing = static_cast<int>(rowItems.size());
+  if (activeNav().selected > maxRing) {
+    activeNav().selected = maxRing;
+  }
+  rowsDirty = false;
+}
+
+void AppDrawerActivity::switchTabTo(const int targetTab) {
+  const int clamped = std::clamp(targetTab, TAB_INSTALLED, TAB_STORE);
+  if (clamped == activeTabIndex) return;
+  {
+    RenderLock lock(*this);
+    const bool wasInList = (ringPos() > 0);
+    activeTabIndex = clamped;
+    // Pure in-RAM tab switch: zero SD rescans.
+    rebuildRowItemsLocked();
+    if (wasInList && activeNav().selected == 0 && listCount() > 0) {
+      activeNav().selected = 1;
+    }
+  }
   requestUpdate();
 }
 
-void AppDrawerActivity::launchSelected() {
-  if (selectedIdx == static_cast<int>(items.size())) {
-    auto mgr = makeUniqueNoThrow<AppManagerActivity>(renderer, mappedInput);
-    if (!mgr) return;
-    startActivityForResult(std::move(mgr), [this](const ActivityResult&) {
-      reloadItems();
-      requestUpdate();
-    });
+void AppDrawerActivity::onTabAction(const int index) { switchTabTo(index); }
+
+void AppDrawerActivity::stepTab(const int direction) {
+  switchTabTo((activeTabIndex + TAB_COUNT + direction) % TAB_COUNT);
+}
+
+void AppDrawerActivity::launchXtAppById(const std::string& xtId) {
+  xtapp::XtAppManifest manifest;
+  const xtapp::XtAppManifest* cached = AppRegistry::instance().findXtManifest("xtapp:" + xtId);
+  if (cached) {
+    manifest = *cached;
+  } else if (!xtapp::findAppById(xtId, manifest)) {
+    LOG_ERR("APPS", "XTApp manifest not found: %s", xtId.c_str());
     return;
   }
-  if (selectedIdx < 0 || selectedIdx >= static_cast<int>(items.size())) return;
-  const AppDescriptor* app = items[static_cast<size_t>(selectedIdx)];
-  if (!app) return;
-
-  auto act = AppRegistry::instance().createAppActivity(app->id, renderer, mappedInput);
-  if (!act) return;
+  auto act = makeUniqueNoThrow<XtAppActivity>(renderer, mappedInput, manifest);
+  if (!act) {
+    LOG_ERR("APPS", "OOM: XtAppActivity");
+    return;
+  }
+  app.clearTapFlash();
   startActivityForResult(std::move(act), [this](const ActivityResult&) {
-    reloadItems();
+    reloadAllData();
     requestUpdate();
   });
 }
 
-void AppDrawerActivity::loop() {
-  if (AppRegistry::instance().generation() != seenGeneration) {
-    filterItems();
+void AppDrawerActivity::launchCrossPointPlugin(const std::string& pluginName) {
+  if (SETTINGS.pluginsEnabled == 0) {
+    SETTINGS.pluginsEnabled = 1;
+    SETTINGS.saveToFile();
+  }
+  auto act = makeUniqueNoThrow<PluginCatalogActivity>(renderer, mappedInput, /*rootMode=*/false, pluginName);
+  if (!act) {
+    LOG_ERR("APPS", "OOM: PluginCatalogActivity");
+    return;
+  }
+  app.clearTapFlash();
+  startActivityForResult(std::move(act), [this](const ActivityResult&) {
+    reloadAllData();
     requestUpdate();
-  }
-  if (mappedInput.wasPressed(MappedInputManager::Button::Back)) {
-    mappedInput.suppressNextBackRelease();
-    onGoHome(HomeMenuItem::APPS);
-    return;
-  }
+  });
+}
 
-  const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
-  const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
-  const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
-  const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
-
-  const bool right = mappedInput.wasPressed(navRight);
-  const bool left = mappedInput.wasPressed(navLeft);
-  const bool down = mappedInput.wasPressed(navDown);
-  const bool up = mappedInput.wasPressed(navUp);
-
-  if (right || left) {
-    {
-      RenderLock lock(*this);
-      activeTab = (activeTab + (right ? 1 : TAB_COUNT - 1)) % TAB_COUNT;
-      selectedIdx = 0;
-    }
-    if (efficientui::enabled()) {
-      filterItems();
-    } else {
-      reloadItems();
-    }
+void AppDrawerActivity::launchBuiltinTool(const std::string& toolId) {
+  auto act = AppRegistry::instance().createAppActivity(toolId, renderer, mappedInput);
+  if (!act) return;
+  app.clearTapFlash();
+  startActivityForResult(std::move(act), [this](const ActivityResult&) {
+    reloadAllData();
     requestUpdate();
-    return;
-  }
+  });
+}
 
-  if (down || up) {
-    {
-      RenderLock lock(*this);
-      const int totalSlots = static_cast<int>(items.size()) + 1;
-      selectedIdx = (selectedIdx + (down ? 1 : totalSlots - 1)) % totalSlots;
-    }
-    requestUpdate();
-    return;
-  }
-
-  if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) {
-    launchSelected();
-    return;
+void AppDrawerActivity::launchInstalledEntry(const InstalledEntry& entry) {
+  switch (entry.kind) {
+    case InstalledKind::XtApp:
+      launchXtAppById(entry.itemId);
+      break;
+    case InstalledKind::CrossPointPlugin:
+      launchCrossPointPlugin(entry.itemId);
+      break;
+    case InstalledKind::BuiltinTool:
+    default:
+      launchBuiltinTool(entry.itemId);
+      break;
   }
 }
 
-void AppDrawerActivity::render(RenderLock&&) {
-  renderer.clearScreen();
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  const int contentW = safe.width - OUTER_X * 2;
+void AppDrawerActivity::launchStoreInstall(const StorePackage& pkg) {
+  auto installer = makeUniqueNoThrow<UnifiedStoreInstallActivity>(renderer, mappedInput, pkg);
+  if (!installer) {
+    LOG_ERR("APPS", "OOM: UnifiedStoreInstallActivity");
+    return;
+  }
+  app.clearTapFlash();
+  startActivityForResult(std::move(installer), [this](const ActivityResult&) {
+    reloadAllData();
+    requestUpdate();
+  });
+}
 
-  // Header
-  const int headerY = safe.y + 10;
-  renderer.drawText(UI_12_FONT_ID, safe.x + OUTER_X, headerY, "Apps & Plugins", true, EpdFontFamily::BOLD);
-  char countBuf[32];
-  const auto& reg = AppRegistry::instance();
-  std::snprintf(countBuf, sizeof(countBuf), "%u items", static_cast<unsigned>(reg.enabledCount()));
-  const int cw = renderer.getTextWidth(SMALL_FONT_ID, countBuf);
-  renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - OUTER_X - cw, headerY + 6, countBuf, true);
+void AppDrawerActivity::launchPluginHubSync() {
+  auto syncer = makeUniqueNoThrow<UnifiedStoreInstallActivity>(renderer, mappedInput);
+  if (!syncer) {
+    LOG_ERR("APPS", "OOM: UnifiedStoreInstallActivity sync");
+    return;
+  }
+  app.clearTapFlash();
+  startActivityForResult(std::move(syncer), [this](const ActivityResult&) {
+    reloadAllData();
+    requestUpdate();
+  });
+}
 
-  // Category tab strip
-  const int tabY = headerY + renderer.getLineHeight(UI_12_FONT_ID) + 12;
-  const int tabH = 30;
-  const int tabGap = 6;
-  const int tabW = (contentW - tabGap * (TAB_COUNT - 1)) / TAB_COUNT;
-  for (int t = 0; t < TAB_COUNT; ++t) {
-    const int tx = safe.x + OUTER_X + t * (tabW + tabGap);
-    const bool active = (t == activeTab);
-    const bool tabFg = efficientui::drawSelectableTab(renderer, tx, tabY, tabW, tabH, 6, active);
-    const char* lbl = tabTitle(t);
-    const int lw = renderer.getTextWidth(SMALL_FONT_ID, lbl, active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
-    renderer.drawText(SMALL_FONT_ID, tx + std::max(2, (tabW - lw) / 2), tabY + 6, lbl, tabFg,
-                      active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+void AppDrawerActivity::openStoreSearch() {
+  auto kb = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH), storeQuery, 48);
+  if (!kb) {
+    LOG_ERR("APPS", "OOM: KeyboardEntryActivity");
+    return;
+  }
+  app.clearTapFlash();
+  startActivityForResult(std::move(kb), [this](const ActivityResult& res) {
+    if (!res.isCancelled) {
+      RenderLock lock(*this);
+      storeQuery = trimWhitespace(std::get<KeyboardResult>(res.data).text);
+      applyStoreFilterLocked();
+      rebuildRowItemsLocked();
+      activeNav().selected = 1;
+      activeNav().top = 0;
+    }
+    requestUpdate();
+  });
+}
+
+void AppDrawerActivity::confirmUninstallXtApp(const std::string& xtId, const std::string& title) {
+  auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(
+      renderer, mappedInput, "Uninstall", "Remove " + title + " from SD card?", tr(STR_CANCEL), "Uninstall");
+  if (!confirmation) {
+    LOG_ERR("APPS", "OOM: uninstall XTApp confirmation");
+    return;
+  }
+  app.clearTapFlash();
+  startActivityForResult(std::move(confirmation), [this, xtId](const ActivityResult& res) {
+    if (!res.isCancelled) {
+      xtapp::uninstallApp(xtId);
+      AppRegistry::instance().refreshXtApps();
+      reloadAllData();
+    }
+    requestUpdate();
+  });
+}
+
+void AppDrawerActivity::confirmUninstallPlugin(const std::string& pluginName, const std::string& pluginDir,
+                                               const std::string& title) {
+  if (!isSafePluginUninstallDir(pluginName, pluginDir)) {
+    LOG_ERR("APPS", "Refusing unsafe plugin uninstall path: %s", pluginDir.c_str());
+    return;
+  }
+  auto confirmation = makeUniqueNoThrow<ConfirmationActivity>(
+      renderer, mappedInput, "Uninstall", "Remove " + title + " from SD card?", tr(STR_CANCEL), "Uninstall");
+  if (!confirmation) {
+    LOG_ERR("APPS", "OOM: uninstall plugin confirmation");
+    return;
+  }
+  app.clearTapFlash();
+  startActivityForResult(std::move(confirmation), [this, pluginDir](const ActivityResult& res) {
+    if (!res.isCancelled) {
+      if (Storage.exists(pluginDir.c_str()) && !Storage.removeDir(pluginDir.c_str())) {
+        LOG_ERR("APPS", "Failed removing plugin dir: %s", pluginDir.c_str());
+      }
+      pluginevents::refreshSubscriptions();
+      reloadAllData();
+    }
+    requestUpdate();
+  });
+}
+
+void AppDrawerActivity::showInstalledOptions(const int rowIndex) {
+  if (rowIndex < 0 || rowIndex >= static_cast<int>(installedEntries.size())) return;
+  const InstalledEntry entry = installedEntries[static_cast<size_t>(rowIndex)];
+  const bool pinned = AppRegistry::instance().isPinned(entry.pinId);
+
+  enum class Opt : uint8_t { Open, ToggleLockscreen, TogglePin, Hide, Uninstall, RestoreTools };
+  std::vector<Opt> opts;
+  std::vector<const char*> labels;
+  opts.reserve(5);
+  labels.reserve(5);
+
+  opts.push_back(Opt::Open);
+  labels.push_back("Open");
+
+  if (entry.kind == InstalledKind::XtApp && entry.lockscreenCapable) {
+    opts.push_back(Opt::ToggleLockscreen);
+    labels.push_back(entry.isActiveLockscreen ? "Clear Lockscreen" : "Set as Lockscreen");
   }
 
-  const int gridTop = tabY + tabH + 10;
-  const int safeBottom = safe.y + safe.height;
-  constexpr int FOOTER_H = 24;
-  constexpr int SCROLLBAR_W = 5;
-  constexpr int SCROLLBAR_GAP = 6;
-  const int footerY = safeBottom - FOOTER_H - 6;
-  const int gridBottomFull = safeBottom - 8;
-  const int gridBottomWithFooter = footerY - 6;
-  const int totalSlots = static_cast<int>(items.size()) + 1;
-  const bool compact = reg.isCompactDrawer();
+  opts.push_back(Opt::TogglePin);
+  labels.push_back(pinned ? "Unpin" : "Pin to Top");
 
-  ListScrollMetrics scroll{};
-
-  if (compact) {
-    constexpr int ROW_H = 46;
-    constexpr int ROW_GAP = 5;
-    const int fullPerPage = std::max(1, (gridBottomFull - gridTop + ROW_GAP) / (ROW_H + ROW_GAP));
-    const bool overflows = (totalSlots > fullPerPage);
-    const int activeBottom = overflows ? gridBottomWithFooter : gridBottomFull;
-    const int perPage = std::max(1, (activeBottom - gridTop + ROW_GAP) / (ROW_H + ROW_GAP));
-    const int trackH = std::max(ROW_H, perPage * ROW_H + (perPage - 1) * ROW_GAP);
-    scroll = computePagedScrollMetrics(totalSlots, selectedIdx, perPage, gridTop, trackH);
-    const int listW = scroll.overflows ? (contentW - SCROLLBAR_W - SCROLLBAR_GAP) : contentW;
-
-    for (int slot = scroll.startIdx; slot < scroll.startIdx + scroll.visibleCount; ++slot) {
-      const int rel = slot - scroll.startIdx;
-      const int cx = safe.x + OUTER_X;
-      const int cy = gridTop + rel * (ROW_H + ROW_GAP);
-      const bool selected = (slot == selectedIdx);
-      const bool isManagerRow = (slot == static_cast<int>(items.size()));
-
-      const bool fg = efficientui::drawSelectableCard(renderer, cx, cy, listW, ROW_H, 8, selected,
-                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/1,
-                                                      /*fillUnselectedWhite=*/true);
-
-      const int iconX = cx + 6;
-      const int iconY = cy + (ROW_H - 36) / 2;
-      const int textX = iconX + 44;
-
-      if (isManagerRow) {
-        drawManagerGlyph(renderer, iconX, iconY, !fg);
-        renderer.drawText(UI_10_FONT_ID, textX, cy + 13, "App Manager", fg, EpdFontFamily::BOLD);
-        const char* tag = "Layout & Manage";
-        const int tw = renderer.getTextWidth(SMALL_FONT_ID, tag);
-        renderer.drawText(SMALL_FONT_ID, cx + listW - 12 - tw, cy + 15, tag, fg);
-      } else {
-        const AppDescriptor* app = items[static_cast<size_t>(slot)];
-        drawAppBadgeIcon(renderer, app->icon, iconX, iconY, !fg);
-
-        std::string tag = categoryLabel(app->category);
-        if (reg.isPinned(app->id)) tag = "* " + tag;
-        const int tagW = renderer.getTextWidth(SMALL_FONT_ID, tag.c_str());
-        renderer.drawText(SMALL_FONT_ID, cx + listW - 12 - tagW, cy + 15, tag.c_str(), fg);
-
-        const int availW = listW - (textX - cx) - tagW - 22;
-        const std::string titleStr =
-            renderer.truncatedText(UI_10_FONT_ID, app->name.c_str(), std::max(60, availW), EpdFontFamily::BOLD);
-        renderer.drawText(UI_10_FONT_ID, textX, cy + 3, titleStr.c_str(), fg, EpdFontFamily::BOLD);
-        const std::string sub = renderer.truncatedText(SMALL_FONT_ID, app->subtitle.c_str(), std::max(60, availW));
-        renderer.drawText(SMALL_FONT_ID, textX, cy + 22, sub.c_str(), fg);
-      }
-    }
-
-    drawVerticalScrollbar(renderer, safe.x + OUTER_X + contentW - SCROLLBAR_W, gridTop, SCROLLBAR_W, trackH, scroll);
+  if (entry.kind == InstalledKind::BuiltinTool) {
+    opts.push_back(Opt::Hide);
+    labels.push_back("Hide");
   } else {
-    constexpr int COLS = 2;
-    constexpr int GAP_X = 12;
-    constexpr int GAP_Y = 12;
-    constexpr int cardH = 104;
-    const int fullVisibleRows = std::max(1, (gridBottomFull - gridTop + GAP_Y) / (cardH + GAP_Y));
-    const bool overflows = (totalSlots > fullVisibleRows * COLS);
-    const int activeBottom = overflows ? gridBottomWithFooter : gridBottomFull;
-    const int visibleRows = std::max(1, (activeBottom - gridTop + GAP_Y) / (cardH + GAP_Y));
-    const int perPage = visibleRows * COLS;
-    const int trackH = std::max(cardH, visibleRows * cardH + (visibleRows - 1) * GAP_Y);
-    scroll = computePagedScrollMetrics(totalSlots, selectedIdx, perPage, gridTop, trackH);
-    const int gridW = scroll.overflows ? (contentW - SCROLLBAR_W - SCROLLBAR_GAP) : contentW;
-    const int cardW = (gridW - GAP_X) / COLS;
+    opts.push_back(Opt::Uninstall);
+    labels.push_back("Uninstall");
+  }
 
-    for (int slot = scroll.startIdx; slot < scroll.startIdx + scroll.visibleCount; ++slot) {
-      const int rel = slot - scroll.startIdx;
-      const int row = rel / COLS;
-      const int col = rel % COLS;
-      const int cx = safe.x + OUTER_X + col * (cardW + GAP_X);
-      const int cy = gridTop + row * (cardH + GAP_Y);
-      const bool selected = (slot == selectedIdx);
-      const bool isManagerCard = (slot == static_cast<int>(items.size()));
+  if (hasHiddenBuiltinTools) {
+    opts.push_back(Opt::RestoreTools);
+    labels.push_back("Restore Hidden Tools");
+  }
 
-      const bool fg = efficientui::drawSelectableCard(renderer, cx, cy, cardW, cardH, CARD_RADIUS, selected,
-                                                      /*drawUnselectedBorder=*/true, /*unselectedBorderWidth=*/2,
-                                                      /*fillUnselectedWhite=*/true);
+  optionPopup.show(entry.title.c_str(), labels.data(), static_cast<int>(labels.size()), 0,
+                   [this, opts, entry](const int choice) {
+                     if (choice < 0 || choice >= static_cast<int>(opts.size())) return;
+                     switch (opts[static_cast<size_t>(choice)]) {
+                       case Opt::Open:
+                         launchInstalledEntry(entry);
+                         return;
+                       case Opt::ToggleLockscreen:
+                         if (entry.isActiveLockscreen) {
+                           xtapp::clearLockscreenSelection();
+                         } else if (xtapp::saveLockscreenSelection({entry.itemId, entry.lockscreenIntervalSec})) {
+                           SETTINGS.sleepScreen = CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP;
+                           SETTINGS.saveToFile();
+                         }
+                         reloadAllData();
+                         requestUpdate();
+                         return;
+                       case Opt::TogglePin:
+                         AppRegistry::instance().togglePinned(entry.pinId);
+                         reloadAllData();
+                         requestUpdate();
+                         return;
+                       case Opt::Hide:
+                         AppRegistry::instance().setEnabled(entry.pinId, false);
+                         reloadAllData();
+                         requestUpdate();
+                         return;
+                       case Opt::Uninstall:
+                         if (entry.kind == InstalledKind::XtApp) {
+                           confirmUninstallXtApp(entry.itemId, entry.title);
+                         } else {
+                           confirmUninstallPlugin(entry.itemId, entry.pluginDir, entry.title);
+                         }
+                         return;
+                       case Opt::RestoreTools: {
+                         auto& reg = AppRegistry::instance();
+                         for (const AppDescriptor* d : reg.allApps()) {
+                           if (d && d->source == AppSource::Native && !reg.isEnabled(d->id)) {
+                             reg.setEnabled(d->id, true);
+                           }
+                         }
+                         reloadAllData();
+                         requestUpdate();
+                         return;
+                       }
+                     }
+                   });
+  lockNextConfirmRelease = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+  requestUpdate();
+}
 
-      const int iconX = cx + 12;
-      const int iconY = cy + 12;
-      const int textX = iconX + 46;
-      const int textW = cardW - (textX - cx) - 10;
-
-      if (isManagerCard) {
-        drawManagerGlyph(renderer, iconX, iconY, !fg);
-        renderer.drawText(UI_10_FONT_ID, textX, cy + 14, "App Manager", fg, EpdFontFamily::BOLD);
-        renderer.drawText(SMALL_FONT_ID, textX, cy + 40, "Show & pin apps", fg);
-        renderer.drawText(SMALL_FONT_ID, cx + 12, cy + cardH - 24, "Manage installed apps", fg);
+void AppDrawerActivity::showStorePackageOptions(const size_t pkgIdx) {
+  if (pkgIdx >= storePackages.size()) return;
+  const StorePackage pkg = storePackages[pkgIdx];
+  static constexpr const char* kOpts[] = {"Open", "Reinstall", "Uninstall"};
+  optionPopup.show(pkg.title.c_str(), kOpts, 3, 0, [this, pkg](const int choice) {
+    if (choice == 0) {
+      if (pkg.kind == StorePackageKind::CrossPointPlugin) {
+        launchCrossPointPlugin(pkg.id);
       } else {
-        const AppDescriptor* app = items[static_cast<size_t>(slot)];
-        drawAppBadgeIcon(renderer, app->icon, iconX, iconY, !fg);
-        const std::string titleStr =
-            renderer.truncatedText(UI_10_FONT_ID, app->name.c_str(), textW, EpdFontFamily::BOLD);
-        renderer.drawText(UI_10_FONT_ID, textX, cy + 14, titleStr.c_str(), fg, EpdFontFamily::BOLD);
-
-        std::string badge = categoryLabel(app->category);
-        if (reg.isPinned(app->id)) badge = "* " + badge;
-        renderer.drawText(SMALL_FONT_ID, textX, cy + 40, badge.c_str(), fg);
-
-        const std::string sub = renderer.truncatedText(SMALL_FONT_ID, app->subtitle.c_str(), cardW - 24);
-        renderer.drawText(SMALL_FONT_ID, cx + 12, cy + cardH - 24, sub.c_str(), fg);
+        launchXtAppById(pkg.id);
+      }
+    } else if (choice == 1) {
+      launchStoreInstall(pkg);
+    } else if (choice == 2) {
+      if (pkg.kind == StorePackageKind::CrossPointPlugin) {
+        const std::string dir = PluginLocations::findPluginDirOnDisk(pkg.id.c_str());
+        if (!dir.empty()) confirmUninstallPlugin(pkg.id, dir, pkg.title);
+      } else {
+        confirmUninstallXtApp(pkg.id, pkg.title);
       }
     }
+  });
+  lockNextConfirmRelease = mappedInput.isPressed(MappedInputManager::Button::Confirm);
+  requestUpdate();
+}
 
-    drawVerticalScrollbar(renderer, safe.x + OUTER_X + contentW - SCROLLBAR_W, gridTop, SCROLLBAR_W, trackH, scroll);
+void AppDrawerActivity::activateIndex(const int index) {
+  if (index < 0 || index >= listCount()) return;
+
+  if (activeTabIndex == TAB_INSTALLED) {
+    if (index < static_cast<int>(installedEntries.size())) {
+      const InstalledEntry entry = installedEntries[static_cast<size_t>(index)];
+      launchInstalledEntry(entry);
+    }
+    return;
   }
 
-  if (scroll.overflows) {
-    char pgBuf[16];
-    std::snprintf(pgBuf, sizeof(pgBuf), "%d/%d", scroll.curPage, scroll.numPages);
-    const int titleW = renderer.getTextWidth(UI_12_FONT_ID, "Apps & Plugins", EpdFontFamily::BOLD);
-    renderer.drawText(SMALL_FONT_ID, safe.x + OUTER_X + titleW + 10, headerY + 6, pgBuf, true, EpdFontFamily::BOLD);
-    drawOverflowFooter(renderer, safe.x + OUTER_X, contentW, footerY, FOOTER_H, scroll);
+  // Tab 1: Store
+  if (index == 0) {
+    openStoreSearch();
+    return;
+  }
+  if (index == 1) {
+    {
+      RenderLock lock(*this);
+      storeFilter = nextStoreFilter(storeFilter);
+      applyStoreFilterLocked();
+      rebuildRowItemsLocked();
+      activeNav().selected = 2;  // Keep focus on Filter row (ring index 2 = row 1)
+    }
+    requestUpdate();
+    return;
+  }
+  if (isStoreSyncRow(index)) {
+    launchPluginHubSync();
+    return;
+  }
+  const int pkgIdx = storePackageIndexForRow(index);
+  if (pkgIdx < 0 || static_cast<size_t>(pkgIdx) >= storePackages.size()) return;
+  const size_t idx = static_cast<size_t>(pkgIdx);
+  if (idx < storeInstalled.size() && storeInstalled[idx]) {
+    showStorePackageOptions(idx);
+  } else {
+    const StorePackage pkg = storePackages[idx];
+    launchStoreInstall(pkg);
+  }
+}
+
+void AppDrawerActivity::onRowLongPress(const int index) {
+  if (index < 0 || index >= listCount()) return;
+
+  if (activeTabIndex == TAB_INSTALLED) {
+    showInstalledOptions(index);
+    return;
   }
 
-  (void)metrics;
+  // Tab 1: Store
+  if (index == 0) {
+    if (!storeQuery.empty()) {
+      {
+        RenderLock lock(*this);
+        storeQuery.clear();
+        applyStoreFilterLocked();
+        rebuildRowItemsLocked();
+        activeNav().selected = 1;
+        activeNav().top = 0;
+      }
+      requestUpdate();
+    } else {
+      openStoreSearch();
+    }
+    return;
+  }
+  const int pkgIdx = storePackageIndexForRow(index);
+  if (pkgIdx >= 0 && static_cast<size_t>(pkgIdx) < storePackages.size()) {
+    const size_t idx = static_cast<size_t>(pkgIdx);
+    if (idx < storeInstalled.size() && storeInstalled[idx]) {
+      showStorePackageOptions(idx);
+    } else {
+      const StorePackage pkg = storePackages[idx];
+      launchStoreInstall(pkg);
+    }
+  }
+}
 
-  const auto hints = mappedInput.mapDirectionalMenuHints("Back", "Open", "Up", "Down", "<", ">");
+bool AppDrawerActivity::handleCustomInput() {
+  if (optionPopup.handleInput(mappedInput, [this] { requestUpdate(); })) return true;
+
+  if (lockNextConfirmRelease) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm) ||
+        !mappedInput.isPressed(MappedInputManager::Button::Confirm)) {
+      lockNextConfirmRelease = false;
+      return true;
+    }
+  }
+  if (lockNextBackRelease) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+        !mappedInput.isPressed(MappedInputManager::Button::Back)) {
+      lockNextBackRelease = false;
+      return true;
+    }
+  }
+
+  if (AppRegistry::instance().generation() != seenGeneration) {
+    reloadAllData();
+    requestUpdate();
+  }
+
+  return false;
+}
+
+bool AppDrawerActivity::handleButtons() {
+  const int count = listCount();
+
+  if (mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, LONG_PRESS_MS)) {
+    if (ringPos() > 0 && count > 0) {
+      onRowLongPress(ringPos() - 1);
+    }
+    return true;
+  }
+
+  if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+    if (activeTabIndex == TAB_STORE && !storeQuery.empty()) {
+      {
+        RenderLock lock(*this);
+        storeQuery.clear();
+        applyStoreFilterLocked();
+        rebuildRowItemsLocked();
+        activeNav().selected = 1;
+        activeNav().top = 0;
+      }
+      requestUpdate();
+      return true;
+    }
+    onGoHome(HomeMenuItem::APPS);
+    return true;
+  }
+
+  if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+    if (ringPos() == 0) {
+      stepTab(1);
+      return true;
+    }
+    if (count > 0) {
+      activateIndex(ringPos() - 1);
+    }
+    return true;
+  }
+
+  return false;
+}
+
+void AppDrawerActivity::render(RenderLock&& lock) {
+  if (optionPopup.processRender(renderer, mappedInput)) return;
+  UiTabListActivity::render(std::move(lock));
+}
+
+void AppDrawerActivity::buildScreen(UiScreen& screen) {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  constexpr int READOUT_GAP = 4;
+  const int16_t readoutReserved = static_cast<int16_t>(renderer.getLineHeight(SMALL_FONT_ID) + READOUT_GAP);
+  const Rect area = UITheme::getContentArea(renderer);
+  const auto bottomInset = static_cast<int16_t>(renderer.getScreenHeight() - area.y - area.height);
+
+  screen.setContentMarginFromScreen(
+      fui::Insets{static_cast<int16_t>(metrics.topPadding + metrics.headerHeight), 0,
+                  static_cast<int16_t>(bottomInset + metrics.buttonHintsHeight + readoutReserved), 0});
+
+  buildTabBar(screen);
+
+  if (rowsDirty) {
+    rebuildRowItemsLocked();
+  }
+
+  if (rowItems.empty()) {
+    screen.centeredText("No apps installed. Open Store tab.", screen.theme().bodyText);
+    return;
+  }
+
+  fui::ListProps props;
+  props.items = rowItems.data();
+  props.count = static_cast<uint16_t>(rowItems.size());
+  props.action = ACTION_ROW;
+  props.inputMask = static_cast<uint16_t>(fui::InputTouch | fui::InputLongPress);
+  props.valueInset = 8;
+  props.partialTrailingRow = false;
+  props.subtitleText = screen.theme().smallText;
+  props.subtitleText.maxLines = 1;
+  syncTabListViewport(screen, props);
+  screen.list(props);
+}
+
+void AppDrawerActivity::drawPositionReadout() const {
+  const int count = listCount();
+  if (count <= 0 || ringPos() <= 0) return;
+
+  char buf[24];
+  std::snprintf(buf, sizeof(buf), "%d/%d", ringPos(), count);
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int width = renderer.getTextWidth(SMALL_FONT_ID, buf);
+  const Rect area = UITheme::getContentArea(renderer);
+  const int right = std::max(renderer.getScreenWidth() - area.x - area.width, bottomCornerClearance());
+  const int x = renderer.getScreenWidth() - right - width - SIDE_PADDING;
+  const int y = area.y + area.height - metrics.buttonHintsHeight - renderer.getLineHeight(SMALL_FONT_ID);
+  renderer.drawText(SMALL_FONT_ID, x, y, buf, true);
+}
+
+void AppDrawerActivity::drawHoldHelp() const {
+  if (mappedInput.hasTouch()) return;
+  const char* help = nullptr;
+  if (ringPos() == 0) {
+    help = "Select: Switch Tab";
+  } else if (activeTabIndex == TAB_INSTALLED && listCount() > 0) {
+    help = "Select: Open · Hold: Manage";
+  } else if (activeTabIndex == TAB_STORE) {
+    const int row = ringPos() - 1;
+    if (row == 0 && !storeQuery.empty()) {
+      help = "Hold Select: Clear search";
+    } else if (row == 1) {
+      help = "Select: Cycle filter";
+    } else {
+      help = "Select: Install · Hold: Options";
+    }
+  }
+  if (!help) return;
+
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const int lineHeight = renderer.getLineHeight(SMALL_FONT_ID);
+  const Rect area = UITheme::getContentArea(renderer);
+  const int left = std::max(area.x, bottomCornerClearance());
+  const int y = area.y + area.height - metrics.buttonHintsHeight - lineHeight;
+  GUI.drawHelpText(renderer,
+                   Rect{left + SIDE_PADDING, y, renderer.getScreenWidth() - left * 2 - SIDE_PADDING * 2 - 48,
+                        lineHeight},
+                   help);
+}
+
+void AppDrawerActivity::drawFooter() {
+  drawPositionReadout();
+  drawHoldHelp();
+
+  const bool onTabs = (ringPos() == 0);
+  const char* backLabel = (activeTabIndex == TAB_STORE && !storeQuery.empty()) ? "Clear" : tr(STR_HOME);
+  const char* confirmLabel = tr(STR_SELECT);
+  if (onTabs) {
+    confirmLabel = (activeTabIndex == TAB_INSTALLED) ? "Store" : tr(STR_INSTALLED);
+  } else if (activeTabIndex == TAB_INSTALLED) {
+    confirmLabel = tr(STR_OPEN);
+  } else {
+    const int row = ringPos() - 1;
+    if (row == 0) {
+      confirmLabel = tr(STR_SEARCH);
+    } else if (row == 1) {
+      confirmLabel = "Filter";
+    } else if (isStoreSyncRow(row)) {
+      confirmLabel = "Sync";
+    } else {
+      const int pkgIdx = storePackageIndexForRow(row);
+      const bool inst = pkgIdx >= 0 && static_cast<size_t>(pkgIdx) < storeInstalled.size() &&
+                        storeInstalled[static_cast<size_t>(pkgIdx)];
+      confirmLabel = inst ? "Options" : tr(STR_INSTALL);
+    }
+  }
+
+  if (!BoardConfig::hasHorizontalKeys()) {
+    const auto labels = mappedInput.mapLabels(backLabel, confirmLabel, tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+    return;
+  }
+
+  const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+  const auto hints =
+      mappedInput.mapMenuHints(backLabel, confirmLabel, sideHoriz ? tr(STR_DIR_UP) : "^",
+                               sideHoriz ? tr(STR_DIR_DOWN) : "v", sideHoriz ? "<" : tr(STR_DIR_LEFT),
+                               sideHoriz ? ">" : tr(STR_DIR_RIGHT));
   GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
   GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
-  renderer.displayBuffer();
 }
 
 }  // namespace apps

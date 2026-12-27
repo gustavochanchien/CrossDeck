@@ -105,9 +105,11 @@ def test_sd_io_caches():
 
     drawer_h = read_text("src/apps/AppDrawerActivity.h")
     drawer_cpp = read_text("src/apps/AppDrawerActivity.cpp")
-    assert "void filterItems();" in drawer_h
-    assert "if (efficientui::enabled()) {\n      filterItems();" in drawer_cpp, (
-        "AppDrawer tab switching must avoid reloadAll() SD rescan in Efficient Mode"
+    assert "void switchTabTo(int targetTab);" in drawer_h
+    switch_start = drawer_cpp.index("void AppDrawerActivity::switchTabTo(")
+    switch_body = drawer_cpp[switch_start : drawer_cpp.index("\n}", switch_start)]
+    assert "rebuildRowItemsLocked();" in switch_body and "reloadAllData" not in switch_body, (
+        "AppDrawer tab switching must stay in RAM without rescanning SD"
     )
 
 

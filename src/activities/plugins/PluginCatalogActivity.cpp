@@ -28,6 +28,7 @@
 
 #include "CrossPointSettings.h"
 #include "MappedInputManager.h"
+#include "SilentRestart.h"
 #include "activities/reader/DictionaryDefinitionActivity.h"  // plain-text README viewer
 #include "activities/settings/PluginHubInstallActivity.h"
 #include "activities/util/ConfirmationActivity.h"
@@ -594,8 +595,10 @@ std::string PluginCatalogActivity::downloadDir() const {
 }
 
 PluginCatalogActivity::PluginCatalogActivity(GfxRenderer& renderer, MappedInputManager& mappedInput,
-                                             const bool rootMode)
-    : CatalogActivity("PluginCatalog", renderer, mappedInput, /*wantsTouchLongPress=*/true), rootMode(rootMode) {}
+                                             const bool rootMode, std::string directPluginName)
+    : CatalogActivity("PluginCatalog", renderer, mappedInput, /*wantsTouchLongPress=*/true),
+      rootMode(rootMode),
+      directPluginName(std::move(directPluginName)) {}
 
 PluginCatalogActivity::~PluginCatalogActivity() = default;
 
@@ -605,6 +608,56 @@ int PluginCatalogActivity::apiRequest(const pluginhttp::RequestSpec& req, String
 
 void PluginCatalogActivity::onEnter() {
   CatalogActivity::onEnter();
+  if (!directPluginName.empty()) {
+    Storage.remove(BROWSE_TMP_PATH);
+    const std::vector<PluginLocations::Entry> entries = PluginLocations::scanPlugins();
+    installedPlugins = discoverPlugins(entries);
+    pluginevents::refreshSubscriptions(entries);
+    const PluginRef* target = nullptr;
+    for (const auto& plugin : installedPlugins) {
+      if (plugin.name == directPluginName) {
+        target = &plugin;
+        break;
+      }
+    }
+    if (!target) {
+      LOG_ERR("PCAT", "Direct plugin not found: %s", directPluginName.c_str());
+      finish();
+      return;
+    }
+    const auto action = PluginLocations::pickerAction(target->deviceKind, !target->readmePath.empty());
+    if (action == PluginLocations::PickerAction::Catalog) {
+      manifestPath = target->manifestPath;
+      catalogTitle = target->title;
+      enterCatalog();
+      return;
+    }
+    if (action == PluginLocations::PickerAction::Readme) {
+      static constexpr size_t MAX_README_BYTES = 16 * 1024;
+      std::string text;
+      if (!Storage.readFileToString("PCAT", target->readmePath, MAX_README_BYTES, text)) {
+        LOG_ERR("PCAT", "README unreadable, empty, or over %u bytes: %s", static_cast<unsigned>(MAX_README_BYTES),
+                target->readmePath.c_str());
+        finish();
+        return;
+      }
+      auto viewer =
+          makeUniqueNoThrow<DictionaryDefinitionActivity>(renderer, mappedInput, target->title, std::move(text));
+      if (!viewer) {
+        LOG_ERR("PCAT", "OOM: README viewer");
+        finish();
+        return;
+      }
+      startActivityForResult(std::move(viewer), [this](const ActivityResult&) { finish(); });
+      return;
+    }
+    manifestPath.clear();
+    catalogTitle = target->title;
+    state = State::ERROR;
+    errorMessage = tr(STR_PLUGIN_WEB_ONLY);
+    requestUpdate();
+    return;
+  }
   enterPluginPicker();
 }
 
@@ -731,9 +784,16 @@ void PluginCatalogActivity::enterCatalog() {
 }
 
 // Leaving the open catalog (Back at its root, or Back out of an error /
-// sign-in screen): return to the plugin picker. Wi-Fi stays up so the next
-// pick connects instantly; onExit tears it down when the activity ends.
-void PluginCatalogActivity::exitCatalog() { enterPluginPicker(); }
+// sign-in screen): return to the plugin picker, or finish straight back to the
+// caller when opened directly for a single plugin. Wi-Fi stays up while
+// browsing the picker; onExit tears it down when the activity ends.
+void PluginCatalogActivity::exitCatalog() {
+  if (!directPluginName.empty()) {
+    finish();
+    return;
+  }
+  enterPluginPicker();
+}
 
 void PluginCatalogActivity::resetBrowse() {
   items.clear();
@@ -797,6 +857,13 @@ void PluginCatalogActivity::onExit() {
   items.clear();
   session.reset();  // drop browse TLS before Wi-Fi teardown
   Storage.remove(BROWSE_TMP_PATH);
+  if (!directPluginName.empty() && WiFi.getMode() != WIFI_MODE_NULL) {
+    Activity::onExit();
+    WiFi.disconnect(false);
+    delay(30);
+    silentRestartToApps();
+    return;
+  }
   CatalogActivity::onExit();
 }
 
@@ -1703,6 +1770,10 @@ bool PluginCatalogActivity::handleCustomInput() {
 }
 
 void PluginCatalogActivity::retryBrowse() {
+  if (manifestPath.empty()) {
+    finish();
+    return;
+  }
   if (state == State::NO_TOKEN && manifest.hasDeviceCode()) {
     beginAuth();
   } else if ((!manifest.browseListsUrl.empty() && !listIndexLoaded) || wantsListPicker()) {

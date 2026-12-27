@@ -71,8 +71,8 @@ const freeink::Icon* iconForTileAction(const HubHomeUi::TileAction action) {
       return &icon_folder_32;
     case HubHomeUi::TileAction::FileTransfer:
       return &icon_upload_32;
-    case HubHomeUi::TileAction::Plugins:
-      return &icon_blocks_32;
+    case HubHomeUi::TileAction::Stats:
+      return &icon_book_open_32;
     default:
       return nullptr;
   }
@@ -102,7 +102,7 @@ HubHomeUi::TileAction HubHomeUi::tileActionAt(const int tileIndex) const {
     case 3:
       return TileAction::Files;
     case 4:
-      return TileAction::Plugins;
+      return TileAction::Stats;
     case 5:
     default:
       return TileAction::Settings;
@@ -424,10 +424,10 @@ void HubHomeUi::render(const State& state) {
   drawHeroCard(state, state.selectorIndex == 0);
 
   char appsSub[40];
-  if (state.enabledAppCount > 1) {
-    std::snprintf(appsSub, sizeof(appsSub), "%u apps", static_cast<unsigned>(state.enabledAppCount));
+  if (state.enabledAppCount > 0) {
+    std::snprintf(appsSub, sizeof(appsSub), "%u installed", static_cast<unsigned>(state.enabledAppCount));
   } else {
-    std::snprintf(appsSub, sizeof(appsSub), "Apps & Tools");
+    std::snprintf(appsSub, sizeof(appsSub), "Apps & plugins");
   }
 
   char filesSub[32];
@@ -448,7 +448,7 @@ void HubHomeUi::render(const State& state) {
       {tr(STR_APPS), appsSub, TileAction::Apps},
       {tr(STR_FILE_TRANSFER), "Wi-Fi & Hotspot", TileAction::FileTransfer},
       {tr(STR_BROWSE_FILES), filesSub, TileAction::Files},
-      {tr(STR_PLUGINS), "Plugin Hub", TileAction::Plugins},
+      {tr(STR_READING_STATS), "Streaks & time", TileAction::Stats},
       {tr(STR_SETTINGS_TITLE), "Device", TileAction::Settings},
   }};
 
