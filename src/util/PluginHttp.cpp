@@ -2,6 +2,9 @@
 
 #include <HalStorage.h>
 #include <Logging.h>
+#if defined(ESP_PLATFORM)
+#include <PersistableStore.h>
+#endif
 #include <SecureHttpClient.h>
 #include <TlsTrust.h>
 
@@ -164,7 +167,11 @@ bool loadTokenFromFile(const std::string& file, const std::string& path, std::st
   std::string raw;
   if (!Storage.readFileToString("PHTP", file, MAX_TOKEN_FILE_SIZE, raw)) return false;
   JsonDocument doc;
+#if defined(ESP_PLATFORM)
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size())) return false;
+#else
   if (deserializeJson(doc, raw) != DeserializationError::Ok) return false;
+#endif
   out = variantToString(resolvePath(doc.as<JsonVariantConst>(), path));
   return !out.empty();
 }
@@ -181,8 +188,14 @@ bool saveTokenToFile(const std::string& file, const std::string& path, const std
   for (size_t i = 0; i + 1 < segs.size(); i++) node = node[segs[i]].to<JsonObject>();
   node[segs.back()] = value;
   String out;
+#if defined(ESP_PLATFORM)
+  PersistableStoreBase::stringifyJson(doc, out);
+  if (doc.overflowed() || out.length() > MAX_TOKEN_FILE_SIZE ||
+      out.length() != PersistableStoreBase::measureJsonDoc(doc)) {
+#else
   serializeJson(doc, out);
   if (doc.overflowed() || out.length() > MAX_TOKEN_FILE_SIZE || out.length() != measureJson(doc)) {
+#endif
     LOG_ERR("PHTP", "Invalid or oversized token JSON");
     return false;
   }
@@ -200,7 +213,11 @@ void loadConfigFile(const std::string& file, Headers& out) {
   std::string raw;
   if (!Storage.readFileToString("PHTP", file, MAX_TOKEN_FILE_SIZE, raw)) return;
   JsonDocument doc;
+#if defined(ESP_PLATFORM)
+  if (!PersistableStoreBase::parseJson(doc, raw.c_str(), raw.size())) return;
+#else
   if (deserializeJson(doc, raw) != DeserializationError::Ok) return;
+#endif
   const JsonObjectConst fields = doc.as<JsonObjectConst>();
   out.reserve(fields.size());
   for (JsonPairConst kv : fields) {
@@ -351,7 +368,11 @@ bool mintPasswordToken(freeink::SecureHttpClient* session, const std::string& ur
   const int status = request(session, url, method, body, headers, response, MAX_AUTH_RESPONSE, nullptr, shouldAbort);
   if (status < 200 || status >= 300) return false;
   JsonDocument doc;
+#if defined(ESP_PLATFORM)
+  if (!PersistableStoreBase::parseJson(doc, response.c_str(), response.length())) return false;
+#else
   if (deserializeJson(doc, response) != DeserializationError::Ok) return false;
+#endif
   outToken = variantToString(resolvePath(doc.as<JsonVariantConst>(), tokenPath));
   return !outToken.empty();
 }

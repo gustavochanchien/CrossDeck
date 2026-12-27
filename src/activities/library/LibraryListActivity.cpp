@@ -1,6 +1,7 @@
 #include "LibraryListActivity.h"
 
 #include <BoardConfig.h>
+#include <CompactSort.h>
 #include <FreeInkUIIcon.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
@@ -502,7 +503,7 @@ bool LibraryListActivity::reloadActiveSeriesFolder(const bool autoSelectContinue
     seriesChapters.push_back({ordinal, name, markedRead});
   }
 
-  std::sort(seriesChapters.begin(), seriesChapters.end(),
+  compact::sort(seriesChapters.begin(), seriesChapters.end(),
             [](const SeriesChapterEntry& a, const SeriesChapterEntry& b) {
               return library::chapterNameNaturalLess(a.fileName, b.fileName);
             });
@@ -586,7 +587,7 @@ void LibraryListActivity::continueSeries(const uint16_t seriesIdx) {
       chapters.push_back({ordinal, name, readStore.isReadPath(fullPath)});
     }
     if (chapters.empty()) return;
-    std::sort(chapters.begin(), chapters.end(), [](const SeriesChapterEntry& a, const SeriesChapterEntry& b) {
+    compact::sort(chapters.begin(), chapters.end(), [](const SeriesChapterEntry& a, const SeriesChapterEntry& b) {
       return library::chapterNameNaturalLess(a.fileName, b.fileName);
     });
 
@@ -668,7 +669,7 @@ void LibraryListActivity::refreshOverlap() {
         isDescending(sortOrder) ? static_cast<uint16_t>(total - 1 - pinnedAscRows[i]) : pinnedAscRows[i];
     overlapRows[overlapCount++] = row;
   }
-  std::sort(overlapRows, overlapRows + overlapCount);
+  compact::sort(overlapRows, overlapRows + overlapCount);
 }
 
 void LibraryListActivity::openSelectedBook() {

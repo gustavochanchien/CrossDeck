@@ -1,5 +1,9 @@
 #include "ReadingStats.h"
 
+#if defined(ESP_PLATFORM)
+#include <PersistableStore.h>
+#endif
+
 #include <algorithm>
 #include <cstring>
 
@@ -39,7 +43,11 @@ void copyTitle(char* out, const size_t size, const char* title) {
 bool parseSession(JsonDocument& doc, const char* line, size_t length, Session& out) {
   while (length > 0 && (line[length - 1] == '\r' || line[length - 1] == ' ')) --length;
   if (length == 0) return false;
+#if defined(ESP_PLATFORM)
+  if (!PersistableStoreBase::parseJson(doc, line, length) || !doc.is<JsonObject>()) return false;
+#else
   if (deserializeJson(doc, line, length) != DeserializationError::Ok || !doc.is<JsonObject>()) return false;
+#endif
 
   const char* document = doc["doc"] | "";
   const uint32_t seconds = doc["secs"] | static_cast<uint32_t>(0);

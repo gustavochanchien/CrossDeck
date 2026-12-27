@@ -5,6 +5,9 @@
 #include <KOReaderCredentialStore.h>
 #include <Logging.h>
 #include <Memory.h>
+#if defined(ESP_PLATFORM)
+#include <PersistableStore.h>
+#endif
 #include <TlsTrust.h>
 #include <strings.h>
 
@@ -41,12 +44,21 @@ bool SyncRequest::supportsDeltaSync(const std::string& url) {
 }
 
 size_t SyncRequest::serialize(const JsonDocument& doc, char* out, const size_t size) {
+#if defined(ESP_PLATFORM)
+  if (doc.overflowed() || PersistableStoreBase::measureJsonDoc(doc) >= size) return 0;
+  return PersistableStoreBase::stringifyJsonToBuf(doc.as<JsonVariantConst>(), out, size);
+#else
   if (doc.overflowed() || measureJson(doc) >= size) return 0;
   return serializeJson(doc, out, size);
+#endif
 }
 
 bool SyncRequest::parse(JsonDocument& doc, char* text, const size_t length) {
+#if defined(ESP_PLATFORM)
+  return PersistableStoreBase::parseJsonLimited(doc, text, length, 4);
+#else
   return !deserializeJson(doc, text, length, DeserializationOption::NestingLimit(4));
+#endif
 }
 
 bool SyncRequest::send(const std::string& url, JsonDocument& doc, const bool upload) {

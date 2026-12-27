@@ -1,14 +1,17 @@
 #include "CssParser.h"
 
 #include <AsciiText.h>
+#include <CompactSort.h>
 #include <Logging.h>
 #include <Memory.h>
 
 #include <algorithm>
 #include <array>
 #include <cctype>
-#include <charconv>
+#include <cerrno>
+#include <climits>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <string_view>
 
@@ -95,7 +98,7 @@ bool lessIgnoringAsciiCase(const std::string_view a, const std::string_view b) {
 }
 
 void sortIgnoringAsciiCase(std::string_view* items, const size_t count) {
-  std::sort(items, items + count, lessIgnoringAsciiCase);
+  compact::sort(items, items + count, lessIgnoringAsciiCase);
 }
 
 // FNV-1a over lowercase ASCII. Never 0, so 0 can mean "absent".
@@ -265,16 +268,53 @@ uint32_t firstFontFamily(const std::string_view value) {
 }
 
 // Parse the entirety of s as a number into `out`. Accepts an optional leading
-// '+' (which std::from_chars rejects by spec) so callers can pass CSS-style
-// signed numbers without manual trimming. Returns false on empty input, a
-// non-numeric suffix, or any from_chars error.
-template <typename T>
-bool tryParseNumber(std::string_view s, T& out) {
-  const char* begin = s.data();
-  const char* end = s.data() + s.size();
-  if (begin < end && *begin == '+') ++begin;
-  const auto r = std::from_chars(begin, end, out);
-  return r.ec == std::errc{} && r.ptr == end;
+// '+' so callers can pass CSS-style signed numbers without manual trimming.
+// Returns false on empty input, leading/trailing whitespace, non-numeric suffix,
+// hex float prefix, or out-of-range overflow/underflow. Avoids std::from_chars
+// on float (which links ~19 KB of libstdc++ fast_float tables into flash).
+bool tryParseNumber(std::string_view s, long& out) {
+  if (s.empty()) return false;
+  size_t i = 0;
+  bool negative = false;
+  if (s[0] == '+') {
+    i = 1;
+  } else if (s[0] == '-') {
+    negative = true;
+    i = 1;
+  }
+  if (i >= s.size()) return false;
+  unsigned long acc = 0;
+  const unsigned long limit =
+      negative ? (static_cast<unsigned long>(LONG_MAX) + 1ul) : static_cast<unsigned long>(LONG_MAX);
+  for (; i < s.size(); ++i) {
+    const char c = s[i];
+    if (c < '0' || c > '9') return false;
+    const unsigned long d = static_cast<unsigned long>(c - '0');
+    if (acc > (limit - d) / 10ul) return false;
+    acc = acc * 10ul + d;
+  }
+  out = negative ? (acc == static_cast<unsigned long>(LONG_MAX) + 1ul ? LONG_MIN : -static_cast<long>(acc))
+                 : static_cast<long>(acc);
+  return true;
+}
+
+bool tryParseNumber(std::string_view s, float& out) {
+  if (s.empty() || s.size() >= 64) return false;
+  if (isAsciiWhitespace(s[0])) return false;
+  const size_t numStart = (s[0] == '+' || s[0] == '-') ? 1 : 0;
+  if (numStart >= s.size()) return false;
+  if (numStart + 1 < s.size() && s[numStart] == '0' && (s[numStart + 1] == 'x' || s[numStart + 1] == 'X')) {
+    return false;
+  }
+  char buf[64];
+  memcpy(buf, s.data(), s.size());
+  buf[s.size()] = '\0';
+  errno = 0;
+  char* endPtr = nullptr;
+  const float val = std::strtof(buf, &endPtr);
+  if (endPtr != buf + s.size() || errno == ERANGE) return false;
+  out = val;
+  return true;
 }
 
 // Collect up to 4 whitespace-separated tokens for a CSS edge-value shorthand
@@ -1788,7 +1828,7 @@ bool CssParser::saveToCache(const bool complete) const {
   }
   if (entryCount_ > 0) {
     for (uint16_t i = 0; i < entryCount_; ++i) sourceOrder[i] = i;
-    std::sort(sourceOrder.get(), sourceOrder.get() + entryCount_,
+    compact::sort(sourceOrder.get(), sourceOrder.get() + entryCount_,
               [this](const uint16_t a, const uint16_t b) { return entries_[a].offset < entries_[b].offset; });
   }
 

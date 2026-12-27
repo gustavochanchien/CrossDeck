@@ -13,6 +13,7 @@
 #include <Arduino.h>
 #include <BuildScratch.h>
 #include <CacheIntegrity.h>
+#include <CompactSort.h>
 #include <Logging.h>
 #include <Memory.h>
 
@@ -947,7 +948,7 @@ bool Fb2::loadAnchorTable() {
             static_cast<unsigned>(anchorCount));
     return false;
   }
-  std::sort(anchorTable, anchorTable + anchorCount, [](const AnchorEntry& a, const AnchorEntry& b) {
+  compact::sort(anchorTable, anchorTable + anchorCount, [](const AnchorEntry& a, const AnchorEntry& b) {
     return a.hashHi != b.hashHi ? a.hashHi < b.hashHi : a.hashLo < b.hashLo;
   });
   return true;

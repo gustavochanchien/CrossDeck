@@ -50,6 +50,7 @@ harness = r"""
 #include <string>
 #include <vector>
 #include <BidiUtils.h>
+#include <CompactSort.h>
 #include <Memory.h>
 #include <Utf8.h>
 #include <Logging.h>
@@ -659,7 +660,7 @@ with tempfile.TemporaryDirectory() as directory:
     subprocess.run(["cc", "-c", str(ROOT / "lib/MiniBidi/minibidi.c"), "-o", str(bidi_object)], check=True)
     subprocess.run([
         "c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
-        "-I", str(ROOT / "src"), "-I", str(ROOT / "lib/Memory"),
+        "-I", str(ROOT / "src"), "-I", str(ROOT / "lib/CompactSort"), "-I", str(ROOT / "lib/Memory"),
         "-I", str(ROOT / "test/minibidi_arabic/stubs"),
         "-I", str(ROOT / "lib/MiniBidi"), "-I", str(ROOT / "lib/Utf8"),
         "-I", str(ROOT / "lib/Epub"),

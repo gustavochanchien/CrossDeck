@@ -2,6 +2,8 @@
 
 #include <Utf8.h>
 
+#include "../CompactSort/CompactSort.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
@@ -130,7 +132,7 @@ bool naturalLess(const std::string& str1, const std::string& str2) {
 }
 
 void sortFileList(std::vector<std::string>& strs) {
-  std::sort(begin(strs), end(strs), [](const std::string& str1, const std::string& str2) {
+  compact::sort(begin(strs), end(strs), [](const std::string& str1, const std::string& str2) {
     // Directories first
     bool isDir1 = str1.back() == '/';
     bool isDir2 = str2.back() == '/';

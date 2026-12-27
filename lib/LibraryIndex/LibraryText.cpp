@@ -1,5 +1,6 @@
 #include "LibraryText.h"
 
+#include <CompactSort.h>
 #include <Utf8.h>
 
 #include <algorithm>
@@ -322,7 +323,7 @@ std::string authorKey(const std::string_view author) {
   for (size_t i = 0; i < count; i++) {
     if (!isSingleCodepoint(tokens[i])) tokens[kept++] = tokens[i];
   }
-  std::sort(tokens, tokens + kept);
+  compact::sort(tokens, tokens + kept);
 
   std::string key;
   for (size_t i = 0; i < kept; i++) {

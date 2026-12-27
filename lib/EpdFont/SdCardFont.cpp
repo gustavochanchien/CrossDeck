@@ -1,5 +1,6 @@
 #include "SdCardFont.h"
 
+#include <CompactSort.h>
 #include <FontPsram.h>  // PSRAM-preferring resident buffers (font memory lift)
 #include <HalStorage.h>
 #include <Logging.h>
@@ -1318,7 +1319,7 @@ int SdCardFont::prewarm(TextGetter getter, const void* ctx, uint32_t textCount, 
   }
 
   // Sort codepoints for ordered interval building
-  std::sort(codepoints.get(), codepoints.get() + cpCount);
+  compact::sort(codepoints.get(), codepoints.get() + cpCount);
 
   // Prewarm each requested style
   int totalMissed = 0;
@@ -1565,8 +1566,8 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
     return static_cast<int>(cpCount);
   }
   for (uint32_t i = 0; i < validCount; i++) readOrder[i] = i;
-  std::sort(readOrder.get(), readOrder.get() + validCount,
-            [&](uint32_t a, uint32_t b) { return mappings[a].globalIndex < mappings[b].globalIndex; });
+  compact::sort(readOrder.get(), readOrder.get() + validCount,
+                [&](uint32_t a, uint32_t b) { return mappings[a].globalIndex < mappings[b].globalIndex; });
 
   HalFile file;
   if (!Storage.openFileForRead("SDCF", filePath_, file)) {
@@ -1671,8 +1672,8 @@ int SdCardFont::prewarmStyle(uint8_t styleIdx, const uint32_t* codepoints, uint3
     }
 
     // Read bitmap data sorted by file offset
-    std::sort(readOrder.get(), readOrder.get() + validCount,
-              [&](uint32_t a, uint32_t b) { return s.miniGlyphs[a].dataOffset < s.miniGlyphs[b].dataOffset; });
+    compact::sort(readOrder.get(), readOrder.get() + validCount,
+                  [&](uint32_t a, uint32_t b) { return s.miniGlyphs[a].dataOffset < s.miniGlyphs[b].dataOffset; });
 
 #ifdef BOARD_HAS_PSRAM
     if (!bitmapReadBuffer_ && validCount > 1) bitmapReadBuffer_ = HalMemory::allocatePsram(BITMAP_READ_BYTES);
@@ -1985,8 +1986,8 @@ int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCoun
     if (needCount == 0) continue;
 
     // Sort by glyph index so SD reads are mostly sequential.
-    std::sort(mappings.get(), mappings.get() + needCount,
-              [](const CpIdx& a, const CpIdx& b) { return a.glyphIndex < b.glyphIndex; });
+    compact::sort(mappings.get(), mappings.get() + needCount,
+                  [](const CpIdx& a, const CpIdx& b) { return a.glyphIndex < b.glyphIndex; });
 
     // Open file once and read advanceX for each needed glyph via a 2 KB coalesced window.
     HalFile file;
@@ -2032,8 +2033,8 @@ int SdCardFont::fetchAdvancesForCodepoints(uint32_t* codepoints, uint32_t cpCoun
 
     if (fetched > 0) {
       // Sort staged by codepoint, then merge into the persistent table.
-      std::sort(staged.get(), staged.get() + fetched,
-                [](const AdvanceEntry& a, const AdvanceEntry& b) { return a.codepoint < b.codepoint; });
+      compact::sort(staged.get(), staged.get() + fetched,
+                    [](const AdvanceEntry& a, const AdvanceEntry& b) { return a.codepoint < b.codepoint; });
       mergeIntoAdvanceTable(si, staged.get(), fetched);
     }
 
@@ -2136,7 +2137,7 @@ int SdCardFont::buildAdvanceTablePacked(const char* const* segments, const size_
       anyLacking = true;
       return false;
     });
-    std::sort(collected.data(), collected.data() + collected.size());
+    compact::sort(collected.data(), collected.data() + collected.size());
     totalMissed += fetchAdvancesForCodepoints(collected.data(), collected.size(), 1 << si);
 
     if (anyLacking) {

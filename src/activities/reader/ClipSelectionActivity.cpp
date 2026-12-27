@@ -3,6 +3,7 @@
 #include "util/DictionarySmartLookup.h"
 
 #include <Arduino.h>
+#include <CompactSort.h>
 #include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <HalMemory.h>
@@ -377,7 +378,7 @@ bool ClipSelectionActivity::buildSelectedText(const int first, const int last, s
   }
   // Keep navigation in visual order and export in logical source order.
   if (allSourcesKnown) {
-    std::sort(order.get(), order.get() + count, [this](const uint16_t a, const uint16_t b) {
+    compact::sort(order.get(), order.get() + count, [this](const uint16_t a, const uint16_t b) {
       if (words[a].startOffset == words[b].startOffset) return a < b;
       return words[a].startOffset < words[b].startOffset;
     });

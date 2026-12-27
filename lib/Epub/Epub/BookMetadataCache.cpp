@@ -1,6 +1,7 @@
 #include "BookMetadataCache.h"
 
 #include <BufferedFile.h>
+#include <CompactSort.h>
 #include <Logging.h>
 #include <Serialization.h>
 #include <Utf8.h>
@@ -138,7 +139,7 @@ bool BookMetadataCache::beginTocPass() {
       idx.spineIndex = static_cast<int16_t>(i);
       (*spineHrefIndex)[i] = idx;
     }
-    std::sort(spineHrefIndex->begin(), spineHrefIndex->end(),
+    compact::sort(spineHrefIndex->begin(), spineHrefIndex->end(),
               [](const SpineHrefIndexEntry& a, const SpineHrefIndexEntry& b) {
                 return a.hrefHash < b.hrefHash || (a.hrefHash == b.hrefHash && a.hrefLen < b.hrefLen);
               });
@@ -307,7 +308,7 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
         // Targets take 16 B per spine item, so look sizes up 2,048 items at a time.
         if (targets.size() < 2048 && i + 1 < spineCount) continue;
 
-        std::sort(targets.begin(), targets.end(), [](const ZipFile::SizeTarget& a, const ZipFile::SizeTarget& b) {
+        compact::sort(targets.begin(), targets.end(), [](const ZipFile::SizeTarget& a, const ZipFile::SizeTarget& b) {
           return a.hash < b.hash || (a.hash == b.hash && a.len < b.len);
         });
         matched += zip.fillUncompressedSizes(targets, *spineSizes);

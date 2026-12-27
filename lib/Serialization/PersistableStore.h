@@ -55,8 +55,10 @@ class PersistableStoreBase {
   // Centralized JSON parse/serialize helpers so individual stores do not
   // instantiate duplicate ArduinoJson parser/serializer templates per TU.
   static bool parseJson(JsonDocument& doc, const char* data, size_t len);
+  static bool parseJsonLimited(JsonDocument& doc, char* data, size_t len, uint8_t nestingLimit);
   static bool parseJsonFiltered(JsonDocument& doc, const char* data, size_t len, const JsonDocument& filter);
   static size_t measureJsonDoc(const JsonDocument& doc);
+  static size_t measureJsonVal(JsonVariantConst val);
   static void stringifyJson(const JsonDocument& doc, std::string& out);
   static void stringifyJson(const JsonDocument& doc, String& out);
   static size_t stringifyJsonToBuf(JsonVariantConst val, char* out, size_t size);

@@ -1,5 +1,6 @@
 #include "Hyphenator.h"
 
+#include <CompactSort.h>
 #include <IndicScripts.h>
 #include <Utf8.h>
 
@@ -163,7 +164,7 @@ void appendApostropheContractionBreaks(const std::vector<CodepointInfo>& cps,
 }
 
 void sortAndDedupeBreakInfos(std::vector<Hyphenator::BreakInfo>& infos) {
-  std::sort(infos.begin(), infos.end(), [](const Hyphenator::BreakInfo& a, const Hyphenator::BreakInfo& b) {
+  compact::sort(infos.begin(), infos.end(), [](const Hyphenator::BreakInfo& a, const Hyphenator::BreakInfo& b) {
     if (a.byteOffset != b.byteOffset) {
       return a.byteOffset < b.byteOffset;
     }

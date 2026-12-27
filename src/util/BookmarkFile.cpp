@@ -183,7 +183,11 @@ bool write(const std::string& bookPath, const std::vector<BookmarkEntry>& bookma
 
   // An incomplete or oversized document must not replace the file: the storage
   // layer cannot read back more than 50,000 bytes.
+#if defined(ESP_PLATFORM)
+  if (doc.overflowed() || PersistableStoreBase::measureJsonDoc(doc) > MAX_FILE_BYTES) {
+#else
   if (doc.overflowed() || measureJson(doc) > MAX_FILE_BYTES) {
+#endif
     LOG_ERR("BKM", "Bookmark file too large or out of memory; not saved");
     return false;
   }
