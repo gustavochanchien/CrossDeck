@@ -41,6 +41,19 @@ class XtAppActivity final : public Activity {
   bool cursorMode_ = false;
   int cursorX_ = 240;
   int cursorY_ = 400;
+  int drawnCursorX_ = 240;
+  int drawnCursorY_ = 400;
+  int8_t heldDir_ = 0;  // 0=none, 1=up, 2=down, 3=left, 4=right
+  unsigned long dirHoldStartMs_ = 0;
+  unsigned long lastDirStepMs_ = 0;
+  bool cursorOnlyRedraw_ = false;
+  bool cursorPatchValid_ = false;
+  int cursorPatchX_ = 0;
+  int cursorPatchY_ = 0;
+  int cursorPatchW_ = 0;
+  int cursorPatchH_ = 0;
+  std::unique_ptr<uint8_t[]> cursorPatchBuf_;
+  size_t cursorPatchSize_ = 0;
   unsigned long backHeldSinceMs_ = 0;
   bool backLongTriggered_ = false;
   bool confirmPressed_ = false;
@@ -79,7 +92,11 @@ class XtAppActivity final : public Activity {
   bool handleTouchInput();
   bool handleButtonInput();
   void dispatchDirectionKey(const char* keyName, const char* swipeGesture);
-  void drawVirtualCursor() const;
+  void saveCursorPatch(int logicalX, int logicalY);
+  void restoreCursorPatch();
+  void drawCursorGlyphAt(int logicalX, int logicalY) const;
+  void drawPowerModeHint() const;
+  void drawControlHints() const;
   void drawToastBanner() const;
 };
 

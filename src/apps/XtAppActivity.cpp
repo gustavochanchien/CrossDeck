@@ -22,6 +22,7 @@
 #include "RecentBooksStore.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
+#include "components/UITheme.h"
 #include "fontIds.h"
 #include "util/PluginHttp.h"
 #include "util/QrCapacity.h"
@@ -32,8 +33,11 @@ namespace {
 
 constexpr unsigned long HOLD_BACK_EXIT_MS = 1200;
 constexpr unsigned long HOLD_CONFIRM_CURSOR_MS = 500;
-constexpr unsigned long TOAST_DURATION_MS = 2500;
-constexpr int CURSOR_STEP_PX = 24;
+constexpr unsigned long TOAST_DURATION_MS = 2200;
+constexpr int CURSOR_TAP_STEP_PX = 14;
+constexpr unsigned long CURSOR_HOLD_INITIAL_DELAY_MS = 150;
+constexpr unsigned long CURSOR_HOLD_REPEAT_MS = 95;
+constexpr int CURSOR_PATCH_HALF_PX = 13;  // 27x27 px patch around cursor crosshair
 constexpr size_t MAX_STORAGE_READ_BYTES = 128 * 1024;
 constexpr size_t MAX_SCRIPT_BYTES = 192 * 1024;
 constexpr size_t MAX_STATE_BYTES = 32 * 1024;
@@ -644,19 +648,36 @@ void XtAppActivity::onEnter() {
 
   const int screenW = renderer.getScreenWidth();
   const int screenH = renderer.getScreenHeight();
+  const int bottomChrome = mappedInput.hasTouch() ? 0 : UITheme::getInstance().getMetrics().buttonHintsHeight;
   viewW_ = std::min(480, screenW);
-  viewH_ = std::min(800, screenH);
+  viewH_ = std::min(800, std::max(200, screenH - bottomChrome));
   offsetX_ = std::max(0, (screenW - viewW_) / 2);
-  offsetY_ = std::max(0, (screenH - viewH_) / 2);
+  offsetY_ = std::max(0, (screenH - bottomChrome - viewH_) / 2);
   cursorX_ = viewW_ / 2;
   cursorY_ = viewH_ / 2;
+  drawnCursorX_ = cursorX_;
+  drawnCursorY_ = cursorY_;
   cursorMode_ = false;
+  heldDir_ = 0;
+  dirHoldStartMs_ = 0;
+  lastDirStepMs_ = 0;
+  cursorOnlyRedraw_ = false;
+  cursorPatchValid_ = false;
+  cursorPatchBuf_.reset();
+  cursorPatchSize_ = 0;
   backHeldSinceMs_ = 0;
   backLongTriggered_ = false;
   confirmPressed_ = false;
   confirmLongHandled_ = false;
   touchActive_ = false;
   fatalError_.clear();
+  if (!mappedInput.hasTouch()) {
+    toastMsg_ = "Power: Cursor / Swipe  ·  Hold Back: Quit";
+    toastUntilMs_ = ::millis() + TOAST_DURATION_MS;
+  } else {
+    toastMsg_.clear();
+    toastUntilMs_ = 0;
+  }
 
   // Release rebuildable SD font caches before starting Lua on ESP32-C3 so
   // the app gets maximum contiguous SRAM for compilation and gameplay.
@@ -913,8 +934,11 @@ bool XtAppActivity::handleButtonInput() {
   if (!mappedInput.hasTouch() && mappedInput.wasPowerSingleClick()) {
     mappedInput.consumePowerGesture();
     cursorMode_ = !cursorMode_;
-    toastMsg_ = cursorMode_ ? "Cursor ON (OK=Tap, Back=Exit)" : "Cursor OFF (D-Pad/Swipe)";
-    toastUntilMs_ = now + TOAST_DURATION_MS;
+    heldDir_ = 0;
+    cursorOnlyRedraw_ = false;
+    cursorPatchValid_ = false;
+    toastMsg_ = cursorMode_ ? "Cursor Mode (Tap / Hold arrows)" : "Swipe / D-Pad Mode";
+    toastUntilMs_ = now + 1400;
     return true;
   }
 
@@ -927,8 +951,11 @@ bool XtAppActivity::handleButtonInput() {
     if (!confirmLongHandled_ && !mappedInput.hasTouch() && (now - confirmDownMs_) >= HOLD_CONFIRM_CURSOR_MS) {
       confirmLongHandled_ = true;
       cursorMode_ = !cursorMode_;
-      toastMsg_ = cursorMode_ ? "Cursor ON (OK=Tap, Back=Exit)" : "Cursor OFF (D-Pad/Swipe)";
-      toastUntilMs_ = now + TOAST_DURATION_MS;
+      heldDir_ = 0;
+      cursorOnlyRedraw_ = false;
+      cursorPatchValid_ = false;
+      toastMsg_ = cursorMode_ ? "Cursor Mode (Tap / Hold arrows)" : "Swipe / D-Pad Mode";
+      toastUntilMs_ = now + 1400;
       return true;
     }
   }
@@ -939,27 +966,70 @@ bool XtAppActivity::handleButtonInput() {
   const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
 
   if (cursorMode_) {
-    bool moved = false;
-    if (mappedInput.wasPressed(navUp)) {
-      cursorY_ = std::max(4, cursorY_ - CURSOR_STEP_PX);
-      moved = true;
-    } else if (mappedInput.wasPressed(navDown)) {
-      cursorY_ = std::min(viewH_ - 4, cursorY_ + CURSOR_STEP_PX);
-      moved = true;
-    } else if (mappedInput.wasPressed(navLeft)) {
-      cursorX_ = std::max(4, cursorX_ - CURSOR_STEP_PX);
-      moved = true;
-    } else if (mappedInput.wasPressed(navRight)) {
-      cursorX_ = std::min(viewW_ - 4, cursorX_ + CURSOR_STEP_PX);
-      moved = true;
+    auto stepCursor = [&](const int8_t dir, const int stepPx) -> bool {
+      const int prevX = cursorX_;
+      const int prevY = cursorY_;
+      if (dir == 1) cursorY_ = std::max(4, cursorY_ - stepPx);
+      else if (dir == 2) cursorY_ = std::min(viewH_ - 4, cursorY_ + stepPx);
+      else if (dir == 3) cursorX_ = std::max(4, cursorX_ - stepPx);
+      else if (dir == 4) cursorX_ = std::min(viewW_ - 4, cursorX_ + stepPx);
+      return cursorX_ != prevX || cursorY_ != prevY;
+    };
+
+    // Detect fresh press or active held directional button.
+    int8_t pressedDir = 0;
+    if (mappedInput.wasPressed(navUp)) pressedDir = 1;
+    else if (mappedInput.wasPressed(navDown)) pressedDir = 2;
+    else if (mappedInput.wasPressed(navLeft)) pressedDir = 3;
+    else if (mappedInput.wasPressed(navRight)) pressedDir = 4;
+
+    if (pressedDir != 0) {
+      heldDir_ = pressedDir;
+      dirHoldStartMs_ = now;
+      lastDirStepMs_ = now;
+      if (stepCursor(pressedDir, CURSOR_TAP_STEP_PX)) {
+        cursorOnlyRedraw_ = cursorPatchValid_;
+        return true;
+      }
+      return false;
     }
-    if (moved) return true;
+
+    int8_t activeDir = 0;
+    if (mappedInput.isPressed(navUp)) activeDir = 1;
+    else if (mappedInput.isPressed(navDown)) activeDir = 2;
+    else if (mappedInput.isPressed(navLeft)) activeDir = 3;
+    else if (mappedInput.isPressed(navRight)) activeDir = 4;
+
+    if (activeDir != 0) {
+      if (activeDir != heldDir_) {
+        heldDir_ = activeDir;
+        dirHoldStartMs_ = now;
+        lastDirStepMs_ = now;
+      }
+      const unsigned long heldMs = now - dirHoldStartMs_;
+      if (heldMs >= CURSOR_HOLD_INITIAL_DELAY_MS && (now - lastDirStepMs_) >= CURSOR_HOLD_REPEAT_MS) {
+        // Smooth 3-tier speed ramp synchronized with ~85 ms ultra refresh so every
+        // jump is visible live without queuing lag or overshooting on release.
+        int stepPx = 22;
+        if (heldMs >= 750) stepPx = 64;
+        else if (heldMs >= 350) stepPx = 40;
+        lastDirStepMs_ = now;
+        if (stepCursor(activeDir, stepPx)) {
+          cursorOnlyRedraw_ = cursorPatchValid_;
+          return true;
+        }
+      }
+    } else {
+      heldDir_ = 0;
+    }
 
     if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
       const bool wasLong = confirmLongHandled_;
       confirmPressed_ = false;
       confirmLongHandled_ = false;
       if (!wasLong) {
+        cursorOnlyRedraw_ = false;
+        cursorPatchValid_ = false;
         xtapp::XtInputEvent downEv;
         downEv.type = xtapp::XtInputEvent::Type::Pointer;
         downEv.phase = "down";
@@ -983,6 +1053,9 @@ bool XtAppActivity::handleButtonInput() {
         return false;
       }
       cursorMode_ = false;
+      heldDir_ = 0;
+      cursorOnlyRedraw_ = false;
+      cursorPatchValid_ = false;
       return true;
     }
     return false;
@@ -1049,11 +1122,20 @@ void XtAppActivity::loop() {
   bool needsRender = false;
   {
     RenderLock lock(*this);
-    if (handleTouchInput()) needsRender = true;
+    if (handleTouchInput()) {
+      cursorOnlyRedraw_ = false;
+      needsRender = true;
+    }
     if (handleButtonInput()) needsRender = true;
     if (host_ && host_->isRunning()) {
-      if (host_->pollTimers()) needsRender = true;
-      if (host_->isDirty()) needsRender = true;
+      if (host_->pollTimers()) {
+        cursorOnlyRedraw_ = false;
+        needsRender = true;
+      }
+      if (host_->isDirty()) {
+        cursorOnlyRedraw_ = false;
+        needsRender = true;
+      }
       if (host_->quitRequested()) {
         finish();
         return;
@@ -1061,6 +1143,7 @@ void XtAppActivity::loop() {
     }
     if (!toastMsg_.empty() && ::millis() >= toastUntilMs_) {
       toastMsg_.clear();
+      cursorOnlyRedraw_ = false;
       needsRender = true;
     }
   }
@@ -1071,47 +1154,150 @@ void XtAppActivity::loop() {
   }
 
   if (needsRender) {
-    requestUpdate();
+    // Wait for cursor-only updates synchronously so rapid hold repeats never stack up or lag.
+    if (cursorOnlyRedraw_) {
+      requestUpdateAndWait();
+    } else {
+      requestUpdate();
+    }
   }
 }
 
-void XtAppActivity::drawVirtualCursor() const {
-  const int cx = offsetX_ + cursorX_;
-  const int cy = offsetY_ + cursorY_;
-  // High-contrast crosshair readable on both white and black backgrounds
+void XtAppActivity::saveCursorPatch(const int logicalX, const int logicalY) {
+  const int screenW = renderer.getScreenWidth();
+  const int screenH = renderer.getScreenHeight();
+  const int x0 = std::max(0, logicalX - CURSOR_PATCH_HALF_PX);
+  const int y0 = std::max(0, logicalY - CURSOR_PATCH_HALF_PX);
+  const int x1 = std::min(screenW, logicalX + CURSOR_PATCH_HALF_PX + 1);
+  const int y1 = std::min(screenH, logicalY + CURSOR_PATCH_HALF_PX + 1);
+  const int w = x1 - x0;
+  const int h = y1 - y0;
+  if (w <= 0 || h <= 0) {
+    cursorPatchValid_ = false;
+    return;
+  }
+  const size_t needed = renderer.getRegionByteSize(x0, y0, w, h);
+  if (needed == 0) {
+    cursorPatchValid_ = false;
+    return;
+  }
+  if (!cursorPatchBuf_ || cursorPatchSize_ < needed) {
+    cursorPatchBuf_ = makeUniqueNoThrow<uint8_t[]>(needed);
+    cursorPatchSize_ = cursorPatchBuf_ ? needed : 0;
+  }
+  if (!cursorPatchBuf_) {
+    cursorPatchValid_ = false;
+    return;
+  }
+  cursorPatchValid_ = renderer.copyRegionToBuffer(x0, y0, w, h, cursorPatchBuf_.get(), cursorPatchSize_);
+  cursorPatchX_ = x0;
+  cursorPatchY_ = y0;
+  cursorPatchW_ = w;
+  cursorPatchH_ = h;
+}
+
+void XtAppActivity::restoreCursorPatch() {
+  if (!cursorPatchValid_ || !cursorPatchBuf_) return;
+  renderer.copyBufferToRegion(cursorPatchX_, cursorPatchY_, cursorPatchW_, cursorPatchH_, cursorPatchBuf_.get(),
+                              cursorPatchSize_);
+}
+
+void XtAppActivity::drawCursorGlyphAt(const int cx, const int cy) const {
+  // High-contrast crosshair + pointer tip readable on both white and black backgrounds.
   renderer.fillRect(cx - 10, cy - 2, 21, 5, false);
   renderer.fillRect(cx - 2, cy - 10, 5, 21, false);
   renderer.drawLine(cx - 9, cy, cx + 9, cy, 1, true);
   renderer.drawLine(cx, cy - 9, cx, cy + 9, 1, true);
   renderer.drawRect(cx - 4, cy - 4, 9, 9, 1, true);
+}
 
-  // Compact bottom hint bar while cursor mode is active
-  const char* hint = "CURSOR  OK:Tap  Arrows:Move  Back:Exit";
-  const int tw = renderer.getTextWidth(SMALL_FONT_ID, hint);
-  const int bw = std::min(viewW_ - 16, tw + 20);
-  const int bh = renderer.getLineHeight(SMALL_FONT_ID) + 8;
-  const int bx = offsetX_ + (viewW_ - bw) / 2;
-  const int by = offsetY_ + viewH_ - bh - 6;
-  renderer.fillRoundedRect(bx, by, bw, bh, 6, Color::White);
-  renderer.drawRoundedRect(bx, by, bw, bh, 2, 6, true);
-  renderer.drawText(SMALL_FONT_ID, bx + (bw - tw) / 2, by + 4, hint, true);
+void XtAppActivity::drawPowerModeHint() const {
+  if (mappedInput.hasTouch()) return;
+  const int screenW = renderer.getScreenWidth();
+  // On X3 (528px), sit cleanly in the 24px right margin near the physical Power button
+  // above the side button hint (y=155). On narrower 480px screens, hug top-right edge.
+  const int pillW = 22;
+  const int pillH = 44;
+  const int px = screenW - pillW - 1;
+  const int py = 46;
+
+  if (cursorMode_) {
+    // Solid dark pill with crisp white pointer arrow icon
+    renderer.fillRoundedRect(px, py, pillW, pillH, 5, Color::Black);
+    renderer.drawText(SMALL_FONT_ID, px + 6, py + 2, "P", false, EpdFontFamily::BOLD);
+    // Crisp white cursor pointer arrow centered in lower half
+    const int ax = px + 6;
+    const int ay = py + 22;
+    for (int row = 0; row < 12; ++row) {
+      const int span = (row <= 8) ? (row + 1) : (row == 9 ? 4 : 3);
+      for (int dx = 0; dx < span; ++dx) {
+        renderer.drawPixel(ax + dx, ay + row, false);
+      }
+    }
+    renderer.drawLine(ax + 4, ay + 9, ax + 7, ay + 15, 2, false);
+  } else {
+    // Crisp white outlined pill with black 4-way swipe arrows icon
+    renderer.fillRoundedRect(px, py, pillW, pillH, 5, Color::White);
+    renderer.drawRoundedRect(px, py, pillW, pillH, 1, 5, true);
+    renderer.drawText(SMALL_FONT_ID, px + 6, py + 2, "P", true, EpdFontFamily::BOLD);
+    // 4-way swipe cross with tiny arrowheads centered at (cx, cy)
+    const int cx = px + pillW / 2;
+    const int cy = py + 31;
+    renderer.drawLine(cx, cy - 7, cx, cy + 7, 1, true);
+    renderer.drawLine(cx - 7, cy, cx + 7, cy, 1, true);
+    // Up / Down / Left / Right tips
+    renderer.drawLine(cx - 2, cy - 5, cx, cy - 7, 1, true);
+    renderer.drawLine(cx + 2, cy - 5, cx, cy - 7, 1, true);
+    renderer.drawLine(cx - 2, cy + 5, cx, cy + 7, 1, true);
+    renderer.drawLine(cx + 2, cy + 5, cx, cy + 7, 1, true);
+    renderer.drawLine(cx - 5, cy - 2, cx - 7, cy, 1, true);
+    renderer.drawLine(cx - 5, cy + 2, cx - 7, cy, 1, true);
+    renderer.drawLine(cx + 5, cy - 2, cx + 7, cy, 1, true);
+    renderer.drawLine(cx + 5, cy + 2, cx + 7, cy, 1, true);
+  }
+}
+
+void XtAppActivity::drawControlHints() const {
+  if (mappedInput.hasTouch()) return;
+  const auto hints = mappedInput.mapDirectionalMenuHints(cursorMode_ ? "Exit" : "Back", cursorMode_ ? "Tap" : "OK",
+                                                         "^", "v", "<", ">");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
+  drawPowerModeHint();
 }
 
 void XtAppActivity::drawToastBanner() const {
   if (toastMsg_.empty()) return;
-  const int maxW = viewW_ - 40;
+  const int maxW = viewW_ - 32;
   const std::string clipped = renderer.truncatedText(SMALL_FONT_ID, toastMsg_.c_str(), maxW);
   const int tw = renderer.getTextWidth(SMALL_FONT_ID, clipped.c_str());
   const int bw = tw + 24;
   const int bh = renderer.getLineHeight(SMALL_FONT_ID) + 10;
   const int bx = offsetX_ + (viewW_ - bw) / 2;
-  const int by = offsetY_ + viewH_ - bh - (cursorMode_ ? 38 : 10);
+  const int by = offsetY_ + viewH_ - bh - 8;
   renderer.fillRoundedRect(bx, by, bw, bh, 8, Color::White);
   renderer.drawRoundedRect(bx, by, bw, bh, 2, 8, true);
   renderer.drawText(SMALL_FONT_ID, bx + 12, by + 5, clipped.c_str(), true, EpdFontFamily::BOLD);
 }
 
 void XtAppActivity::render(RenderLock&&) {
+  // Fast zero-lag cursor-only path: swap only the tiny 27x27 pixel patch under the cursor
+  // without re-running Lua on_draw(), letting Adaptive Ultra refresh in ~85 ms!
+  if (cursorOnlyRedraw_ && cursorMode_ && cursorPatchValid_ && fatalError_.empty()) {
+    cursorOnlyRedraw_ = false;
+    restoreCursorPatch();
+    const int cx = offsetX_ + cursorX_;
+    const int cy = offsetY_ + cursorY_;
+    saveCursorPatch(cx, cy);
+    drawCursorGlyphAt(cx, cy);
+    drawnCursorX_ = cursorX_;
+    drawnCursorY_ = cursorY_;
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    return;
+  }
+
+  cursorOnlyRedraw_ = false;
+  cursorPatchValid_ = false;
   renderer.clearScreen();
 
   if (!fatalError_.empty()) {
@@ -1135,7 +1321,7 @@ void XtAppActivity::render(RenderLock&&) {
   if (host_ && host_->isRunning()) {
     renderer.setClipRect(offsetX_, offsetY_, viewW_, viewH_);
     if (!host_->draw()) {
-      fatalError_ = host_->lastError();
+      fatalError_ = appendXtHeapDiag(host_->lastError(), host_.get());
     }
     renderer.setClipRect(0, 0, renderer.getScreenWidth(), renderer.getScreenHeight());
     fullRefresh = host_->consumeFullRefreshRequest();
@@ -1147,8 +1333,17 @@ void XtAppActivity::render(RenderLock&&) {
     renderer.drawLine(offsetX_ + viewW_, offsetY_, offsetX_ + viewW_, offsetY_ + viewH_ - 1, true);
   }
 
-  if (cursorMode_) drawVirtualCursor();
+  drawControlHints();
   drawToastBanner();
+
+  if (cursorMode_) {
+    const int cx = offsetX_ + cursorX_;
+    const int cy = offsetY_ + cursorY_;
+    saveCursorPatch(cx, cy);
+    drawCursorGlyphAt(cx, cy);
+    drawnCursorX_ = cursorX_;
+    drawnCursorY_ = cursorY_;
+  }
 
   renderer.displayBuffer(fullRefresh ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH);
 }
