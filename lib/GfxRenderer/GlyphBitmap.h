@@ -80,6 +80,47 @@ __attribute__((always_inline)) inline void paint(uint8_t* buffer, int destinatio
     buffer[destination >> 3] |= mask;
 }
 
+inline uint8_t sampleGlyphInk(const uint8_t* bitmap, const int width, const int height, const bool twoBit, const int x,
+                              const int y) {
+  if (x < 0 || x >= width || y < 0 || y >= height) return 0;
+  const int pos = y * width + x;
+  if (twoBit) {
+    return (bitmap[pos >> 2] >> (6 - (pos & 3) * 2)) & 3u;
+  }
+  return ((bitmap[pos >> 3] >> (7 - (pos & 7))) & 1u) ? 3u : 0u;
+}
+
+// 3x3 optical diagonal anti-aliasing filter for Smooth View:
+// - Bridges L-shaped diagonal stair-step crooks (c == 0, exactly 2 adjacent solid cardinal
+//   neighbors) with light gray (level 1), leaving tight 3-sided counters open.
+// - Softens exposed diagonal tips (c == 3, <= 1 solid cardinal neighbor, diagonal solid neighbor)
+//   to dark gray (level 2), keeping straight stems and punctuation pitch black (level 3).
+// Works identically for both 2-bit and 1-bit fonts across BW, GrayLSB, and GrayMSB planes.
+inline uint8_t smoothGlyphInk(const uint8_t* bitmap, const int width, const int height, const bool twoBit, const int x,
+                              const int y) {
+  const uint8_t c = sampleGlyphInk(bitmap, width, height, twoBit, x, y);
+  const bool uS = sampleGlyphInk(bitmap, width, height, twoBit, x, y - 1) >= 2;
+  const bool dS = sampleGlyphInk(bitmap, width, height, twoBit, x, y + 1) >= 2;
+  const bool lS = sampleGlyphInk(bitmap, width, height, twoBit, x - 1, y) >= 2;
+  const bool rS = sampleGlyphInk(bitmap, width, height, twoBit, x + 1, y) >= 2;
+  const int solidCard = (uS ? 1 : 0) + (dS ? 1 : 0) + (lS ? 1 : 0) + (rS ? 1 : 0);
+
+  if (c == 0) {
+    if (solidCard == 2 && ((uS && lS) || (uS && rS) || (dS && lS) || (dS && rS))) {
+      return 1;
+    }
+    return 0;
+  }
+  if (c == 3 && solidCard <= 1) {
+    const bool hasDiag = sampleGlyphInk(bitmap, width, height, twoBit, x - 1, y - 1) >= 2 ||
+                         sampleGlyphInk(bitmap, width, height, twoBit, x + 1, y - 1) >= 2 ||
+                         sampleGlyphInk(bitmap, width, height, twoBit, x - 1, y + 1) >= 2 ||
+                         sampleGlyphInk(bitmap, width, height, twoBit, x + 1, y + 1) >= 2;
+    if (hasDiag) return 2;
+  }
+  return c;
+}
+
 // Paint a packed glyph into target.
 //
 // bitmap: rows are contiguous, MSB first, 1 or 2 bits per pixel; widths need
@@ -89,19 +130,21 @@ __attribute__((always_inline)) inline void paint(uint8_t* buffer, int destinatio
 //   honours state (true clears the bit, i.e. black). The gray planes only ever
 //   set bits, because there 0 means leave alone and 1 means update: MSB paints
 //   both grays, LSB paints dark gray only. 1bpp glyphs paint ink with state on
-//   every plane.
+//   every plane (unless smoothText synthesizes 2bpp grayscale levels).
 // Clipping happens before pixel decoding, so fully hidden glyphs cost nothing.
 template <bool paired>
 inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, Plane plane, bool state,
-                     const Target& target, Clip clip, uint8_t* secondBuffer, bool crispBw = false) {
+                     const Target& target, Clip clip, uint8_t* secondBuffer, bool crispBw = false,
+                     bool smoothText = false) {
   // Bit n of levels set means source value n is painted.
   // In BW mode, default 0x0e inks >=25% coverage so a subsequent Overlay gray
   // pass can nudge levels 1 and 2 lighter. When rendering pure 1-bit BW text
   // without a gray pass (crispBw), 0x0c inks >=50% coverage so faint 25% AA
   // fringe pixels do not bloat stems.
+  const bool effectiveTwoBit = twoBit || smoothText;
   uint8_t levels = 0x02;
   bool clearBits = state;
-  if (twoBit) {
+  if (effectiveTwoBit) {
     levels = plane == Plane::BW ? (crispBw ? 0x0c : 0x0e) : plane == Plane::GrayMSB ? 0x06 : 0x04;
     if (plane != Plane::BW) clearBits = false;
   }
@@ -109,7 +152,7 @@ inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, 
   const auto paintPixel = [&](int destination, uint8_t ink) __attribute__((always_inline)) {
     paint(target.buffer, destination, ink, levels, clearBits);
     if constexpr (paired) {
-      const uint8_t secondLevels = twoBit && plane != Plane::BW ? 0x06 : levels;
+      const uint8_t secondLevels = effectiveTwoBit && plane != Plane::BW ? 0x06 : levels;
       paint(secondBuffer, destination, ink, secondLevels, clearBits);
     }
   };
@@ -131,6 +174,16 @@ inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, 
   const int stepX = frame.dxY * strideBits + frame.dxX;
   const int stepY = frame.dyY * strideBits + frame.dyX;
   int rowBit = (frame.y - target.originY) * strideBits + frame.x + clip.left * stepX + clip.top * stepY;
+  if (smoothText) {
+    for (int y = clip.top; y < clip.bottom; ++y, rowBit += stepY) {
+      int destination = rowBit;
+      for (int x = clip.left; x < clip.right; ++x, destination += stepX) {
+        paintPixel(destination, smoothGlyphInk(bitmap, width, height, twoBit, x, y));
+      }
+    }
+    return;
+  }
+
   for (int y = clip.top; y < clip.bottom; ++y, rowBit += stepY) {
     int source = y * width + clip.left;
     int destination = rowBit;
@@ -166,14 +219,15 @@ inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, 
 }
 
 inline void draw(const uint8_t* bitmap, int width, int height, bool twoBit, Plane plane, bool state,
-                 const Target& target, Clip clip, bool crispBw = false) {
-  drawImpl<false>(bitmap, width, height, twoBit, plane, state, target, clip, nullptr, crispBw);
+                 const Target& target, Clip clip, bool crispBw = false, bool smoothText = false) {
+  drawImpl<false>(bitmap, width, height, twoBit, plane, state, target, clip, nullptr, crispBw, smoothText);
 }
 
 // Identical geometry and clipping for both planes; decode each source pixel once.
 inline void drawGrayPair(const uint8_t* bitmap, int width, int height, bool twoBit, bool absolute, bool state,
-                         const Target& lsb, uint8_t* msb, Clip clip) {
-  drawImpl<true>(bitmap, width, height, twoBit, absolute ? Plane::BW : Plane::GrayLSB, state, lsb, clip, msb);
+                         const Target& lsb, uint8_t* msb, Clip clip, bool smoothText = false) {
+  drawImpl<true>(bitmap, width, height, twoBit, absolute ? Plane::BW : Plane::GrayLSB, state, lsb, clip, msb, false,
+                 smoothText);
 }
 
 }  // namespace glyphBitmap

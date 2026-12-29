@@ -238,14 +238,18 @@ void TextSettingsActivity::buildScreen(UiScreen& screen) {
       case Tab::Layout:
         rowValues_[i] = layoutValueText(i);
         break;
-#if CROSSPOINT_VECTOR_FONTS
       case Tab::Style:
-        if (i == static_cast<int>(StyleRow::PublisherFonts)) {
+        if (i == static_cast<int>(StyleRow::AntiAliasing)) {
+          static constexpr const char* kAaNames[] = {"Off", "Standard", "Smooth"};
+          rowValues_[i] = kAaNames[std::min<uint8_t>(SETTINGS.textAntiAliasing, CrossPointSettings::TEXT_AA_SMOOTH)];
+        }
+#if CROSSPOINT_VECTOR_FONTS
+        else if (i == static_cast<int>(StyleRow::PublisherFonts)) {
           const uint8_t v = SETTINGS.publisherFonts;
           rowValues_[i] = I18N.get(v < std::size(PUBLISHER_FONTS_IDS) ? PUBLISHER_FONTS_IDS[v] : StrId::STR_STATE_OFF);
         }
-        break;
 #endif
+        break;
       default:
         break;
     }
@@ -537,9 +541,16 @@ void TextSettingsActivity::confirmStyleRow(int row) {
     case StyleRow::EmbeddedStyle:
       SETTINGS.embeddedStyle = !SETTINGS.embeddedStyle;
       break;
-    case StyleRow::AntiAliasing:
-      SETTINGS.textAntiAliasing = !SETTINGS.textAntiAliasing;
-      break;
+    case StyleRow::AntiAliasing: {
+      const std::vector<std::string> opts = {"Off (Crisp 1-bit)", "Standard", "Smooth View"};
+      const int cur = std::min<int>(SETTINGS.textAntiAliasing, CrossPointSettings::TEXT_AA_SMOOTH);
+      optionPopup_.show(StrId::STR_TEXT_AA, opts, cur, [](int idx) {
+        SETTINGS.textAntiAliasing = static_cast<uint8_t>(std::clamp(idx, 0, static_cast<int>(CrossPointSettings::TEXT_AA_SMOOTH)));
+        SETTINGS.saveToFile();
+      });
+      requestUpdate();
+      return;
+    }
 #if CROSSPOINT_VECTOR_FONTS
     case StyleRow::PublisherFonts:
       optionPopup_.show(StrId::STR_PUBLISHER_FONTS, PUBLISHER_FONTS_IDS,

@@ -163,3 +163,59 @@ TEST(GlyphBitmap, CrispBwDropsQuarterCoverageFringe) {
   EXPECT_EQ(renderBits(Plane::GrayLSB, true, 0x00), 0b0010);
   EXPECT_EQ(renderBits(Plane::GrayMSB, true, 0x00), 0b0110);
 }
+
+TEST(GlyphBitmap, SmoothViewSoftensDiagonalStepsWithoutMuddyingStemsOrCounters) {
+  // 4x4 1-bit diagonal staircase:
+  //   1 1 0 0
+  //   0 1 1 0
+  //   0 0 1 1
+  //   0 0 0 1
+  // Packed MSB-first (16 bits = 2 bytes): 0b1100_0110, 0b0011_0001
+  const uint8_t stair1b[2] = {0b11000110, 0b00110001};
+
+  // Diagonal crook (2,0) has left(1,0)=1 and down(2,1)=1 -> smoothed to level 1 (light gray)
+  EXPECT_EQ(glyphBitmap::smoothGlyphInk(stair1b, 4, 4, false, 2, 0), 1u);
+  // Diagonal crook (0,1) has up(0,0)=1 and right(1,1)=1 -> smoothed to level 1 (light gray)
+  EXPECT_EQ(glyphBitmap::smoothGlyphInk(stair1b, 4, 4, false, 0, 1), 1u);
+  // Interior diagonal step (1,1) has up(1,0)=1 and right(2,1)=1 (2 solid cardinals) -> stays solid black (3)
+  EXPECT_EQ(glyphBitmap::smoothGlyphInk(stair1b, 4, 4, false, 1, 1), 3u);
+  // Exposed corner tip (0,0) has only 1 cardinal (1,0) and diagonal (1,1) -> softened to level 2 (dark gray)
+  EXPECT_EQ(glyphBitmap::smoothGlyphInk(stair1b, 4, 4, false, 0, 0), 2u);
+  // Far background (3,0) stays white (0)
+  EXPECT_EQ(glyphBitmap::smoothGlyphInk(stair1b, 4, 4, false, 3, 0), 0u);
+
+  // Tight 3-sided inner counter:
+  //   1 1 1
+  //   1 0 1
+  //   0 0 0
+  // Center (1,1) has 3 solid cardinals (up, left, right) -> must NOT be filled!
+  const uint8_t counter1b[2] = {0b11110100, 0b00000000};
+  EXPECT_EQ(glyphBitmap::smoothGlyphInk(counter1b, 3, 3, false, 1, 1), 0u);
+
+  // Verify 1-bit glyph routed through draw(..., smoothText=true) populates GrayMSB and GrayLSB planes!
+  uint8_t bw[4] = {0xFF, 0xFF, 0xFF, 0xFF};
+  uint8_t lsb[4] = {};
+  uint8_t msb[4] = {};
+  const glyphBitmap::Clip clip{0, 0, 4, 4};
+  auto runPlane = [&](uint8_t* buf, Plane plane) {
+    const glyphBitmap::Target target{buf, 8, 1, 0, 4, {0, 0, 1, 0, 0, 1}};
+    glyphBitmap::draw(stair1b, 4, 4, /*twoBit=*/false, plane, /*state=*/true, target, clip, /*crispBw=*/false,
+                      /*smoothText=*/true);
+  };
+  runPlane(bw, Plane::BW);
+  runPlane(lsb, Plane::GrayLSB);
+  runPlane(msb, Plane::GrayMSB);
+
+  // At (2,0) (crook -> level 1): BW inked (bit cleared), MSB set (0x06), LSB clear (0x04)
+  EXPECT_EQ((bw[0] >> 5) & 1u, 0u);
+  EXPECT_EQ((msb[0] >> 5) & 1u, 1u);
+  EXPECT_EQ((lsb[0] >> 5) & 1u, 0u);
+  // At (0,0) (exposed tip -> level 2): BW inked, MSB set, LSB set
+  EXPECT_EQ((bw[0] >> 7) & 1u, 0u);
+  EXPECT_EQ((msb[0] >> 7) & 1u, 1u);
+  EXPECT_EQ((lsb[0] >> 7) & 1u, 1u);
+  // At (1,1) (solid stem -> level 3): BW inked, MSB clear, LSB clear
+  EXPECT_EQ((bw[1] >> 6) & 1u, 0u);
+  EXPECT_EQ((msb[1] >> 6) & 1u, 0u);
+  EXPECT_EQ((lsb[1] >> 6) & 1u, 0u);
+}

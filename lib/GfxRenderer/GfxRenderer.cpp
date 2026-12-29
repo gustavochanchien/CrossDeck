@@ -669,11 +669,12 @@ void GfxRenderer::drawGlyphBitmap(const uint8_t* bitmap, const int width, const 
                                                            : glyphBitmap::Plane::GrayLSB;
 #ifdef BOARD_HAS_PSRAM
   if (_grayPairMsb) {
-    glyphBitmap::drawGrayPair(bitmap, width, height, twoBit, absoluteGrayPlanes, state, target, _grayPairMsb, clip);
+    glyphBitmap::drawGrayPair(bitmap, width, height, twoBit, absoluteGrayPlanes, state, target, _grayPairMsb, clip,
+                              smoothText_);
     return;
   }
 #endif
-  glyphBitmap::draw(bitmap, width, height, twoBit, plane, state, target, clip, crispBwText_);
+  glyphBitmap::draw(bitmap, width, height, twoBit, plane, state, target, clip, crispBwText_, smoothText_);
 }
 
 // IMPORTANT: This function is in critical rendering path and is called for every pixel. Please keep it as simple and

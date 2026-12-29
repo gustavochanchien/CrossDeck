@@ -2531,20 +2531,22 @@ void EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int or
   } ditherScope{renderer};
   renderer.setDitherImagesInBw(!imageGrayscale);
   const bool pageHasImages = imageGrayscale && page->hasImages();
-  // Images keep every gray level on panels that otherwise render the text
-  // overlay with fewer.
+  const bool needsTextGrayscale = SETTINGS.textAntiAliasing != CrossPointSettings::TEXT_AA_OFF;
+  const bool smoothTextView = SETTINGS.textAntiAliasing >= CrossPointSettings::TEXT_AA_SMOOTH;
+  // Images and Smooth View keep every gray level on panels that otherwise
+  // render the text overlay with fewer.
   struct FullToneScope {
     ~FullToneScope() { display.setOverlayFullTone(false); }
   } fullToneScope;
-  display.setOverlayFullTone(pageHasImages);
+  display.setOverlayFullTone(pageHasImages || smoothTextView);
   const bool pageHasImagesNeedingDecode = pageHasImages && anyImagesNeedingDecode;
   const bool manualRefreshPending = forcedRefreshPending;
   forcedRefreshPending = false;
   const bool cleanImageBasePending = manualRefreshPending || pagesUntilFullRefresh <= 1;
-  const bool needsTextGrayscale = SETTINGS.textAntiAliasing;
   // Without a follow-up gray pass, drop 25% AA fringe pixels so 2-bit fonts
   // render as crisp 1-bit stems (>=50% ink) instead of bloated strokes.
   const GfxRenderer::CrispBwTextScope crispBwScope(renderer, !needsTextGrayscale);
+  const GfxRenderer::SmoothTextScope smoothTextScope(renderer, smoothTextView);
   const bool needsAnyGrayscale = needsTextGrayscale || pageHasImages;
   const bool absoluteImageGrayscale =
       pageHasImages && !gpio.deviceIsX3() &&
@@ -3015,9 +3017,10 @@ void EpubReaderActivity::renderStatusBar() const {
 
 namespace {
 constexpr StrId kTextRowNames[] = {StrId::STR_FONT, StrId::STR_FONT_SIZE, StrId::STR_LINE_SPACING,
-                                   StrId::STR_PARA_ALIGNMENT, StrId::STR_FOCUS_READING};
+                                   StrId::STR_PARA_ALIGNMENT, StrId::STR_TEXT_AA, StrId::STR_FOCUS_READING};
 constexpr StrId kAlignIds[] = {StrId::STR_JUSTIFY, StrId::STR_ALIGN_LEFT, StrId::STR_CENTER, StrId::STR_ALIGN_RIGHT,
                                StrId::STR_BOOK_S_STYLE};
+constexpr const char* kSmoothViewLabels[] = {"Off", "Standard", "Smooth"};
 constexpr int kTextRowCount = static_cast<int>(std::size(kTextRowNames));
 static_assert(std::size(kAlignIds) == CrossPointSettings::PARAGRAPH_ALIGNMENT_COUNT, "alignment labels");
 }  // namespace
@@ -3053,6 +3056,8 @@ std::string EpubReaderActivity::textRowValue(int row) const {
       return I18N.get(LINE_SPACING_IDS[SETTINGS.lineSpacing % CrossPointSettings::LINE_COMPRESSION_COUNT]);
     case 3:
       return I18N.get(kAlignIds[SETTINGS.paragraphAlignment % CrossPointSettings::PARAGRAPH_ALIGNMENT_COUNT]);
+    case 4:
+      return kSmoothViewLabels[std::min<uint8_t>(SETTINGS.textAntiAliasing, CrossPointSettings::TEXT_AA_SMOOTH)];
     default:
       return "";
   }
@@ -3103,6 +3108,17 @@ void EpubReaderActivity::showTextRowPopup(const int row) {
                           applyTextSettingLive();
                         });
       break;
+    case 4: {
+      const std::vector<std::string> opts = {"Off (Crisp 1-bit)", "Standard", "Smooth View"};
+      const int cur = std::min<int>(SETTINGS.textAntiAliasing, CrossPointSettings::TEXT_AA_SMOOTH);
+      overlayPopup.show(StrId::STR_TEXT_AA, opts, cur, [this](int idx) {
+        SETTINGS.textAntiAliasing = static_cast<uint8_t>(std::clamp(idx, 0, static_cast<int>(CrossPointSettings::TEXT_AA_SMOOTH)));
+        SETTINGS.saveToFile();
+        discardOverlayPage();
+        requestUpdate();
+      });
+      break;
+    }
     default:
       return;
   }
@@ -3280,7 +3296,7 @@ void EpubReaderActivity::renderOverlay() {
     model.rowText = [this](int i) { return textRowName(i); };
     model.rowValue = [this](int i) { return textRowValue(i); };
     model.rowCheckbox = [](void*, int i, freeink::ui::ListItem& item) {
-      if (i == 4) GUI.setCheckboxRow(item, SETTINGS.focusReadingEnabled);
+      if (i == 5) GUI.setCheckboxRow(item, SETTINGS.focusReadingEnabled);
     };
   } else {
     model.panelTitle = tr(STR_TOOL_MORE);
@@ -3454,7 +3470,7 @@ void EpubReaderActivity::handleOverlayInput() {
                                  if (toolbarUi) toolbarUi->begin();  // the picker drew its own FUI screen
                                  requestUpdate();                    // re-render page + Text panel
                                });
-      } else if (panelIndex == 4) {
+      } else if (panelIndex == 5) {
         // Focus Reading is a genuine on/off: a tap toggles and applies live.
         SETTINGS.focusReadingEnabled = SETTINGS.focusReadingEnabled ? 0 : 1;
         applyTextSettingLive();

@@ -61,6 +61,7 @@ class GfxRenderer {
   RenderMode renderMode;
   mutable bool absoluteGrayPlanes = false;
   mutable bool crispBwText_ = false;
+  mutable bool smoothText_ = false;
   bool ditherImagesInBw = false;
   Orientation orientation;
   bool fadingFix;
@@ -504,6 +505,16 @@ class GfxRenderer {
       renderer.setCrispBwText(enabled);
     }
     ~CrispBwTextScope() { renderer.setCrispBwText(prev); }
+  };
+  void setSmoothText(bool enabled) const { smoothText_ = enabled; }
+  bool smoothText() const { return smoothText_; }
+  struct SmoothTextScope {
+    const GfxRenderer& renderer;
+    bool prev;
+    SmoothTextScope(const GfxRenderer& r, bool enabled) : renderer(r), prev(r.smoothText()) {
+      renderer.setSmoothText(enabled);
+    }
+    ~SmoothTextScope() { renderer.setSmoothText(prev); }
   };
   // Settle the full frame after displaying the B/W base and before writing
   // the grayscale planes (no-op on X4).

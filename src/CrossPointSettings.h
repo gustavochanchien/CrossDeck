@@ -454,7 +454,13 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   static constexpr uint8_t CHARACTER_SPACING_OFFSET = 2;  // stored 0..4 maps to -2..+2 px
   uint8_t characterSpacing = CHARACTER_SPACING_OFFSET;
   int8_t getCharacterSpacing() const { return static_cast<int8_t>(characterSpacing - CHARACTER_SPACING_OFFSET); }
-  uint8_t textAntiAliasing = 1;
+  enum TEXT_AA_MODE : uint8_t {
+    TEXT_AA_OFF = 0,       // Crisp 1-bit text (fastest)
+    TEXT_AA_STANDARD = 1,  // Standard 4-level grayscale anti-aliasing
+    TEXT_AA_SMOOTH = 2,    // Smooth View: optical diagonal edge smoothing + full-tone grayscale
+    TEXT_AA_COUNT = 3
+  };
+  uint8_t textAntiAliasing = TEXT_AA_STANDARD;
   // Default short power-button click: Back / Home on button-driven X3/X4 boards.
   static uint8_t defaultShortPwrBtn() { return BoardConfig::hasTouch() ? IGNORE : PWR_BACK_HOME; }
   // Short power button click behaviour
