@@ -30,7 +30,7 @@ int utcOffsetMinutes(int64_t at);
 // startFromChip: startTime came from the clock chip (clockNow() set fromChip), so the line is marked clk.
 bool append(const std::string& document, const std::string& bookPath, const std::string& title, int64_t startTime,
             bool startFromChip, uint32_t seconds, uint16_t startProgressBp, uint16_t endProgressBp,
-            uint16_t pagesRead = 0);
+            uint16_t pagesRead = 0, uint32_t wordsRead = 0);
 
 // Uploads sessions the configured account has not acknowledged, oldest first.
 // One call sends a bounded number; the rest follow on later syncs.

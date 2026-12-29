@@ -113,7 +113,7 @@ int64_t readingSessionLog::clockNow(bool* fromChip) {
 bool readingSessionLog::append(const std::string& document, const std::string& bookPath, const std::string& title,
                                const int64_t startTime, const bool startFromChip, const uint32_t seconds,
                                const uint16_t startProgressBp, const uint16_t endProgressBp,
-                               const uint16_t pagesRead) {
+                               const uint16_t pagesRead, const uint32_t wordsRead) {
   if (!isDocumentId(document.c_str())) return false;
   JsonDocument doc;
   doc["doc"] = document;
@@ -123,6 +123,7 @@ bool readingSessionLog::append(const std::string& document, const std::string& b
   doc["from"] = startProgressBp;
   doc["to"] = endProgressBp;
   if (pagesRead > 0) doc["pages"] = pagesRead;
+  if (wordsRead > 0) doc["words"] = wordsRead;
   doc["title"] = title.substr(0, utf8SafeTruncateBuffer(title.data(), std::min<int>(title.size(), MAX_TITLE_BYTES)));
   doc["path"] = bookPath;
   if (startFromChip) doc["clk"] = 1;

@@ -179,7 +179,7 @@ void ReaderActivity::flushReaderSession() {
   readingSessionLog::append(binaryMatch ? document : KOReaderDocumentId::calculateFromFilename(bookPath), bookPath,
                             getBookTitle(), readerSession.startTime(), readerSession.startFromChip(),
                             readerSession.durationSeconds(), readerSession.startProgressBp(),
-                            readerSession.endProgressBp(), readerSession.pagesRead());
+                            readerSession.endProgressBp(), readerSession.pagesRead(), readerSession.wordsRead());
 
   const bool validDocument =
       document.size() == 32 && std::all_of(document.begin(), document.end(), [](const unsigned char c) {
@@ -336,7 +336,7 @@ void ReaderActivity::render(RenderLock&&) {
   renderBook();
   bool fromChip = false;
   const int64_t epoch = readingSessionLog::clockNow(&fromChip);
-  readerSession.onRenderComplete(millis(), epoch, fromChip, getProgressBasisPoints());
+  readerSession.onRenderComplete(millis(), epoch, fromChip, getProgressBasisPoints(), getCurrentPageWordCount());
 }
 
 bool ReaderActivity::handleForcedRefresh() {

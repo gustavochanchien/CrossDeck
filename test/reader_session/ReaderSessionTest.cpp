@@ -153,6 +153,37 @@ TEST(ReaderSession, CountsOnlyPagesWhoseDwellCounted) {
   EXPECT_EQ(session.pagesRead(), 0u);
 }
 
+TEST(ReaderSession, CountsWordsOnlyForCountedForwardPages) {
+  ReaderSession session;
+  // Page 1 has 240 words; user reads it for 60 s and turns forward to page 2 (180 words).
+  session.onRenderComplete(1000, 100, false, 1000, 240);
+  session.noteTurn(true, true);
+  session.onRenderComplete(61000, 160, false, 1100, 180);
+  EXPECT_EQ(session.pagesRead(), 1u);
+  EXPECT_EQ(session.wordsRead(), 240u);
+
+  // Fast skip (<2s) off page 2 (180 words) onto page 3 (310 words) should NOT count page 2's words.
+  session.noteTurn(true, true);
+  session.onRenderComplete(62000, 161, false, 1200, 310);
+  EXPECT_EQ(session.pagesRead(), 1u);
+  EXPECT_EQ(session.wordsRead(), 240u);
+
+  // Backward turn from page 3 (310 words) back to page 2 (180 words) should NOT count page 3's words.
+  session.noteTurn(false, true);
+  session.onRenderComplete(92000, 191, false, 1100, 180);
+  EXPECT_EQ(session.pagesRead(), 1u);
+  EXPECT_EQ(session.wordsRead(), 240u);
+
+  // Reading page 2 (180 words) for 30 s and turning forward DOES count 180 words.
+  session.noteTurn(true, true);
+  session.onRenderComplete(122000, 221, false, 1200, 310);
+  EXPECT_EQ(session.pagesRead(), 2u);
+  EXPECT_EQ(session.wordsRead(), 420u);
+
+  session.reset();
+  EXPECT_EQ(session.wordsRead(), 0u);
+}
+
 struct FakeProgressFs {
   std::map<std::string, std::vector<uint8_t>> files;
 

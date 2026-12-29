@@ -51,6 +51,7 @@ class ReaderActivity : public Activity {
   // EpubReaderActivity overrides getProgressBasisPoints() and falls back to it.
   int getProgressPercent() const { return getScreenshotInfo().progressPercent; }
   virtual int getProgressBasisPoints() const { return getProgressPercent() * 100; }
+  virtual uint16_t getCurrentPageWordCount() const { return 0; }
 
   virtual bool handleFormatInput() { return false; }
   // When true, swaps physical Prev/Next page-turn buttons (used for RTL manga zoomed navigation

@@ -26,7 +26,7 @@ constexpr int32_t UNKNOWN_DAY = std::numeric_limits<int32_t>::min();
 constexpr int STREAK_WINDOW_DAYS = 731;
 // Most recently read books whose totals are tracked while streaming.
 constexpr size_t BOOK_SLOTS = 12;
-constexpr size_t TOP_BOOKS = 3;
+constexpr size_t TOP_BOOKS = 5;
 constexpr size_t TITLE_BYTES = 64;
 // Longest line kept; ReadingSessionLog writes at most 512 bytes plus the newline.
 constexpr size_t LINE_BUFFER_BYTES = 640;
@@ -47,10 +47,18 @@ constexpr int32_t epochDay(const int64_t utcSeconds, const int tzMinutes) {
 // Days since Monday (ISO week): 1970-01-01 was a Thursday.
 constexpr int weekdayFromMonday(const int32_t day) { return static_cast<int>(((day % 7) + 7 + 3) % 7); }
 
+// Time-of-day bucket derived from session local start hour.
+constexpr uint8_t TIME_BUCKET_UNKNOWN = 0;
+constexpr uint8_t TIME_BUCKET_MORNING = 1;    // 05:00 - 11:59
+constexpr uint8_t TIME_BUCKET_AFTERNOON = 2;  // 12:00 - 16:59
+constexpr uint8_t TIME_BUCKET_EVENING = 3;    // 17:00 - 21:59
+constexpr uint8_t TIME_BUCKET_NIGHT = 4;      // 22:00 - 04:59
+
 struct Session {
   uint64_t book = 0;  // hash of the line's document id
   int64_t start = 0;
   uint32_t seconds = 0;
+  uint32_t words = 0;
   int16_t tzMinutes = 0;
   uint16_t fromBp = 0;
   uint16_t toBp = 0;
@@ -61,8 +69,12 @@ struct Session {
 struct BookLine {
   char title[TITLE_BYTES] = {};
   uint32_t seconds = 0;
-  uint16_t progressBp = 0;   // where the latest session ended
-  uint32_t secondsLeft = 0;  // whole-book estimate; 0 when finished or unknown
+  uint32_t pages = 0;
+  uint32_t words = 0;
+  uint16_t progressBp = 0;    // where the latest session ended
+  uint16_t avgWpm = 0;        // words per minute for this book (0 when unknown)
+  uint16_t pagesPerHour = 0;  // pages per hour for this book (0 when unknown)
+  uint32_t secondsLeft = 0;   // whole-book estimate; 0 when finished or unknown
 };
 
 struct Summary {
@@ -71,10 +83,23 @@ struct Summary {
   uint32_t sessions = 0;
   uint32_t totalSeconds = 0;
   uint32_t pagesRead = 0;
+  uint32_t wordsRead = 0;
+  uint32_t wordSeconds = 0;           // active seconds from sessions that recorded word counts
+  uint32_t pagedSeconds = 0;          // active seconds from sessions that recorded page counts
+  uint16_t avgWpm = 0;                // exact WPM from measured words (0 when no word data yet)
+  uint16_t pagesPerHour = 0;          // average reading pace in pages/hour
+  uint16_t secondsPerPage = 0;        // average seconds per page
+  uint32_t avgSessionSeconds = 0;     // average duration per session
+  uint32_t longestSessionSeconds = 0; // longest single session
   uint32_t todaySeconds = 0;
   uint32_t weekSeconds = 0;  // since Monday, today included
   uint16_t currentStreak = 0;
   uint16_t longestStreak = 0;  // within STREAK_WINDOW_DAYS
+  uint16_t activeDays = 0;     // distinct days read within STREAK_WINDOW_DAYS
+  uint32_t avgActiveDaySeconds = 0;
+  uint16_t last7DaysSeconds[7] = {};  // [0]=6 days ago .. [6]=today
+  uint8_t todayWeekday = 0;           // 0=Mon .. 6=Sun
+  uint8_t peakTimeBucket = TIME_BUCKET_UNKNOWN;
   uint32_t skippedLines = 0;
   BookLine current;  // most recently read book; title empty when there is none
   BookLine top[TOP_BOOKS];
@@ -110,6 +135,10 @@ class Accumulator {
     uint64_t book;
     int64_t lastStart;
     uint32_t seconds;
+    uint32_t pages;
+    uint32_t pagedSeconds;
+    uint32_t words;
+    uint32_t wordSeconds;
     uint32_t gainedBp;
     uint16_t progressBp;
     char title[TITLE_BYTES];
@@ -123,8 +152,13 @@ class Accumulator {
   uint32_t sessions = 0;
   uint32_t totalSeconds = 0;
   uint32_t pagesRead = 0;
+  uint32_t pagedSeconds = 0;
+  uint32_t wordsRead = 0;
+  uint32_t wordSeconds = 0;
+  uint32_t longestSessionSeconds = 0;
   uint32_t todaySeconds = 0;
   uint32_t weekSeconds = 0;
+  uint32_t timeBucketSeconds[4] = {};  // Morning, Afternoon, Evening, Night
   uint32_t skipped = 0;
   // Reading seconds per local day, index 0 = today; saturates at 18 hours,
   // well above the largest goal.

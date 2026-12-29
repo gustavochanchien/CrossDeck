@@ -2327,6 +2327,15 @@ void EpubReaderActivity::renderBook() {
     currentPageLinkMarginLeft = orientedMarginLeft;
     currentPageLinkMarginTop = orientedMarginTop;
 
+    uint32_t pageWordSum = 0;
+    for (const auto& el : p->elements) {
+      if (el && el->getTag() == TAG_PageLine) {
+        const auto* block = static_cast<const PageLine*>(el.get())->getBlock();
+        if (block) pageWordSum += block->wordCount();
+      }
+    }
+    lastRenderedPageWords = static_cast<uint16_t>(std::min<uint32_t>(pageWordSum, 0xFFFFu));
+
     const auto start = millis();
     renderContents(std::move(p), orientedMarginTop, orientedMarginRight, orientedMarginBottom, orientedMarginLeft);
     pageHadImageRenderFailure = ImageBlock::hasRenderFailures();

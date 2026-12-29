@@ -244,9 +244,83 @@ TEST(ReadingStats, OnlyTheMostRecentBooksAreTracked) {
   Summary s;
   acc.finish(s);
   EXPECT_EQ(s.sessions, 15u);
+  EXPECT_EQ(s.topCount, 5u);
   EXPECT_STREQ(s.current.title, "B14");
   EXPECT_STREQ(s.top[0].title, "B14");
   EXPECT_STREQ(s.top[2].title, "B12");
+  EXPECT_STREQ(s.top[4].title, "B10");
+}
+
+TEST(ReadingStats, ComputesDetailedWpmPaceHabitsAndSevenDayChart) {
+  Accumulator acc(paramsFor(30));
+  const long long todayStart = 86400LL * TODAY;
+
+  // 3 days ago (Monday): morning 09:00 UTC, 600s, 20 pages, 3000 words -> 300 WPM, 120 pg/hr
+  const std::string s1 =
+      R"({"doc":"11111111111111111111111111111111","start":)" + std::to_string(todayStart - 3 * 86400LL + 9 * 3600) +
+      R"(,"secs":600,"tz":0,"from":0,"to":1000,"pages":20,"words":3000,"title":"Fast Book"})";
+  // Yesterday (Wednesday): evening 20:00 UTC, 1200s, 30 pages, 4000 words -> 200 WPM, 90 pg/hr
+  const std::string s2 =
+      R"({"doc":"22222222222222222222222222222222","start":)" + std::to_string(todayStart - 86400LL + 20 * 3600) +
+      R"(,"secs":1200,"tz":0,"from":1000,"to":2000,"pages":30,"words":4000,"title":"Deep Book"})";
+  // Today (Thursday): evening 19:00 UTC, 1800s, 60 pages, NO words field (legacy session)
+  const std::string s3 =
+      R"({"doc":"11111111111111111111111111111111","start":)" + std::to_string(todayStart + 19 * 3600) +
+      R"(,"secs":1800,"tz":0,"from":1000,"to":4000,"pages":60,"title":"Fast Book"})";
+
+  ASSERT_TRUE(acc.addLine(s1.data(), s1.size()));
+  ASSERT_TRUE(acc.addLine(s2.data(), s2.size()));
+  ASSERT_TRUE(acc.addLine(s3.data(), s3.size()));
+
+  Summary s;
+  acc.finish(s);
+
+  EXPECT_EQ(s.sessions, 3u);
+  EXPECT_EQ(s.totalSeconds, 3600u);
+  EXPECT_EQ(s.pagesRead, 110u);
+  EXPECT_EQ(s.wordsRead, 7000u);
+  EXPECT_EQ(s.wordSeconds, 1800u);
+  EXPECT_EQ(s.pagedSeconds, 3600u);
+
+  // Exact WPM uses only word-tracked sessions: 7000 words / 30 min = 233.33 -> 233 WPM
+  EXPECT_EQ(s.avgWpm, 233u);
+  // Pages/hr across all paged sessions: 110 pages / 1 hr = 110 pg/hr
+  EXPECT_EQ(s.pagesPerHour, 110u);
+  // Sec/page: 3600 / 110 = 32.72 -> 33 s/page
+  EXPECT_EQ(s.secondsPerPage, 33u);
+
+  // Session & daily averages
+  EXPECT_EQ(s.avgSessionSeconds, 1200u);
+  EXPECT_EQ(s.longestSessionSeconds, 1800u);
+  EXPECT_EQ(s.activeDays, 3u);
+  EXPECT_EQ(s.avgActiveDaySeconds, 1200u);
+
+  // Peak time-of-day: evening has 1200 + 1800 = 3000s vs morning 600s
+  EXPECT_EQ(s.peakTimeBucket, readingstats::TIME_BUCKET_EVENING);
+
+  // 7-day rolling window ending on TODAY (index 6 = today, 5 = yesterday, 3 = 3 days ago)
+  EXPECT_EQ(s.todayWeekday, 3);  // Thursday
+  EXPECT_EQ(s.last7DaysSeconds[0], 0u);
+  EXPECT_EQ(s.last7DaysSeconds[1], 0u);
+  EXPECT_EQ(s.last7DaysSeconds[2], 0u);
+  EXPECT_EQ(s.last7DaysSeconds[3], 600u);
+  EXPECT_EQ(s.last7DaysSeconds[4], 0u);
+  EXPECT_EQ(s.last7DaysSeconds[5], 1200u);
+  EXPECT_EQ(s.last7DaysSeconds[6], 1800u);
+
+  // Per-book stats: Fast Book has 2400s (80 pages, 3000 words in 600s -> 300 WPM, 120 pg/hr)
+  ASSERT_EQ(s.topCount, 2u);
+  EXPECT_STREQ(s.top[0].title, "Fast Book");
+  EXPECT_EQ(s.top[0].seconds, 2400u);
+  EXPECT_EQ(s.top[0].pages, 80u);
+  EXPECT_EQ(s.top[0].words, 3000u);
+  EXPECT_EQ(s.top[0].avgWpm, 300u);
+  EXPECT_EQ(s.top[0].pagesPerHour, 120u);
+
+  // Deep Book: 1200s, 30 pages, 4000 words -> 200 WPM, 90 pg/hr
+  EXPECT_STREQ(s.top[1].title, "Deep Book");
+  EXPECT_EQ(s.top[1].avgWpm, 200u);
+  EXPECT_EQ(s.top[1].pagesPerHour, 90u);
 }
 
 }  // namespace

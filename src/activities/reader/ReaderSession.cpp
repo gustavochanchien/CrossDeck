@@ -9,7 +9,7 @@ uint16_t ReaderSession::clampProgress(const int progressBp) {
 void ReaderSession::noteTurn(const bool forward, const bool succeeded) { pendingForward = forward && succeeded; }
 
 void ReaderSession::onRenderComplete(const uint32_t monotonicMs, const int64_t sessionEpoch, const bool epochFromChip,
-                                     const int progressBp) {
+                                     const int progressBp, const uint16_t pageWords) {
   const uint16_t progress = clampProgress(progressBp);
   if (pendingForward && hasAnchor && anchorEpoch > 0) {
     const uint32_t elapsedSeconds = (monotonicMs - anchorMs) / 1000;
@@ -24,6 +24,11 @@ void ReaderSession::onRenderComplete(const uint32_t monotonicMs, const int64_t s
       duration += contribution;
       endProgress = std::max(endProgress, progress);
       if (pages < UINT16_MAX) ++pages;
+      if (UINT32_MAX - words >= anchorWords) {
+        words += anchorWords;
+      } else {
+        words = UINT32_MAX;
+      }
     }
   }
 
@@ -31,21 +36,24 @@ void ReaderSession::onRenderComplete(const uint32_t monotonicMs, const int64_t s
   anchorEpoch = sessionEpoch;
   anchorChip = epochFromChip;
   anchorProgress = progress;
+  anchorWords = pageWords;
   hasAnchor = true;
   pendingForward = false;
 }
 
 void ReaderSession::reset() {
-  anchorMs = 0;
   anchorEpoch = 0;
   startEpoch = 0;
-  anchorChip = false;
-  startChip = false;
+  anchorMs = 0;
   duration = 0;
+  words = 0;
   anchorProgress = 0;
   startProgress = 0;
   endProgress = 0;
   pages = 0;
+  anchorWords = 0;
+  anchorChip = false;
+  startChip = false;
   hasAnchor = false;
   pendingForward = false;
 }
