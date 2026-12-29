@@ -139,11 +139,14 @@ void AppDrawerActivity::reloadAllDataLocked() {
     e.pinId = d->id;
     e.itemId = m->id;
     e.title = m->displayName;
-    e.subtitle = !m->description.empty() ? m->description : (!m->author.empty() ? m->author : "Lua XTApp");
+    const bool isLicoriceTouch = (m->author != "CrossDeck");
+    const std::string baseDesc =
+        !m->description.empty() ? m->description : (!m->author.empty() ? m->author : "Lua XTApp");
+    e.subtitle = isLicoriceTouch ? ("[Licorice · Touch] " + baseDesc) : baseDesc;
     e.lockscreenCapable = m->lockscreenEnabled;
     e.lockscreenIntervalSec = m->lockscreenIntervalSec;
     e.isActiveLockscreen = (!activeLockscreenId.empty() && activeLockscreenId == m->id);
-    e.badge = e.isActiveLockscreen ? "Lockscreen" : (e.lockscreenCapable ? "Widget" : "App");
+    e.badge = e.isActiveLockscreen ? "Lockscreen" : (isLicoriceTouch ? "Licorice" : (e.lockscreenCapable ? "Widget" : "App"));
     installedEntries.push_back(std::move(e));
   }
 
@@ -313,15 +316,23 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
       const auto& pkg = storePackages[idx];
       const bool installed = (idx < storeInstalled.size()) && storeInstalled[idx];
       rowLabels.push_back(pkg.title);
-      rowSubtitles.push_back(pkg.description);
+      std::string tag;
+      if (pkg.kind == StorePackageKind::LicoriceXtApp) {
+        tag = pkg.isLockscreen ? "[Licorice · Touch · Lock] " : "[Licorice · Touch] ";
+      } else if (pkg.kind == StorePackageKind::CrossDeckXtApp) {
+        tag = pkg.isLockscreen ? "[CrossDeck · Lock] " : "[CrossDeck] ";
+      } else {
+        tag = "[Plugin] ";
+      }
+      rowSubtitles.push_back(tag + pkg.description);
       if (installed) {
         rowValues.emplace_back("Installed");
       } else if (pkg.kind == StorePackageKind::CrossPointPlugin) {
         rowValues.emplace_back("Plugin");
       } else if (pkg.kind == StorePackageKind::CrossDeckXtApp) {
         rowValues.emplace_back("CrossDeck");
-      } else if (pkg.isLockscreen) {
-        rowValues.emplace_back("Widget");
+      } else if (pkg.usesTouch) {
+        rowValues.emplace_back("Licorice/Touch");
       } else {
         rowValues.emplace_back("Licorice");
       }

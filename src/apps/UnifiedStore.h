@@ -42,6 +42,7 @@ struct StorePackage {
   std::vector<std::string> files;
   bool isLockscreen = false;
   bool isFeatured = false;
+  bool usesTouch = false;
   bool appendLitClockHours = false;
   bool filesDeferredInHubCache = false;
 };

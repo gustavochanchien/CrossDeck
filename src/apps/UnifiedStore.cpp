@@ -684,6 +684,7 @@ std::vector<StorePackage> curatedCrossDeckPackages() {
     }
     pkg.isLockscreen = spec.isLockscreen;
     pkg.isFeatured = spec.isFeatured;
+    pkg.usesTouch = false;
     pkg.appendLitClockHours = spec.appendLitClockHours;
     out.push_back(std::move(pkg));
   }
@@ -706,6 +707,7 @@ std::vector<StorePackage> curatedLicoricePackages() {
     }
     pkg.isLockscreen = spec.isLockscreen;
     pkg.isFeatured = spec.isFeatured;
+    pkg.usesTouch = true;
     pkg.appendLitClockHours = spec.appendLitClockHours;
     out.push_back(std::move(pkg));
   }
@@ -867,7 +869,7 @@ const char* storeFilterLabel(const StoreFilter filter) {
     case StoreFilter::CrossDeckApps:
       return "CrossDeck Apps";
     case StoreFilter::LicoriceApps:
-      return "Licorice Apps";
+      return "Licorice (Touch)";
     case StoreFilter::CrossPointPlugins:
       return "CrossPoint Plugins";
     case StoreFilter::All:
@@ -921,8 +923,15 @@ bool matchesStoreQuery(const StorePackage& pkg, const std::string& query) {
   for (const char ch : trimmed) {
     needleLower.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
   }
-  return containsIgnoreCase(pkg.title, needleLower) || containsIgnoreCase(pkg.id, needleLower) ||
-         containsIgnoreCase(pkg.description, needleLower);
+  if (containsIgnoreCase(pkg.title, needleLower) || containsIgnoreCase(pkg.id, needleLower) ||
+      containsIgnoreCase(pkg.description, needleLower)) {
+    return true;
+  }
+  if (pkg.kind == StorePackageKind::LicoriceXtApp && containsIgnoreCase("licorice", needleLower)) return true;
+  if (pkg.usesTouch && containsIgnoreCase("touch", needleLower)) return true;
+  if (pkg.kind == StorePackageKind::CrossDeckXtApp && containsIgnoreCase("crossdeck", needleLower)) return true;
+  if (pkg.kind == StorePackageKind::CrossPointPlugin && containsIgnoreCase("plugin", needleLower)) return true;
+  return false;
 }
 
 std::vector<size_t> filterStorePackages(const std::vector<StorePackage>& packages, const StoreFilter filter,

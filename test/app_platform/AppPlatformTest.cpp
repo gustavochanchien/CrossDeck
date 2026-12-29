@@ -245,6 +245,11 @@ TEST(UnifiedStoreTest, SearchAndFilterAcrossUnifiedPackages) {
   ASSERT_EQ(byDesc.size(), 1u);
   EXPECT_EQ(all[byDesc[0]].id, "xkcd");
 
+  // Licorice apps are tagged as touch-oriented and searchable by "touch" / "licorice".
+  const auto byTouch = apps::filterStorePackages(all, apps::StoreFilter::All, "touch");
+  EXPECT_EQ(byTouch.size(), 12u);
+  EXPECT_STREQ(apps::storeFilterLabel(apps::StoreFilter::LicoriceApps), "Licorice (Touch)");
+
   // Filter cycle wraps cleanly.
   auto f = apps::StoreFilter::Featured;
   f = apps::nextStoreFilter(f);
