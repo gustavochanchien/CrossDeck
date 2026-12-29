@@ -915,5 +915,107 @@ TEST(XtAppRuntimeTest, RealLockscreenStudioAllEightWidgetsAndMidnightBatteryGate
   }
 }
 
+TEST(XtAppRuntimeTest, RealCrossDeckKeypressPortsWhenConfigured) {
+  const char* dirEnv = std::getenv("XTAPP_CROSSDECK_APPS_DIR");
+  if (!dirEnv || !dirEnv[0]) GTEST_SKIP() << "Set XTAPP_CROSSDECK_APPS_DIR to test CrossDeck keypress ports";
+
+  const std::string base(dirEnv);
+  const std::vector<std::string> appIds = {
+      "game2048", "lightsout", "sudoku", "minesweeper", "chess", "slidepuzzle",
+      "wordclock", "litclock", "weather", "notes", "tasks", "xkcd",
+  };
+
+  auto sendKey = [](XtAppHost& host, const char* key, const char* phase = "down") -> bool {
+    XtInputEvent ev;
+    ev.type = XtInputEvent::Type::Key;
+    ev.phase = phase;
+    ev.key = key;
+    return host.handleInput(ev);
+  };
+
+  for (const auto& id : appIds) {
+    SCOPED_TRACE("App: " + id);
+    std::string manifestRaw, indexRaw;
+    ASSERT_TRUE(readHostFile(base + "/" + id + "/manifest.json", manifestRaw));
+    ASSERT_TRUE(readHostFile(base + "/" + id + "/index.lua", indexRaw));
+
+    XtAppManifest m;
+    ASSERT_TRUE(parseManifestJson(manifestRaw.c_str(), manifestRaw.size(), id, "/xtapps/" + id, m));
+    EXPECT_EQ(m.id, id);
+    EXPECT_EQ(m.author, "CrossDeck X3 PORT");
+
+    MockXtPlatform plat;
+    plat.scripts[m.entry] = indexRaw;
+    plat.clock = {true, 2026, 12, 29, 2, 12, 15, 0, 1798546500, 1798546500, false};
+
+    // Load optional package data/libs used by specific apps
+    if (id == "litclock") {
+      std::string h12;
+      ASSERT_TRUE(readHostFile(base + "/litclock/data/h12.txt", h12));
+      plat.packageFiles["h12.txt"] = h12;
+    } else if (id == "sudoku") {
+      std::string easy;
+      ASSERT_TRUE(readHostFile(base + "/sudoku/data/easy.txt", easy));
+      plat.packageFiles["easy.txt"] = easy;
+    } else if (id == "chess") {
+      std::string mate1;
+      ASSERT_TRUE(readHostFile(base + "/chess/data/mate1.txt", mate1));
+      plat.packageFiles["mate1.txt"] = mate1;
+    } else if (id == "tasks") {
+      std::string rem;
+      ASSERT_TRUE(readHostFile(base + "/tasks/lib/remote.lua", rem));
+      plat.scripts["lib/remote.lua"] = rem;
+    } else if (id == "xkcd") {
+      plat.httpResponsesBySubstr["xkcd.com/info.0.json"] =
+          R"({"num":3000,"title":"Test Comic","alt":"A funny alt text","img":"https://imgs.xkcd.com/comics/test.png","year":"2026","month":"12","day":"29"})";
+    }
+
+    XtHostLimits lim;
+    lim.memoryLimitBytes = 256 * 1024;
+    XtAppHost host(plat, m, lim);
+    ASSERT_TRUE(host.start()) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_GE(plat.totalDrawCommands(), 5) << "App drew too little";
+
+    // Exercise real keypress navigation (arrows + OK) without errors!
+    EXPECT_TRUE(sendKey(host, "right")) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_TRUE(sendKey(host, "down")) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_TRUE(sendKey(host, "left")) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_TRUE(sendKey(host, "up")) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_TRUE(sendKey(host, "ok")) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+
+    // Check no draw/runtime error banner was printed by the Lua app
+    for (const auto& t : plat.drawnTexts) {
+      EXPECT_EQ(t.find("draw ERR"), std::string::npos) << "Draw error in " << id << ": " << t;
+      EXPECT_EQ(t.find("ERR "), std::string::npos) << "Runtime error in " << id << ": " << t;
+      EXPECT_EQ(t.find("draw error"), std::string::npos) << "Draw error in " << id << ": " << t;
+    }
+
+    // Exercise Back (might close a sub-zone/modal or request exit)
+    sendKey(host, "back", "up");
+    ASSERT_TRUE(host.draw()) << host.lastError();
+
+    // Verify lockscreen script too if enabled
+    host.stop();
+    if (m.lockscreenEnabled) {
+      std::string lockRaw;
+      ASSERT_TRUE(readHostFile(base + "/" + id + "/" + m.lockscreenEntry, lockRaw));
+      plat.scripts[m.lockscreenEntry] = lockRaw;
+      plat.resetDrawCounters();
+      XtAppHost lockHost(plat, m, lim);
+      lockHost.setLockscreenContext("sleep", false);
+      ASSERT_TRUE(lockHost.start(m.lockscreenEntry)) << lockHost.lastError();
+      ASSERT_TRUE(lockHost.draw()) << lockHost.lastError();
+      EXPECT_GT(plat.totalDrawCommands(), 1);
+      lockHost.stop();
+    }
+  }
+}
+
 }  // namespace
 }  // namespace xtapp

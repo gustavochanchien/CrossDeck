@@ -139,14 +139,17 @@ void AppDrawerActivity::reloadAllDataLocked() {
     e.pinId = d->id;
     e.itemId = m->id;
     e.title = m->displayName;
-    const bool isLicoriceTouch = (m->author != "CrossDeck");
+    const bool isX3Port = (m->author == "CrossDeck X3 PORT");
+    const bool isLicoriceTouch = (m->author != "CrossDeck" && !isX3Port);
     const std::string baseDesc =
         !m->description.empty() ? m->description : (!m->author.empty() ? m->author : "Lua XTApp");
-    e.subtitle = isLicoriceTouch ? ("[Licorice · Touch] " + baseDesc) : baseDesc;
+    e.subtitle = isX3Port ? ("[X3 PORT] " + baseDesc) : (isLicoriceTouch ? ("[Licorice · Touch] " + baseDesc) : baseDesc);
     e.lockscreenCapable = m->lockscreenEnabled;
     e.lockscreenIntervalSec = m->lockscreenIntervalSec;
     e.isActiveLockscreen = (!activeLockscreenId.empty() && activeLockscreenId == m->id);
-    e.badge = e.isActiveLockscreen ? "Lockscreen" : (isLicoriceTouch ? "Licorice" : (e.lockscreenCapable ? "Widget" : "App"));
+    e.badge = e.isActiveLockscreen
+                  ? "Lockscreen"
+                  : (isX3Port ? "X3 PORT" : (isLicoriceTouch ? "Licorice" : (e.lockscreenCapable ? "Widget" : "App")));
     e.iconDir = m->rootDir;
     loadOrRenderAppIcon(e.iconDir, e.title, e.icon);
     installedEntries.push_back(std::move(e));
@@ -338,6 +341,8 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
       std::string tag;
       if (pkg.kind == StorePackageKind::LicoriceXtApp) {
         tag = pkg.isLockscreen ? "[Licorice · Touch · Lock] " : "[Licorice · Touch] ";
+      } else if (pkg.kind == StorePackageKind::CrossDeckXtApp && pkg.isX3Port) {
+        tag = pkg.isLockscreen ? "[X3 PORT · Lock] " : "[X3 PORT] ";
       } else if (pkg.kind == StorePackageKind::CrossDeckXtApp) {
         tag = pkg.isLockscreen ? "[CrossDeck · Lock] " : "[CrossDeck] ";
       } else {
@@ -348,6 +353,8 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
         rowValues.emplace_back("Installed");
       } else if (pkg.kind == StorePackageKind::CrossPointPlugin) {
         rowValues.emplace_back("Plugin");
+      } else if (pkg.isX3Port) {
+        rowValues.emplace_back("X3 PORT");
       } else if (pkg.kind == StorePackageKind::CrossDeckXtApp) {
         rowValues.emplace_back("CrossDeck");
       } else if (pkg.usesTouch) {

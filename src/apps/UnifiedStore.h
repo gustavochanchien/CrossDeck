@@ -43,6 +43,7 @@ struct StorePackage {
   bool isLockscreen = false;
   bool isFeatured = false;
   bool usesTouch = false;
+  bool isX3Port = false;
   bool appendLitClockHours = false;
   bool filesDeferredInHubCache = false;
 };

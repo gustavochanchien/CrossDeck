@@ -22,16 +22,17 @@ constexpr size_t MAX_DESC_LEN = 160;
 constexpr size_t MAX_VERSION_LEN = 24;
 constexpr size_t MAX_SINGLE_ENTRY_BYTES = 8192;
 
-constexpr const char* kBasicGameFiles[] = {"manifest.json", "index.lua"};
+constexpr const char* kBasicGameFiles[] = {"manifest.json", "favicon.ico", "index.lua"};
 constexpr const char* kMagic8BallFiles[] = {"manifest.json", "favicon.ico", "index.lua"};
-constexpr const char* kSudokuFiles[] = {"manifest.json",   "index.lua",     "data/easy.txt",
+constexpr const char* kSudokuFiles[] = {"manifest.json", "favicon.ico", "index.lua",     "data/easy.txt",
                                         "data/medium.txt", "data/hard.txt", "data/diabolical.txt"};
-constexpr const char* kChessFiles[] = {"manifest.json", "index.lua",       "data/mate1.txt", "data/mate2.txt",
-                                       "data/easy.txt", "data/medium.txt", "data/hard.txt",  "data/expert.txt"};
-constexpr const char* kLockscreenFiles[] = {"manifest.json", "index.lua", "lockscreen.lua"};
+constexpr const char* kChessFiles[] = {"manifest.json", "favicon.ico", "index.lua",       "data/mate1.txt",
+                                       "data/mate2.txt", "data/easy.txt", "data/medium.txt", "data/hard.txt",
+                                       "data/expert.txt"};
+constexpr const char* kLockscreenFiles[] = {"manifest.json", "favicon.ico", "index.lua", "lockscreen.lua"};
 constexpr const char* kLockStudioFiles[] = {"manifest.json", "favicon.ico", "index.lua",       "lockscreen.lua", "lib/cfg.lua",
                                             "lib/weather.lua", "lib/w_reading.lua", "lib/w_sys.lua", "lib/widgets.lua"};
-constexpr const char* kTasksFiles[] = {"manifest.json", "index.lua", "lockscreen.lua", "lib/remote.lua"};
+constexpr const char* kTasksFiles[] = {"manifest.json", "favicon.ico", "index.lua", "lockscreen.lua", "lib/remote.lua"};
 
 // Curated CrossPoint Plugin file lists (used when Plugin Hub hasn't been synced yet).
 constexpr const char* kFiresideFiles[] = {"manifest.json", "device.json", "README.md", "DETAILS.md"};
@@ -56,6 +57,7 @@ struct CuratedXtAppSpec {
   uint8_t fileCount;
   bool isLockscreen;
   bool isFeatured;
+  bool isX3Port;
   bool appendLitClockHours;
 };
 
@@ -77,37 +79,36 @@ constexpr uint8_t arrLen(const char* const (&)[N]) {
 constexpr CuratedXtAppSpec kCuratedCrossDeck[] = {
     {"lockstudio", "Lockscreen Studio",
      "Custom lockscreen builder: Weather, Reading Stats, Charge Graph, Wi-Fi, QR, HD Moon, Photo & Notes",
-     kLockStudioFiles, arrLen(kLockStudioFiles), true, true, false},
+     kLockStudioFiles, arrLen(kLockStudioFiles), true, true, false, false},
     {"magic8ball", "Magic 8-Ball", "Shake or tap to ask fate (CrossDeck)", kMagic8BallFiles, arrLen(kMagic8BallFiles),
+     false, true, false, false},
+    {"wordclock", "Word Clock", "Typographic word clock & live lockscreen", kLockscreenFiles, arrLen(kLockscreenFiles),
+     true, true, true, false},
+    {"litclock", "Literary Clock", "Book quotes for every minute & live lockscreen", kLockscreenFiles,
+     arrLen(kLockscreenFiles), true, true, true, true},
+    {"weather", "Weather", "Open-Meteo forecast & live lockscreen", kLockscreenFiles, arrLen(kLockscreenFiles), true,
+     true, true, false},
+    {"notes", "Notes", "Quick notes, QR codes & lockscreen sticky", kLockscreenFiles, arrLen(kLockscreenFiles), true,
+     true, true, false},
+    {"tasks", "Tasks", "Checklist, repeating items & lockscreen tasks", kTasksFiles, arrLen(kTasksFiles), true, true,
+     true, false},
+    {"xkcd", "xkcd", "Daily xkcd comic viewer & sleep screen", kLockscreenFiles, arrLen(kLockscreenFiles), true, true,
+     true, false},
+    {"sudoku", "Sudoku", "9x9 Sudoku with 4 difficulty packs", kSudokuFiles, arrLen(kSudokuFiles), false, true, true,
+     false},
+    {"chess", "Chess Puzzles", "2400 Lichess tactics & mate puzzles", kChessFiles, arrLen(kChessFiles), false, true,
+     true, false},
+    {"game2048", "2048", "Classic 4x4 sliding tile puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false, true, true,
+     false},
+    {"minesweeper", "Minesweeper", "Logic-solvable minefield puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false,
+     false, true, false},
+    {"lightsout", "Lights Out", "5x5 toggle grid puzzle with solver hint", kBasicGameFiles, arrLen(kBasicGameFiles),
+     false, false, true, false},
+    {"slidepuzzle", "Slide Puzzle", "3x3 to 7x7 sliding-tile puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false,
      false, true, false},
 };
 
-// Lockscreen widgets are listed first so users immediately see live Licorice widgets.
-constexpr CuratedXtAppSpec kCuratedLicorice[] = {
-    {"wordclock", "Word Clock", "Typographic word clock & live lockscreen", kLockscreenFiles, arrLen(kLockscreenFiles),
-     true, true, false},
-    {"litclock", "Literary Clock", "Book quotes for every minute (lockscreen)", kLockscreenFiles,
-     arrLen(kLockscreenFiles), true, true, true},
-    {"weather", "Weather", "Open-Meteo forecast & live lockscreen", kLockscreenFiles, arrLen(kLockscreenFiles), true,
-     true, false},
-    {"notes", "Notes", "Quick notes & lockscreen sticky", kLockscreenFiles, arrLen(kLockscreenFiles), true, true,
-     false},
-    {"tasks", "Tasks", "Checklist & lockscreen tasks", kTasksFiles, arrLen(kTasksFiles), true, true, false},
-    {"xkcd", "XKCD", "Daily XKCD comic viewer & lockscreen", kLockscreenFiles, arrLen(kLockscreenFiles), true, true,
-     false},
-    {"sudoku", "Sudoku", "4 difficulty packs included", kSudokuFiles, arrLen(kSudokuFiles), false, true, false},
-    {"chess", "Chess", "Mate puzzles & chess engine", kChessFiles, arrLen(kChessFiles), false, true, false},
-    {"game2048", "2048", "Classic 4x4 sliding tile puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false, true,
-     false},
-    {"minesweeper", "Minesweeper", "Minefield logic puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false, false,
-     false},
-    {"lightsout", "Lights Out", "5x5 toggle grid puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false, false,
-     false},
-    {"slidepuzzle", "Slide Puzzle", "15-tile sliding puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false, false,
-     false},
-};
-
-static_assert(sizeof(kCuratedLicorice) / sizeof(kCuratedLicorice[0]) == 12, "Expected 12 curated Licorice XTApps");
+static_assert(sizeof(kCuratedCrossDeck) / sizeof(kCuratedCrossDeck[0]) == 14, "Expected 14 curated CrossDeck XTApps");
 
 constexpr CuratedPluginSpec kSuggestedPlugins[] = {
     {"fireside-folio", "Fireside Folio", "Free public-domain books, comics & magazines", "1.0.0",
@@ -686,6 +687,7 @@ std::vector<StorePackage> curatedCrossDeckPackages() {
     pkg.isLockscreen = spec.isLockscreen;
     pkg.isFeatured = spec.isFeatured;
     pkg.usesTouch = false;
+    pkg.isX3Port = spec.isX3Port;
     pkg.appendLitClockHours = spec.appendLitClockHours;
     out.push_back(std::move(pkg));
   }
@@ -693,26 +695,8 @@ std::vector<StorePackage> curatedCrossDeckPackages() {
 }
 
 std::vector<StorePackage> curatedLicoricePackages() {
-  std::vector<StorePackage> out;
-  out.reserve(sizeof(kCuratedLicorice) / sizeof(kCuratedLicorice[0]));
-  for (const auto& spec : kCuratedLicorice) {
-    StorePackage pkg;
-    pkg.kind = StorePackageKind::LicoriceXtApp;
-    pkg.id = spec.id;
-    pkg.title = spec.title;
-    pkg.description = spec.description;
-    pkg.baseUrl = std::string(LICORICE_BASE_URL) + spec.id + "/";
-    pkg.files.reserve(spec.fileCount);
-    for (uint8_t i = 0; i < spec.fileCount; ++i) {
-      pkg.files.emplace_back(spec.files[i]);
-    }
-    pkg.isLockscreen = spec.isLockscreen;
-    pkg.isFeatured = spec.isFeatured;
-    pkg.usesTouch = true;
-    pkg.appendLitClockHours = spec.appendLitClockHours;
-    out.push_back(std::move(pkg));
-  }
-  return out;
+  // All 12 original carryover Licorice apps have been promoted to native keypress+touch ports in kCuratedCrossDeck.
+  return {};
 }
 
 std::vector<StorePackage> curatedSuggestedPlugins() {
@@ -930,6 +914,7 @@ bool matchesStoreQuery(const StorePackage& pkg, const std::string& query) {
   }
   if (pkg.kind == StorePackageKind::LicoriceXtApp && containsIgnoreCase("licorice", needleLower)) return true;
   if (pkg.usesTouch && containsIgnoreCase("touch", needleLower)) return true;
+  if (pkg.isX3Port && containsIgnoreCase("x3 port", needleLower)) return true;
   if (pkg.kind == StorePackageKind::CrossDeckXtApp && containsIgnoreCase("crossdeck", needleLower)) return true;
   if (pkg.kind == StorePackageKind::CrossPointPlugin && containsIgnoreCase("plugin", needleLower)) return true;
   return false;

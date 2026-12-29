@@ -61,19 +61,26 @@ TEST(AppStoreTest, ConfigPersistenceRoundTrip) {
   EXPECT_FALSE(loaded.compactDrawer);
 }
 
-TEST(UnifiedStoreTest, CuratedLicoriceCatalogAndLitClockHours) {
-  const auto pkgs = apps::curatedLicoricePackages();
-  ASSERT_EQ(pkgs.size(), 12u);
+TEST(UnifiedStoreTest, CuratedCrossDeckCatalogAndLitClockHours) {
+  const auto pkgs = apps::curatedCrossDeckPackages();
+  ASSERT_EQ(pkgs.size(), 14u);
 
   const auto it = std::find_if(pkgs.begin(), pkgs.end(), [](const apps::StorePackage& p) { return p.id == "litclock"; });
   ASSERT_NE(it, pkgs.end());
+  EXPECT_EQ(it->kind, apps::StorePackageKind::CrossDeckXtApp);
+  EXPECT_FALSE(it->usesTouch);
+  EXPECT_TRUE(it->isX3Port);
   EXPECT_TRUE(it->isLockscreen);
   EXPECT_TRUE(it->appendLitClockHours);
 
   const auto files = apps::resolvePackageFiles(*it);
-  EXPECT_EQ(files.size(), 27u);  // manifest.json, index.lua, lockscreen.lua + data/h00..h23.txt
+  EXPECT_EQ(files.size(), 28u);  // manifest.json, favicon.ico, index.lua, lockscreen.lua + data/h00..h23.txt
+  EXPECT_NE(std::find(files.begin(), files.end(), "favicon.ico"), files.end());
   EXPECT_NE(std::find(files.begin(), files.end(), "data/h00.txt"), files.end());
   EXPECT_NE(std::find(files.begin(), files.end(), "data/h23.txt"), files.end());
+
+  // All 12 original carryover apps were promoted to CrossDeck keypress ports.
+  EXPECT_TRUE(apps::curatedLicoricePackages().empty());
 }
 
 TEST(UnifiedStoreTest, SafetyValidatorsRejectTraversalAndInsecureUrls) {
@@ -202,7 +209,7 @@ TEST(UnifiedStoreTest, ParsePluginHubCatalogFilteringAndCompatibility) {
 
 TEST(UnifiedStoreTest, SearchAndFilterAcrossUnifiedPackages) {
   auto all = apps::curatedCrossDeckPackages();
-  ASSERT_GE(all.size(), 2u);
+  ASSERT_EQ(all.size(), 14u);
   EXPECT_EQ(all[0].id, "lockstudio");
   EXPECT_TRUE(all[0].isFeatured);
   EXPECT_TRUE(all[0].isLockscreen);
@@ -226,12 +233,22 @@ TEST(UnifiedStoreTest, SearchAndFilterAcrossUnifiedPackages) {
   hubPkg.files = {"manifest.json", "device.json"};
   all.push_back(hubPkg);
 
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::All, "").size(), 15u);
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::CrossDeckApps, "").size(), 2u);
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::LicoriceApps, "").size(), 12u);
+  apps::StorePackage touchPkg;
+  touchPkg.kind = apps::StorePackageKind::LicoriceXtApp;
+  touchPkg.id = "sample_touch";
+  touchPkg.title = "Sample Touch";
+  touchPkg.description = "Third-party touch app";
+  touchPkg.baseUrl = "https://example.com/touch/";
+  touchPkg.files = {"manifest.json", "index.lua"};
+  touchPkg.usesTouch = true;
+  all.push_back(touchPkg);
+
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::All, "").size(), 16u);
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::CrossDeckApps, "").size(), 14u);
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::LicoriceApps, "").size(), 1u);
   EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::CrossPointPlugins, "").size(), 1u);
   EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Lockscreens, "").size(), 7u);
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Featured, "").size(), 11u);  // lockstudio + magic8ball + 9 featured licorice
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Featured, "").size(), 11u);  // lockstudio + magic8ball + 9 featured ports
 
   // Case-insensitive search matches title, id, and description.
   const auto byTitle = apps::filterStorePackages(all, apps::StoreFilter::All, "WALLA");
@@ -246,10 +263,14 @@ TEST(UnifiedStoreTest, SearchAndFilterAcrossUnifiedPackages) {
   ASSERT_EQ(byDesc.size(), 1u);
   EXPECT_EQ(all[byDesc[0]].id, "xkcd");
 
-  // Licorice apps are tagged as touch-oriented and searchable by "touch" / "licorice".
-  const auto byTouch = apps::filterStorePackages(all, apps::StoreFilter::All, "touch");
-  EXPECT_EQ(byTouch.size(), 12u);
+  // Licorice apps remain tagged as touch-oriented and searchable by "licorice".
+  const auto byLicorice = apps::filterStorePackages(all, apps::StoreFilter::All, "licorice");
+  EXPECT_EQ(byLicorice.size(), 1u);
   EXPECT_STREQ(apps::storeFilterLabel(apps::StoreFilter::LicoriceApps), "Licorice (Touch)");
+
+  // X3 PORT apps are searchable by "x3 port".
+  const auto byX3Port = apps::filterStorePackages(all, apps::StoreFilter::All, "x3 port");
+  EXPECT_EQ(byX3Port.size(), 12u);
 
   // Filter cycle wraps cleanly.
   auto f = apps::StoreFilter::Featured;
@@ -425,4 +446,32 @@ TEST(AppIconTest, DecodesValidIcoAndRejectsGarbage) {
 
   const uint8_t bad[8] = {0, 0, 2, 0, 1, 0, 0, 0};
   EXPECT_FALSE(apps::decodeIcoToIcon(bad, sizeof(bad), decoded));
+}
+
+TEST(AppIconTest, AllCuratedCrossDeckPackagesHaveValidFilesAndIcons) {
+  const char* dirEnv = std::getenv("XTAPP_CROSSDECK_APPS_DIR");
+  if (!dirEnv || !dirEnv[0]) GTEST_SKIP() << "Set XTAPP_CROSSDECK_APPS_DIR to verify catalog files & favicons";
+
+  const std::string base(dirEnv);
+  const auto pkgs = apps::curatedCrossDeckPackages();
+  ASSERT_EQ(pkgs.size(), 14u);
+
+  for (const auto& pkg : pkgs) {
+    SCOPED_TRACE("Package: " + pkg.id);
+    const auto files = apps::resolvePackageFiles(pkg);
+    ASSERT_FALSE(files.empty());
+    bool checkedIco = false;
+    for (const auto& rel : files) {
+      const std::string full = base + "/" + pkg.id + "/" + rel;
+      std::ifstream ifs(full, std::ios::binary);
+      ASSERT_TRUE(ifs.good()) << "Missing file: " << full;
+      if (rel == "favicon.ico") {
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        apps::AppIconBitmap icon;
+        ASSERT_TRUE(apps::decodeIcoToIcon(bytes.data(), bytes.size(), icon)) << "Invalid ICO: " << full;
+        checkedIco = true;
+      }
+    }
+    EXPECT_TRUE(checkedIco) << "Missing favicon.ico in file list for " << pkg.id;
+  }
 }
