@@ -147,6 +147,8 @@ void AppDrawerActivity::reloadAllDataLocked() {
     e.lockscreenIntervalSec = m->lockscreenIntervalSec;
     e.isActiveLockscreen = (!activeLockscreenId.empty() && activeLockscreenId == m->id);
     e.badge = e.isActiveLockscreen ? "Lockscreen" : (isLicoriceTouch ? "Licorice" : (e.lockscreenCapable ? "Widget" : "App"));
+    e.iconDir = m->rootDir;
+    loadOrRenderAppIcon(e.iconDir, e.title, e.icon);
     installedEntries.push_back(std::move(e));
   }
 
@@ -174,6 +176,8 @@ void AppDrawerActivity::reloadAllDataLocked() {
         !ref.description.empty() ? ref.description : (e.isWebOnlyPlugin ? tr(STR_PLUGIN_WEB_ONLY) : "CrossPoint Plugin");
     e.badge = e.isWebOnlyPlugin ? "Web" : "Plugin";
     e.pluginDir = ref.dir;
+    e.iconDir = ref.dir;
+    loadOrRenderAppIcon(e.iconDir, e.title, e.icon);
     installedEntries.push_back(std::move(e));
   }
 
@@ -191,6 +195,7 @@ void AppDrawerActivity::reloadAllDataLocked() {
     e.title = d->name;
     e.subtitle = d->subtitle;
     e.badge = "Tool";
+    renderMonogramIcon(e.title, e.icon);
     installedEntries.push_back(std::move(e));
   }
 
@@ -261,6 +266,8 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
   rowLabels.clear();
   rowSubtitles.clear();
   rowValues.clear();
+  rowIcons.clear();
+  rowHasIcon.clear();
   rowItems.clear();
 
   const auto& reg = AppRegistry::instance();
@@ -270,6 +277,8 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
     rowLabels.reserve(n);
     rowSubtitles.reserve(n);
     rowValues.reserve(n);
+    rowIcons.reserve(n);
+    rowHasIcon.reserve(n);
     rowItems.reserve(n);
 
     for (size_t i = 0; i < n; ++i) {
@@ -277,6 +286,8 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
       rowLabels.push_back(reg.isPinned(e.pinId) ? ("* " + e.title) : e.title);
       rowSubtitles.push_back(e.subtitle);
       rowValues.push_back(e.badge);
+      rowIcons.push_back(e.icon);
+      rowHasIcon.push_back(true);
     }
   } else {
     const size_t pkgCount = filteredStoreIndices.size();
@@ -284,6 +295,8 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
     rowLabels.reserve(total);
     rowSubtitles.reserve(total);
     rowValues.reserve(total);
+    rowIcons.reserve(total);
+    rowHasIcon.reserve(total);
     rowItems.reserve(total);
 
     // Row 0: Search
@@ -296,6 +309,8 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
       rowSubtitles.emplace_back("Hold Select to clear");
       rowValues.emplace_back("Clear");
     }
+    rowIcons.emplace_back();
+    rowHasIcon.push_back(false);
 
     // Row 1: Filter
     rowLabels.push_back(std::string("Filter: ") + storeFilterLabel(storeFilter));
@@ -303,12 +318,16 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
     char countBuf[24];
     std::snprintf(countBuf, sizeof(countBuf), "%u shown", static_cast<unsigned>(pkgCount));
     rowValues.emplace_back(countBuf);
+    rowIcons.emplace_back();
+    rowHasIcon.push_back(false);
 
     // Row 2 (when uncached): Sync full CrossPoint Plugin Hub
     if (!hasPluginHubCache) {
       rowLabels.emplace_back("Sync Full Plugin Hub");
       rowSubtitles.emplace_back("Fetch all 60+ CrossPoint plugins over Wi-Fi");
       rowValues.emplace_back("Wi-Fi");
+      rowIcons.emplace_back();
+      rowHasIcon.push_back(false);
     }
 
     // Matching packages from CrossDeck, Licorice XTApps, and CrossPoint Plugins
@@ -336,6 +355,25 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
       } else {
         rowValues.emplace_back("Licorice");
       }
+
+      AppIconBitmap icon;
+      bool copiedInstalled = false;
+      if (installed) {
+        const InstalledKind wantedKind =
+            (pkg.kind == StorePackageKind::CrossPointPlugin) ? InstalledKind::CrossPointPlugin : InstalledKind::XtApp;
+        for (const auto& inst : installedEntries) {
+          if (inst.kind == wantedKind && inst.itemId == pkg.id) {
+            icon = inst.icon;
+            copiedInstalled = true;
+            break;
+          }
+        }
+      }
+      if (!copiedInstalled) {
+        renderMonogramIcon(pkg.title, icon);
+      }
+      rowIcons.push_back(icon);
+      rowHasIcon.push_back(true);
     }
 
     // Bottom row (when cached): compact Refresh Plugin Hub row
@@ -346,6 +384,8 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
       rowLabels.emplace_back(refreshBuf);
       rowSubtitles.emplace_back("Check GitHub for new CrossPoint plugins");
       rowValues.emplace_back("Wi-Fi");
+      rowIcons.emplace_back();
+      rowHasIcon.push_back(false);
     }
   }
 
@@ -354,6 +394,10 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
     item.label = rowLabels[i].c_str();
     item.subtitle = rowSubtitles[i].empty() ? nullptr : rowSubtitles[i].c_str();
     item.value = rowValues[i].empty() ? nullptr : rowValues[i].c_str();
+    if (i < rowHasIcon.size() && rowHasIcon[i] && i < rowIcons.size()) {
+      item.icon = fui::BitmapRef{rowIcons[i].bits, AppIconBitmap::kSize, AppIconBitmap::kSize,
+                                 fui::BitmapFormat::BW1, /*progmem=*/false};
+    }
     item.actionValue = static_cast<int16_t>(i);
     rowItems.push_back(item);
   }
@@ -403,6 +447,10 @@ void AppDrawerActivity::releaseDataForChild() {
   rowSubtitles.shrink_to_fit();
   rowValues.clear();
   rowValues.shrink_to_fit();
+  rowIcons.clear();
+  rowIcons.shrink_to_fit();
+  rowHasIcon.clear();
+  rowHasIcon.shrink_to_fit();
   rowItems.clear();
   rowItems.shrink_to_fit();
   rowsDirty = true;
@@ -872,6 +920,7 @@ void AppDrawerActivity::buildScreen(UiScreen& screen) {
   props.count = static_cast<uint16_t>(rowItems.size());
   props.action = ACTION_ROW;
   props.inputMask = static_cast<uint16_t>(fui::InputTouch | fui::InputLongPress);
+  props.iconSize = AppIconBitmap::kSize;
   props.valueInset = 8;
   props.partialTrailingRow = false;
   props.subtitleText = screen.theme().smallText;

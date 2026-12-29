@@ -4,6 +4,7 @@
 
 #include <algorithm>
 
+#include "apps/AppIcon.h"
 #include "apps/AppStore.h"
 #include "apps/UnifiedStore.h"
 #include "util/MidnightSleepSchedule.h"
@@ -349,4 +350,79 @@ TEST(MidnightSleepScheduleTest, LicoriceAlignedIntervalWake) {
   // 3600s (1 hr) interval -> 13:00:00 + 2s pad = 52m40s + 2s = 3162s
   const uint32_t t3600 = MidnightSleepSchedule::nextAlignedIntervalTargetUtc(nowUtc, 48, 3600);
   EXPECT_EQ(t3600 - nowUtc, 3162u);
+}
+
+TEST(AppIconTest, MonogramDrawsCircleAndDistinctLetters) {
+  apps::AppIconBitmap iconA;
+  apps::AppIconBitmap iconM;
+  apps::AppIconBitmap iconFallback;
+  apps::renderMonogramIcon("Alpha", iconA);
+  apps::renderMonogramIcon("Magic 8-Ball", iconM);
+  apps::renderMonogramIcon("!!!", iconFallback);
+
+  // Outer circle ring has ink at top/bottom/left/right midpoints, corners remain clear.
+  EXPECT_FALSE(iconA.getPixel(0, 0));
+  EXPECT_FALSE(iconA.getPixel(31, 31));
+  EXPECT_TRUE(iconA.getPixel(16, 1));
+  EXPECT_TRUE(iconA.getPixel(1, 16));
+  EXPECT_TRUE(iconA.getPixel(30, 16));
+  EXPECT_TRUE(iconA.getPixel(16, 30));
+
+  // Distinct first letters produce distinct bitmaps.
+  EXPECT_NE(std::memcmp(iconA.bits, iconM.bits, sizeof(iconA.bits)), 0);
+  EXPECT_NE(std::memcmp(iconA.bits, iconFallback.bits, sizeof(iconA.bits)), 0);
+}
+
+TEST(AppIconTest, DecodesValidIcoAndRejectsGarbage) {
+  std::vector<uint8_t> ico;
+  auto push16 = [&](uint16_t v) {
+    ico.push_back(static_cast<uint8_t>(v & 0xFF));
+    ico.push_back(static_cast<uint8_t>(v >> 8));
+  };
+  auto push32 = [&](uint32_t v) {
+    for (int i = 0; i < 4; ++i) ico.push_back(static_cast<uint8_t>((v >> (i * 8)) & 0xFF));
+  };
+  const uint32_t xorSize = 16u * 16u * 4u;
+  const uint32_t andSize = 16u * 4u;
+  const uint32_t dibSize = 40u + xorSize + andSize;
+  push16(0);
+  push16(1);
+  push16(1);
+  ico.push_back(16);
+  ico.push_back(16);
+  ico.push_back(0);
+  ico.push_back(0);
+  push16(1);
+  push16(32);
+  push32(dibSize);
+  push32(22);
+  push32(40);
+  push32(16);
+  push32(32);
+  push16(1);
+  push16(32);
+  push32(0);
+  push32(xorSize);
+  push32(0);
+  push32(0);
+  push32(0);
+  push32(0);
+  for (int y = 0; y < 16; ++y) {
+    for (int x = 0; x < 16; ++x) {
+      const bool inside = (x >= 4 && x < 12 && y >= 4 && y < 12);
+      ico.push_back(inside ? 0 : 255);
+      ico.push_back(inside ? 0 : 255);
+      ico.push_back(inside ? 0 : 255);
+      ico.push_back(inside ? 255 : 0);
+    }
+  }
+  ico.insert(ico.end(), andSize, 0);
+
+  apps::AppIconBitmap decoded;
+  ASSERT_TRUE(apps::decodeIcoToIcon(ico.data(), ico.size(), decoded));
+  EXPECT_TRUE(decoded.getPixel(16, 16));
+  EXPECT_FALSE(decoded.getPixel(0, 0));
+
+  const uint8_t bad[8] = {0, 0, 2, 0, 1, 0, 0, 0};
+  EXPECT_FALSE(apps::decodeIcoToIcon(bad, sizeof(bad), decoded));
 }

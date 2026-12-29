@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "AppIcon.h"
 #include "UnifiedStore.h"
 #include "activities/UiTabListActivity.h"
 #include "components/OptionPopup.h"
@@ -57,6 +58,8 @@ class AppDrawerActivity final : public UiTabListActivity {
     std::string subtitle;
     std::string badge;
     std::string pluginDir;
+    std::string iconDir;
+    AppIconBitmap icon;
     bool lockscreenCapable = false;
     bool isActiveLockscreen = false;
     uint32_t lockscreenIntervalSec = 60;
@@ -85,6 +88,8 @@ class AppDrawerActivity final : public UiTabListActivity {
   std::vector<std::string> rowLabels;
   std::vector<std::string> rowSubtitles;
   std::vector<std::string> rowValues;
+  std::vector<AppIconBitmap> rowIcons;
+  std::vector<bool> rowHasIcon;
   std::vector<freeink::ui::ListItem> rowItems;
   bool rowsDirty = true;
 

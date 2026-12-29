@@ -23,12 +23,13 @@ constexpr size_t MAX_VERSION_LEN = 24;
 constexpr size_t MAX_SINGLE_ENTRY_BYTES = 8192;
 
 constexpr const char* kBasicGameFiles[] = {"manifest.json", "index.lua"};
+constexpr const char* kMagic8BallFiles[] = {"manifest.json", "favicon.ico", "index.lua"};
 constexpr const char* kSudokuFiles[] = {"manifest.json",   "index.lua",     "data/easy.txt",
                                         "data/medium.txt", "data/hard.txt", "data/diabolical.txt"};
 constexpr const char* kChessFiles[] = {"manifest.json", "index.lua",       "data/mate1.txt", "data/mate2.txt",
                                        "data/easy.txt", "data/medium.txt", "data/hard.txt",  "data/expert.txt"};
 constexpr const char* kLockscreenFiles[] = {"manifest.json", "index.lua", "lockscreen.lua"};
-constexpr const char* kLockStudioFiles[] = {"manifest.json", "index.lua",       "lockscreen.lua", "lib/cfg.lua",
+constexpr const char* kLockStudioFiles[] = {"manifest.json", "favicon.ico", "index.lua",       "lockscreen.lua", "lib/cfg.lua",
                                             "lib/weather.lua", "lib/w_reading.lua", "lib/w_sys.lua", "lib/widgets.lua"};
 constexpr const char* kTasksFiles[] = {"manifest.json", "index.lua", "lockscreen.lua", "lib/remote.lua"};
 
@@ -77,7 +78,7 @@ constexpr CuratedXtAppSpec kCuratedCrossDeck[] = {
     {"lockstudio", "Lockscreen Studio",
      "Custom lockscreen builder: Weather, Reading Stats, Charge Graph, Wi-Fi, QR, HD Moon, Photo & Notes",
      kLockStudioFiles, arrLen(kLockStudioFiles), true, true, false},
-    {"magic8ball", "Magic 8-Ball", "Shake or tap to ask fate (CrossDeck)", kBasicGameFiles, arrLen(kBasicGameFiles),
+    {"magic8ball", "Magic 8-Ball", "Shake or tap to ask fate (CrossDeck)", kMagic8BallFiles, arrLen(kMagic8BallFiles),
      false, true, false},
 };
 
