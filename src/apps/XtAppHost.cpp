@@ -656,6 +656,10 @@ void pushReaderBookTable(lua_State* L, const XtReaderBook& b) {
   lua_setfield(L, -2, "percent");
   lua_pushinteger(L, static_cast<lua_Integer>(b.readSec));
   lua_setfield(L, -2, "read_sec");
+  lua_pushinteger(L, static_cast<lua_Integer>(b.avgWpm));
+  lua_setfield(L, -2, "avg_wpm");
+  lua_pushinteger(L, static_cast<lua_Integer>(b.secondsLeft));
+  lua_setfield(L, -2, "seconds_left");
 }
 
 std::string truncateTextForWidth(const XtAppPlatform& plat, const std::string& text, XtFontSlot font, bool bold,
@@ -1149,6 +1153,8 @@ void XtAppHost::registerMetatables() {
       {"measure", &XtAppHost::l_canvas_measure},
       {"measure_text", &XtAppHost::l_canvas_measure},
       {"image", &XtAppHost::l_canvas_image},
+      {"image_file", &XtAppHost::l_canvas_image_file},
+      {"moon", &XtAppHost::l_canvas_moon},
       {"fill_pattern", &XtAppHost::l_canvas_pattern_rect},
       {"pattern_rect", &XtAppHost::l_canvas_pattern_rect},
       {nullptr, nullptr},
@@ -1404,6 +1410,8 @@ void XtAppHost::buildContextTable() {
   if (manifest_.permNet) {
     lua_newtable(L_);
     setMethod(L_, -1, "keep_wifi", &XtAppHost::l_net_keep_wifi);
+    setMethod(L_, -1, "status", &XtAppHost::l_net_status);
+    setMethod(L_, -1, "connect", &XtAppHost::l_net_connect);
     setMethod(L_, -1, "request", &XtAppHost::l_net_request);
     lua_setfield(L_, ctxIdx, "net");
   }
@@ -1466,6 +1474,8 @@ void XtAppHost::buildContextTable() {
   setMethod(L_, -1, "set_as_lockscreen_app", &XtAppHost::l_lockscreen_set_default);
   setMethod(L_, -1, "can_open", &XtAppHost::l_system_can_open);
   setMethod(L_, -1, "open", &XtAppHost::l_system_open);
+  setMethod(L_, -1, "list_photos", &XtAppHost::l_system_list_photos);
+  setMethod(L_, -1, "read_notes", &XtAppHost::l_system_read_notes);
   lua_setfield(L_, ctxIdx, "system");
 
   // Top-level ctx methods
@@ -1477,6 +1487,7 @@ void XtAppHost::buildContextTable() {
   setMethod(L_, ctxIdx, "defer_full_refresh", &XtAppHost::l_ctx_defer_full_refresh);
   setMethod(L_, ctxIdx, "quit", &XtAppHost::l_ctx_quit);
   setMethod(L_, ctxIdx, "gc", &XtAppHost::l_ctx_gc);
+  setMethod(L_, ctxIdx, "unload", &XtAppHost::l_ctx_unload);
   setMethod(L_, ctxIdx, "save_state", &XtAppHost::l_ctx_save_state);
   setMethod(L_, ctxIdx, "save", &XtAppHost::l_ctx_save_state);
   setMethod(L_, ctxIdx, "log", &XtAppHost::l_ctx_log);
@@ -1503,25 +1514,44 @@ int XtAppHost::l_require(lua_State* L) {
   }
   lua_pop(L, 1);
 
-  std::string rel(modName);
-  for (char& ch : rel) {
-    if (ch == '.') ch = '/';
+  int loadStatus = LUA_ERRFILE;
+  bool badPath = false;
+  bool missingFile = false;
+  {
+    std::string rel(modName);
+    for (char& ch : rel) {
+      if (ch == '.') ch = '/';
+    }
+    if (!isSafeRelativeName(rel, true)) {
+      badPath = true;
+    } else {
+      rel += ".lua";
+      auto stream = self->platform_.openAppScriptStream(rel);
+      if (!stream) {
+        missingFile = true;
+      } else {
+        const std::string chunkName = "@" + rel;
+        auto reader = [](lua_State*, void* ud, size_t* size) -> const char* {
+          auto* s = static_cast<XtScriptStream*>(ud);
+          size_t len = 0;
+          const char* p = s->read(len);
+          *size = len;
+          return p;
+        };
+        loadStatus = lua_load(L, reader, stream.get(), chunkName.c_str(), "bt");
+      }
+    }
   }
-  if (!isSafeRelativeName(rel, true)) {
+  if (badPath) {
     return luaL_error(L, "module '%s' not found (invalid path)", modName);
   }
-  rel += ".lua";
-
-  std::string src;
-  if (!self->platform_.loadAppScript(rel, src)) {
+  if (missingFile) {
     return luaL_error(L, "module '%s' not found", modName);
   }
-
-  const std::string chunkName = "@" + rel;
-  if (luaL_loadbufferx(L, src.data(), src.size(), chunkName.c_str(), "bt") != LUA_OK) {
+  if (loadStatus != LUA_OK) {
     return lua_error(L);
   }
-  src.clear();
+
   lua_pushstring(L, modName);
   lua_call(L, 1, 1);
   if (lua_isnil(L, -1)) {
@@ -1811,6 +1841,28 @@ int XtAppHost::l_canvas_image(lua_State* L) {
   return 1;
 }
 
+int XtAppHost::l_canvas_image_file(lua_State* L) {
+  auto* ud = static_cast<CanvasUd*>(luaL_checkudata(L, 1, kCanvasMt));
+  const char* path = luaL_checkstring(L, 2);
+  const int x = static_cast<int>(luaL_checknumber(L, 3));
+  const int y = static_cast<int>(luaL_checknumber(L, 4));
+  const int w = std::max(1, static_cast<int>(luaL_checknumber(L, 5)));
+  const int h = std::max(1, static_cast<int>(luaL_checknumber(L, 6)));
+  const bool ok = ud->host->platform_.drawImageFile(path ? path : "", x, y, w, h);
+  lua_pushboolean(L, ok ? 1 : 0);
+  return 1;
+}
+
+int XtAppHost::l_canvas_moon(lua_State* L) {
+  auto* ud = static_cast<CanvasUd*>(luaL_checkudata(L, 1, kCanvasMt));
+  const int cx = static_cast<int>(luaL_checknumber(L, 2));
+  const int cy = static_cast<int>(luaL_checknumber(L, 3));
+  const int r = std::clamp(static_cast<int>(luaL_checknumber(L, 4)), 6, 140);
+  const float phase = static_cast<float>(luaL_checknumber(L, 5));
+  ud->host->platform_.drawMoon(cx, cy, r, phase);
+  return 0;
+}
+
 int XtAppHost::l_canvas_pattern_rect(lua_State* L) {
   auto* ud = static_cast<CanvasUd*>(luaL_checkudata(L, 1, kCanvasMt));
   const int x = static_cast<int>(luaL_checknumber(L, 2));
@@ -2074,11 +2126,15 @@ int XtAppHost::l_sys_local_sec(lua_State* L) {
 }
 
 int XtAppHost::l_sys_status(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const XtWifiStatus ws = self->platform_.wifiStatus();
   lua_newtable(L);
   lua_pushboolean(L, 0);
   lua_setfield(L, -2, "bt_on");
-  lua_pushboolean(L, 0);
+  lua_pushboolean(L, ws.connected ? 1 : 0);
   lua_setfield(L, -2, "wifi_connected");
+  lua_pushlstring(L, ws.ssid.data(), ws.ssid.size());
+  lua_setfield(L, -2, "wifi_ssid");
   return 1;
 }
 
@@ -2089,6 +2145,39 @@ int XtAppHost::l_system_can_open(lua_State* L) {
 
 int XtAppHost::l_system_open(lua_State* L) {
   lua_pushboolean(L, 0);
+  return 1;
+}
+
+int XtAppHost::l_system_list_photos(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const auto photos = self->platform_.listPhotos();
+  lua_newtable(L);
+  lua_Integer idx = 1;
+  for (const auto& p : photos) {
+    lua_pushlstring(L, p.data(), p.size());
+    lua_rawseti(L, -2, idx++);
+  }
+  return 1;
+}
+
+int XtAppHost::l_system_read_notes(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  bool installed = false;
+  const auto notes = self->platform_.readExternalNotes(installed);
+  lua_newtable(L);
+  lua_pushboolean(L, installed ? 1 : 0);
+  lua_setfield(L, -2, "installed");
+  lua_newtable(L);
+  lua_Integer idx = 1;
+  for (const auto& n : notes) {
+    lua_newtable(L);
+    lua_pushlstring(L, n.title.data(), n.title.size());
+    lua_setfield(L, -2, "title");
+    lua_pushlstring(L, n.text.data(), n.text.size());
+    lua_setfield(L, -2, "text");
+    lua_rawseti(L, -2, idx++);
+  }
+  lua_setfield(L, -2, "items");
   return 1;
 }
 
@@ -2480,10 +2569,26 @@ int XtAppHost::l_reader_summary(lua_State* L) {
   lua_setfield(L, -2, "today_sec");
   lua_pushinteger(L, static_cast<lua_Integer>(s.weekSec));
   lua_setfield(L, -2, "week_sec");
+  lua_pushinteger(L, static_cast<lua_Integer>(s.monthSec));
+  lua_setfield(L, -2, "month_sec");
+  lua_pushinteger(L, static_cast<lua_Integer>(s.yearSec));
+  lua_setfield(L, -2, "year_sec");
   lua_pushinteger(L, static_cast<lua_Integer>(s.booksCount));
   lua_setfield(L, -2, "books");
   lua_pushinteger(L, static_cast<lua_Integer>(s.pagesRead));
   lua_setfield(L, -2, "pages");
+  lua_pushinteger(L, static_cast<lua_Integer>(s.wordsRead));
+  lua_setfield(L, -2, "words");
+  lua_pushinteger(L, static_cast<lua_Integer>(s.avgWpm));
+  lua_setfield(L, -2, "avg_wpm");
+  lua_pushinteger(L, static_cast<lua_Integer>(s.pagesPerHour));
+  lua_setfield(L, -2, "pages_per_hour");
+  lua_pushinteger(L, static_cast<lua_Integer>(s.activeDays));
+  lua_setfield(L, -2, "active_days");
+  lua_pushinteger(L, static_cast<lua_Integer>(s.goalMinutes));
+  lua_setfield(L, -2, "goal_min");
+  lua_pushinteger(L, static_cast<lua_Integer>(s.sessions));
+  lua_setfield(L, -2, "sessions");
   return 1;
 }
 
@@ -2557,6 +2662,40 @@ int XtAppHost::l_net_keep_wifi(lua_State* L) {
   const lua_Number ms = luaL_checknumber(L, base);
   self->platform_.keepWifi(ms > 0 ? static_cast<uint32_t>(ms) : 0u);
   return 0;
+}
+
+int XtAppHost::l_net_status(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const XtWifiStatus ws = self->platform_.wifiStatus();
+  lua_newtable(L);
+  lua_pushboolean(L, ws.connected ? 1 : 0);
+  lua_setfield(L, -2, "connected");
+  lua_pushlstring(L, ws.ssid.data(), ws.ssid.size());
+  lua_setfield(L, -2, "ssid");
+  lua_pushinteger(L, ws.rssi);
+  lua_setfield(L, -2, "rssi");
+  lua_pushlstring(L, ws.ip.data(), ws.ip.size());
+  lua_setfield(L, -2, "ip");
+  lua_newtable(L);
+  lua_Integer idx = 1;
+  for (const auto& s : ws.savedSsids) {
+    lua_pushlstring(L, s.data(), s.size());
+    lua_rawseti(L, -2, idx++);
+  }
+  lua_setfield(L, -2, "saved");
+  return 1;
+}
+
+int XtAppHost::l_net_connect(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  const uint32_t timeoutMs =
+      (lua_gettop(L) >= base && lua_isnumber(L, base))
+          ? static_cast<uint32_t>(std::clamp<lua_Number>(lua_tonumber(L, base), 1500, 12000))
+          : 8000u;
+  const bool ok = self->platform_.connectWifi(timeoutMs);
+  lua_pushboolean(L, ok ? 1 : 0);
+  return 1;
 }
 
 int XtAppHost::l_net_request(lua_State* L) {
@@ -2641,7 +2780,13 @@ int XtAppHost::l_net_request(lua_State* L) {
 
 int XtAppHost::l_lockscreen_set_default(lua_State* L) {
   XtAppHost* self = fromState(L);
-  const bool ok = self->platform_.setDefaultLockscreen(self->manifest_.id, self->manifest_.lockscreenIntervalSec);
+  const int base = argBase(L);
+  uint32_t intervalSec = self->manifest_.lockscreenIntervalSec;
+  if (lua_gettop(L) >= base && lua_isnumber(L, base)) {
+    const lua_Integer raw = lua_tointeger(L, base);
+    if (raw >= 60) intervalSec = static_cast<uint32_t>(std::min<lua_Integer>(raw, 86400));
+  }
+  const bool ok = self->platform_.setDefaultLockscreen(self->manifest_.id, intervalSec);
   lua_pushboolean(L, ok ? 1 : 0);
   return 1;
 }
@@ -2761,6 +2906,20 @@ int XtAppHost::l_ctx_gc(lua_State* L) {
   lua_gc(L, LUA_GCCOLLECT, 0);
   lua_pushinteger(L, static_cast<lua_Integer>(self->alloc_.used / 1024));
   return 1;
+}
+
+int XtAppHost::l_ctx_unload(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  const char* modName = luaL_checkstring(L, base);
+  if (self && modName && modName[0] && self->packageLoadedRef_ != LUA_NOREF) {
+    lua_rawgeti(L, LUA_REGISTRYINDEX, self->packageLoadedRef_);
+    lua_pushnil(L);
+    lua_setfield(L, -2, modName);
+    lua_pop(L, 1);
+  }
+  lua_gc(L, LUA_GCCOLLECT, 0);
+  return 0;
 }
 
 int XtAppHost::l_ctx_save_state(lua_State* L) {

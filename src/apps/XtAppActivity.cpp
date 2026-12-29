@@ -1,15 +1,20 @@
 #include "XtAppActivity.h"
 
 #include <Arduino.h>
+#include <ArduinoJson.h>
+#include <Bitmap.h>
 #include <FontCacheManager.h>
+#include <FsHelpers.h>
 #include <GfxRenderer.h>
 #include <HalClock.h>
 #include <HalGPIO.h>
 #include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <HalTiltSensor.h>
+#include <JpegToBmpConverter.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <PngToBmpConverter.h>
 #include <WiFi.h>
 #include <qrcode.h>
 
@@ -21,6 +26,7 @@
 
 #include "CrossPointSettings.h"
 #include "RecentBooksStore.h"
+#include "WifiCredentialStore.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
@@ -112,14 +118,15 @@ bool writeAtomicFile(const std::string& dstPath, const std::string& content) {
 class SharedEsp32Platform : public xtapp::XtAppPlatform {
  public:
   SharedEsp32Platform(GfxRenderer& renderer, const xtapp::XtAppManifest& manifest, int viewW, int viewH, int offsetX,
-                      int offsetY, bool pointerCap)
+                      int offsetY, bool pointerCap, bool disconnectWifiOnDestroy = false)
       : renderer_(renderer),
         manifest_(manifest),
         viewW_(viewW),
         viewH_(viewH),
         offsetX_(offsetX),
         offsetY_(offsetY),
-        pointerCap_(pointerCap) {}
+        pointerCap_(pointerCap),
+        disconnectWifiOnDestroy_(disconnectWifiOnDestroy) {}
 
   int screenWidth() const override { return viewW_; }
   int screenHeight() const override { return viewH_; }
@@ -300,6 +307,278 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
         }
       }
     }
+  }
+
+  void drawMoon(const int cx, const int cy, const int r, const float phase) override {
+    if (r < 6) return;
+    // 4x4 Bayer ordered dithering thresholds normalized to [0..15]/16.
+    static constexpr uint8_t kBayer4[4][4] = {
+        {0, 8, 2, 10},
+        {12, 4, 14, 6},
+        {3, 11, 1, 9},
+        {15, 7, 13, 5},
+    };
+    // Key lunar maria & bright highland centers in normalized disc coordinates (nx, ny), radius, albedo delta.
+    struct Feature {
+      float fx;
+      float fy;
+      float rad;
+      float delta;
+    };
+    static constexpr Feature kFeatures[] = {
+        {-0.30f, -0.28f, 0.34f, -0.34f},  // Mare Imbrium
+        {-0.52f, 0.04f, 0.36f, -0.30f},   // Oceanus Procellarum
+        {0.16f, -0.30f, 0.24f, -0.30f},   // Mare Serenitatis
+        {0.34f, -0.04f, 0.26f, -0.34f},   // Mare Tranquillitatis
+        {0.56f, -0.18f, 0.16f, -0.36f},   // Mare Crisium
+        {0.44f, 0.22f, 0.22f, -0.28f},    // Mare Fecunditatis
+        {-0.18f, 0.30f, 0.24f, -0.24f},   // Mare Nubium
+        {-0.46f, 0.34f, 0.18f, -0.26f},   // Mare Humorum
+        {-0.10f, 0.62f, 0.14f, +0.20f},   // Tycho bright ejecta
+        {-0.26f, 0.06f, 0.10f, +0.16f},   // Copernicus bright highland
+    };
+
+    float p = std::fmod(phase, 1.0f);
+    if (p < 0.0f) p += 1.0f;
+    constexpr float kTwoPi = 6.2831853f;
+    // phase 0.0 = New (sun behind, sz=-1), 0.25 = First Quarter (sun right, sx=+1),
+    // 0.5 = Full (sun front, sz=+1), 0.75 = Last Quarter (sun left, sx=-1).
+    const float sunX = std::sin(p * kTwoPi);
+    const float sunZ = -std::cos(p * kTwoPi);
+
+    const int ox = offsetX_ + cx;
+    const int oy = offsetY_ + cy;
+    const float rf = static_cast<float>(r);
+    const float invR = 1.0f / rf;
+
+    for (int dy = -r; dy <= r; ++dy) {
+      const float ny = static_cast<float>(dy) * invR;
+      const float y2 = ny * ny;
+      for (int dx = -r; dx <= r; ++dx) {
+        const float nx = static_cast<float>(dx) * invR;
+        const float d2 = nx * nx + y2;
+        if (d2 > 1.0f) continue;
+
+        const float dist = std::sqrt(d2);
+        // Razor-sharp 1.2px outer limb ring
+        if (dist >= 1.0f - (1.35f * invR)) {
+          renderer_.drawPixel(ox + dx, oy + dy, true);
+          continue;
+        }
+
+        const float nz = std::sqrt(std::max(0.0f, 1.0f - d2));
+        const float ndotl = nx * sunX + nz * sunZ;
+
+        // Subtle procedural maria & fine crater texture on the lunar surface
+        float albedo = 0.88f;
+        for (const auto& f : kFeatures) {
+          const float gx = nx - f.fx;
+          const float gy = ny - f.fy;
+          const float r2 = f.rad * f.rad;
+          const float q = gx * gx + gy * gy;
+          if (q < r2) {
+            const float falloff = 1.0f - (q / r2);
+            albedo += f.delta * falloff * falloff;
+          }
+        }
+        // Fine micro-crater modulation (deterministic sin/cos interference, zero RAM)
+        const float micro = 0.055f * std::sin(nx * 19.0f + ny * 11.0f) * std::cos(ny * 23.0f - nx * 7.0f);
+        albedo = std::clamp(albedo + micro, 0.25f, 1.0f);
+
+        float lum = 0.0f;
+        if (ndotl > 0.0f) {
+          // Lommel-Seeliger-like limb brightening + gentle contrast curve so crescent/gibbous pops on e-ink
+          const float lit = std::pow(ndotl, 0.48f);
+          lum = std::clamp(0.16f + 0.84f * lit * albedo, 0.0f, 1.0f);
+        } else {
+          // Very subtle earthshine on the unlit hemisphere so maria hints remain refined without muddying contrast
+          lum = 0.06f * albedo;
+        }
+
+        const float threshold = (static_cast<float>(kBayer4[(oy + dy) & 3][(ox + dx) & 3]) + 0.5f) / 16.0f;
+        const bool drawBlack = (lum < threshold);
+        renderer_.drawPixel(ox + dx, oy + dy, drawBlack);
+      }
+    }
+  }
+
+  static bool isAllowedPhotoPath(const std::string& p) {
+    if (p.empty() || p[0] != '/' || p.find("..") != std::string::npos) return false;
+    auto startsWith = [&](const char* prefix) { return p.rfind(prefix, 0) == 0; };
+    if (startsWith("/sleep/") || startsWith("/photos/") || startsWith("/wallpapers/") || startsWith("/images/") ||
+        p == "/sleep.bmp" || p == "/sleep.png" || p == "/sleep.jpg" || p == "/sleep.jpeg") {
+      return FsHelpers::hasBmpExtension(p) || FsHelpers::hasJpgExtension(p) || FsHelpers::hasPngExtension(p);
+    }
+    return false;
+  }
+
+  std::vector<std::string> listPhotos() const override {
+    std::vector<std::string> out;
+    auto scanDir = [&](const char* dirPath) {
+      if (!Storage.exists(dirPath)) return;
+      HalFile dir = Storage.open(dirPath, O_RDONLY);
+      if (!dir || !dir.isDirectory()) return;
+      for (int guard = 0; guard < 128 && out.size() < 32; ++guard) {
+        HalFile entry = dir.openNextFile();
+        if (!entry) break;
+        const bool isDir = entry.isDirectory();
+        char nameBuf[128] = {};
+        entry.getName(nameBuf, sizeof(nameBuf));
+        entry.close();
+        if (isDir || !nameBuf[0] || nameBuf[0] == '.') continue;
+        std::string full = std::string(dirPath) + "/" + nameBuf;
+        if (isAllowedPhotoPath(full)) {
+          out.push_back(std::move(full));
+        }
+      }
+      dir.close();
+    };
+    const char* rootDefaults[] = {"/sleep.bmp", "/sleep.png", "/sleep.jpg", "/sleep.jpeg"};
+    for (const char* rp : rootDefaults) {
+      if (Storage.exists(rp) && out.size() < 32) out.emplace_back(rp);
+    }
+    scanDir("/photos");
+    scanDir("/sleep");
+    scanDir("/wallpapers");
+    scanDir("/images");
+    std::sort(out.begin(), out.end());
+    return out;
+  }
+
+  bool drawImageFile(const std::string& path, const int x, const int y, const int w, const int h) override {
+    if (!isAllowedPhotoPath(path) || w < 16 || h < 16 || !Storage.exists(path.c_str())) return false;
+    std::string bmpPath = path;
+    if (!FsHelpers::hasBmpExtension(path)) {
+      // Convert JPG/PNG once into a 1-bit dithered cache BMP sized to (w, h).
+      uint32_t hash = 2166136261u;
+      for (char c : path) {
+        hash ^= static_cast<uint8_t>(c);
+        hash *= 16777619u;
+      }
+      char cacheBuf[96];
+      std::snprintf(cacheBuf, sizeof(cacheBuf), "/.crosspoint/cache/ls_%08lx_%dx%d.bmp",
+                    static_cast<unsigned long>(hash), w, h);
+      bmpPath = cacheBuf;
+      if (!Storage.exists(bmpPath.c_str())) {
+        Storage.ensureDirectoryExists("/.crosspoint/cache");
+        HalFile src;
+        HalFile dst;
+        const std::string tmpPath = bmpPath + ".tmp";
+        if (!Storage.openFileForRead("XTAPP", path, src)) return false;
+        if (!Storage.openFileForWrite("XTAPP", tmpPath, dst)) {
+          src.close();
+          return false;
+        }
+        bool ok = false;
+        if (FsHelpers::hasJpgExtension(path)) {
+          ok = JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(src, dst, w, h, true);
+        } else if (FsHelpers::hasPngExtension(path)) {
+          ok = PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(src, dst, w, h, true);
+        }
+        src.close();
+        dst.flush();
+        dst.close();
+        if (!ok || !Storage.replaceFile(tmpPath.c_str(), bmpPath.c_str())) {
+          Storage.remove(tmpPath.c_str());
+          return false;
+        }
+      }
+    }
+    HalFile bmpFile;
+    if (!Storage.openFileForRead("XTAPP", bmpPath, bmpFile)) return false;
+    Bitmap bmp(bmpFile, true);
+    if (bmp.parseHeaders() != BmpReaderError::Ok) {
+      bmpFile.close();
+      return false;
+    }
+    const int bw = bmp.getWidth();
+    const int bh = bmp.getHeight();
+    const int drawX = offsetX_ + x + std::max(0, (w - std::min(w, bw)) / 2);
+    const int drawY = offsetY_ + y + std::max(0, (h - std::min(h, bh)) / 2);
+    renderer_.setClipRect(offsetX_ + x, offsetY_ + y, w, h);
+    const bool drawn = renderer_.drawBitmap(bmp, drawX, drawY, w, h, 0.0f, 0.0f, false);
+    renderer_.setClipRect(offsetX_, offsetY_, viewW_, viewH_);
+    bmpFile.close();
+    return drawn;
+  }
+
+  std::vector<xtapp::XtExternalNote> readExternalNotes(bool& outInstalled) const override {
+    std::vector<xtapp::XtExternalNote> out;
+    outInstalled = false;
+    const char* candidateDirs[] = {"/apps/notes", "/.crosspoint/apps/notes"};
+    std::string notesRoot;
+    for (const char* dir : candidateDirs) {
+      if (Storage.exists(dir)) {
+        notesRoot = dir;
+        outInstalled = true;
+        break;
+      }
+    }
+    if (notesRoot.empty()) return out;
+
+    // 1) Parse Licorice Notes app state.json if present.
+    std::string stateRaw;
+    if (Storage.readFileToString("XTAPP", notesRoot + "/state.json", 24 * 1024, stateRaw) && !stateRaw.empty()) {
+      JsonDocument doc;
+      if (deserializeJson(doc, stateRaw) == DeserializationError::Ok) {
+        auto pushObj = [&](JsonVariantConst v) {
+          if (out.size() >= 8) return;
+          if (v.is<JsonObjectConst>()) {
+            const char* t = v["title"] | "";
+            const char* body = v["text"] | (v["body"] | (v["content"] | ""));
+            if (t[0] || body[0]) {
+              xtapp::XtExternalNote n;
+              n.title = t;
+              n.text = body;
+              if (n.text.size() > 240) n.text.resize(240);
+              out.push_back(std::move(n));
+            }
+          } else if (v.is<const char*>()) {
+            const char* s = v.as<const char*>();
+            if (s && s[0]) {
+              xtapp::XtExternalNote n;
+              n.text = s;
+              if (n.text.size() > 240) n.text.resize(240);
+              out.push_back(std::move(n));
+            }
+          }
+        };
+        if (doc["notes"].is<JsonArrayConst>()) {
+          for (JsonVariantConst item : doc["notes"].as<JsonArrayConst>()) pushObj(item);
+        } else if (doc["items"].is<JsonArrayConst>()) {
+          for (JsonVariantConst item : doc["items"].as<JsonArrayConst>()) pushObj(item);
+        } else if (doc["text"].is<const char*>() || doc["note"].is<const char*>()) {
+          const char* s = doc["text"] | (doc["note"] | "");
+          if (s[0]) out.push_back({"Note", s});
+        }
+      }
+    }
+
+    // 2) Fallback: scan plain text / markdown files in <notesRoot>/files/
+    if (out.empty()) {
+      const std::string filesPath = notesRoot + "/files";
+      if (Storage.exists(filesPath.c_str())) {
+        HalFile dir = Storage.open(filesPath.c_str(), O_RDONLY);
+        if (dir && dir.isDirectory()) {
+          for (int guard = 0; guard < 32 && out.size() < 8; ++guard) {
+            HalFile entry = dir.openNextFile();
+            if (!entry) break;
+            const bool isDir = entry.isDirectory();
+            char nameBuf[96] = {};
+            entry.getName(nameBuf, sizeof(nameBuf));
+            entry.close();
+            if (isDir || !nameBuf[0] || nameBuf[0] == '.') continue;
+            std::string body;
+            if (Storage.readFileToString("XTAPP", filesPath + "/" + nameBuf, 1024, body) && !body.empty()) {
+              if (body.size() > 240) body.resize(240);
+              out.push_back({nameBuf, std::move(body)});
+            }
+          }
+          dir.close();
+        }
+      }
+    }
+    return out;
   }
 
   xtapp::XtClockNow clockNow() const override {
@@ -527,6 +806,64 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
     return true;
   }
 
+  xtapp::XtWifiStatus wifiStatus() const override {
+    xtapp::XtWifiStatus ws;
+    ws.connected = (WiFi.status() == WL_CONNECTED);
+    if (ws.connected) {
+      ws.ssid = WiFi.SSID().c_str();
+      ws.rssi = WiFi.RSSI();
+      ws.ip = WiFi.localIP().toString().c_str();
+    }
+    const auto summaries = WIFI_STORE.getCredentialSummaries();
+    ws.savedSsids.reserve(summaries.size());
+    for (const auto& s : summaries) {
+      if (!s.ssid.empty()) ws.savedSsids.push_back(s.ssid);
+    }
+    return ws;
+  }
+
+  bool connectWifi(const uint32_t timeoutMs) override {
+    if (!manifest_.permNet) return false;
+    if (WiFi.status() == WL_CONNECTED) return true;
+    const size_t count = WIFI_STORE.getCredentialCount();
+    if (count == 0) return false;
+
+    std::vector<WifiCredential> ordered;
+    const std::string lastSsid = WIFI_STORE.getLastConnectedSsid();
+    if (!lastSsid.empty()) {
+      if (auto c = WIFI_STORE.findCredential(lastSsid)) ordered.push_back(*c);
+    }
+    for (size_t i = 0; i < count; ++i) {
+      if (auto c = WIFI_STORE.getCredentialAt(i)) {
+        if (c->ssid != lastSsid) ordered.push_back(*c);
+      }
+    }
+    if (ordered.empty()) return false;
+
+    WiFi.persistent(false);
+    WiFi.mode(WIFI_STA);
+    wifiActivatedByApp_ = true;
+    const uint32_t deadline = ::millis() + std::min<uint32_t>(timeoutMs, 12000u);
+    for (const auto& cred : ordered) {
+      if (static_cast<int32_t>(deadline - ::millis()) <= 0) break;
+      if (cred.password.empty()) {
+        WiFi.begin(cred.ssid.c_str());
+      } else {
+        WiFi.begin(cred.ssid.c_str(), cred.password.c_str());
+      }
+      const uint32_t attemptEnd = std::min<uint32_t>(deadline, ::millis() + 6500u);
+      while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(attemptEnd - ::millis()) > 0) {
+        delay(120);
+      }
+      if (WiFi.status() == WL_CONNECTED) {
+        WIFI_STORE.setLastConnectedSsid(cred.ssid);
+        return true;
+      }
+      WiFi.disconnect(false);
+    }
+    return false;
+  }
+
   xtapp::XtReaderSummary readerSummary() const override {
     xtapp::XtReaderSummary out;
     auto summary = makeUniqueNoThrow<readingstats::Summary>();
@@ -536,12 +873,22 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
       out.totalSec = summary->totalSeconds;
       out.todaySec = summary->todaySeconds;
       out.weekSec = summary->weekSeconds;
+      out.monthSec = summary->monthSeconds;
+      out.yearSec = summary->yearSeconds;
       out.pagesRead = summary->pagesRead;
+      out.wordsRead = summary->wordsRead;
+      out.avgWpm = summary->avgWpm;
+      out.pagesPerHour = summary->pagesPerHour;
+      out.activeDays = summary->activeDays;
+      out.goalMinutes = summary->goalMinutes;
+      out.sessions = summary->sessions;
       if (summary->current.title[0]) {
         out.hasCurrent = true;
         out.current.title = summary->current.title;
         out.current.percent = summary->current.progressBp / 100;
         out.current.readSec = summary->current.seconds;
+        out.current.avgWpm = summary->current.avgWpm;
+        out.current.secondsLeft = summary->current.secondsLeft;
         out.current.format = "epub";
       }
     }
@@ -559,15 +906,41 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
 
   std::vector<xtapp::XtReaderBook> readerBooks() const override {
     std::vector<xtapp::XtReaderBook> out;
+    auto summary = makeUniqueNoThrow<readingstats::Summary>();
+    const bool hasStats = summary && readingstats::loadFromSd(*summary);
+    if (hasStats) {
+      for (uint8_t i = 0; i < summary->topCount; ++i) {
+        const auto& tb = summary->top[i];
+        if (!tb.title[0]) continue;
+        xtapp::XtReaderBook item;
+        item.title = tb.title;
+        item.percent = tb.progressBp / 100;
+        item.readSec = tb.seconds;
+        item.avgWpm = tb.avgWpm;
+        item.secondsLeft = tb.secondsLeft;
+        item.format = "epub";
+        out.push_back(std::move(item));
+      }
+    }
     const auto& recent = RECENT_BOOKS.getBooks();
-    out.reserve(recent.size());
     for (const auto& b : recent) {
-      xtapp::XtReaderBook item;
-      item.id = b.path;
-      item.title = b.title;
-      item.author = b.author;
-      item.format = "epub";
-      out.push_back(std::move(item));
+      bool matched = false;
+      for (auto& existing : out) {
+        if (existing.title == b.title) {
+          if (existing.id.empty()) existing.id = b.path;
+          if (existing.author.empty()) existing.author = b.author;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched && out.size() < 8) {
+        xtapp::XtReaderBook item;
+        item.id = b.path;
+        item.title = b.title;
+        item.author = b.author;
+        item.format = "epub";
+        out.push_back(std::move(item));
+      }
     }
     return out;
   }
@@ -639,6 +1012,11 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
       halTiltSensor.releaseAppSensor();
       imuAcquired_ = false;
     }
+    if (disconnectWifiOnDestroy_ && wifiActivatedByApp_) {
+      WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
+      wifiActivatedByApp_ = false;
+    }
 #endif
   }
 
@@ -660,6 +1038,8 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
   int offsetX_;
   int offsetY_;
   bool pointerCap_;
+  bool disconnectWifiOnDestroy_ = false;
+  bool wifiActivatedByApp_ = false;
   bool imuAcquired_ = false;
   bool hasPrevAccel_ = false;
   float prevAx_ = 0.0f;
@@ -1462,11 +1842,13 @@ bool renderActiveXtAppLockscreen(GfxRenderer& renderer, const bool isTimerWake, 
   }
 
   // Scoped platform + VM: destroyed immediately after draw() so heap stays spotless during sleep.
-  SharedEsp32Platform platform(renderer, manifest, viewW, viewH, offsetX, offsetY, /*pointerCap=*/false);
+  // disconnectWifiOnDestroy=true ensures any midnight background weather fetch tears Wi-Fi back down cleanly.
+  SharedEsp32Platform platform(renderer, manifest, viewW, viewH, offsetX, offsetY, /*pointerCap=*/false,
+                               /*disconnectWifiOnDestroy=*/true);
   xtapp::XtHostLimits limits;
   limits.memoryLimitBytes = computeXtAppLuaMemLimit();
   xtapp::XtAppHost host(platform, manifest, limits);
-  host.setLockscreenContext(isTimerWake ? "timer" : "sleep", /*netAvailable=*/false);
+  host.setLockscreenContext(isTimerWake ? "timer" : "sleep", /*netAvailable=*/WIFI_STORE.getCredentialCount() > 0);
 
   if (!host.start(manifest.lockscreenEntry)) {
     LOG_ERR("XTAPP", "Lockscreen start failed (%s): %s", manifest.id.c_str(), host.lastError().c_str());

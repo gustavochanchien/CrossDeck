@@ -77,6 +77,8 @@ struct XtReaderBook {
   std::string format;
   int percent = 0;
   uint32_t readSec = 0;
+  uint16_t avgWpm = 0;
+  uint32_t secondsLeft = 0;
 };
 
 struct XtReaderSummary {
@@ -85,10 +87,31 @@ struct XtReaderSummary {
   uint32_t totalSec = 0;
   uint32_t todaySec = 0;
   uint32_t weekSec = 0;
+  uint32_t monthSec = 0;
+  uint32_t yearSec = 0;
   uint32_t booksCount = 0;
   uint32_t pagesRead = 0;
+  uint32_t wordsRead = 0;
+  uint16_t avgWpm = 0;
+  uint16_t pagesPerHour = 0;
+  uint16_t activeDays = 0;
+  uint16_t goalMinutes = 0;
+  uint32_t sessions = 0;
   XtReaderBook current;
   bool hasCurrent = false;
+};
+
+struct XtWifiStatus {
+  bool connected = false;
+  std::string ssid;
+  int rssi = 0;
+  std::string ip;
+  std::vector<std::string> savedSsids;
+};
+
+struct XtExternalNote {
+  std::string title;
+  std::string text;
 };
 
 struct XtInputEvent {
@@ -139,6 +162,20 @@ class XtAppPlatform {
   virtual int measureTextWidth(const char* text, XtFontSlot font, bool bold) const = 0;
   virtual XtFontMetrics fontMetrics(XtFontSlot font) const = 0;
   virtual void drawMonoImage(int x, int y, int dstW, int dstH, int srcW, int srcH, const uint8_t* pixels) = 0;
+  virtual void drawMoon(int cx, int cy, int r, float phase) {
+    (void)cx;
+    (void)cy;
+    (void)r;
+    (void)phase;
+  }
+  virtual bool drawImageFile(const std::string& path, int x, int y, int w, int h) {
+    (void)path;
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+    return false;
+  }
 
   // Clock & device
   virtual XtClockNow clockNow() const = 0;
@@ -191,7 +228,17 @@ class XtAppPlatform {
     resp.error = "no_network";
     return false;
   }
+  virtual XtWifiStatus wifiStatus() const { return {}; }
+  virtual bool connectWifi(uint32_t timeoutMs) {
+    (void)timeoutMs;
+    return false;
+  }
   virtual void keepWifi(uint32_t) {}
+  virtual std::vector<std::string> listPhotos() const { return {}; }
+  virtual std::vector<XtExternalNote> readExternalNotes(bool& outInstalled) const {
+    outInstalled = false;
+    return {};
+  }
   virtual void requestTextInput(const std::string&, const std::string&, size_t, int) {}
   virtual void requestConfirm(const std::string&, const std::string&, int) {}
   virtual void showToast(const std::string&) {}
@@ -346,6 +393,8 @@ class XtAppHost final {
   static int l_canvas_text_box(lua_State* L);
   static int l_canvas_measure(lua_State* L);
   static int l_canvas_image(lua_State* L);
+  static int l_canvas_image_file(lua_State* L);
+  static int l_canvas_moon(lua_State* L);
   static int l_canvas_pattern_rect(lua_State* L);
   // Font userdata
   static int l_font_index(lua_State* L);
@@ -402,6 +451,8 @@ class XtAppHost final {
   static int l_dialog_toast(lua_State* L);
   static int l_input_text(lua_State* L);
   static int l_net_keep_wifi(lua_State* L);
+  static int l_net_status(lua_State* L);
+  static int l_net_connect(lua_State* L);
   static int l_net_request(lua_State* L);
   static int l_lockscreen_set_default(lua_State* L);
   static int l_lockscreen_clear_default(lua_State* L);
@@ -414,6 +465,7 @@ class XtAppHost final {
   static int l_ctx_defer_full_refresh(lua_State* L);
   static int l_ctx_quit(lua_State* L);
   static int l_ctx_gc(lua_State* L);
+  static int l_ctx_unload(lua_State* L);
   static int l_ctx_save_state(lua_State* L);
   static int l_ctx_log(lua_State* L);
   static int l_display_full_refresh(lua_State* L);
@@ -424,6 +476,8 @@ class XtAppHost final {
   static int l_sys_status(lua_State* L);
   static int l_system_can_open(lua_State* L);
   static int l_system_open(lua_State* L);
+  static int l_system_list_photos(lua_State* L);
+  static int l_system_read_notes(lua_State* L);
 };
 
 }  // namespace xtapp

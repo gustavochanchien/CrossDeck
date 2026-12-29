@@ -277,6 +277,10 @@ TEST(ReadingStats, ComputesDetailedWpmPaceHabitsAndSevenDayChart) {
 
   EXPECT_EQ(s.sessions, 3u);
   EXPECT_EQ(s.totalSeconds, 3600u);
+  EXPECT_EQ(s.todaySeconds, 1800u);
+  EXPECT_EQ(s.weekSeconds, 3600u);
+  EXPECT_EQ(s.monthSeconds, 3600u);
+  EXPECT_EQ(s.yearSeconds, 3600u);
   EXPECT_EQ(s.pagesRead, 110u);
   EXPECT_EQ(s.wordsRead, 7000u);
   EXPECT_EQ(s.wordSeconds, 1800u);

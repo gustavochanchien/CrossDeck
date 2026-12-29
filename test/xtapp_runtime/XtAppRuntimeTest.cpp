@@ -34,6 +34,15 @@ class MockXtPlatform final : public XtAppPlatform {
   int polylineCalls = 0;
   int circleCalls = 0;
   int imageCalls = 0;
+  int moonCalls = 0;
+  int imageFileCalls = 0;
+  int wifiConnectCalls = 0;
+  bool wifiConnected = false;
+  std::vector<std::string> savedSsids = {"Fios-CC", "CoffeeShop"};
+  std::vector<std::string> photos = {"/photos/cat.bmp"};
+  bool externalNotesInstalled = true;
+  std::vector<XtExternalNote> externalNotes = {{"Shopping", "Coffee beans and oat milk"}};
+  std::map<std::string, std::string> httpResponsesBySubstr;
   std::vector<std::string> drawnTexts;
   std::vector<std::string> logs;
   std::vector<std::string> toasts;
@@ -84,6 +93,12 @@ class MockXtPlatform final : public XtAppPlatform {
     return {24, 18, "medium"};
   }
   void drawMonoImage(int, int, int, int, int, int, const uint8_t*) override { ++imageCalls; }
+  void drawMoon(int, int, int, float) override { ++moonCalls; }
+  bool drawImageFile(const std::string& path, int, int, int, int) override {
+    if (path.empty()) return false;
+    ++imageFileCalls;
+    return true;
+  }
 
   XtClockNow clockNow() const override { return clock; }
   uint32_t millis() const override { return nowMs; }
@@ -157,8 +172,28 @@ class MockXtPlatform final : public XtAppPlatform {
     httpRequests.push_back(req);
     resp.status = 200;
     resp.body = "{\"ok\":true,\"method\":\"" + req.method + "\"}";
+    for (const auto& kv : httpResponsesBySubstr) {
+      if (req.url.find(kv.first) != std::string::npos) {
+        resp.body = kv.second;
+        break;
+      }
+    }
     resp.headers.emplace_back("content-type", "application/json");
     return true;
+  }
+  XtWifiStatus wifiStatus() const override {
+    return {wifiConnected, wifiConnected ? "Fios-CC" : "", wifiConnected ? -58 : 0, wifiConnected ? "192.168.1.42" : "",
+            savedSsids};
+  }
+  bool connectWifi(uint32_t) override {
+    ++wifiConnectCalls;
+    wifiConnected = true;
+    return true;
+  }
+  std::vector<std::string> listPhotos() const override { return photos; }
+  std::vector<XtExternalNote> readExternalNotes(bool& outInstalled) const override {
+    outInstalled = externalNotesInstalled;
+    return externalNotes;
   }
   void keepWifi(uint32_t ms) override { lastKeepWifiMs = ms; }
   void requestTextInput(const std::string& title, const std::string& initialText, size_t, int token) override {
@@ -175,14 +210,23 @@ class MockXtPlatform final : public XtAppPlatform {
     s.totalSec = 36000;
     s.todaySec = 1800;
     s.weekSec = 7200;
+    s.monthSec = 18000;
+    s.yearSec = 36000;
     s.booksCount = 3;
     s.pagesRead = 420;
+    s.wordsRead = 105000;
+    s.avgWpm = 245;
+    s.pagesPerHour = 58;
+    s.activeDays = 14;
+    s.goalMinutes = 30;
+    s.sessions = 22;
     s.hasCurrent = true;
-    s.current = {"/Books/dune.epub", "Dune", "Frank Herbert", "epub", 42, 7200};
+    s.current = {"/Books/dune.epub", "Dune", "Frank Herbert", "epub", 42, 7200, 245, 9600};
     return s;
   }
   std::vector<XtReaderBook> readerBooks() const override {
-    return {{"/Books/dune.epub", "Dune", "Frank Herbert", "epub", 42, 7200}};
+    return {{"/Books/dune.epub", "Dune", "Frank Herbert", "epub", 42, 7200, 245, 9600},
+            {"/Books/piranesi.epub", "Piranesi", "Susanna Clarke", "epub", 78, 5400, 260, 1800}};
   }
   bool hasImuFlag = false;
   bool nextShake = false;
@@ -405,10 +449,10 @@ TEST(XtAppRuntimeTest, FullApiSurfaceHelpersAndRequire) {
 
       -- Reader stats
       local sum = ctx.reader:summary()
-      assert(sum.streak_days == 7 and sum.books == 3)
+      assert(sum.streak_days == 7 and sum.books == 3 and sum.avg_wpm == 245 and sum.month_sec == 18000 and sum.year_sec == 36000)
       local cur = ctx.reader:current()
-      assert(cur.title == "Dune" and cur.percent == 42)
-      assert(#ctx.reader:all_books() == 1)
+      assert(cur.title == "Dune" and cur.percent == 42 and cur.avg_wpm == 245)
+      assert(#ctx.reader:all_books() == 2)
 
       -- Lockscreen toggle
       assert(ctx.lockscreen:is_default() == false)
@@ -769,6 +813,106 @@ TEST(XtAppRuntimeTest, RealMagic8BallAppWhenConfigured) {
   EXPECT_TRUE(host.handleInput(okEv)) << host.lastError();
   ASSERT_TRUE(host.draw()) << host.lastError();
   EXPECT_NE(plat.stateJson.find("\"shakes\":2"), std::string::npos);
+}
+
+TEST(XtAppRuntimeTest, RealLockscreenStudioAllEightWidgetsAndMidnightBatteryGate) {
+  const char* dirEnv = std::getenv("XTAPP_LOCKSTUDIO_DIR");
+  if (!dirEnv || !dirEnv[0]) GTEST_SKIP() << "Set XTAPP_LOCKSTUDIO_DIR to test Lockscreen Studio";
+
+  const std::string base(dirEnv);
+  std::string manifestRaw, indexRaw, lockRaw, cfgRaw, weatherRaw, wReadRaw, wSysRaw, widgetsRaw;
+  ASSERT_TRUE(readHostFile(base + "/manifest.json", manifestRaw));
+  ASSERT_TRUE(readHostFile(base + "/index.lua", indexRaw));
+  ASSERT_TRUE(readHostFile(base + "/lockscreen.lua", lockRaw));
+  ASSERT_TRUE(readHostFile(base + "/lib/cfg.lua", cfgRaw));
+  ASSERT_TRUE(readHostFile(base + "/lib/weather.lua", weatherRaw));
+  ASSERT_TRUE(readHostFile(base + "/lib/w_reading.lua", wReadRaw));
+  ASSERT_TRUE(readHostFile(base + "/lib/w_sys.lua", wSysRaw));
+  ASSERT_TRUE(readHostFile(base + "/lib/widgets.lua", widgetsRaw));
+
+  XtAppManifest m;
+  ASSERT_TRUE(parseManifestJson(manifestRaw.c_str(), manifestRaw.size(), "lockstudio", "/apps/lockstudio", m));
+  EXPECT_TRUE(m.lockscreenEnabled);
+  EXPECT_TRUE(m.permNet);
+  EXPECT_TRUE(m.permReader);
+
+  MockXtPlatform plat;
+  plat.scripts["index.lua"] = indexRaw;
+  plat.scripts["lockscreen.lua"] = lockRaw;
+  plat.scripts["lib/cfg.lua"] = cfgRaw;
+  plat.scripts["lib/weather.lua"] = weatherRaw;
+  plat.scripts["lib/w_reading.lua"] = wReadRaw;
+  plat.scripts["lib/w_sys.lua"] = wSysRaw;
+  plat.scripts["lib/widgets.lua"] = widgetsRaw;
+  plat.httpResponsesBySubstr["api.open-meteo.com"] =
+      R"({"current":{"temperature_2m":68.4,"weather_code":1,"relative_humidity_2m":45},)"
+      R"("daily":{"time":["2026-12-28","2026-12-29","2026-12-30"],"weather_code":[1,2,61],)"
+      R"("temperature_2m_max":[71,66,58],"temperature_2m_min":[52,49,44],"precipitation_probability_max":[10,25,80]}})";
+
+  // 1) Interactive Studio loads & draws cleanly
+  {
+    XtAppHost host(plat, m);
+    ASSERT_TRUE(host.start()) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_GT(plat.drawnTexts.size(), 4u);
+    EXPECT_GT(plat.storageFiles.count("charge_log.json"), 0u);
+    host.stop();
+  }
+
+  // 2) Midnight wake with battery 25% (<= 30% gate) must NOT turn on Wi-Fi or fetch weather
+  plat.storageFiles["studio_cfg.json"] =
+      R"({"rows":[{"mode":"single","left":"weather","right":"none"},{"mode":"single","left":"reading","right":"none"},)"
+      R"({"mode":"split","left":"moon","right":"charge"}],)"
+      R"("weather_lat":40.71,"weather_lon":-74.0,"weather_city":"New York, NY","weather_unit":"F",)"
+      R"("weather_days":7,"weather_refresh":"midnight","weather_min_batt":30,"wake_interval_sec":86400})";
+  plat.clock = {true, 2026, 12, 28, 1, 0, 1, 0, 1798416060, 1798416060, false};
+  plat.bat = {25, false, 3800, 25};
+  plat.wifiConnected = false;
+  plat.wifiConnectCalls = 0;
+  plat.httpRequests.clear();
+  {
+    XtAppHost host(plat, m);
+    host.setLockscreenContext("timer", true);
+    ASSERT_TRUE(host.start("lockscreen.lua")) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_EQ(plat.wifiConnectCalls, 0);
+    EXPECT_TRUE(plat.httpRequests.empty());
+    EXPECT_EQ(plat.moonCalls, 1);
+    EXPECT_EQ(host.requestedLockIntervalSec(), 86400u);
+    host.stop();
+  }
+
+  // 3) Midnight wake with battery 72% (> 30% gate) DOES connect Wi-Fi and pull forecast!
+  plat.bat = {72, false, 4050, 25};
+  {
+    XtAppHost host(plat, m);
+    host.setLockscreenContext("timer", true);
+    ASSERT_TRUE(host.start("lockscreen.lua")) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_EQ(plat.wifiConnectCalls, 1);
+    EXPECT_EQ(plat.httpRequests.size(), 1u);
+    EXPECT_GT(plat.storageFiles.count("weather_cache.json"), 0u);
+    host.stop();
+  }
+
+  // 4) Render remaining 4 widgets (wifi, qr, photo, notes) in one layout cleanly!
+  plat.storageFiles["studio_cfg.json"] =
+      R"({"rows":[{"mode":"single","left":"photo","right":"none"},)"
+      R"({"mode":"split","left":"qr","right":"wifi"},)"
+      R"({"mode":"single","left":"notes","right":"none"}],)"
+      R"("qr_text":"https://crossdeck.app","qr_label":"My Link","photo_path":"/photos/cat.bmp",)"
+      R"("photo_caption":"Kitty","notes_source":"auto","reading_style":"multi_books"})";
+  plat.imageCalls = 0;
+  plat.imageFileCalls = 0;
+  {
+    XtAppHost host(plat, m);
+    host.setLockscreenContext("sleep", true);
+    ASSERT_TRUE(host.start("lockscreen.lua")) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_EQ(plat.imageCalls, 1);      // QR code rendered
+    EXPECT_EQ(plat.imageFileCalls, 1);  // Photo rendered
+    host.stop();
+  }
 }
 
 }  // namespace

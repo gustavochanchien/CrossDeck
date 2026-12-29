@@ -201,9 +201,12 @@ TEST(UnifiedStoreTest, ParsePluginHubCatalogFilteringAndCompatibility) {
 
 TEST(UnifiedStoreTest, SearchAndFilterAcrossUnifiedPackages) {
   auto all = apps::curatedCrossDeckPackages();
-  ASSERT_GE(all.size(), 1u);
-  EXPECT_EQ(all[0].id, "magic8ball");
+  ASSERT_GE(all.size(), 2u);
+  EXPECT_EQ(all[0].id, "lockstudio");
   EXPECT_TRUE(all[0].isFeatured);
+  EXPECT_TRUE(all[0].isLockscreen);
+  EXPECT_EQ(all[1].id, "magic8ball");
+  EXPECT_TRUE(all[1].isFeatured);
 
   auto licorice = apps::curatedLicoricePackages();
   for (auto& p : licorice) all.push_back(std::move(p));
@@ -222,12 +225,12 @@ TEST(UnifiedStoreTest, SearchAndFilterAcrossUnifiedPackages) {
   hubPkg.files = {"manifest.json", "device.json"};
   all.push_back(hubPkg);
 
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::All, "").size(), 14u);
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::CrossDeckApps, "").size(), 1u);
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::All, "").size(), 15u);
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::CrossDeckApps, "").size(), 2u);
   EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::LicoriceApps, "").size(), 12u);
   EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::CrossPointPlugins, "").size(), 1u);
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Lockscreens, "").size(), 6u);
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Featured, "").size(), 10u);  // magic8ball + 9 featured licorice
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Lockscreens, "").size(), 7u);
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Featured, "").size(), 11u);  // lockstudio + magic8ball + 9 featured licorice
 
   // Case-insensitive search matches title, id, and description.
   const auto byTitle = apps::filterStorePackages(all, apps::StoreFilter::All, "WALLA");

@@ -92,7 +92,9 @@ struct Summary {
   uint32_t avgSessionSeconds = 0;     // average duration per session
   uint32_t longestSessionSeconds = 0; // longest single session
   uint32_t todaySeconds = 0;
-  uint32_t weekSeconds = 0;  // since Monday, today included
+  uint32_t weekSeconds = 0;   // since Monday, today included
+  uint32_t monthSeconds = 0;  // current calendar month, today included
+  uint32_t yearSeconds = 0;   // current calendar year, today included
   uint16_t currentStreak = 0;
   uint16_t longestStreak = 0;  // within STREAK_WINDOW_DAYS
   uint16_t activeDays = 0;     // distinct days read within STREAK_WINDOW_DAYS
@@ -158,6 +160,10 @@ class Accumulator {
   uint32_t longestSessionSeconds = 0;
   uint32_t todaySeconds = 0;
   uint32_t weekSeconds = 0;
+  uint32_t monthSeconds = 0;
+  uint32_t yearSeconds = 0;
+  int32_t todayYear = 0;
+  uint8_t todayMonth = 0;
   uint32_t timeBucketSeconds[4] = {};  // Morning, Afternoon, Evening, Night
   uint32_t skipped = 0;
   // Reading seconds per local day, index 0 = today; saturates at 18 hours,

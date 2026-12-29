@@ -62,6 +62,20 @@ size_t timeBucketIndexForHour(const int hour) {
   return 3;                               // Night
 }
 
+// Howard Hinnant's civil-from-days algorithm: converts days since 1970-01-01 to (year, month 1..12, day 1..31).
+void civilFromDays(const int32_t zDays, int32_t& outYear, uint8_t& outMonth) {
+  const int64_t z = static_cast<int64_t>(zDays) + 719468;
+  const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+  const uint32_t doe = static_cast<uint32_t>(z - era * 146097);
+  const uint32_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+  const int64_t y = static_cast<int64_t>(yoe) + era * 400;
+  const uint32_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+  const uint32_t mp = (5 * doy + 2) / 153;
+  const uint32_t m = mp < 10 ? mp + 3 : mp - 9;
+  outYear = static_cast<int32_t>(y + (m <= 2 ? 1 : 0));
+  outMonth = static_cast<uint8_t>(m);
+}
+
 // Copies at most size - 1 bytes without splitting a UTF-8 sequence.
 void copyTitle(char* out, const size_t size, const char* title) {
   const size_t length = strlen(title);
@@ -98,7 +112,11 @@ bool parseSession(JsonDocument& doc, const char* line, size_t length, Session& o
   return true;
 }
 
-Accumulator::Accumulator(const Params& params) : params(params) {}
+Accumulator::Accumulator(const Params& params) : params(params) {
+  if (params.today != UNKNOWN_DAY) {
+    civilFromDays(params.today, todayYear, todayMonth);
+  }
+}
 
 bool Accumulator::addLine(const char* line, const size_t length) {
   Session session;
@@ -154,9 +172,21 @@ void Accumulator::addSession(const Session& session) {
 
   // A session counts on the local day it started, in the zone it was read in.
   if (params.today != UNKNOWN_DAY && session.start >= MIN_START) {
-    const int64_t age = static_cast<int64_t>(params.today) - epochDay(session.start, session.tzMinutes);
+    const int32_t sDay = epochDay(session.start, session.tzMinutes);
+    const int64_t age = static_cast<int64_t>(params.today) - sDay;
     if (age == 0) todaySeconds = addSaturated(todaySeconds, session.seconds);
     if (age >= 0 && age <= weekdayFromMonday(params.today)) weekSeconds = addSaturated(weekSeconds, session.seconds);
+    if (age >= 0) {
+      int32_t sYear = 0;
+      uint8_t sMonth = 0;
+      civilFromDays(sDay, sYear, sMonth);
+      if (sYear == todayYear) {
+        yearSeconds = addSaturated(yearSeconds, session.seconds);
+        if (sMonth == todayMonth) {
+          monthSeconds = addSaturated(monthSeconds, session.seconds);
+        }
+      }
+    }
     if (age >= 0 && age < STREAK_WINDOW_DAYS) {
       daySeconds[age] = static_cast<uint16_t>(std::min<uint32_t>(0xFFFF, daySeconds[age] + session.seconds));
     }
@@ -198,6 +228,8 @@ void Accumulator::finish(Summary& out) const {
   out.longestSessionSeconds = longestSessionSeconds;
   out.todaySeconds = todaySeconds;
   out.weekSeconds = weekSeconds;
+  out.monthSeconds = monthSeconds;
+  out.yearSeconds = yearSeconds;
   out.skippedLines = skipped;
 
   uint32_t bestBucketSec = 0;
