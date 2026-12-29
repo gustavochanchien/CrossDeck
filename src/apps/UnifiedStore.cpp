@@ -20,6 +20,7 @@ constexpr size_t MAX_FILES_PER_PACKAGE = 64;
 constexpr size_t MAX_TITLE_LEN = 64;
 constexpr size_t MAX_DESC_LEN = 160;
 constexpr size_t MAX_VERSION_LEN = 24;
+constexpr size_t MAX_SINGLE_ENTRY_BYTES = 8192;
 
 constexpr const char* kBasicGameFiles[] = {"manifest.json", "index.lua"};
 constexpr const char* kSudokuFiles[] = {"manifest.json",   "index.lua",     "data/easy.txt",
@@ -29,14 +30,40 @@ constexpr const char* kChessFiles[] = {"manifest.json", "index.lua",       "data
 constexpr const char* kLockscreenFiles[] = {"manifest.json", "index.lua", "lockscreen.lua"};
 constexpr const char* kTasksFiles[] = {"manifest.json", "index.lua", "lockscreen.lua", "lib/remote.lua"};
 
-struct CuratedLicoriceSpec {
+// Curated CrossPoint Plugin file lists (used when Plugin Hub hasn't been synced yet).
+constexpr const char* kFiresideFiles[] = {"manifest.json", "device.json", "README.md", "DETAILS.md"};
+constexpr const char* kDictionariesFiles[] = {"manifest.json",       "device.json",         "plugin.js",
+                                              "README.md",           "DETAILS.md",          "catalog/index.json",
+                                              "catalog/all-1.json",  "catalog/all-2.json",  "catalog/all-3.json"};
+constexpr const char* kFontsFiles[] = {"manifest.json", "plugin.js", "README.md", "DETAILS.md"};
+constexpr const char* kHackerNewsFiles[] = {"manifest.json", "device.json", "README.md", "DETAILS.md"};
+constexpr const char* kBookFusionFiles[] = {"manifest.json", "device.json", "plugin.js", "README.md", "DETAILS.md"};
+constexpr const char* kWebNovelFiles[] = {"manifest.json", "plugin.js", "README.md"};
+constexpr const char* kWallpapersFiles[] = {"manifest.json", "device.json", "README.md", "DETAILS.md"};
+constexpr const char* kEinktoolsWallpapersFiles[] = {"manifest.json", "device.json", "README.md"};
+constexpr const char* kSend2EreaderFiles[] = {"manifest.json", "device.json", "settings.json",
+                                              "plugin.js",     "README.md",   "DETAILS.md"};
+constexpr const char* kCrossbagFiles[] = {"manifest.json", "device.json", "plugin.js", "README.md", "DETAILS.md"};
+
+struct CuratedXtAppSpec {
   const char* id;
   const char* title;
   const char* description;
   const char* const* files;
   uint8_t fileCount;
   bool isLockscreen;
+  bool isFeatured;
   bool appendLitClockHours;
+};
+
+struct CuratedPluginSpec {
+  const char* id;
+  const char* title;
+  const char* description;
+  const char* version;
+  const char* baseUrl;
+  const char* const* files;
+  uint8_t fileCount;
 };
 
 template <size_t N>
@@ -44,23 +71,75 @@ constexpr uint8_t arrLen(const char* const (&)[N]) {
   return static_cast<uint8_t>(N);
 }
 
-constexpr CuratedLicoriceSpec kCuratedLicorice[] = {
-    {"game2048", "2048", "Classic 4x4 sliding tile puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false, false},
-    {"minesweeper", "Minesweeper", "Minefield logic puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false, false},
-    {"lightsout", "Lights Out", "5x5 toggle grid puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false, false},
-    {"slidepuzzle", "Slide Puzzle", "15-tile sliding puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false, false},
-    {"sudoku", "Sudoku", "4 difficulty packs included", kSudokuFiles, arrLen(kSudokuFiles), false, false},
-    {"chess", "Chess", "Mate puzzles & chess engine", kChessFiles, arrLen(kChessFiles), false, false},
-    {"wordclock", "Word Clock", "Typographic word clock", kLockscreenFiles, arrLen(kLockscreenFiles), true, false},
-    {"litclock", "Literary Clock", "Book quotes for every minute", kLockscreenFiles, arrLen(kLockscreenFiles), true,
-     true},
-    {"weather", "Weather", "Forecast & live lockscreen", kLockscreenFiles, arrLen(kLockscreenFiles), true, false},
-    {"notes", "Notes", "Quick notes & lockscreen sticky", kLockscreenFiles, arrLen(kLockscreenFiles), true, false},
-    {"tasks", "Tasks", "Checklist & lockscreen tasks", kTasksFiles, arrLen(kTasksFiles), true, false},
-    {"xkcd", "XKCD", "Daily XKCD comic viewer", kLockscreenFiles, arrLen(kLockscreenFiles), true, false},
+constexpr CuratedXtAppSpec kCuratedCrossDeck[] = {
+    {"magic8ball", "Magic 8-Ball", "Shake or tap to ask fate (CrossDeck)", kBasicGameFiles, arrLen(kBasicGameFiles),
+     false, true, false},
+};
+
+// Lockscreen widgets are listed first so users immediately see live Licorice widgets.
+constexpr CuratedXtAppSpec kCuratedLicorice[] = {
+    {"wordclock", "Word Clock", "Typographic word clock & live lockscreen", kLockscreenFiles, arrLen(kLockscreenFiles),
+     true, true, false},
+    {"litclock", "Literary Clock", "Book quotes for every minute (lockscreen)", kLockscreenFiles,
+     arrLen(kLockscreenFiles), true, true, true},
+    {"weather", "Weather", "Open-Meteo forecast & live lockscreen", kLockscreenFiles, arrLen(kLockscreenFiles), true,
+     true, false},
+    {"notes", "Notes", "Quick notes & lockscreen sticky", kLockscreenFiles, arrLen(kLockscreenFiles), true, true,
+     false},
+    {"tasks", "Tasks", "Checklist & lockscreen tasks", kTasksFiles, arrLen(kTasksFiles), true, true, false},
+    {"xkcd", "XKCD", "Daily XKCD comic viewer & lockscreen", kLockscreenFiles, arrLen(kLockscreenFiles), true, true,
+     false},
+    {"sudoku", "Sudoku", "4 difficulty packs included", kSudokuFiles, arrLen(kSudokuFiles), false, true, false},
+    {"chess", "Chess", "Mate puzzles & chess engine", kChessFiles, arrLen(kChessFiles), false, true, false},
+    {"game2048", "2048", "Classic 4x4 sliding tile puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false, true,
+     false},
+    {"minesweeper", "Minesweeper", "Minefield logic puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false, false,
+     false},
+    {"lightsout", "Lights Out", "5x5 toggle grid puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false, false,
+     false},
+    {"slidepuzzle", "Slide Puzzle", "15-tile sliding puzzle", kBasicGameFiles, arrLen(kBasicGameFiles), false, false,
+     false},
 };
 
 static_assert(sizeof(kCuratedLicorice) / sizeof(kCuratedLicorice[0]) == 12, "Expected 12 curated Licorice XTApps");
+
+constexpr CuratedPluginSpec kSuggestedPlugins[] = {
+    {"fireside-folio", "Fireside Folio", "Free public-domain books, comics & magazines", "1.0.0",
+     "https://raw.githubusercontent.com/hashfunction/fireside-folio.crosspoint-plugin/v1.0.0/"
+     "fireside-folio.crosspoint-plugin/",
+     kFiresideFiles, arrLen(kFiresideFiles)},
+    {"dictionaries", "Dictionaries", "Offline dictionaries for built-in word lookup", "1.0.0",
+     "https://raw.githubusercontent.com/itsthisjustin/dictionaries.crosspoint-plugin/v1.0.0/"
+     "dictionaries.crosspoint-plugin/",
+     kDictionariesFiles, arrLen(kDictionariesFiles)},
+    {"fonts", "Fonts", "Browse & install precompiled reading fonts", "0.7.0",
+     "https://raw.githubusercontent.com/josmerod/fonts.crosspoint-plugin/v0.7.0/fonts.crosspoint-plugin/", kFontsFiles,
+     arrLen(kFontsFiles)},
+    {"hackernews", "Hacker News", "Browse & save HN articles for offline reading", "0.1.0",
+     "https://raw.githubusercontent.com/lukesthl/hackernews.crosspoint-plugin/v0.1.0/hackernews.crosspoint-plugin/",
+     kHackerNewsFiles, arrLen(kHackerNewsFiles)},
+    {"bookfusion", "BookFusion", "Browse and download your BookFusion library", "1.3.0",
+     "https://raw.githubusercontent.com/itsthisjustin/bookfusion.crosspoint-plugin/v1.3.0/"
+     "bookfusion.crosspoint-plugin/",
+     kBookFusionFiles, arrLen(kBookFusionFiles)},
+    {"webnovel", "Web Novels", "Royal Road, Scribble Hub & AO3 as EPUB", "0.6.4",
+     "https://raw.githubusercontent.com/PrithirajN/crosspoint-webnovel-plugin/v0.6.4/webnovel.crosspoint-plugin/",
+     kWebNovelFiles, arrLen(kWebNovelFiles)},
+    {"wallpapers", "Wallpaper Downloader", "Curated ReadMe.club sleep-screen wallpapers", "0.1.5",
+     "https://raw.githubusercontent.com/jadehawk/wallpapers.crosspoint-plugin/v0.1.5/wallpapers.crosspoint-plugin/",
+     kWallpapersFiles, arrLen(kWallpapersFiles)},
+    {"einktools-wallpapers", "einktools Wallpapers", "Public-domain dithered art for Xteink", "0.1.1",
+     "https://raw.githubusercontent.com/einktools/einktools-wallpapers.crosspoint-plugin/v0.1.1/"
+     "einktools-wallpapers.crosspoint-plugin/",
+     kEinktoolsWallpapersFiles, arrLen(kEinktoolsWallpapersFiles)},
+    {"send2ereader", "Send2Ereader", "Receive books wirelessly via Send2Ereader", "0.1.11",
+     "https://raw.githubusercontent.com/jadehawk/send2ereader.crosspoint-plugin/v0.1.11/"
+     "send2ereader.crosspoint-plugin/",
+     kSend2EreaderFiles, arrLen(kSend2EreaderFiles)},
+    {"crossbag", "Crossbag", "Pull Wallabag articles onto device as EPUBs", "0.1.0",
+     "https://raw.githubusercontent.com/willthong/crossbag/v0.1.0/crossbag.crosspoint-plugin/", kCrossbagFiles,
+     arrLen(kCrossbagFiles)},
+};
 
 std::string_view trimView(std::string_view s) {
   while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r' || s.front() == '\n')) {
@@ -167,87 +246,87 @@ void populateEntryFilter(JsonObject entryFilter) {
   entryFilter["compatibility"]["requires"] = true;
 }
 
-bool extractPluginHubPackages(const JsonDocument& doc, std::vector<StorePackage>& out, const size_t maxEntries,
-                              std::string* errOut) {
-  JsonArrayConst arr;
-  if (doc.is<JsonArrayConst>()) {
-    arr = doc.as<JsonArrayConst>();
-  } else if (doc["plugins"].is<JsonArrayConst>()) {
-    arr = doc["plugins"].as<JsonArrayConst>();
-  } else if (doc["items"].is<JsonArrayConst>()) {
-    arr = doc["items"].as<JsonArrayConst>();
-  } else {
-    if (errOut) *errOut = "Missing plugins array";
+bool parseSinglePluginObject(const std::string& objJson, const JsonDocument& entryFilter, StorePackage& pkg,
+                             const bool summaryOnly) {
+  JsonDocument doc;
+  const auto err = deserializeJson(doc, objJson.c_str(), objJson.size(), DeserializationOption::Filter(entryFilter));
+  if (err != DeserializationError::Ok || !doc.is<JsonObjectConst>()) {
     return false;
   }
+  JsonObjectConst item = doc.as<JsonObjectConst>();
 
-  out.reserve(std::min<size_t>(arr.size(), maxEntries));
-  for (JsonVariantConst item : arr) {
-    if (out.size() >= maxEntries) break;
-    if (!item.is<JsonObjectConst>()) continue;
+  const char* rawName = item["name"].as<const char*>();
+  if (!rawName || !rawName[0]) rawName = item["id"].as<const char*>();
+  if (!rawName || !rawName[0]) return false;
 
-    const char* rawName = item["name"].as<const char*>();
-    if (!rawName || !rawName[0]) rawName = item["id"].as<const char*>();
-    if (!rawName || !rawName[0]) continue;
+  const std::string id(rawName);
+  if (asciiEqualsIgnoreCase(id, "pluginhub")) return false;
+  if (!isSafeCatalogId(id)) return false;
 
-    const std::string id(rawName);
-    if (asciiEqualsIgnoreCase(id, "pluginhub")) continue;
-    if (!isSafeCatalogId(id)) continue;
-
-    // Compatibility check: malformed or unsupported requirements exclude the entry.
-    JsonVariantConst compat = item["compatibility"];
-    if (!compat.isUnbound() && !compat.isNull()) {
-      if (!compat.is<JsonObjectConst>()) continue;
-      const std::string family = variantToCsv(compat["firmware_family"]);
-      const std::string apiMin = variantToApiMin(compat["plugin_api_min"]);
-      const std::string reqs = variantToCsv(compat["requires"]);
-      if (!isPluginHubEntryCompatible(family, apiMin, reqs)) continue;
-    }
-
-    const char* rawBase = item["base"].as<const char*>();
-    if (!rawBase || !rawBase[0]) continue;
-    std::string baseUrl(rawBase);
-    if (!isSafeCatalogBaseUrl(baseUrl)) continue;
-    if (baseUrl.back() != '/') baseUrl.push_back('/');
-
-    JsonArrayConst filesArr = item["files"].as<JsonArrayConst>();
-    if (filesArr.isNull() || filesArr.size() == 0 || filesArr.size() > MAX_FILES_PER_PACKAGE) continue;
-
-    std::vector<std::string> files;
-    files.reserve(filesArr.size());
-    bool allFilesSafe = true;
-    for (JsonVariantConst fv : filesArr) {
-      const char* f = fv.as<const char*>();
-      if (!f || !isSafeCatalogRelPath(f)) {
-        allFilesSafe = false;
-        break;
-      }
-      files.emplace_back(f);
-    }
-    if (!allFilesSafe || files.empty()) continue;
-
-    StorePackage pkg;
-    pkg.kind = StorePackageKind::CrossPointPlugin;
-    pkg.id = id;
-    const char* rawTitle = item["title"].as<const char*>();
-    pkg.title = (rawTitle && rawTitle[0]) ? truncateUtf8Safe(rawTitle, MAX_TITLE_LEN) : id;
-    pkg.description = truncateUtf8Safe(item["description"].as<const char*>(), MAX_DESC_LEN);
-    pkg.version = truncateUtf8Safe(item["version"].as<const char*>(), MAX_VERSION_LEN);
-    pkg.baseUrl = std::move(baseUrl);
-    pkg.files = std::move(files);
-    out.push_back(std::move(pkg));
+  JsonVariantConst compat = item["compatibility"];
+  if (!compat.isUnbound() && !compat.isNull()) {
+    if (!compat.is<JsonObjectConst>()) return false;
+    const std::string family = variantToCsv(compat["firmware_family"]);
+    const std::string apiMin = variantToApiMin(compat["plugin_api_min"]);
+    const std::string reqs = variantToCsv(compat["requires"]);
+    if (!isPluginHubEntryCompatible(family, apiMin, reqs)) return false;
   }
 
+  const char* rawBase = item["base"].as<const char*>();
+  if (!rawBase || !rawBase[0]) return false;
+  std::string baseUrl(rawBase);
+  if (!isSafeCatalogBaseUrl(baseUrl)) return false;
+  if (baseUrl.back() != '/') baseUrl.push_back('/');
+
+  JsonArrayConst filesArr = item["files"].as<JsonArrayConst>();
+  if (filesArr.isNull() || filesArr.size() == 0 || filesArr.size() > MAX_FILES_PER_PACKAGE) return false;
+
+  std::vector<std::string> files;
+  if (!summaryOnly) files.reserve(filesArr.size());
+  size_t safeCount = 0;
+  for (JsonVariantConst fv : filesArr) {
+    const char* f = fv.as<const char*>();
+    if (!f || !isSafeCatalogRelPath(f)) {
+      return false;
+    }
+    ++safeCount;
+    if (!summaryOnly) files.emplace_back(f);
+  }
+  if (safeCount == 0) return false;
+
+  pkg = StorePackage{};
+  pkg.kind = StorePackageKind::CrossPointPlugin;
+  pkg.id = id;
+  const char* rawTitle = item["title"].as<const char*>();
+  pkg.title = (rawTitle && rawTitle[0]) ? truncateUtf8Safe(rawTitle, MAX_TITLE_LEN) : id;
+  pkg.description = truncateUtf8Safe(item["description"].as<const char*>(), MAX_DESC_LEN);
+  pkg.version = truncateUtf8Safe(item["version"].as<const char*>(), MAX_VERSION_LEN);
+  pkg.isFeatured = isSuggestedPluginId(id);
+  if (summaryOnly) {
+    pkg.filesDeferredInHubCache = true;
+  } else {
+    pkg.baseUrl = std::move(baseUrl);
+    pkg.files = std::move(files);
+  }
   return true;
 }
 
-struct HalFileJsonReader {
+// Byte-streaming readers for constant-RAM JSON array iteration.
+struct MemByteSource {
+  const char* data = nullptr;
+  size_t len = 0;
+  size_t pos = 0;
+
+  int get() { return (pos < len) ? static_cast<unsigned char>(data[pos++]) : -1; }
+};
+
+struct HalFileByteSource {
   HalFile& file;
   uint8_t buf[256] = {};
   size_t pos = 0;
   size_t len = 0;
 
-  int read() {
+  int get() {
     if (pos >= len) {
       const int n = file.read(buf, sizeof(buf));
       if (n <= 0) return -1;
@@ -256,36 +335,262 @@ struct HalFileJsonReader {
     }
     return buf[pos++];
   }
-
-  size_t readBytes(char* dst, size_t count) {
-    size_t copied = 0;
-    while (copied < count) {
-      if (pos >= len) {
-        const int n = file.read(buf, sizeof(buf));
-        if (n <= 0) break;
-        pos = 0;
-        len = static_cast<size_t>(n);
-      }
-      const size_t avail = len - pos;
-      const size_t take = std::min(avail, count - copied);
-      std::memcpy(dst + copied, buf + pos, take);
-      pos += take;
-      copied += take;
-    }
-    return copied;
-  }
-
-  char peekFirstNonSpace() {
-    while (true) {
-      const int c = read();
-      if (c < 0) return '\0';
-      if (!std::isspace(static_cast<unsigned char>(c))) {
-        --pos;
-        return static_cast<char>(c);
-      }
-    }
-  }
 };
+
+template <typename Source>
+class JsonArrayStreamer {
+ public:
+  explicit JsonArrayStreamer(Source& src) : src_(src) {}
+
+  int peek() {
+    if (!hasPeek_) {
+      peekChar_ = src_.get();
+      hasPeek_ = true;
+    }
+    return peekChar_;
+  }
+
+  int next() {
+    if (hasPeek_) {
+      hasPeek_ = false;
+      return peekChar_;
+    }
+    return src_.get();
+  }
+
+  void skipWs() {
+    while (true) {
+      const int c = peek();
+      if (c < 0 || !std::isspace(static_cast<unsigned char>(c))) return;
+      next();
+    }
+  }
+
+  bool readString(std::string& out, const size_t maxLen) {
+    out.clear();
+    if (next() != '"') return false;
+    while (true) {
+      const int c = next();
+      if (c < 0) return false;
+      if (c == '"') return true;
+      if (c == '\\') {
+        const int esc = next();
+        if (esc < 0) return false;
+        if (out.size() < maxLen) out.push_back(static_cast<char>(esc));
+      } else {
+        if (out.size() < maxLen) out.push_back(static_cast<char>(c));
+      }
+    }
+  }
+
+  bool skipString() {
+    if (next() != '"') return false;
+    while (true) {
+      const int c = next();
+      if (c < 0) return false;
+      if (c == '"') return true;
+      if (c == '\\') {
+        if (next() < 0) return false;
+      }
+    }
+  }
+
+  bool skipValue() {
+    skipWs();
+    const int c = peek();
+    if (c < 0) return false;
+    if (c == '"') return skipString();
+    if (c == '{' || c == '[') {
+      const int open = next();
+      const int close = (open == '{') ? '}' : ']';
+      int depth = 1;
+      while (depth > 0) {
+        const int ch = next();
+        if (ch < 0) return false;
+        if (ch == '"') {
+          while (true) {
+            const int sc = next();
+            if (sc < 0) return false;
+            if (sc == '"') break;
+            if (sc == '\\' && next() < 0) return false;
+          }
+        } else if (ch == open) {
+          ++depth;
+        } else if (ch == close) {
+          --depth;
+        }
+      }
+      return true;
+    }
+    // Primitive token (number, true, false, null)
+    while (true) {
+      const int ch = peek();
+      if (ch < 0 || ch == ',' || ch == '}' || ch == ']' || std::isspace(static_cast<unsigned char>(ch))) {
+        return true;
+      }
+      next();
+    }
+  }
+
+  // Advances to right after the '[' of either a root array or root object's "plugins"/"items" array.
+  bool seekToPluginsArray(std::string* errOut) {
+    skipWs();
+    const int lead = peek();
+    if (lead == '[') {
+      next();
+      return true;
+    }
+    if (lead != '{') {
+      if (errOut) *errOut = "Not JSON";
+      return false;
+    }
+    next();  // consume '{'
+    std::string key;
+    while (true) {
+      skipWs();
+      const int c = peek();
+      if (c < 0 || c == '}') {
+        if (errOut) *errOut = "Missing plugins array";
+        return false;
+      }
+      if (c == ',') {
+        next();
+        continue;
+      }
+      if (c != '"') {
+        if (errOut) *errOut = "Invalid JSON object";
+        return false;
+      }
+      if (!readString(key, 32)) {
+        if (errOut) *errOut = "Unterminated key";
+        return false;
+      }
+      skipWs();
+      if (next() != ':') {
+        if (errOut) *errOut = "Expected ':'";
+        return false;
+      }
+      skipWs();
+      if ((key == "plugins" || key == "items") && peek() == '[') {
+        next();  // consume '['
+        return true;
+      }
+      if (!skipValue()) {
+        if (errOut) *errOut = "Malformed JSON value";
+        return false;
+      }
+    }
+  }
+
+  // Reads the next element of the current JSON array.
+  // Returns true if an object was read into `objOut` (with `oversized` set if truncated/skipped).
+  // Sets `done = true` on clean ']' termination, or returns false with `errOut` on syntax error.
+  bool readNextElement(std::string& objOut, bool& isObject, bool& oversized, bool& done, std::string* errOut) {
+    objOut.clear();
+    isObject = false;
+    oversized = false;
+    done = false;
+
+    skipWs();
+    int c = peek();
+    if (c == ',') {
+      next();
+      skipWs();
+      c = peek();
+    }
+    if (c == ']') {
+      next();
+      done = true;
+      return true;
+    }
+    if (c < 0) {
+      if (errOut) *errOut = "Truncated JSON";
+      return false;
+    }
+    if (c != '{') {
+      return skipValue();
+    }
+
+    isObject = true;
+    int depth = 0;
+    bool inString = false;
+    bool escaped = false;
+    while (true) {
+      const int ch = next();
+      if (ch < 0) {
+        if (errOut) *errOut = "Truncated JSON object";
+        return false;
+      }
+      if (!oversized) {
+        if (objOut.size() < MAX_SINGLE_ENTRY_BYTES) {
+          objOut.push_back(static_cast<char>(ch));
+        } else {
+          oversized = true;
+          objOut.clear();
+        }
+      }
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch == '\\') {
+          escaped = true;
+        } else if (ch == '"') {
+          inString = false;
+        }
+      } else {
+        if (ch == '"') {
+          inString = true;
+        } else if (ch == '{') {
+          ++depth;
+        } else if (ch == '}') {
+          --depth;
+          if (depth == 0) return true;
+        }
+      }
+    }
+  }
+
+ private:
+  Source& src_;
+  bool hasPeek_ = false;
+  int peekChar_ = -1;
+};
+
+template <typename Source, typename OnPackage>
+bool streamPluginHubPackages(Source& src, const size_t maxEntries, const bool summaryOnly, std::string* errOut,
+                             OnPackage onPackage) {
+  JsonArrayStreamer<Source> streamer(src);
+  if (!streamer.seekToPluginsArray(errOut)) {
+    return false;
+  }
+
+  JsonDocument entryFilter;
+  populateEntryFilter(entryFilter.to<JsonObject>());
+
+  std::string objBuf;
+  objBuf.reserve(1024);
+  size_t emitted = 0;
+  StorePackage pkg;
+
+  while (true) {
+    bool isObject = false;
+    bool oversized = false;
+    bool done = false;
+    if (!streamer.readNextElement(objBuf, isObject, oversized, done, errOut)) {
+      return false;
+    }
+    if (done) break;
+    if (!isObject || oversized || emitted >= maxEntries) continue;
+
+    if (parseSinglePluginObject(objBuf, entryFilter, pkg, summaryOnly)) {
+      ++emitted;
+      if (!onPackage(std::move(pkg))) {
+        break;
+      }
+    }
+  }
+  return true;
+}
 
 }  // namespace
 
@@ -351,6 +656,35 @@ bool isPluginHubEntryCompatible(const std::string& familyCsv, const std::string&
   return true;
 }
 
+bool isSuggestedPluginId(const std::string& id) {
+  for (const auto& spec : kSuggestedPlugins) {
+    if (asciiEqualsIgnoreCase(id, spec.id)) return true;
+  }
+  return false;
+}
+
+std::vector<StorePackage> curatedCrossDeckPackages() {
+  std::vector<StorePackage> out;
+  out.reserve(sizeof(kCuratedCrossDeck) / sizeof(kCuratedCrossDeck[0]));
+  for (const auto& spec : kCuratedCrossDeck) {
+    StorePackage pkg;
+    pkg.kind = StorePackageKind::CrossDeckXtApp;
+    pkg.id = spec.id;
+    pkg.title = spec.title;
+    pkg.description = spec.description;
+    pkg.baseUrl = std::string(CROSSDECK_APPS_BASE_URL) + spec.id + "/";
+    pkg.files.reserve(spec.fileCount);
+    for (uint8_t i = 0; i < spec.fileCount; ++i) {
+      pkg.files.emplace_back(spec.files[i]);
+    }
+    pkg.isLockscreen = spec.isLockscreen;
+    pkg.isFeatured = spec.isFeatured;
+    pkg.appendLitClockHours = spec.appendLitClockHours;
+    out.push_back(std::move(pkg));
+  }
+  return out;
+}
+
 std::vector<StorePackage> curatedLicoricePackages() {
   std::vector<StorePackage> out;
   out.reserve(sizeof(kCuratedLicorice) / sizeof(kCuratedLicorice[0]));
@@ -366,7 +700,29 @@ std::vector<StorePackage> curatedLicoricePackages() {
       pkg.files.emplace_back(spec.files[i]);
     }
     pkg.isLockscreen = spec.isLockscreen;
+    pkg.isFeatured = spec.isFeatured;
     pkg.appendLitClockHours = spec.appendLitClockHours;
+    out.push_back(std::move(pkg));
+  }
+  return out;
+}
+
+std::vector<StorePackage> curatedSuggestedPlugins() {
+  std::vector<StorePackage> out;
+  out.reserve(sizeof(kSuggestedPlugins) / sizeof(kSuggestedPlugins[0]));
+  for (const auto& spec : kSuggestedPlugins) {
+    StorePackage pkg;
+    pkg.kind = StorePackageKind::CrossPointPlugin;
+    pkg.id = spec.id;
+    pkg.title = spec.title;
+    pkg.description = spec.description;
+    pkg.version = spec.version;
+    pkg.baseUrl = spec.baseUrl;
+    pkg.files.reserve(spec.fileCount);
+    for (uint8_t i = 0; i < spec.fileCount; ++i) {
+      pkg.files.emplace_back(spec.files[i]);
+    }
+    pkg.isFeatured = true;
     out.push_back(std::move(pkg));
   }
   return out;
@@ -392,33 +748,15 @@ bool parsePluginHubCatalogJson(const char* json, const size_t len, std::vector<S
                                const size_t maxEntries) {
   out.clear();
   if (!json || len == 0 || maxEntries == 0) return false;
-
-  // Inspect leading non-whitespace character so our ArduinoJson filter matches
-  // either a root array [...] or a wrapper object {"plugins": [...]} / {"items": [...]}.
-  size_t pos = 0;
-  while (pos < len && std::isspace(static_cast<unsigned char>(json[pos]))) ++pos;
-  if (pos >= len || (json[pos] != '[' && json[pos] != '{')) return false;
-
-  JsonDocument filter;
-  if (json[pos] == '[') {
-    populateEntryFilter(filter[0].to<JsonObject>());
-  } else {
-    populateEntryFilter(filter["plugins"][0].to<JsonObject>());
-    populateEntryFilter(filter["items"][0].to<JsonObject>());
-  }
-
-  JsonDocument doc;
-  const auto err = deserializeJson(doc, json, len, DeserializationOption::Filter(filter));
-  if (err != DeserializationError::Ok) {
-    LOG_ERR("STORE", "Plugin Hub catalog JSON parse error: %s", err.c_str());
-    return false;
-  }
-
-  return extractPluginHubPackages(doc, out, maxEntries, nullptr);
+  MemByteSource src{json, len, 0};
+  return streamPluginHubPackages(src, maxEntries, /*summaryOnly=*/false, nullptr, [&](StorePackage&& pkg) {
+    out.push_back(std::move(pkg));
+    return true;
+  });
 }
 
 bool parsePluginHubCatalogFile(const char* path, std::vector<StorePackage>& out, std::string* errOut,
-                               const size_t maxEntries) {
+                               const size_t maxEntries, const bool summaryOnly) {
   out.clear();
   if (!path || !path[0] || maxEntries == 0) {
     if (errOut) *errOut = "Invalid path";
@@ -436,50 +774,97 @@ bool parsePluginHubCatalogFile(const char* path, std::vector<StorePackage>& out,
     return false;
   }
 
-  HalFileJsonReader reader{file};
-  const char lead = reader.peekFirstNonSpace();
-  if (lead != '[' && lead != '{') {
-    file.close();
-    if (errOut) *errOut = "Not JSON";
-    return false;
-  }
-
-  JsonDocument filter;
-  if (lead == '[') {
-    populateEntryFilter(filter[0].to<JsonObject>());
-  } else {
-    populateEntryFilter(filter["plugins"][0].to<JsonObject>());
-    populateEntryFilter(filter["items"][0].to<JsonObject>());
-  }
-
-  JsonDocument doc;
-  const auto err = deserializeJson(doc, reader, DeserializationOption::Filter(filter));
+  HalFileByteSource src{file};
+  const bool ok = streamPluginHubPackages(src, maxEntries, summaryOnly, errOut, [&](StorePackage&& pkg) {
+    out.push_back(std::move(pkg));
+    return true;
+  });
   file.close();
-  if (err != DeserializationError::Ok) {
-    LOG_ERR("STORE", "Plugin Hub catalog stream parse error: %s", err.c_str());
-    if (errOut) *errOut = err.c_str();
+  if (!ok) {
+    LOG_ERR("STORE", "Plugin Hub catalog stream parse error: %s", errOut ? errOut->c_str() : "parse failed");
+    out.clear();
+  }
+  return ok;
+}
+
+bool validatePluginHubCatalogFile(const char* path, size_t* validCountOut, std::string* errOut,
+                                  const size_t maxEntries) {
+  if (validCountOut) *validCountOut = 0;
+  if (!path || !path[0] || maxEntries == 0) {
+    if (errOut) *errOut = "Invalid path";
+    return false;
+  }
+  HalFile file = Storage.open(path, O_RDONLY);
+  if (!file) {
+    if (errOut) *errOut = "Cannot open file";
+    return false;
+  }
+  const size_t fileSize = file.size();
+  if (fileSize == 0 || fileSize > MAX_PLUGIN_HUB_CACHE_BYTES) {
+    file.close();
+    if (errOut) *errOut = (fileSize == 0) ? "Empty response" : "Catalog too large";
     return false;
   }
 
-  return extractPluginHubPackages(doc, out, maxEntries, errOut);
+  size_t count = 0;
+  HalFileByteSource src{file};
+  const bool ok = streamPluginHubPackages(src, maxEntries, /*summaryOnly=*/true, errOut, [&](StorePackage&&) {
+    ++count;
+    return true;
+  });
+  file.close();
+  if (!ok) {
+    LOG_ERR("STORE", "Plugin Hub catalog validation error: %s", errOut ? errOut->c_str() : "parse failed");
+    return false;
+  }
+  if (validCountOut) *validCountOut = count;
+  return true;
+}
+
+bool findCachedPluginHubPackageById(const std::string& id, StorePackage& out) {
+  if (id.empty() || !hasCachedPluginHubCatalog()) return false;
+  HalFile file = Storage.open(PLUGIN_HUB_CACHE_FILE, O_RDONLY);
+  if (!file) return false;
+  const size_t fileSize = file.size();
+  if (fileSize == 0 || fileSize > MAX_PLUGIN_HUB_CACHE_BYTES) {
+    file.close();
+    return false;
+  }
+
+  bool found = false;
+  HalFileByteSource src{file};
+  streamPluginHubPackages(src, MAX_PLUGIN_HUB_ENTRIES, /*summaryOnly=*/false, nullptr, [&](StorePackage&& pkg) {
+    if (pkg.id == id) {
+      out = std::move(pkg);
+      found = true;
+      return false;  // stop streaming immediately
+    }
+    return true;
+  });
+  file.close();
+  return found;
 }
 
 bool hasCachedPluginHubCatalog() { return Storage.exists(PLUGIN_HUB_CACHE_FILE); }
 
-bool loadCachedPluginHubCatalog(std::vector<StorePackage>& out) {
+bool loadCachedPluginHubCatalog(std::vector<StorePackage>& out, const bool summaryOnly) {
   out.clear();
   if (!hasCachedPluginHubCatalog()) return false;
-  return parsePluginHubCatalogFile(PLUGIN_HUB_CACHE_FILE, out);
+  return parsePluginHubCatalogFile(PLUGIN_HUB_CACHE_FILE, out, nullptr, MAX_PLUGIN_HUB_ENTRIES, summaryOnly);
 }
 
 const char* storeFilterLabel(const StoreFilter filter) {
   switch (filter) {
+    case StoreFilter::Featured:
+      return "Suggested";
+    case StoreFilter::Lockscreens:
+      return "Lockscreen Widgets";
+    case StoreFilter::CrossDeckApps:
+      return "CrossDeck Apps";
     case StoreFilter::LicoriceApps:
       return "Licorice Apps";
     case StoreFilter::CrossPointPlugins:
       return "CrossPoint Plugins";
-    case StoreFilter::Lockscreens:
-      return "Lockscreens";
     case StoreFilter::All:
     default:
       return "All";
@@ -488,26 +873,34 @@ const char* storeFilterLabel(const StoreFilter filter) {
 
 StoreFilter nextStoreFilter(const StoreFilter current) {
   switch (current) {
+    case StoreFilter::Featured:
+      return StoreFilter::All;
     case StoreFilter::All:
+      return StoreFilter::Lockscreens;
+    case StoreFilter::Lockscreens:
+      return StoreFilter::CrossDeckApps;
+    case StoreFilter::CrossDeckApps:
       return StoreFilter::LicoriceApps;
     case StoreFilter::LicoriceApps:
       return StoreFilter::CrossPointPlugins;
     case StoreFilter::CrossPointPlugins:
-      return StoreFilter::Lockscreens;
-    case StoreFilter::Lockscreens:
     default:
-      return StoreFilter::All;
+      return StoreFilter::Featured;
   }
 }
 
 bool matchesStoreFilter(const StorePackage& pkg, const StoreFilter filter) {
   switch (filter) {
+    case StoreFilter::Featured:
+      return pkg.isFeatured;
+    case StoreFilter::Lockscreens:
+      return pkg.isLockscreen;
+    case StoreFilter::CrossDeckApps:
+      return pkg.kind == StorePackageKind::CrossDeckXtApp;
     case StoreFilter::LicoriceApps:
       return pkg.kind == StorePackageKind::LicoriceXtApp;
     case StoreFilter::CrossPointPlugins:
       return pkg.kind == StorePackageKind::CrossPointPlugin;
-    case StoreFilter::Lockscreens:
-      return pkg.kind == StorePackageKind::LicoriceXtApp && pkg.isLockscreen;
     case StoreFilter::All:
     default:
       return true;

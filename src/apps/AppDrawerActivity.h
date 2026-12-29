@@ -17,7 +17,8 @@ namespace apps {
 //                      and the cached CrossPoint Plugin Hub catalog.
 class AppDrawerActivity final : public UiTabListActivity {
  public:
-  explicit AppDrawerActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, int initialTab = 0);
+  explicit AppDrawerActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, int initialTab = 0,
+                             StoreFilter initialFilter = StoreFilter::Featured);
 
   void onEnter() override;
 
@@ -77,7 +78,7 @@ class AppDrawerActivity final : public UiTabListActivity {
   std::vector<size_t> filteredStoreIndices;
   bool hasPluginHubCache = false;
   size_t pluginHubCachedCount = 0;
-  StoreFilter storeFilter = StoreFilter::All;
+  StoreFilter storeFilter = StoreFilter::Featured;
   std::string storeQuery;
 
   // Rendered row storage (kept alive across renders so ListItem const char* pointers stay valid)

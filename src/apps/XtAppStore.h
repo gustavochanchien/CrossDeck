@@ -24,6 +24,7 @@ struct XtAppManifest {
   bool permReader = false;
   bool permFolders = false;
   bool lockscreenEnabled = false;
+  bool lockscreenNet = false;
   std::string lockscreenEntry = "lockscreen.lua";
   uint32_t lockscreenIntervalSec = 60;
   std::string rootDir;

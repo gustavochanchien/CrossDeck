@@ -3,6 +3,7 @@
 #include <Memory.h>
 
 #include "BenchmarkActivity.h"
+#include "NekoLiteActivity.h"
 #include "XtAppActivity.h"
 #include "activities/reader/ReadingStatsActivity.h"
 #include "util/CompactSort.h"
@@ -25,6 +26,8 @@ struct NativeAppSpec {
 };
 
 constexpr NativeAppSpec kNativeSpecs[] = {
+    {"neko_lite", "Neko-Lite", "MangaDex downloader & reader", AppCategory::Reading, AppIconId::Book,
+     &makeNative<NekoLiteActivity>},
     {"reading_stats", "Reading Stats", "Reading time, streaks & daily goal", AppCategory::Reading, AppIconId::Book,
      &makeNative<ReadingStatsActivity>},
     {"display_bench", "Display Bench", "Refresh, grayscale & diagnostics", AppCategory::Tools, AppIconId::Benchmark,

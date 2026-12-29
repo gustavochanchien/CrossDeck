@@ -184,6 +184,19 @@ class MockXtPlatform final : public XtAppPlatform {
   std::vector<XtReaderBook> readerBooks() const override {
     return {{"/Books/dune.epub", "Dune", "Frank Herbert", "epub", 42, 7200}};
   }
+  bool hasImuFlag = false;
+  bool nextShake = false;
+
+  bool hasImu() const override { return hasImuFlag; }
+  bool pollShake(float& ax, float& ay, float& az) override {
+    ax = 0.0f;
+    ay = 0.0f;
+    az = nextShake ? 2.1f : -1.0f;
+    const bool s = nextShake;
+    nextShake = false;
+    return s;
+  }
+
   bool isDefaultLockscreen(const std::string& appId) const override { return defaultLockscreenId == appId; }
   bool setDefaultLockscreen(const std::string& appId, uint32_t) override {
     defaultLockscreenId = appId;
@@ -681,6 +694,81 @@ TEST(XtAppRuntimeTest, RealUntouchedLicoriceAppsWhenConfigured) {
     EXPECT_GT(plat.rectCalls, 15);
     EXPECT_GT(plat.drawnTexts.size(), 15u);
   }
+}
+
+TEST(XtAppRuntimeTest, LicoriceLockContextAndShakeImuApi) {
+  MockXtPlatform plat;
+  plat.hasImuFlag = true;
+  plat.nextShake = true;
+
+  XtAppManifest m;
+  m.id = "locktest";
+  m.displayName = "Lock Test";
+  m.lockscreenEnabled = true;
+  m.lockscreenIntervalSec = 900;
+  plat.scripts["lockscreen.lua"] = R"(
+    function on_load(ctx)
+      assert(ctx.lock.reason == "timer")
+      assert(ctx.lock.net == false)
+      assert(ctx.lock:set_interval(300) == true)
+      assert(ctx.device.has_imu == true)
+      assert(ctx.device:shake() == true)
+      assert(ctx.device:shake() == false)
+      local a = ctx.device:accel()
+      assert(type(a.z) == "number")
+    end
+    function on_draw(ctx, g)
+      g:clear(0)
+      g:text(20, 40, "LOCK OK")
+      ctx.lock:done()
+    end
+  )";
+
+  XtAppHost host(plat, m);
+  host.setLockscreenContext("timer", false);
+  ASSERT_TRUE(host.start("lockscreen.lua")) << host.lastError();
+  ASSERT_TRUE(host.draw()) << host.lastError();
+  EXPECT_EQ(host.requestedLockIntervalSec(), 300u);
+  EXPECT_TRUE(host.lockDone());
+}
+
+TEST(XtAppRuntimeTest, RealMagic8BallAppWhenConfigured) {
+  const char* dirEnv = std::getenv("XTAPP_MAGIC8BALL_DIR");
+  if (!dirEnv || !dirEnv[0]) GTEST_SKIP() << "Set XTAPP_MAGIC8BALL_DIR to test Magic 8-Ball";
+
+  const std::string base(dirEnv);
+  std::string manifestRaw, scriptRaw;
+  ASSERT_TRUE(readHostFile(base + "/manifest.json", manifestRaw));
+  ASSERT_TRUE(readHostFile(base + "/index.lua", scriptRaw));
+
+  MockXtPlatform plat;
+  plat.hasImuFlag = true;
+  XtAppManifest m;
+  ASSERT_TRUE(parseManifestJson(manifestRaw.c_str(), manifestRaw.size(), "magic8ball", "/xtapps/magic8ball", m));
+  plat.scripts[m.entry] = scriptRaw;
+
+  XtAppHost host(plat, m);
+  ASSERT_TRUE(host.start()) << host.lastError();
+  ASSERT_TRUE(host.draw()) << host.lastError();
+  EXPECT_GE(plat.circleCalls, 2);
+
+  // Trigger physical shake via on_tick
+  plat.nextShake = true;
+  plat.nowMs += 100;
+  ASSERT_TRUE(host.pollTimers()) << host.lastError();
+  plat.resetDrawCounters();
+  ASSERT_TRUE(host.draw()) << host.lastError();
+  EXPECT_GE(plat.circleCalls, 2);
+  EXPECT_NE(plat.stateJson.find("\"shakes\":1"), std::string::npos);
+
+  // Trigger key shake and reset
+  XtInputEvent okEv;
+  okEv.type = XtInputEvent::Type::Key;
+  okEv.phase = "up";
+  okEv.key = "ok";
+  EXPECT_TRUE(host.handleInput(okEv)) << host.lastError();
+  ASSERT_TRUE(host.draw()) << host.lastError();
+  EXPECT_NE(plat.stateJson.find("\"shakes\":2"), std::string::npos);
 }
 
 }  // namespace

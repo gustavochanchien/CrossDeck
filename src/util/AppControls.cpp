@@ -25,6 +25,9 @@ AppControlScope AppControlsStore::scopeForActivity(const char* name) {
   if (std::strcmp(name, "KeyboardEntry") == 0) {
     return AppControlScope::Keyboard;
   }
+  if (std::strcmp(name, "NekoLite") == 0) {
+    return AppControlScope::NekoLite;
+  }
   if (std::strcmp(name, "Home") == 0 || std::strcmp(name, "Library") == 0 || std::strcmp(name, "FileBrowser") == 0 ||
       std::strcmp(name, "AppDrawer") == 0 || std::strcmp(name, "AppManager") == 0) {
     return AppControlScope::Home;
@@ -55,6 +58,8 @@ const char* AppControlsStore::scopeKey(const AppControlScope scope) {
       return "keyboard";
     case AppControlScope::Reader:
       return "reader";
+    case AppControlScope::NekoLite:
+      return "neko_lite";
     case AppControlScope::GamesAndApps:
       return "apps";
     case AppControlScope::Global:

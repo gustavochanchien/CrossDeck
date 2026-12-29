@@ -1285,6 +1285,10 @@ void XtAppHost::buildContextTable() {
   lua_newtable(L_);
   setMethod(L_, -1, "battery", &XtAppHost::l_device_battery);
   setMethod(L_, -1, "display", &XtAppHost::l_device_display);
+  setMethod(L_, -1, "shake", &XtAppHost::l_device_shake);
+  setMethod(L_, -1, "accel", &XtAppHost::l_device_accel);
+  lua_pushboolean(L_, platform_.hasImu() ? 1 : 0);
+  lua_setfield(L_, -2, "has_imu");
   lua_pushstring(L_, "CrossDeck");
   lua_setfield(L_, -2, "firmware");
   const std::string model = platform_.deviceModel();
@@ -1411,6 +1415,18 @@ void XtAppHost::buildContextTable() {
     setMethod(L_, -1, "clear_default", &XtAppHost::l_lockscreen_clear_default);
     setMethod(L_, -1, "is_default", &XtAppHost::l_lockscreen_is_default);
     lua_setfield(L_, ctxIdx, "lockscreen");
+  }
+
+  // ctx.lock (Licorice 2.26+ lockscreen session API: reason, net, set_interval, done)
+  if (isLockscreenSession_ || manifest_.lockscreenEnabled) {
+    lua_newtable(L_);
+    lua_pushlstring(L_, lockscreenReason_.data(), lockscreenReason_.size());
+    lua_setfield(L_, -2, "reason");
+    lua_pushboolean(L_, lockscreenNetAvailable_ ? 1 : 0);
+    lua_setfield(L_, -2, "net");
+    setMethod(L_, -1, "set_interval", &XtAppHost::l_lock_set_interval);
+    setMethod(L_, -1, "done", &XtAppHost::l_lock_done);
+    lua_setfield(L_, ctxIdx, "lock");
   }
 
   // ctx.display
@@ -2640,6 +2656,50 @@ int XtAppHost::l_lockscreen_clear_default(lua_State* L) {
 int XtAppHost::l_lockscreen_is_default(lua_State* L) {
   XtAppHost* self = fromState(L);
   lua_pushboolean(L, self->platform_.isDefaultLockscreen(self->manifest_.id) ? 1 : 0);
+  return 1;
+}
+
+int XtAppHost::l_lock_set_interval(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  const lua_Integer raw = luaL_optinteger(L, base, static_cast<lua_Integer>(self->manifest_.lockscreenIntervalSec));
+  if (raw <= 0) {
+    self->requestedLockIntervalSec_ = 0;
+  } else {
+    const uint32_t clamped =
+        static_cast<uint32_t>(std::max<lua_Integer>(60, std::min<lua_Integer>(86400, raw)));
+    self->requestedLockIntervalSec_ = clamped;
+  }
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+int XtAppHost::l_lock_done(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  self->lockDone_ = true;
+  lua_pushboolean(L, 1);
+  return 1;
+}
+
+int XtAppHost::l_device_shake(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  float ax = 0.0f, ay = 0.0f, az = 0.0f;
+  const bool shook = self->platform_.pollShake(ax, ay, az);
+  lua_pushboolean(L, shook ? 1 : 0);
+  return 1;
+}
+
+int XtAppHost::l_device_accel(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  float ax = 0.0f, ay = 0.0f, az = 0.0f;
+  self->platform_.pollShake(ax, ay, az);
+  lua_newtable(L);
+  lua_pushnumber(L, ax);
+  lua_setfield(L, -2, "x");
+  lua_pushnumber(L, ay);
+  lua_setfield(L, -2, "y");
+  lua_pushnumber(L, az);
+  lua_setfield(L, -2, "z");
   return 1;
 }
 

@@ -211,6 +211,7 @@ bool parseManifestJson(const char* json, const size_t len, const std::string& fa
   if (doc["lockscreen"].is<JsonObjectConst>()) {
     JsonObjectConst ls = doc["lockscreen"].as<JsonObjectConst>();
     out.lockscreenEnabled = ls["enabled"] | false;
+    out.lockscreenNet = ls["net"] | false;
     const char* lsEntry = ls["entry"].as<const char*>();
     if (lsEntry && lsEntry[0] && isSafeRelativeName(lsEntry, true)) {
       out.lockscreenEntry = lsEntry;

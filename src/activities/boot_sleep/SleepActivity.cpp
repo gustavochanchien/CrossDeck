@@ -1252,10 +1252,33 @@ void drawReadingGoalGlance(const GfxRenderer& renderer, const int left, const in
   if (left + width <= right) renderer.drawText(SMALL_FONT_ID, right - width, y, glance, true);
 }
 
+#ifdef ESP_PLATFORM
+#include <esp_attr.h>
+#define XT_LOCK_RTC_ATTR RTC_NOINIT_ATTR
+#else
+#define XT_LOCK_RTC_ATTR
+#endif
+
+XT_LOCK_RTC_ATTR uint32_t g_xtLockRefreshMagic;
+XT_LOCK_RTC_ATTR uint8_t g_xtLockFastStreak;
+constexpr uint32_t kXtLockRefreshMagic = 0x58544C4Bu;  // "XTLK"
+constexpr uint8_t kXtLockMaxFastStreak = 9;
+
 void drawDashboardSleepScreen(GfxRenderer& renderer, const std::string& currentBookPath, const bool isMidnightRefresh) {
-  (void)isMidnightRefresh;
-  if (apps::renderActiveXtAppLockscreen(renderer)) {
-    renderer.displayBuffer(sleepCleanMode());
+  if (apps::renderActiveXtAppLockscreen(renderer, isMidnightRefresh)) {
+    // Match Licorice behavior: clean refresh on initial sleep entry and every 10th periodic wake;
+    // crisp low-power fast refresh on intermediate minute/15-min timer wakes.
+    HalDisplay::RefreshMode mode = sleepCleanMode();
+    if (!isMidnightRefresh || g_xtLockRefreshMagic != kXtLockRefreshMagic) {
+      g_xtLockRefreshMagic = kXtLockRefreshMagic;
+      g_xtLockFastStreak = 0;
+    } else if (g_xtLockFastStreak < kXtLockMaxFastStreak) {
+      ++g_xtLockFastStreak;
+      mode = HalDisplay::FAST_REFRESH;
+    } else {
+      g_xtLockFastStreak = 0;
+    }
+    renderer.displayBuffer(mode);
     return;
   }
   const int screenW = renderer.getScreenWidth();

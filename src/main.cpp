@@ -58,6 +58,7 @@
 #include "activities/ActivityManager.h"
 #include "activities/boot_sleep/SleepActivity.h"
 #include "activities/settings/SdFirmwareUpdateActivity.h"
+#include "apps/XtAppActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
 #include "network/CrossPointWebServer.h"
@@ -146,14 +147,22 @@ static uint32_t armMidnightDashboardTimer(const bool isDashboardSleep) {
   }
   const uint8_t offsetQ = activeUtcOffsetQ(utcNow);
   const uint32_t nowU32 = static_cast<uint32_t>(utcNow);
-  const uint32_t targetUtc = MidnightSleepSchedule::nextLocalMidnightTargetUtc(nowU32, offsetQ);
+  const uint32_t lockIntervalSec = apps::activeXtAppLockscreenIntervalSec();
+  const uint32_t targetUtc =
+      lockIntervalSec > 0 ? MidnightSleepSchedule::nextAlignedIntervalTargetUtc(nowU32, offsetQ, lockIntervalSec)
+                          : MidnightSleepSchedule::nextLocalMidnightTargetUtc(nowU32, offsetQ);
   const uint32_t waitSec = MidnightSleepSchedule::secondsUntilTarget(nowU32, targetUtc);
   if (waitSec == 0) {
     midnightWakeToken.clear();
     return 0;
   }
   midnightWakeToken.arm(targetUtc, offsetQ, 0, true);
-  LOG_INF("SLP", "Armed midnight dashboard refresh in %lu s", static_cast<unsigned long>(waitSec));
+  if (lockIntervalSec > 0) {
+    LOG_INF("SLP", "Armed Licorice lockscreen refresh in %lu s (interval=%lu s)", static_cast<unsigned long>(waitSec),
+            static_cast<unsigned long>(lockIntervalSec));
+  } else {
+    LOG_INF("SLP", "Armed midnight dashboard refresh in %lu s", static_cast<unsigned long>(waitSec));
+  }
   return waitSec;
 }
 

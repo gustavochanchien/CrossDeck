@@ -162,12 +162,15 @@ HttpDownloader::DownloadError UnifiedStoreInstallActivity::syncPluginHubCatalog(
     return err;
   }
 
-  // Stream-validate downloaded JSON directly from SD (zero 47 KB raw buffer in DRAM).
-  std::vector<StorePackage> parsed;
+  // Constant-RAM (~3 KB) streaming validation directly from SD: zero full-DOM
+  // JsonDocument and zero StorePackage vector allocation while Wi-Fi STA is up.
+  size_t validCount = 0;
   std::string parseErr;
-  if (!parsePluginHubCatalogFile(staged.c_str(), parsed, &parseErr)) {
-    LOG_ERR("STORE", "Downloaded Plugin Hub catalog failed validation: %s", parseErr.c_str());
-    lastErrorReason = parseErr.empty() ? "Invalid catalog JSON" : ("Catalog parse: " + parseErr);
+  if (!validatePluginHubCatalogFile(staged.c_str(), &validCount, &parseErr) || validCount == 0) {
+    LOG_ERR("STORE", "Downloaded Plugin Hub catalog failed validation: %s (count=%u)", parseErr.c_str(),
+            static_cast<unsigned>(validCount));
+    lastErrorReason =
+        !parseErr.empty() ? ("Catalog parse: " + parseErr) : (validCount == 0 ? "No compatible plugins" : "Invalid catalog JSON");
     Storage.remove(staged.c_str());
     return HttpDownloader::HTTP_ERROR;
   }
@@ -179,11 +182,21 @@ HttpDownloader::DownloadError UnifiedStoreInstallActivity::syncPluginHubCatalog(
     return HttpDownloader::FILE_ERROR;
   }
 
-  LOG_INF("STORE", "Synced CrossPoint Plugin Hub catalog (%u plugins)", static_cast<unsigned>(parsed.size()));
+  LOG_INF("STORE", "Synced CrossPoint Plugin Hub catalog (%u plugins)", static_cast<unsigned>(validCount));
   return HttpDownloader::OK;
 }
 
 HttpDownloader::DownloadError UnifiedStoreInstallActivity::installPackage() {
+  if (package.filesDeferredInHubCache) {
+    StorePackage resolved;
+    if (!findCachedPluginHubPackageById(package.id, resolved)) {
+      LOG_ERR("STORE", "Deferred Plugin Hub entry not found in cache: %s", package.id.c_str());
+      lastErrorReason = "Missing from cache - re-sync";
+      return HttpDownloader::FILE_ERROR;
+    }
+    package = std::move(resolved);
+  }
+
   if (!isSafeCatalogId(package.id) || !isSafeCatalogBaseUrl(package.baseUrl)) {
     LOG_ERR("STORE", "Rejected unsafe package metadata: %s", package.id.c_str());
     return HttpDownloader::FILE_ERROR;

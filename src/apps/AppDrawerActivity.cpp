@@ -70,9 +70,11 @@ std::string trimWhitespace(const std::string& s) {
 
 }  // namespace
 
-AppDrawerActivity::AppDrawerActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const int initialTab)
+AppDrawerActivity::AppDrawerActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, const int initialTab,
+                                     const StoreFilter initialFilter)
     : UiTabListActivity("AppDrawer", renderer, mappedInput, /*wantsTouchLongPress=*/true),
-      initialTab(std::clamp(initialTab, TAB_INSTALLED, TAB_STORE)) {
+      initialTab(std::clamp(initialTab, TAB_INSTALLED, TAB_STORE)),
+      storeFilter(initialFilter) {
   tabPillMaxPad = 12;
 }
 
@@ -141,7 +143,7 @@ void AppDrawerActivity::reloadAllDataLocked() {
     e.lockscreenCapable = m->lockscreenEnabled;
     e.lockscreenIntervalSec = m->lockscreenIntervalSec;
     e.isActiveLockscreen = (!activeLockscreenId.empty() && activeLockscreenId == m->id);
-    e.badge = e.isActiveLockscreen ? "Lockscreen" : "App";
+    e.badge = e.isActiveLockscreen ? "Lockscreen" : (e.lockscreenCapable ? "Widget" : "App");
     installedEntries.push_back(std::move(e));
   }
 
@@ -200,19 +202,29 @@ void AppDrawerActivity::reloadAllDataLocked() {
                         return false;
                       });
 
-  // 4. Unified Store packages (12 curated Licorice XTApps + cached CrossPoint Plugin Hub catalog)
-  storePackages = curatedLicoricePackages();
+  // 4. Unified Store packages: CrossDeck XTApps + 12 Licorice XTApps + Plugin Hub (or curated Suggested plugins)
+  storePackages = curatedCrossDeckPackages();
+  {
+    auto licoricePkgs = curatedLicoricePackages();
+    storePackages.reserve(storePackages.size() + licoricePkgs.size());
+    for (auto& p : licoricePkgs) storePackages.push_back(std::move(p));
+  }
   hasPluginHubCache = hasCachedPluginHubCatalog();
   pluginHubCachedCount = 0;
   if (hasPluginHubCache) {
     std::vector<StorePackage> hubPkgs;
-    if (loadCachedPluginHubCatalog(hubPkgs)) {
+    if (loadCachedPluginHubCatalog(hubPkgs, /*summaryOnly=*/true) && !hubPkgs.empty()) {
       pluginHubCachedCount = hubPkgs.size();
       storePackages.reserve(storePackages.size() + hubPkgs.size());
       for (auto& p : hubPkgs) storePackages.push_back(std::move(p));
     } else {
       hasPluginHubCache = false;
     }
+  }
+  if (!hasPluginHubCache) {
+    auto suggestedPlugins = curatedSuggestedPlugins();
+    storePackages.reserve(storePackages.size() + suggestedPlugins.size());
+    for (auto& p : suggestedPlugins) storePackages.push_back(std::move(p));
   }
 
   refreshStoreInstalledFlagsLocked();
@@ -236,7 +248,9 @@ void AppDrawerActivity::refreshStoreInstalledFlagsLocked() {
 }
 
 void AppDrawerActivity::applyStoreFilterLocked() {
-  filteredStoreIndices = filterStorePackages(storePackages, storeFilter, storeQuery);
+  const StoreFilter effectiveFilter =
+      (!storeQuery.empty() && storeFilter == StoreFilter::Featured) ? StoreFilter::All : storeFilter;
+  filteredStoreIndices = filterStorePackages(storePackages, effectiveFilter, storeQuery);
 }
 
 void AppDrawerActivity::rebuildRowItemsLocked() {
@@ -287,14 +301,14 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
     std::snprintf(countBuf, sizeof(countBuf), "%u shown", static_cast<unsigned>(pkgCount));
     rowValues.emplace_back(countBuf);
 
-    // Row 2 (when uncached): Sync CrossPoint Plugin Hub
+    // Row 2 (when uncached): Sync full CrossPoint Plugin Hub
     if (!hasPluginHubCache) {
-      rowLabels.emplace_back("Sync CrossPoint Plugin Hub");
-      rowSubtitles.emplace_back("Download live plugin catalog over Wi-Fi");
+      rowLabels.emplace_back("Sync Full Plugin Hub");
+      rowSubtitles.emplace_back("Fetch all 60+ CrossPoint plugins over Wi-Fi");
       rowValues.emplace_back("Wi-Fi");
     }
 
-    // Matching packages from both Licorice XTApps and cached CrossPoint Plugin Hub
+    // Matching packages from CrossDeck, Licorice XTApps, and CrossPoint Plugins
     for (const size_t idx : filteredStoreIndices) {
       const auto& pkg = storePackages[idx];
       const bool installed = (idx < storeInstalled.size()) && storeInstalled[idx];
@@ -304,8 +318,10 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
         rowValues.emplace_back("Installed");
       } else if (pkg.kind == StorePackageKind::CrossPointPlugin) {
         rowValues.emplace_back("Plugin");
+      } else if (pkg.kind == StorePackageKind::CrossDeckXtApp) {
+        rowValues.emplace_back("CrossDeck");
       } else if (pkg.isLockscreen) {
-        rowValues.emplace_back("Lockscreen");
+        rowValues.emplace_back("Widget");
       } else {
         rowValues.emplace_back("Licorice");
       }
@@ -410,9 +426,12 @@ void AppDrawerActivity::launchCrossPointPlugin(const std::string& pluginName) {
     SETTINGS.pluginsEnabled = 1;
     SETTINGS.saveToFile();
   }
-  auto act = makeUniqueNoThrow<PluginCatalogActivity>(renderer, mappedInput, /*rootMode=*/false, pluginName);
+  const std::string targetName = pluginName;
+  releaseDataForChild();
+  auto act = makeUniqueNoThrow<PluginCatalogActivity>(renderer, mappedInput, /*rootMode=*/false, targetName);
   if (!act) {
     LOG_ERR("APPS", "OOM: PluginCatalogActivity");
+    reloadAllData();
     return;
   }
   app.clearTapFlash();
@@ -423,8 +442,13 @@ void AppDrawerActivity::launchCrossPointPlugin(const std::string& pluginName) {
 }
 
 void AppDrawerActivity::launchBuiltinTool(const std::string& toolId) {
-  auto act = AppRegistry::instance().createAppActivity(toolId, renderer, mappedInput);
-  if (!act) return;
+  const std::string targetId = toolId;
+  releaseDataForChild();
+  auto act = AppRegistry::instance().createAppActivity(targetId, renderer, mappedInput);
+  if (!act) {
+    reloadAllData();
+    return;
+  }
   app.clearTapFlash();
   startActivityForResult(std::move(act), [this](const ActivityResult&) {
     reloadAllData();
@@ -448,9 +472,12 @@ void AppDrawerActivity::launchInstalledEntry(const InstalledEntry& entry) {
 }
 
 void AppDrawerActivity::launchStoreInstall(const StorePackage& pkg) {
-  auto installer = makeUniqueNoThrow<UnifiedStoreInstallActivity>(renderer, mappedInput, pkg);
+  StorePackage pkgCopy = pkg;
+  releaseDataForChild();
+  auto installer = makeUniqueNoThrow<UnifiedStoreInstallActivity>(renderer, mappedInput, std::move(pkgCopy));
   if (!installer) {
     LOG_ERR("APPS", "OOM: UnifiedStoreInstallActivity");
+    reloadAllData();
     return;
   }
   app.clearTapFlash();
@@ -461,9 +488,11 @@ void AppDrawerActivity::launchStoreInstall(const StorePackage& pkg) {
 }
 
 void AppDrawerActivity::launchPluginHubSync() {
+  releaseDataForChild();
   auto syncer = makeUniqueNoThrow<UnifiedStoreInstallActivity>(renderer, mappedInput);
   if (!syncer) {
     LOG_ERR("APPS", "OOM: UnifiedStoreInstallActivity sync");
+    reloadAllData();
     return;
   }
   app.clearTapFlash();
@@ -474,18 +503,24 @@ void AppDrawerActivity::launchPluginHubSync() {
 }
 
 void AppDrawerActivity::openStoreSearch() {
-  auto kb = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH), storeQuery, 48);
+  const std::string initialQuery = storeQuery;
+  releaseDataForChild();
+  auto kb = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH), initialQuery, 48);
   if (!kb) {
     LOG_ERR("APPS", "OOM: KeyboardEntryActivity");
+    reloadAllData();
     return;
   }
   app.clearTapFlash();
   startActivityForResult(std::move(kb), [this](const ActivityResult& res) {
-    if (!res.isCancelled) {
+    {
       RenderLock lock(*this);
-      storeQuery = trimWhitespace(std::get<KeyboardResult>(res.data).text);
-      applyStoreFilterLocked();
-      rebuildRowItemsLocked();
+      if (!res.isCancelled) {
+        if (const auto* kr = std::get_if<KeyboardResult>(&res.data)) {
+          storeQuery = trimWhitespace(kr->text);
+        }
+      }
+      reloadAllDataLocked();
       activeNav().selected = 1;
       activeNav().top = 0;
     }

@@ -6,7 +6,12 @@
 
 #include "apps/AppStore.h"
 #include "apps/UnifiedStore.h"
+#include "util/MidnightSleepSchedule.h"
 #include "util/QrCapacity.h"
+
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
 
 TEST(QrCapacityTest, ByteModeVersionSelectionAndBounds) {
   EXPECT_EQ(QrUtils::selectVersionForBytes(0), 0u);
@@ -195,7 +200,19 @@ TEST(UnifiedStoreTest, ParsePluginHubCatalogFilteringAndCompatibility) {
 }
 
 TEST(UnifiedStoreTest, SearchAndFilterAcrossUnifiedPackages) {
-  auto all = apps::curatedLicoricePackages();
+  auto all = apps::curatedCrossDeckPackages();
+  ASSERT_GE(all.size(), 1u);
+  EXPECT_EQ(all[0].id, "magic8ball");
+  EXPECT_TRUE(all[0].isFeatured);
+
+  auto licorice = apps::curatedLicoricePackages();
+  for (auto& p : licorice) all.push_back(std::move(p));
+
+  const auto suggested = apps::curatedSuggestedPlugins();
+  ASSERT_GE(suggested.size(), 8u);
+  EXPECT_TRUE(apps::isSuggestedPluginId("fireside-folio"));
+  EXPECT_TRUE(apps::isSuggestedPluginId("bookfusion"));
+
   apps::StorePackage hubPkg;
   hubPkg.kind = apps::StorePackageKind::CrossPointPlugin;
   hubPkg.id = "wallabag";
@@ -205,10 +222,12 @@ TEST(UnifiedStoreTest, SearchAndFilterAcrossUnifiedPackages) {
   hubPkg.files = {"manifest.json", "device.json"};
   all.push_back(hubPkg);
 
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::All, "").size(), 13u);
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::All, "").size(), 14u);
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::CrossDeckApps, "").size(), 1u);
   EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::LicoriceApps, "").size(), 12u);
   EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::CrossPointPlugins, "").size(), 1u);
   EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Lockscreens, "").size(), 6u);
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Featured, "").size(), 10u);  // magic8ball + 9 featured licorice
 
   // Case-insensitive search matches title, id, and description.
   const auto byTitle = apps::filterStorePackages(all, apps::StoreFilter::All, "WALLA");
@@ -224,29 +243,102 @@ TEST(UnifiedStoreTest, SearchAndFilterAcrossUnifiedPackages) {
   EXPECT_EQ(all[byDesc[0]].id, "xkcd");
 
   // Filter cycle wraps cleanly.
-  auto f = apps::StoreFilter::All;
+  auto f = apps::StoreFilter::Featured;
+  f = apps::nextStoreFilter(f);
+  EXPECT_EQ(f, apps::StoreFilter::All);
+  f = apps::nextStoreFilter(f);
+  EXPECT_EQ(f, apps::StoreFilter::Lockscreens);
+  f = apps::nextStoreFilter(f);
+  EXPECT_EQ(f, apps::StoreFilter::CrossDeckApps);
   f = apps::nextStoreFilter(f);
   EXPECT_EQ(f, apps::StoreFilter::LicoriceApps);
   f = apps::nextStoreFilter(f);
   EXPECT_EQ(f, apps::StoreFilter::CrossPointPlugins);
   f = apps::nextStoreFilter(f);
-  EXPECT_EQ(f, apps::StoreFilter::Lockscreens);
-  f = apps::nextStoreFilter(f);
-  EXPECT_EQ(f, apps::StoreFilter::All);
+  EXPECT_EQ(f, apps::StoreFilter::Featured);
 }
 
-TEST(UnifiedStoreTest, SdCacheRoundTrip) {
+TEST(UnifiedStoreTest, SdCacheRoundTripStreamingValidationAndLazyLookup) {
   fake_storage::clear();
   EXPECT_FALSE(apps::hasCachedPluginHubCatalog());
 
   constexpr const char* kCached =
-      R"json({"plugins":[{"name":"gutenberg","title":"Project Gutenberg","description":"Free ebooks","base":"https://example.com/g/","files":["manifest.json","device.json"]}]})json";
+      R"json({"name":"Hub","schema_version":1,"plugins":[
+        {"name":"bookfusion","title":"BookFusion","description":"Sync books","version":"1.3.0","base":"https://example.com/bf/","files":["manifest.json","device.json"]},
+        {"name":"gutenberg","title":"Project Gutenberg","description":"Free ebooks","base":"https://example.com/g/","files":["manifest.json","device.json"]}
+      ]})json";
   ASSERT_TRUE(Storage.writeFile(apps::PLUGIN_HUB_CACHE_FILE, String(kCached)));
   EXPECT_TRUE(apps::hasCachedPluginHubCatalog());
 
-  std::vector<apps::StorePackage> loaded;
-  ASSERT_TRUE(apps::loadCachedPluginHubCatalog(loaded));
-  ASSERT_EQ(loaded.size(), 1u);
-  EXPECT_EQ(loaded[0].id, "gutenberg");
-  EXPECT_EQ(loaded[0].title, "Project Gutenberg");
+  // Constant-RAM validator returns count without allocating a StorePackage vector.
+  size_t validCount = 0;
+  std::string err;
+  ASSERT_TRUE(apps::validatePluginHubCatalogFile(apps::PLUGIN_HUB_CACHE_FILE, &validCount, &err));
+  EXPECT_EQ(validCount, 2u);
+
+  // Summary-only load omits baseUrl & files while marking deferred lookup + featured flag.
+  std::vector<apps::StorePackage> summary;
+  ASSERT_TRUE(apps::loadCachedPluginHubCatalog(summary, /*summaryOnly=*/true));
+  ASSERT_EQ(summary.size(), 2u);
+  EXPECT_EQ(summary[0].id, "bookfusion");
+  EXPECT_TRUE(summary[0].isFeatured);
+  EXPECT_TRUE(summary[0].filesDeferredInHubCache);
+  EXPECT_TRUE(summary[0].baseUrl.empty());
+  EXPECT_TRUE(summary[0].files.empty());
+  EXPECT_EQ(summary[1].id, "gutenberg");
+  EXPECT_FALSE(summary[1].isFeatured);
+
+  // On-demand single-entry lookup resolves full baseUrl & files from SD cache.
+  apps::StorePackage resolved;
+  ASSERT_TRUE(apps::findCachedPluginHubPackageById("gutenberg", resolved));
+  EXPECT_EQ(resolved.baseUrl, "https://example.com/g/");
+  ASSERT_EQ(resolved.files.size(), 2u);
+  EXPECT_EQ(resolved.files[1], "device.json");
+}
+
+TEST(UnifiedStoreTest, RealPluginHubCatalogStreamWhenConfigured) {
+  const char* realPath = std::getenv("PLUGIN_HUB_REAL_JSON");
+  if (!realPath || !realPath[0]) GTEST_SKIP() << "Set PLUGIN_HUB_REAL_JSON to test real catalog";
+
+  std::ifstream ifs(realPath, std::ios::binary);
+  ASSERT_TRUE(ifs.good());
+  std::ostringstream oss;
+  oss << ifs.rdbuf();
+  const std::string raw = oss.str();
+  ASSERT_GT(raw.size(), 10000u);
+
+  fake_storage::clear();
+  ASSERT_TRUE(Storage.writeFile(apps::PLUGIN_HUB_CACHE_FILE, String(raw.c_str())));
+
+  size_t validCount = 0;
+  std::string err;
+  ASSERT_TRUE(apps::validatePluginHubCatalogFile(apps::PLUGIN_HUB_CACHE_FILE, &validCount, &err)) << err;
+  EXPECT_GT(validCount, 40u);
+
+  std::vector<apps::StorePackage> summary;
+  ASSERT_TRUE(apps::loadCachedPluginHubCatalog(summary, /*summaryOnly=*/true));
+  EXPECT_EQ(summary.size(), validCount);
+
+  apps::StorePackage bf;
+  ASSERT_TRUE(apps::findCachedPluginHubPackageById("bookfusion", bf));
+  EXPECT_FALSE(bf.baseUrl.empty());
+  EXPECT_GE(bf.files.size(), 3u);
+}
+
+TEST(MidnightSleepScheduleTest, LicoriceAlignedIntervalWake) {
+  // 2026-12-28 12:07:20 UTC, offsetQ=48 (UTC+0)
+  uint32_t nowUtc = 0;
+  ASSERT_TRUE(MidnightSleepSchedule::utcDateTimeToEpoch(2026, 12, 28, 12, 7, 20, nowUtc));
+
+  // 60s interval -> next minute 12:08:00 + 2s pad = 42s
+  const uint32_t t60 = MidnightSleepSchedule::nextAlignedIntervalTargetUtc(nowUtc, 48, 60);
+  EXPECT_EQ(t60 - nowUtc, 42u);
+
+  // 900s (15 min) interval -> 12:15:00 + 2s pad = 7m40s + 2s = 462s
+  const uint32_t t900 = MidnightSleepSchedule::nextAlignedIntervalTargetUtc(nowUtc, 48, 900);
+  EXPECT_EQ(t900 - nowUtc, 462u);
+
+  // 3600s (1 hr) interval -> 13:00:00 + 2s pad = 52m40s + 2s = 3162s
+  const uint32_t t3600 = MidnightSleepSchedule::nextAlignedIntervalTargetUtc(nowUtc, 48, 3600);
+  EXPECT_EQ(t3600 - nowUtc, 3162u);
 }

@@ -22,6 +22,20 @@ export const XTAPP_LOCKSCREEN_PATH = "/.crosspoint/xtapp_lockscreen.json";
 export const SLEEP_SCREEN_DASHBOARD = 9;
 export const LICORICE_BASE_URL =
   "https://raw.githubusercontent.com/omer-faruq-xteink/touch-licorice-apps/main/apps/";
+export const CROSSDECK_APPS_BASE_URL =
+  "https://raw.githubusercontent.com/gustavochanchien/crossdeck-apps/main/apps/";
+
+export const CROSSDECK_XTAPPS = [
+  {
+    id: "magic8ball",
+    name: "Magic 8-Ball",
+    category: "CrossDeck",
+    subtitle: "Shake or tap to ask fate (classic 20 answers)",
+    lockscreen: false,
+    baseUrl: CROSSDECK_APPS_BASE_URL,
+    files: ["manifest.json", "index.lua"],
+  },
+];
 
 const LITCLOCK_HOUR_FILES = Array.from({ length: 24 }, (_, h) => `data/h${String(h).padStart(2, "0")}.txt`);
 

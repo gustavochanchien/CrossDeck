@@ -373,8 +373,12 @@ void ActivityManager::goToHotspot() {
                                                                 /*startInHotspot=*/true));
 }
 
-void ActivityManager::goToAppDrawer(const int initialTab) {
-  auto activity = makeUniqueNoThrow<apps::AppDrawerActivity>(renderer, mappedInput, initialTab);
+void ActivityManager::goToAppDrawer(const int initialTab, const int initialStoreFilter) {
+  const auto filter =
+      (initialStoreFilter >= 0 && initialStoreFilter <= static_cast<int>(apps::StoreFilter::CrossPointPlugins))
+          ? static_cast<apps::StoreFilter>(initialStoreFilter)
+          : apps::StoreFilter::Featured;
+  auto activity = makeUniqueNoThrow<apps::AppDrawerActivity>(renderer, mappedInput, initialTab, filter);
   if (!activity) {
     LOG_ERR("ACT", "OOM: App Drawer activity");
     return;

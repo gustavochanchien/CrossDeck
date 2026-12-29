@@ -7,6 +7,7 @@
 #include <HalGPIO.h>
 #include <HalPowerManager.h>
 #include <HalStorage.h>
+#include <HalTiltSensor.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <WiFi.h>
@@ -577,7 +578,12 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
   }
 
   bool setDefaultLockscreen(const std::string& appId, const uint32_t intervalSec) override {
-    return xtapp::saveLockscreenSelection({appId, intervalSec});
+    if (!xtapp::saveLockscreenSelection({appId, intervalSec})) return false;
+    if (SETTINGS.sleepScreen != CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP) {
+      SETTINGS.sleepScreen = CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP;
+      SETTINGS.saveToFile();
+    }
+    return true;
   }
 
   bool clearDefaultLockscreen(const std::string& appId) override {
@@ -586,6 +592,54 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
       return xtapp::clearLockscreenSelection();
     }
     return true;
+  }
+
+  bool hasImu() const override {
+#ifndef SIMULATOR
+    return halTiltSensor.isAvailable();
+#else
+    return false;
+#endif
+  }
+
+  bool pollShake(float& ax, float& ay, float& az) override {
+    ax = 0.0f;
+    ay = 0.0f;
+    az = -1.0f;
+#ifndef SIMULATOR
+    if (!imuAcquired_) {
+      imuAcquired_ = halTiltSensor.acquireAppSensor();
+      if (!imuAcquired_) return false;
+    }
+    if (!halTiltSensor.readAccel(ax, ay, az)) return false;
+    const float mag = std::sqrt(ax * ax + ay * ay + az * az);
+    float delta = 0.0f;
+    if (hasPrevAccel_) {
+      const float dx = ax - prevAx_;
+      const float dy = ay - prevAy_;
+      const float dz = az - prevAz_;
+      delta = std::sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    prevAx_ = ax;
+    prevAy_ = ay;
+    prevAz_ = az;
+    hasPrevAccel_ = true;
+    const unsigned long now = millis();
+    if ((mag > 1.72f || delta > 0.95f) && (now - lastShakeMs_ >= 750u)) {
+      lastShakeMs_ = now;
+      return true;
+    }
+#endif
+    return false;
+  }
+
+  ~SharedEsp32Platform() override {
+#ifndef SIMULATOR
+    if (imuAcquired_) {
+      halTiltSensor.releaseAppSensor();
+      imuAcquired_ = false;
+    }
+#endif
   }
 
   void setOrientation(const std::string& orient) override {
@@ -606,6 +660,12 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
   int offsetX_;
   int offsetY_;
   bool pointerCap_;
+  bool imuAcquired_ = false;
+  bool hasPrevAccel_ = false;
+  float prevAx_ = 0.0f;
+  float prevAy_ = 0.0f;
+  float prevAz_ = -1.0f;
+  unsigned long lastShakeMs_ = 0;
 
   std::string filesDir() const { return manifest_.rootDir + "/files"; }
   std::string dataDir() const { return manifest_.rootDir + "/data"; }
@@ -1348,20 +1408,43 @@ void XtAppActivity::render(RenderLock&&) {
   renderer.displayBuffer(fullRefresh ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH);
 }
 
-bool renderActiveXtAppLockscreen(GfxRenderer& renderer) {
+namespace {
+uint32_t g_lastRenderedLockIntervalSec = 0;
+}
+
+uint32_t activeXtAppLockscreenIntervalSec() {
   xtapp::XtLockscreenSelection sel;
   if (!xtapp::loadLockscreenSelection(sel) || sel.appId.empty()) {
+    g_lastRenderedLockIntervalSec = 0;
+    return 0;
+  }
+  if (g_lastRenderedLockIntervalSec >= 60u) {
+    return g_lastRenderedLockIntervalSec;
+  }
+  xtapp::XtAppManifest manifest;
+  if (xtapp::findAppById(sel.appId, manifest) && manifest.lockscreenEnabled) {
+    return std::max<uint32_t>(60u, manifest.lockscreenIntervalSec);
+  }
+  return std::max<uint32_t>(60u, sel.intervalSec);
+}
+
+bool renderActiveXtAppLockscreen(GfxRenderer& renderer, const bool isTimerWake, uint32_t* outNextIntervalSec) {
+  xtapp::XtLockscreenSelection sel;
+  if (!xtapp::loadLockscreenSelection(sel) || sel.appId.empty()) {
+    g_lastRenderedLockIntervalSec = 0;
     return false;
   }
 
   xtapp::XtAppManifest manifest;
   if (!xtapp::findAppById(sel.appId, manifest) || !manifest.lockscreenEnabled) {
     LOG_ERR("XTAPP", "Configured lockscreen app '%s' not found or disabled", sel.appId.c_str());
+    g_lastRenderedLockIntervalSec = 0;
     return false;
   }
 
   if (xtapp::resolveScriptPath(manifest.rootDir, manifest.lockscreenEntry).empty()) {
     LOG_ERR("XTAPP", "Missing lockscreen entry '%s' for '%s'", manifest.lockscreenEntry.c_str(), manifest.id.c_str());
+    g_lastRenderedLockIntervalSec = 0;
     return false;
   }
 
@@ -1383,6 +1466,7 @@ bool renderActiveXtAppLockscreen(GfxRenderer& renderer) {
   xtapp::XtHostLimits limits;
   limits.memoryLimitBytes = computeXtAppLuaMemLimit();
   xtapp::XtAppHost host(platform, manifest, limits);
+  host.setLockscreenContext(isTimerWake ? "timer" : "sleep", /*netAvailable=*/false);
 
   if (!host.start(manifest.lockscreenEntry)) {
     LOG_ERR("XTAPP", "Lockscreen start failed (%s): %s", manifest.id.c_str(), host.lastError().c_str());
@@ -1392,12 +1476,16 @@ bool renderActiveXtAppLockscreen(GfxRenderer& renderer) {
   renderer.setClipRect(offsetX, offsetY, viewW, viewH);
   const bool ok = host.draw();
   renderer.setClipRect(0, 0, screenW, screenH);
+  const uint32_t nextInterval =
+      host.requestedLockIntervalSec() > 0 ? host.requestedLockIntervalSec() : std::max<uint32_t>(60u, manifest.lockscreenIntervalSec);
   host.stop();
 
   if (!ok) {
     LOG_ERR("XTAPP", "Lockscreen draw failed (%s): %s", manifest.id.c_str(), host.lastError().c_str());
     return false;
   }
+  g_lastRenderedLockIntervalSec = nextInterval;
+  if (outNextIntervalSec) *outNextIntervalSec = nextInterval;
   return true;
 }
 

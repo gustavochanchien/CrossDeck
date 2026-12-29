@@ -8,6 +8,7 @@ namespace MidnightSleepSchedule {
 // and weather forecast boundaries have cleanly crossed into the new day even
 // if an NTP adjustment nudges the clock backwards by a few seconds.
 constexpr uint32_t kSecondsPerDay = 86400U;
+constexpr uint32_t kMinLockscreenIntervalSec = 60U;
 constexpr uint32_t kPostMidnightBufferSec = 30U;
 constexpr uint32_t kMaxSleepTimerSec = 86400U + 300U;
 constexpr uint32_t kEarlyWakePadSec = 2U;
@@ -63,6 +64,21 @@ constexpr uint32_t nextLocalMidnightTargetUtc(const uint32_t nowUtcEpoch, const 
   const uint32_t localEpoch = static_cast<uint32_t>(static_cast<int64_t>(nowUtcEpoch) + utcOffsetSeconds(utcOffsetQ));
   const uint32_t secOfLocalDay = localEpoch % kSecondsPerDay;
   return nowUtcEpoch + (kSecondsPerDay - secOfLocalDay) + kPostMidnightBufferSec;
+}
+
+// Compute the next Licorice-aligned periodic lockscreen wake UTC epoch.
+// Aligns wakes to clean local multiples of intervalSec (e.g. 60s -> every :00 minute,
+// 900s -> :00/:15/:30/:45, 3600s -> top of each hour) with a 2s RTC settle margin.
+constexpr uint32_t nextAlignedIntervalTargetUtc(const uint32_t nowUtcEpoch, const uint8_t utcOffsetQ,
+                                                const uint32_t rawIntervalSec) {
+  const uint32_t interval = rawIntervalSec < kMinLockscreenIntervalSec
+                                ? kMinLockscreenIntervalSec
+                                : (rawIntervalSec > kSecondsPerDay ? kSecondsPerDay : rawIntervalSec);
+  const uint32_t localEpoch = static_cast<uint32_t>(static_cast<int64_t>(nowUtcEpoch) + utcOffsetSeconds(utcOffsetQ));
+  const uint32_t rem = localEpoch % interval;
+  uint32_t delta = interval - rem;
+  if (delta < 10U) delta += interval;
+  return nowUtcEpoch + delta + kEarlyWakePadSec;
 }
 
 // Seconds from nowUtcEpoch until targetUtcEpoch, clamped to [0, kMaxSleepTimerSec].

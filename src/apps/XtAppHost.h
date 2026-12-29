@@ -200,6 +200,11 @@ class XtAppPlatform {
   virtual bool isDefaultLockscreen(const std::string&) const { return false; }
   virtual bool setDefaultLockscreen(const std::string&, uint32_t) { return false; }
   virtual bool clearDefaultLockscreen(const std::string&) { return false; }
+  virtual bool hasImu() const { return false; }
+  virtual bool pollShake(float& ax, float& ay, float& az) {
+    ax = ay = az = 0.0f;
+    return false;
+  }
   virtual void setOrientation(const std::string&) {}
   virtual void logMessage(const std::string&) {}
 };
@@ -231,6 +236,17 @@ class XtAppHost final {
 
   // Persists ctx.state immediately.
   bool saveStateNow();
+
+  // Configures Licorice 2.26+ ctx.lock context before start(manifest.lockscreenEntry).
+  void setLockscreenContext(const std::string& reason, bool netAvailable) {
+    isLockscreenSession_ = true;
+    lockscreenReason_ = reason.empty() ? "sleep" : reason;
+    lockscreenNetAvailable_ = netAvailable;
+    requestedLockIntervalSec_ = 0;
+    lockDone_ = false;
+  }
+  uint32_t requestedLockIntervalSec() const { return requestedLockIntervalSec_; }
+  bool lockDone() const { return lockDone_; }
 
   bool isRunning() const { return L_ != nullptr; }
   bool isDirty() const { return dirty_; }
@@ -283,6 +299,11 @@ class XtAppHost final {
   bool dirty_ = true;
   bool fullRefreshRequested_ = false;
   bool quitRequested_ = false;
+  bool isLockscreenSession_ = false;
+  bool lockscreenNetAvailable_ = false;
+  bool lockDone_ = false;
+  std::string lockscreenReason_ = "sleep";
+  uint32_t requestedLockIntervalSec_ = 0;
   int deferFullRefresh_ = 0;
   uint32_t tickIntervalMs_ = 0;
   uint32_t lastTickMs_ = 0;
@@ -349,6 +370,8 @@ class XtAppHost final {
   static int l_clock_millis(lua_State* L);
   static int l_device_battery(lua_State* L);
   static int l_device_display(lua_State* L);
+  static int l_device_shake(lua_State* L);
+  static int l_device_accel(lua_State* L);
   static int l_storage_read(lua_State* L);
   static int l_storage_write(lua_State* L);
   static int l_storage_exists(lua_State* L);
@@ -383,6 +406,8 @@ class XtAppHost final {
   static int l_lockscreen_set_default(lua_State* L);
   static int l_lockscreen_clear_default(lua_State* L);
   static int l_lockscreen_is_default(lua_State* L);
+  static int l_lock_set_interval(lua_State* L);
+  static int l_lock_done(lua_State* L);
   static int l_ctx_invalidate(lua_State* L);
   static int l_ctx_after(lua_State* L);
   static int l_ctx_set_tick(lua_State* L);

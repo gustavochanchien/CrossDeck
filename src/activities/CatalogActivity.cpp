@@ -83,10 +83,15 @@ void CatalogActivity::launchSearch() {
   requestUpdate();
   startActivityForResult(std::move(keyboard), [this](const ActivityResult& result) {
     state = State::BROWSING;
-    if (!result.isCancelled)
-      performSearch(std::get<KeyboardResult>(result.data).text);
-    else
+    if (!result.isCancelled) {
+      if (const auto* kb = std::get_if<KeyboardResult>(&result.data)) {
+        performSearch(kb->text);
+      } else {
+        requestUpdate();
+      }
+    } else {
       requestUpdate();
+    }
   });
 }
 

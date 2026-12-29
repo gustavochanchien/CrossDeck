@@ -23,6 +23,7 @@
 #include "util/LibrarySeriesHelper.h"
 #include "util/MangaLabelMode.h"
 #include "util/MangaZoom.h"
+#include "util/NekoReadStore.h"
 
 bool XtcReaderActivity::loadBook() {
   auto loadedXtc = makeUniqueNoThrow<Xtc>(bookPath, "/.crosspoint");
@@ -266,6 +267,8 @@ void XtcReaderActivity::markMangaReadIfFinished(const bool reachedEndOfBook) {
   markedMangaRead = true;
   if (mangaChapter) {
     chapterend::markReadAndCountSeries(bookPath, seriesRead, seriesTotal);
+  } else {
+    neko::NekoReadStore::markReadAndSave(bookPath);
   }
 }
 

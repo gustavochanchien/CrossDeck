@@ -924,13 +924,16 @@ void PluginCatalogActivity::performSearch(const std::string& query) {
     requestUpdate();
     return;
   }
-  searchQuery = query;
-  searchActive = true;
-  currentList = -1;  // search spans the whole catalog, not a single list
-  browseHistory.clear();
-  browseCurrentUrl.clear();
-  releaseRows();
-  nav.reset();
+  {
+    RenderLock lock(*this);
+    searchQuery = query;
+    searchActive = true;
+    currentList = -1;  // search spans the whole catalog, not a single list
+    browseHistory.clear();
+    browseCurrentUrl.clear();
+    releaseRows();
+    nav.reset();
+  }
   beginLoading();
   fetchPage(1);
 }

@@ -39,6 +39,8 @@
 #include "TextSettingsActivity.h"
 #include "activities/network/WifiSelectionActivity.h"
 #include "activities/util/IntervalSelectionActivity.h"
+#include "apps/UnifiedStore.h"
+#include "apps/XtAppStore.h"
 #include "components/UITheme.h"
 #include "components/UIThemeTokens.h"
 #include "components/UiAppHelpers.h"
@@ -215,8 +217,10 @@ void SettingsActivity::rebuildSettings() {
         setting.nameId = StrId::STR_PAGE_TURN_LONG_PRESS;
       }
       const bool isUiTheme = setting.nameId == StrId::STR_UI_THEME;
+      const bool isSleepScreen = setting.nameId == StrId::STR_SLEEP_SCREEN;
       const bool isFrontPreset = setting.key && std::strcmp(setting.key, "frontButtonPreset") == 0;
       settings.push_back(std::move(setting));
+      if (isSleepScreen) addAction(SettingsSection::Display, StrId::STR_DASHBOARD_SLEEP, SettingAction::LockscreenWidget);
       if (isUiTheme) addAction(SettingsSection::Display, StrId::STR_UI_FONT, SettingAction::UiFont);
       if (isFrontPreset && canRemapFront) {
         addAction(SettingsSection::Controls, StrId::STR_REMAP_FRONT_BUTTONS, SettingAction::RemapFrontButtons);
@@ -285,7 +289,7 @@ void SettingsActivity::rebuildRowItems() {
   rowItems_.reserve(settings.size());
   for (size_t i = 0; i < settings.size(); i++) {
     fui::ListItem item;
-    item.label = I18N.get(settings[i].nameId);
+    item.label = (settings[i].action == SettingAction::LockscreenWidget) ? "Lockscreen Widget" : I18N.get(settings[i].nameId);
     item.actionValue = static_cast<int16_t>(i);
     rowItems_.push_back(item);
   }
@@ -621,6 +625,54 @@ void SettingsActivity::toggleSelectedSetting() {
         requestUpdate();
         return;
       }
+      case SettingAction::LockscreenWidget: {
+        const auto allXtApps = xtapp::discoverApps();
+        std::vector<xtapp::XtAppManifest> widgets;
+        for (const auto& m : allXtApps) {
+          if (m.lockscreenEnabled) widgets.push_back(m);
+        }
+        xtapp::XtLockscreenSelection activeSel;
+        const std::string activeId = xtapp::loadLockscreenSelection(activeSel) ? activeSel.appId : "";
+
+        std::vector<std::string> optionStrings;
+        optionStrings.reserve(widgets.size() + 2);
+        optionStrings.emplace_back("None (Default Dashboard)");
+        int currentChoice = 0;
+        for (size_t i = 0; i < widgets.size(); ++i) {
+          optionStrings.push_back(widgets[i].displayName);
+          if (!activeId.empty() && widgets[i].id == activeId) {
+            currentChoice = static_cast<int>(i + 1);
+          }
+        }
+        optionStrings.emplace_back("Get Lockscreen Widgets...");
+
+        std::vector<const char*> labels;
+        labels.reserve(optionStrings.size());
+        for (const auto& s : optionStrings) labels.push_back(s.c_str());
+
+        optionPopup.show("Lockscreen Widget", labels.data(), static_cast<int>(labels.size()), currentChoice,
+                         [this, widgets](const int choice) {
+                           if (choice < 0) return;
+                           if (choice == 0) {
+                             xtapp::clearLockscreenSelection();
+                             rebuildSettings();
+                             return;
+                           }
+                           const size_t widgetIdx = static_cast<size_t>(choice - 1);
+                           if (widgetIdx < widgets.size()) {
+                             const auto& w = widgets[widgetIdx];
+                             if (xtapp::saveLockscreenSelection({w.id, w.lockscreenIntervalSec})) {
+                               SETTINGS.sleepScreen = CrossPointSettings::SLEEP_SCREEN_MODE::DASHBOARD_SLEEP;
+                               SETTINGS.saveToFile();
+                             }
+                             rebuildSettings();
+                             return;
+                           }
+                           activityManager.goToAppDrawer(1, static_cast<int>(apps::StoreFilter::Lockscreens));
+                         });
+        requestUpdate();
+        return;
+      }
       case SettingAction::Plugins: {
         static constexpr StrId OPTIONS[] = {StrId::STR_ENABLED, StrId::STR_DISABLED, StrId::STR_CANCEL};
         optionPopup.show(StrId::STR_PLUGINS, OPTIONS, 3, SETTINGS.pluginsEnabled ? 0 : 1, [this](const int idx) {
@@ -763,6 +815,13 @@ std::string SettingsActivity::settingValueText(const SettingInfo& setting) {
   if (setting.action == SettingAction::UiFont) {
     const char* name = sdFontSystem.activeUiFontName();
     return name[0] == '\0' ? tr(STR_DEFAULT_VALUE) : name;
+  }
+  if (setting.action == SettingAction::LockscreenWidget) {
+    xtapp::XtLockscreenSelection sel;
+    if (!xtapp::loadLockscreenSelection(sel) || sel.appId.empty()) return tr(STR_NONE_OPT);
+    xtapp::XtAppManifest m;
+    if (xtapp::findAppById(sel.appId, m)) return m.displayName;
+    return sel.appId;
   }
   if (setting.action == SettingAction::Plugins) return SETTINGS.pluginsEnabled ? tr(STR_ENABLED) : tr(STR_DISABLED);
   if (setting.action == SettingAction::PerAppControls) {

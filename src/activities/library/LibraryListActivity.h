@@ -10,6 +10,7 @@
 #include "RecentBooksStore.h"
 #include "activities/UiTabListActivity.h"
 #include "components/OptionPopup.h"
+#include "util/NekoReadStore.h"
 
 // One Library screen: every indexed book on the card shown by recency, title,
 // or author, plus a Favorites tab of starred books (FavoriteBooksStore). The
@@ -175,6 +176,7 @@ class LibraryListActivity final : public UiTabListActivity {
   void refreshOverlap();
 
   library::LibraryIndexFile index;
+  neko::NekoReadStore readStore;
   int activeTabIndex = 0;
   library::SortOrder sortOrder = library::SortOrder::RecentDesc;
   // One bit per tab; Recent and Favorites (tab 3) start descending (newest first).

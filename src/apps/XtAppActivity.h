@@ -102,8 +102,15 @@ class XtAppActivity final : public Activity {
 
 // Renders the active XTApp lockscreen (if configured in /.crosspoint/xtapp_lockscreen.json)
 // directly onto `renderer` inside a short-lived scoped XtAppHost.
+// `isTimerWake` sets ctx.lock.reason ("timer" vs "sleep"); `outNextIntervalSec` receives
+// the script-requested ctx.lock:set_interval() or manifest interval_sec.
 // Returns true if the XTApp lockscreen rendered cleanly; returns false to fall back to the
 // built-in minimal dashboard.
-bool renderActiveXtAppLockscreen(GfxRenderer& renderer);
+bool renderActiveXtAppLockscreen(GfxRenderer& renderer, bool isTimerWake = false,
+                                 uint32_t* outNextIntervalSec = nullptr);
+
+// Returns the active lockscreen widget's wake refresh interval in seconds (or 0 if no
+// Licorice XTApp lockscreen is currently configured).
+uint32_t activeXtAppLockscreenIntervalSec();
 
 }  // namespace apps

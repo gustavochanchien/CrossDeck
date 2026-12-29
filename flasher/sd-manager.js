@@ -6,6 +6,7 @@ import { formatBytes } from "./esp-partition.js";
 import {
   BUILTIN_APPS,
   BrowserFsAdapter,
+  CROSSDECK_XTAPPS,
   CrossDeckSdStore,
   FRONT_BUTTON_PRESETS,
   LICORICE_BASE_URL,
@@ -132,7 +133,8 @@ function renderLicoriceCatalog() {
     installedSet.add(a.id);
     installedSet.add(sanitizeXtAppId(a.folderName));
   }
-  wrap.innerHTML = LICORICE_XTAPPS.map((app) => {
+  const allCatalogApps = [...CROSSDECK_XTAPPS, ...LICORICE_XTAPPS];
+  wrap.innerHTML = allCatalogApps.map((app) => {
     const isInstalled = installedSet.has(app.id);
     return `
       <div class="list-row">
@@ -705,15 +707,16 @@ async function handleToggleAppHide(appId) {
 
 async function handleInstallLicoriceApp(appId) {
   if (!state.store) return;
-  const entry = LICORICE_XTAPPS.find((a) => a.id === appId);
+  const entry = [...CROSSDECK_XTAPPS, ...LICORICE_XTAPPS].find((a) => a.id === appId);
   if (!entry) return;
+  const baseUrl = entry.baseUrl || LICORICE_BASE_URL;
   try {
     const fetchedFiles = [];
     const total = entry.files.length;
     for (let i = 0; i < total; i++) {
       const rel = entry.files[i];
       setSdProgress(`Fetching ${entry.name} (${i + 1}/${total}): ${rel}`, ((i + 0.2) / total) * 50);
-      const res = await fetch(`${LICORICE_BASE_URL}${entry.id}/${rel}`, { cache: "no-store" });
+      const res = await fetch(`${baseUrl}${entry.id}/${rel}`, { cache: "no-store" });
       if (!res.ok) throw new Error(`Failed fetching ${rel} (HTTP ${res.status})`);
       const bytes = new Uint8Array(await res.arrayBuffer());
       fetchedFiles.push({ path: rel, data: bytes });

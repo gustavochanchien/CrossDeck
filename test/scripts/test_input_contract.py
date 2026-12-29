@@ -16,6 +16,7 @@ APPS = REPO / "src" / "apps"
 # Apps not yet on the release contract, with the reason. Shrink this list;
 # never grow it without one.
 PRESS_ALLOWLIST: dict[str, str] = {
+    "NekoLiteActivity.cpp": "streaming screens; migrate with their own device test",
     "XtAppActivity.cpp": "full-screen Lua XTApp VM canvas; tracks Confirm press for 500ms cursor-mode hold",
 }
 FULLSCREEN_CANVAS_ALLOWLIST: dict[str, str] = {
