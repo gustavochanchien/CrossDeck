@@ -82,6 +82,20 @@ constexpr CuratedXtAppSpec kCuratedCrossDeck[] = {
      kLockStudioFiles, arrLen(kLockStudioFiles), true, true, false, false},
     {"magic8ball", "Magic 8-Ball", "Shake or tap to ask fate (CrossDeck)", kMagic8BallFiles, arrLen(kMagic8BallFiles),
      false, true, false, false},
+    {"battleship", "Battleship", "8x8 naval battle vs Hunt & Target AI", kBasicGameFiles, arrLen(kBasicGameFiles),
+     false, true, false, false},
+    {"tictactoe", "Tic-Tac-Toe", "3x3 vs Unbeatable Minimax AI or 2-Player", kBasicGameFiles, arrLen(kBasicGameFiles),
+     false, true, false, false},
+    {"mastermind", "Mastermind", "4-slot codebreaker with 6 symbols & peg hints", kBasicGameFiles,
+     arrLen(kBasicGameFiles), false, true, false, false},
+    {"chessplay", "Chess vs AI", "Full Chess game vs AI or 2-Player pass-and-play", kBasicGameFiles,
+     arrLen(kBasicGameFiles), false, true, false, false},
+    {"calculator", "Calculator", "Scientific expression calculator with history", kBasicGameFiles,
+     arrLen(kBasicGameFiles), false, true, false, false},
+    {"dailyquotes", "Daily Quotes", "Literary quotes, custom entries & live lockscreen", kLockscreenFiles,
+     arrLen(kLockscreenFiles), true, true, false, false},
+    {"qrwallet", "QR Wallet", "Save, pin & display scannable QR codes + lockscreen", kLockscreenFiles,
+     arrLen(kLockscreenFiles), true, true, false, false},
     {"wordclock", "Word Clock", "Typographic word clock & live lockscreen", kLockscreenFiles, arrLen(kLockscreenFiles),
      true, true, true, false},
     {"litclock", "Literary Clock", "Book quotes for every minute & live lockscreen", kLockscreenFiles,
@@ -108,7 +122,7 @@ constexpr CuratedXtAppSpec kCuratedCrossDeck[] = {
      false, true, false},
 };
 
-static_assert(sizeof(kCuratedCrossDeck) / sizeof(kCuratedCrossDeck[0]) == 14, "Expected 14 curated CrossDeck XTApps");
+static_assert(sizeof(kCuratedCrossDeck) / sizeof(kCuratedCrossDeck[0]) == 21, "Expected 21 curated CrossDeck XTApps");
 
 constexpr CuratedPluginSpec kSuggestedPlugins[] = {
     {"fireside-folio", "Fireside Folio", "Free public-domain books, comics & magazines", "1.0.0",

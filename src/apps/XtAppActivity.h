@@ -88,6 +88,7 @@ class XtAppActivity final : public Activity {
   unsigned long toastUntilMs_ = 0;
   std::string fatalError_;
 
+  bool supportsVirtualCursor() const;
   void launchPendingPrompts();
   bool handleTouchInput();
   bool handleButtonInput();

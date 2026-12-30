@@ -849,14 +849,34 @@ TEST(XtAppRuntimeTest, RealLockscreenStudioAllEightWidgetsAndMidnightBatteryGate
       R"("daily":{"time":["2026-12-28","2026-12-29","2026-12-30"],"weather_code":[1,2,61],)"
       R"("temperature_2m_max":[71,66,58],"temperature_2m_min":[52,49,44],"precipitation_probability_max":[10,25,80]}})";
 
-  // 1) Interactive Studio loads & draws cleanly
+  // 1) Interactive Studio loads, draws cleanly, and Back navigates back from submenus before exiting
   {
-    XtAppHost host(plat, m);
+    XtHostLimits lim;
+    lim.memoryLimitBytes = 256 * 1024;
+    XtAppHost host(plat, m, lim);
     ASSERT_TRUE(host.start()) << host.lastError();
     ASSERT_TRUE(host.draw()) << host.lastError();
     EXPECT_GT(plat.drawnTexts.size(), 4u);
     EXPECT_GT(plat.storageFiles.count("charge_log.json"), 0u);
+
+    XtInputEvent okEv;
+    okEv.type = XtInputEvent::Type::Key;
+    okEv.phase = "down";
+    okEv.key = "ok";
+    EXPECT_TRUE(host.handleInput(okEv)) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+
+    XtInputEvent backEv;
+    backEv.type = XtInputEvent::Type::Key;
+    backEv.phase = "up";
+    backEv.key = "back";
+    // First Back from submenu returns to home without exiting
+    EXPECT_TRUE(host.handleInput(backEv)) << host.lastError();
+    EXPECT_FALSE(host.quitRequested());
+    // Second Back from home returns false so XtAppActivity exits to App List
+    EXPECT_FALSE(host.handleInput(backEv)) << host.lastError();
     host.stop();
+    plat.moonCalls = 0;
   }
 
   // 2) Midnight wake with battery 25% (<= 30% gate) must NOT turn on Wi-Fi or fetch weather
@@ -1002,6 +1022,76 @@ TEST(XtAppRuntimeTest, RealCrossDeckKeypressPortsWhenConfigured) {
 
     // Verify lockscreen script too if enabled
     host.stop();
+    if (m.lockscreenEnabled) {
+      std::string lockRaw;
+      ASSERT_TRUE(readHostFile(base + "/" + id + "/" + m.lockscreenEntry, lockRaw));
+      plat.scripts[m.lockscreenEntry] = lockRaw;
+      plat.resetDrawCounters();
+      XtAppHost lockHost(plat, m, lim);
+      lockHost.setLockscreenContext("sleep", false);
+      ASSERT_TRUE(lockHost.start(m.lockscreenEntry)) << lockHost.lastError();
+      ASSERT_TRUE(lockHost.draw()) << lockHost.lastError();
+      EXPECT_GT(plat.totalDrawCommands(), 1);
+      lockHost.stop();
+    }
+  }
+}
+
+TEST(XtAppRuntimeTest, RealCrossDeckOriginalAppsWhenConfigured) {
+  const char* dirEnv = std::getenv("XTAPP_CROSSDECK_APPS_DIR");
+  if (!dirEnv || !dirEnv[0]) GTEST_SKIP() << "Set XTAPP_CROSSDECK_APPS_DIR to test CrossDeck original apps";
+
+  const std::string base(dirEnv);
+  const std::vector<std::string> appIds = {
+      "battleship", "tictactoe", "mastermind", "chessplay", "calculator", "dailyquotes", "qrwallet",
+  };
+
+  auto sendKey = [](XtAppHost& host, const char* key, const char* phase = "down") -> bool {
+    XtInputEvent ev;
+    ev.type = XtInputEvent::Type::Key;
+    ev.phase = phase;
+    ev.key = key;
+    return host.handleInput(ev);
+  };
+
+  for (const auto& id : appIds) {
+    SCOPED_TRACE("Original App: " + id);
+    std::string manifestRaw, indexRaw;
+    ASSERT_TRUE(readHostFile(base + "/" + id + "/manifest.json", manifestRaw));
+    ASSERT_TRUE(readHostFile(base + "/" + id + "/index.lua", indexRaw));
+
+    XtAppManifest m;
+    ASSERT_TRUE(parseManifestJson(manifestRaw.c_str(), manifestRaw.size(), id, "/xtapps/" + id, m));
+    EXPECT_EQ(m.id, id);
+    EXPECT_EQ(m.author, "CrossDeck");
+
+    MockXtPlatform plat;
+    plat.scripts[m.entry] = indexRaw;
+    plat.clock = {true, 2026, 12, 29, 2, 12, 15, 0, 1798546500, 1798546500, false};
+
+    XtHostLimits lim;
+    lim.memoryLimitBytes = 256 * 1024;
+    XtAppHost host(plat, m, lim);
+    ASSERT_TRUE(host.start()) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_GE(plat.totalDrawCommands(), 5) << "App drew too little";
+
+    EXPECT_TRUE(sendKey(host, "right")) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_TRUE(sendKey(host, "down")) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_TRUE(sendKey(host, "left")) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_TRUE(sendKey(host, "up")) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_TRUE(sendKey(host, "ok")) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+
+    // Exercise Back
+    sendKey(host, "back", "up");
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    host.stop();
+
     if (m.lockscreenEnabled) {
       std::string lockRaw;
       ASSERT_TRUE(readHostFile(base + "/" + id + "/" + m.lockscreenEntry, lockRaw));

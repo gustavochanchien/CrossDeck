@@ -1082,13 +1082,24 @@ XtAppActivity::XtAppActivity(GfxRenderer& renderer, MappedInputManager& mappedIn
 
 XtAppActivity::~XtAppActivity() = default;
 
+bool XtAppActivity::supportsVirtualCursor() const {
+  if (mappedInput.hasTouch()) return false;
+  // Native CrossDeck apps and X3 PORT apps implement direct keypress controls
+  // and do not need the virtual cursor toggle or button-hint chrome.
+  if (manifest_.author == "CrossDeck" || manifest_.author == "CrossDeck X3 PORT") {
+    return false;
+  }
+  return true;
+}
+
 void XtAppActivity::onEnter() {
   Activity::onEnter();
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
 
   const int screenW = renderer.getScreenWidth();
   const int screenH = renderer.getScreenHeight();
-  const int bottomChrome = mappedInput.hasTouch() ? 0 : UITheme::getInstance().getMetrics().buttonHintsHeight;
+  const bool useCursorUi = supportsVirtualCursor();
+  const int bottomChrome = useCursorUi ? UITheme::getInstance().getMetrics().buttonHintsHeight : 0;
   viewW_ = std::min(480, screenW);
   viewH_ = std::min(800, std::max(200, screenH - bottomChrome));
   offsetX_ = std::max(0, (screenW - viewW_) / 2);
@@ -1111,7 +1122,7 @@ void XtAppActivity::onEnter() {
   confirmLongHandled_ = false;
   touchActive_ = false;
   fatalError_.clear();
-  if (!mappedInput.hasTouch()) {
+  if (useCursorUi) {
     toastMsg_ = "Power: Cursor / Swipe  ·  Hold Back: Quit";
     toastUntilMs_ = ::millis() + TOAST_DURATION_MS;
   } else {
@@ -1126,7 +1137,7 @@ void XtAppActivity::onEnter() {
   }
 
   platform_ = makeUniqueNoThrow<Esp32Platform>(*this, renderer, manifest_, viewW_, viewH_, offsetX_, offsetY_,
-                                               /*pointerCap=*/true);
+                                               /*pointerCap=*/(mappedInput.hasTouch() || useCursorUi));
   if (!platform_) {
     fatalError_ = appendXtHeapDiag("Out of memory starting XTApp platform", nullptr);
     requestUpdate();
@@ -1330,9 +1341,9 @@ void XtAppActivity::dispatchDirectionKey(const char* keyName, const char* swipeG
   keyEv.key = keyName;
   const bool handled = host_->handleInput(keyEv);
 
-  // If the app ignored the key (or accepted key without updating, e.g. 2048 on left/right),
+  // For touch-only Licorice apps, if the app ignored the key (or accepted without updating),
   // synthesize a pointer swipe so swipe-based games play naturally with buttons on X3/X4.
-  if (!handled || !host_->isDirty()) {
+  if (supportsVirtualCursor() && (!handled || !host_->isDirty())) {
     xtapp::XtInputEvent swipeEv;
     swipeEv.type = xtapp::XtInputEvent::Type::Pointer;
     swipeEv.phase = "up";
@@ -1370,8 +1381,8 @@ bool XtAppActivity::handleButtonInput() {
 
   if (!host_ || !host_->isRunning()) return false;
 
-  // Toggle Virtual Cursor mode via Power short-click or Hold Confirm (0.5 s) on non-touch boards.
-  if (!mappedInput.hasTouch() && mappedInput.wasPowerSingleClick()) {
+  // Toggle Virtual Cursor mode via Power short-click or Hold Confirm (0.5 s) on touch-only Licorice apps.
+  if (supportsVirtualCursor() && mappedInput.wasPowerSingleClick()) {
     mappedInput.consumePowerGesture();
     cursorMode_ = !cursorMode_;
     heldDir_ = 0;
@@ -1388,7 +1399,7 @@ bool XtAppActivity::handleButtonInput() {
     confirmDownMs_ = now;
   }
   if (confirmPressed_ && mappedInput.isPressed(MappedInputManager::Button::Confirm)) {
-    if (!confirmLongHandled_ && !mappedInput.hasTouch() && (now - confirmDownMs_) >= HOLD_CONFIRM_CURSOR_MS) {
+    if (!confirmLongHandled_ && supportsVirtualCursor() && (now - confirmDownMs_) >= HOLD_CONFIRM_CURSOR_MS) {
       confirmLongHandled_ = true;
       cursorMode_ = !cursorMode_;
       heldDir_ = 0;
@@ -1652,7 +1663,7 @@ void XtAppActivity::drawCursorGlyphAt(const int cx, const int cy) const {
 }
 
 void XtAppActivity::drawPowerModeHint() const {
-  if (mappedInput.hasTouch()) return;
+  if (!supportsVirtualCursor()) return;
   const int screenW = renderer.getScreenWidth();
   // On X3 (528px), sit cleanly in the 24px right margin near the physical Power button
   // above the side button hint (y=155). On narrower 480px screens, hug top-right edge.
@@ -1698,7 +1709,7 @@ void XtAppActivity::drawPowerModeHint() const {
 }
 
 void XtAppActivity::drawControlHints() const {
-  if (mappedInput.hasTouch()) return;
+  if (!supportsVirtualCursor()) return;
   const auto hints = mappedInput.mapDirectionalMenuHints(cursorMode_ ? "Exit" : "Back", cursorMode_ ? "Tap" : "OK",
                                                          "^", "v", "<", ">");
   GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);

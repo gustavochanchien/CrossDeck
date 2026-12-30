@@ -466,6 +466,12 @@ bool PluginCatalogActivity::loadBrowseListIndex(int& status) {
                                response, MAX_BROWSE_LIST_INDEX_RESPONSE);
   };
   status = run();
+  if (status < 0 && session) {
+    session.reset(new (std::nothrow) freeink::SecureHttpClient());
+    if (session) session->setReuse(true);
+    response = String();
+    status = run();
+  }
   // Same policy as browsing: an expired password-grant token is minted again once.
   if ((status == 401 || status == 403) && manifest.hasPasswordGrant()) {
     response = String();  // the error body is not needed while a token is minted
@@ -483,15 +489,29 @@ bool PluginCatalogActivity::loadBrowseListIndex(int& status) {
   }
   response = String();  // the document holds its own copies
   JsonArrayConst lists = resolvePath(doc.as<JsonVariantConst>(), manifest.listsItemsPath).as<JsonArrayConst>();
+  if ((lists.isNull() || lists.size() == 0) && manifest.listsItemsPath == "lists") {
+    // Plugins like Wallpaper Downloader publish catalogs/index.json under "catalogs".
+    lists = resolvePath(doc.as<JsonVariantConst>(), "catalogs").as<JsonArrayConst>();
+  }
   if (lists.isNull() || lists.size() == 0) {
     LOG_ERR("PCAT", "browse list index has no lists: %s", url.c_str());
     return false;
   }
 
-  manifest.browseLists.resize(manifest.fixedListCount);
-  manifest.browseLists.reserve(manifest.fixedListCount + std::min(lists.size(), MAX_BROWSE_LISTS));
+  bool overlapsFixed = false;
+  for (size_t i = 0; i < manifest.fixedListCount && !overlapsFixed; ++i) {
+    for (JsonVariantConst l : lists) {
+      if (variantToString(resolvePath(l, manifest.listsTitlePath)) == manifest.browseLists[i].title) {
+        overlapsFixed = true;
+        break;
+      }
+    }
+  }
+  const size_t baseCount = overlapsFixed ? 0 : manifest.fixedListCount;
+  std::vector<Manifest::BrowseList> dynamicLists;
+  dynamicLists.reserve(std::min(lists.size(), MAX_BROWSE_LISTS));
   for (JsonVariantConst l : lists) {
-    if (manifest.browseLists.size() - manifest.fixedListCount >= MAX_BROWSE_LISTS) {
+    if (dynamicLists.size() >= MAX_BROWSE_LISTS) {
       LOG_ERR("PCAT", "browse list index truncated to %u lists", static_cast<unsigned>(MAX_BROWSE_LISTS));
       break;
     }
@@ -501,6 +521,9 @@ bool PluginCatalogActivity::loadBrowseListIndex(int& status) {
     entry.url = variantToString(resolvePath(l, manifest.listsUrlPath));
     UrlUtils::resolveServerPath(entry.url, url);
     entry.id = variantToString(resolvePath(l, manifest.listsIdPath));
+    if (entry.id.empty() && manifest.listsIdPath == "id") {
+      entry.id = variantToString(resolvePath(l, "key"));
+    }
     entry.body = l["body"] | "";
     JsonVariantConst notice = l["notice"];
     entry.noticeTitle = notice["title"] | "";
@@ -510,12 +533,15 @@ bool PluginCatalogActivity::loadBrowseListIndex(int& status) {
     entry.noticeId = persistentNoticeId(notice);
     // An entry with only an id browses the shared browse url through {list_id}.
     const bool browsable = !entry.url.empty() || !entry.id.empty();
-    if (!entry.title.empty() && browsable) manifest.browseLists.push_back(std::move(entry));
+    if (!entry.title.empty() && browsable) dynamicLists.push_back(std::move(entry));
   }
-  if (manifest.browseLists.size() == manifest.fixedListCount) {
+  if (dynamicLists.empty()) {
     LOG_ERR("PCAT", "browse list index has no valid lists: %s", url.c_str());
     return false;
   }
+  manifest.browseLists.resize(baseCount);
+  manifest.browseLists.reserve(baseCount + dynamicLists.size());
+  for (auto& entry : dynamicLists) manifest.browseLists.push_back(std::move(entry));
   return true;
 }
 
@@ -982,19 +1008,21 @@ bool PluginCatalogActivity::fetchBrowseResponse() {
     }
     return headers;
   };
+  std::string lastUrl;
   const auto run = [&] {
     pluginhttp::Headers headers = buildHeaders();
     const std::string body = substituted(manifest.isXmlList() ? manifest.browseReq.body : activeBrowseBody(), nullptr);
     if (!manifest.isHtmlList()) {
-      const std::string url = manifest.isXmlList() ? browseCurrentUrl : substituted(activeBrowseUrl(), nullptr);
-      return pluginhttp::requestToFile(session.get(), url, manifest.browseReq.method, body, headers, BROWSE_TMP_PATH,
-                                       MAX_BROWSE_RESPONSE);
+      lastUrl = manifest.isXmlList() ? browseCurrentUrl : substituted(activeBrowseUrl(), nullptr);
+      return pluginhttp::requestToFile(session.get(), lastUrl, manifest.browseReq.method, body, headers,
+                                       BROWSE_TMP_PATH, MAX_BROWSE_RESPONSE);
     }
     // HTML link pages commonly redirect "/dir" -> "/dir/"; follow up to 5 hops
     // while updating browseCurrentUrl so relative <a href> links resolve cleanly.
     std::string method = manifest.browseReq.method;
     std::string reqBody = body;
     for (int hop = 0; hop <= 5; ++hop) {
+      lastUrl = browseCurrentUrl;
       const int status = pluginhttp::requestToFile(session.get(), browseCurrentUrl, method, reqBody, headers,
                                                    BROWSE_TMP_PATH, MAX_BROWSE_RESPONSE);
       if (!session || hop == 5 || (status != 301 && status != 302 && status != 303 && status != 307 && status != 308)) {
@@ -1023,15 +1051,23 @@ bool PluginCatalogActivity::fetchBrowseResponse() {
     return -1;
   };
   int status = run();
+  // A reused keep-alive TLS socket can go stale while sitting on a list picker;
+  // reconnect cleanly once before failing.
+  if (status < 0 && session) {
+    session.reset(new (std::nothrow) freeink::SecureHttpClient());
+    if (session) session->setReuse(true);
+    status = run();
+  }
   // Rebuild templates with the refreshed token; retry only once.
   if ((status == 401 || status == 403) && manifest.hasPasswordGrant() && refreshCredentialToken()) status = run();
   if (status >= 200 && status < 300) return true;  // includes WebDAV's 207 Multi-Status
+  LOG_ERR("PCAT", "browse fetch failed: status=%d %s", status, lastUrl.c_str());
   Storage.remove(BROWSE_TMP_PATH);
   if (status == 401 || status == 403) {
     state = State::NO_TOKEN;
     requestUpdate();
   } else {
-    fail(StrId::STR_FETCH_FEED_FAILED);
+    fail(StrId::STR_FETCH_FEED_FAILED, status > 0 ? httpStatusDetail(status) : std::string{});
   }
   return false;
 }
@@ -1491,7 +1527,10 @@ void PluginCatalogActivity::downloadItem(const int itemIndex) {
       nav.requestSelection(static_cast<int>(matchIndex) + (!manifest.isFolderList() && page > 1 ? 1 : 0));
   }
   session = makeUniqueNoThrow<freeink::SecureHttpClient>();
-  if (!session) LOG_ERR("PCAT", "OOM: browse client; using per-request connections");
+  if (session)
+    session->setReuse(true);
+  else
+    LOG_ERR("PCAT", "OOM: browse client; using per-request connections");
   finishDownload(result, downloadFailure);
 }
 
@@ -1791,7 +1830,7 @@ void PluginCatalogActivity::retryBrowse() {
 // handleButtons. The catalog states route their Back through exitCatalog()
 // instead, landing back on the picker.
 void PluginCatalogActivity::onBackButton() {
-  if (state == State::ERROR || state == State::CHECK_WIFI || state == State::LOADING) {
+  if (state == State::CHECK_WIFI) {
     exitCatalog();
     return;
   }
@@ -1804,7 +1843,8 @@ void PluginCatalogActivity::onBackButton() {
     return;
   }
   if (searchActive) {
-    // Leave the results and return to the pre-search view (picker or page 1).
+    // Leave the results (or an error/loading screen from search) and return to
+    // the pre-search view (list picker or page 1) instead of leaving the plugin.
     searchActive = false;
     searchQuery.clear();
     browseHistory.clear();
@@ -1818,8 +1858,10 @@ void PluginCatalogActivity::onBackButton() {
     browseHistory.pop_back();
     beginLoading();
     fetchPage(page);
-  } else if (state == State::BROWSING && currentList >= 0 && manifest.browseLists.size() > 1) {
-    // Browsing a picked list: Back returns to the list picker, not out.
+  } else if ((state == State::BROWSING || state == State::ERROR || state == State::LOADING) && currentList >= 0 &&
+             manifest.browseLists.size() > 1) {
+    // Browsing (or failed/loading) a picked list: Back returns to the list
+    // picker inside this plugin, not straight out to the App List.
     browseCurrentUrl.clear();
     currentList = -1;
     startBrowse();

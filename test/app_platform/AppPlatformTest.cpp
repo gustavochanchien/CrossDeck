@@ -63,7 +63,7 @@ TEST(AppStoreTest, ConfigPersistenceRoundTrip) {
 
 TEST(UnifiedStoreTest, CuratedCrossDeckCatalogAndLitClockHours) {
   const auto pkgs = apps::curatedCrossDeckPackages();
-  ASSERT_EQ(pkgs.size(), 14u);
+  ASSERT_EQ(pkgs.size(), 21u);
 
   const auto it = std::find_if(pkgs.begin(), pkgs.end(), [](const apps::StorePackage& p) { return p.id == "litclock"; });
   ASSERT_NE(it, pkgs.end());
@@ -209,7 +209,7 @@ TEST(UnifiedStoreTest, ParsePluginHubCatalogFilteringAndCompatibility) {
 
 TEST(UnifiedStoreTest, SearchAndFilterAcrossUnifiedPackages) {
   auto all = apps::curatedCrossDeckPackages();
-  ASSERT_EQ(all.size(), 14u);
+  ASSERT_EQ(all.size(), 21u);
   EXPECT_EQ(all[0].id, "lockstudio");
   EXPECT_TRUE(all[0].isFeatured);
   EXPECT_TRUE(all[0].isLockscreen);
@@ -243,12 +243,12 @@ TEST(UnifiedStoreTest, SearchAndFilterAcrossUnifiedPackages) {
   touchPkg.usesTouch = true;
   all.push_back(touchPkg);
 
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::All, "").size(), 16u);
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::CrossDeckApps, "").size(), 14u);
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::All, "").size(), 23u);
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::CrossDeckApps, "").size(), 21u);
   EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::LicoriceApps, "").size(), 1u);
   EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::CrossPointPlugins, "").size(), 1u);
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Lockscreens, "").size(), 7u);
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Featured, "").size(), 11u);  // lockstudio + magic8ball + 9 featured ports
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Lockscreens, "").size(), 9u);
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Featured, "").size(), 18u);  // lockstudio + magic8ball + 9 featured ports
 
   // Case-insensitive search matches title, id, and description.
   const auto byTitle = apps::filterStorePackages(all, apps::StoreFilter::All, "WALLA");
@@ -475,7 +475,7 @@ TEST(AppIconTest, AllCuratedCrossDeckPackagesHaveValidFilesAndIcons) {
 
   const std::string base(dirEnv);
   const auto pkgs = apps::curatedCrossDeckPackages();
-  ASSERT_EQ(pkgs.size(), 14u);
+  ASSERT_EQ(pkgs.size(), 21u);
 
   for (const auto& pkg : pkgs) {
     SCOPED_TRACE("Package: " + pkg.id);

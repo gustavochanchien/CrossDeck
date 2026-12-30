@@ -262,11 +262,16 @@ static void runDisplayMaintenanceWhileAwake(const bool userInput) {
 
 // Screens that block auto-sleep can hold one static image for as long as they
 // run. Once input stops, power the panel down as sleep does; the next paint wakes it.
-// The EEGO A4 and Xteink X3 (UC8253) do this on every screen: parking the panel
-// charge pump after idle cuts static draw to ~0 mA without slowing rapid page turns.
+// The EEGO A4 does this on every screen: parking the panel charge pump after idle
+// cuts static draw to ~0 mA without slowing rapid page turns.
+// Skip mid-session controllerIdle() on X3 (UC8253): sending CMD_POWER_OFF after
+// idling on a fast-refreshed screen kicks back residual charge as a faded gray
+// ghost of the previous screen (matches upstream UC8253 behavior, which powers
+// off on deepSleep or immediate post-DRF fadingFix).
 static void idleDisplayWhileAwake() {
   if (HalSerial::isClaimed()) return;
-  if (!BoardConfig::isEegoA4() && !gpio.deviceIsX3() &&
+  if (gpio.deviceIsX3()) return;
+  if (!BoardConfig::isEegoA4() &&
       (!activityManager.preventAutoSleep() || millis() - lastInputTime < 30000)) {
     return;
   }
