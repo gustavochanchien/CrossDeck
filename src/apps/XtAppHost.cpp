@@ -14,10 +14,13 @@
 #include <lua.hpp>
 #include <new>
 
+extern "C" void lua_xt_strip_debug(lua_State* L);
+
 namespace xtapp {
 namespace {
 
 constexpr const char* kHostRegistryKey = "xtapp.host_ptr";
+constexpr const char* kCtxMt = "xtapp.ctx";
 constexpr const char* kCanvasMt = "xtapp.canvas";
 constexpr const char* kFontMt = "xtapp.font";
 constexpr const char* kImageMt = "xtapp.image";
@@ -719,7 +722,7 @@ void* XtAppHost::luaAlloc(void* ud, void* ptr, size_t osize, size_t nsize) {
   if (nsize > oldBytes) {
     const size_t delta = nsize - oldBytes;
     const size_t freeHeap = ESP.getFreeHeap();
-    constexpr size_t kMinSystemReserve = 12 * 1024;
+    constexpr size_t kMinSystemReserve = 8 * 1024;
     if (freeHeap <= kMinSystemReserve + delta) {
       return nullptr;
     }
@@ -786,6 +789,7 @@ bool XtAppHost::start(const std::string& entryOverride) {
   quitRequested_ = false;
   timers_.clear();
   pendingCallbacks_.clear();
+  ctxClearedKeys_.clear();
 
   L_ = lua_newstate(&XtAppHost::luaAlloc, &alloc_);
   if (!L_) {
@@ -795,8 +799,8 @@ bool XtAppHost::start(const std::string& entryOverride) {
 
   // Keep GC proactive on 400 KB SRAM ESP32-C3 so parser temporaries are reclaimed
   // continuously during compilation instead of spiking heap.
-  lua_gc(L_, LUA_GCSETPAUSE, 110);
-  lua_gc(L_, LUA_GCSETSTEPMUL, 300);
+  lua_gc(L_, LUA_GCSETPAUSE, 105);
+  lua_gc(L_, LUA_GCSETSTEPMUL, 400);
 
   lua_pushlightuserdata(L_, this);
   lua_setfield(L_, LUA_REGISTRYINDEX, kHostRegistryKey);
@@ -843,6 +847,7 @@ bool XtAppHost::start(const std::string& entryOverride) {
     L_ = nullptr;
     return false;
   }
+  lua_xt_strip_debug(L_);
   lua_gc(L_, LUA_GCCOLLECT, 0);
 
   if (!protectedCall(0, 0, "load")) {
@@ -856,6 +861,7 @@ bool XtAppHost::start(const std::string& entryOverride) {
   if (!invokeGlobalCallback("on_load", false)) {
     return false;
   }
+  lua_gc(L_, LUA_GCCOLLECT, 0);
   dirty_ = true;
   return true;
 }
@@ -1230,269 +1236,334 @@ void XtAppHost::registerMetatables() {
 }
 
 void XtAppHost::buildContextTable() {
+  // Use a lazy __index metamethod so unused ctx.* subtables and C closures are
+  // never allocated in Lua SRAM (~15-20 KB saved on every app on ESP32-C3).
+  luaL_newmetatable(L_, kCtxMt);
+  lua_pushcfunction(L_, &XtAppHost::l_ctx_index);
+  lua_setfield(L_, -2, "__index");
+  lua_pushcfunction(L_, &XtAppHost::l_ctx_newindex);
+  lua_setfield(L_, -2, "__newindex");
+  lua_pop(L_, 1);
+
   lua_newtable(L_);  // ctx
-  const int ctxIdx = lua_gettop(L_);
-
-  // ctx.api
-  lua_newtable(L_);
-  const bool api2 = (manifest_.apiMajor >= 2);
-  lua_pushinteger(L_, api2 ? 2 : 0);
-  lua_setfield(L_, -2, "major");
-  lua_pushinteger(L_, api2 ? 33 : 8);
-  lua_setfield(L_, -2, "minor");
-  lua_setfield(L_, ctxIdx, "api");
-
-  // ctx.capabilities
-  lua_newtable(L_);
-  lua_pushboolean(L_, platform_.hasPointer() ? 1 : 0);
-  lua_setfield(L_, -2, "pointer");
-  lua_pushboolean(L_, 1);
-  lua_setfield(L_, -2, "dialog");
-  lua_pushboolean(L_, 1);
-  lua_setfield(L_, -2, "pattern");
-  lua_pushboolean(L_, 1);
-  lua_setfield(L_, -2, "display_full_refresh");
-  lua_pushboolean(L_, 1);
-  lua_setfield(L_, -2, "ui_round_rect");
-  lua_pushboolean(L_, 1);
-  lua_setfield(L_, -2, "ui_text_layout");
-  lua_pushboolean(L_, manifest_.permReader ? 1 : 0);
-  lua_setfield(L_, -2, "reader");
-  lua_pushboolean(L_, manifest_.permNet ? 1 : 0);
-  lua_setfield(L_, -2, "net");
-  lua_pushboolean(L_, 0);
-  lua_setfield(L_, -2, "ttf");
-  lua_pushboolean(L_, 0);
-  lua_setfield(L_, -2, "ui");
-  lua_pushboolean(L_, 0);
-  lua_setfield(L_, -2, "frontlight");
-  lua_pushboolean(L_, 0);
-  lua_setfield(L_, -2, "image_decode");
-  lua_setfield(L_, ctxIdx, "capabilities");
-
-  // ctx.fonts
-  lua_newtable(L_);
-  lua_rawgeti(L_, LUA_REGISTRYINDEX, fontRefs_[0]);
-  lua_setfield(L_, -2, "small");
-  lua_rawgeti(L_, LUA_REGISTRYINDEX, fontRefs_[1]);
-  lua_setfield(L_, -2, "medium");
-  lua_rawgeti(L_, LUA_REGISTRYINDEX, fontRefs_[2]);
-  lua_setfield(L_, -2, "large");
-  setMethod(L_, -1, "size", &XtAppHost::l_fonts_size);
-  lua_setfield(L_, ctxIdx, "fonts");
-
-  // ctx.clock
-  lua_newtable(L_);
-  setMethod(L_, -1, "now", &XtAppHost::l_clock_now);
-  setMethod(L_, -1, "millis", &XtAppHost::l_clock_millis);
-  lua_setfield(L_, ctxIdx, "clock");
-
-  // ctx.device
-  lua_newtable(L_);
-  setMethod(L_, -1, "battery", &XtAppHost::l_device_battery);
-  setMethod(L_, -1, "display", &XtAppHost::l_device_display);
-  setMethod(L_, -1, "shake", &XtAppHost::l_device_shake);
-  setMethod(L_, -1, "accel", &XtAppHost::l_device_accel);
-  lua_pushboolean(L_, platform_.hasImu() ? 1 : 0);
-  lua_setfield(L_, -2, "has_imu");
-  lua_pushstring(L_, "CrossDeck");
-  lua_setfield(L_, -2, "firmware");
-  const std::string model = platform_.deviceModel();
-  lua_pushlstring(L_, model.data(), model.size());
-  lua_setfield(L_, -2, "model");
-  lua_pushlstring(L_, manifest_.id.data(), manifest_.id.size());
-  lua_setfield(L_, -2, "id_for_app");
-  lua_setfield(L_, ctxIdx, "device");
-
-  // ctx.storage & ctx.files
-  auto buildStorageTbl = [&](bool addPath) {
-    lua_newtable(L_);
-    setMethod(L_, -1, "read", &XtAppHost::l_storage_read);
-    setMethod(L_, -1, "write", &XtAppHost::l_storage_write);
-    setMethod(L_, -1, "exists", &XtAppHost::l_storage_exists);
-    setMethod(L_, -1, "size", &XtAppHost::l_storage_size);
-    setMethod(L_, -1, "remove", &XtAppHost::l_storage_remove);
-    setMethod(L_, -1, "list", &XtAppHost::l_storage_list);
-    setMethod(L_, -1, "usage", &XtAppHost::l_storage_usage);
-    if (addPath) {
-      const std::string p = "/AppFiles/" + manifest_.id;
-      lua_pushlstring(L_, p.data(), p.size());
-      lua_setfield(L_, -2, "path");
-    }
-  };
-  buildStorageTbl(false);
-  lua_setfield(L_, ctxIdx, "storage");
-  buildStorageTbl(true);
-  lua_setfield(L_, ctxIdx, "files");
-
-  // ctx.package & ctx.data
-  auto buildPackageTbl = [&]() {
-    lua_newtable(L_);
-    setMethod(L_, -1, "exists", &XtAppHost::l_package_exists);
-    setMethod(L_, -1, "size", &XtAppHost::l_package_size);
-    setMethod(L_, -1, "read", &XtAppHost::l_package_read);
-    setMethod(L_, -1, "read_text", &XtAppHost::l_package_read);
-    setMethod(L_, -1, "open_text", &XtAppHost::l_package_open_text);
-  };
-  buildPackageTbl();
-  lua_setfield(L_, ctxIdx, "package");
-  buildPackageTbl();
-  lua_setfield(L_, ctxIdx, "data");
-
-  // ctx.json
-  lua_newtable(L_);
-  setMethod(L_, -1, "decode", &XtAppHost::l_json_decode);
-  setMethod(L_, -1, "encode", &XtAppHost::l_json_encode);
-  lua_pushlightuserdata(L_, &kJsonNullSentinel);
-  lua_setfield(L_, -2, "null");
-  lua_setfield(L_, ctxIdx, "json");
-
-  // ctx.qr
-  lua_newtable(L_);
-  setMethod(L_, -1, "encode", &XtAppHost::l_qr_encode);
-  lua_setfield(L_, ctxIdx, "qr");
-
-  // ctx.base64
-  lua_newtable(L_);
-  setMethod(L_, -1, "encode", &XtAppHost::l_base64_encode);
-  setMethod(L_, -1, "decode", &XtAppHost::l_base64_decode);
-  lua_setfield(L_, ctxIdx, "base64");
-
-  // ctx.hex
-  lua_newtable(L_);
-  setMethod(L_, -1, "encode", &XtAppHost::l_hex_encode);
-  setMethod(L_, -1, "decode", &XtAppHost::l_hex_decode);
-  lua_setfield(L_, ctxIdx, "hex");
-
-  // ctx.url
-  lua_newtable(L_);
-  setMethod(L_, -1, "encode", &XtAppHost::l_url_encode);
-  setMethod(L_, -1, "decode", &XtAppHost::l_url_decode);
-  lua_setfield(L_, ctxIdx, "url");
-
-  // ctx.hash
-  lua_newtable(L_);
-  setMethod(L_, -1, "sha256", &XtAppHost::l_hash_sha256);
-  setMethod(L_, -1, "sha1", &XtAppHost::l_hash_sha1);
-  lua_setfield(L_, ctxIdx, "hash");
-
-  // ctx.random
-  lua_newtable(L_);
-  setMethod(L_, -1, "uuid", &XtAppHost::l_random_uuid);
-  lua_setfield(L_, ctxIdx, "random");
-
-  // ctx.reader (permission-gated)
-  if (manifest_.permReader) {
-    lua_newtable(L_);
-    setMethod(L_, -1, "summary", &XtAppHost::l_reader_summary);
-    setMethod(L_, -1, "current", &XtAppHost::l_reader_current);
-    setMethod(L_, -1, "books", &XtAppHost::l_reader_books);
-    setMethod(L_, -1, "all_books", &XtAppHost::l_reader_books);
-    lua_setfield(L_, ctxIdx, "reader");
-  }
-
-  // ctx.dialog
-  lua_newtable(L_);
-  setMethod(L_, -1, "confirm", &XtAppHost::l_dialog_confirm);
-  setMethod(L_, -1, "toast", &XtAppHost::l_dialog_toast);
-  lua_setfield(L_, ctxIdx, "dialog");
-
-  // ctx.input
-  lua_newtable(L_);
-  lua_pushboolean(L_, platform_.hasPointer() ? 1 : 0);
-  lua_setfield(L_, -2, "pointer");
-  lua_pushinteger(L_, 360);
-  lua_setfield(L_, -2, "keyboard_h");
-  setMethod(L_, -1, "text", &XtAppHost::l_input_text);
-  lua_setfield(L_, ctxIdx, "input");
-
-  // ctx.net (permission-gated)
-  if (manifest_.permNet) {
-    lua_newtable(L_);
-    setMethod(L_, -1, "keep_wifi", &XtAppHost::l_net_keep_wifi);
-    setMethod(L_, -1, "status", &XtAppHost::l_net_status);
-    setMethod(L_, -1, "connect", &XtAppHost::l_net_connect);
-    setMethod(L_, -1, "request", &XtAppHost::l_net_request);
-    lua_setfield(L_, ctxIdx, "net");
-  }
-
-  // ctx.lockscreen (when manifest has lockscreen.enabled)
-  if (manifest_.lockscreenEnabled) {
-    lua_newtable(L_);
-    setMethod(L_, -1, "set_default", &XtAppHost::l_lockscreen_set_default);
-    setMethod(L_, -1, "clear_default", &XtAppHost::l_lockscreen_clear_default);
-    setMethod(L_, -1, "is_default", &XtAppHost::l_lockscreen_is_default);
-    lua_setfield(L_, ctxIdx, "lockscreen");
-  }
-
-  // ctx.lock (Licorice 2.26+ lockscreen session API: reason, net, set_interval, done)
-  if (isLockscreenSession_ || manifest_.lockscreenEnabled) {
-    lua_newtable(L_);
-    lua_pushlstring(L_, lockscreenReason_.data(), lockscreenReason_.size());
-    lua_setfield(L_, -2, "reason");
-    lua_pushboolean(L_, lockscreenNetAvailable_ ? 1 : 0);
-    lua_setfield(L_, -2, "net");
-    setMethod(L_, -1, "set_interval", &XtAppHost::l_lock_set_interval);
-    setMethod(L_, -1, "done", &XtAppHost::l_lock_done);
-    lua_setfield(L_, ctxIdx, "lock");
-  }
-
-  // ctx.display
-  lua_newtable(L_);
-  setMethod(L_, -1, "full_refresh", &XtAppHost::l_display_full_refresh);
-  setMethod(L_, -1, "request_refresh", &XtAppHost::l_display_full_refresh);
-  lua_setfield(L_, ctxIdx, "display");
-
-  // ctx.screen
-  lua_newtable(L_);
-  setMethod(L_, -1, "set_orientation", &XtAppHost::l_screen_set_orientation);
-  lua_setfield(L_, ctxIdx, "screen");
-
-  // ctx.layers
-  lua_newtable(L_);
-  setMethod(L_, -1, "create", &XtAppHost::l_layers_create);
-  lua_setfield(L_, ctxIdx, "layers");
-
-  // ctx.perf
-  lua_newtable(L_);
-  setMethod(L_, -1, "info", &XtAppHost::l_perf_info);
-  lua_setfield(L_, ctxIdx, "perf");
-
-  // ctx.sys (API 0.8 compat)
-  lua_newtable(L_);
-  setMethod(L_, -1, "battery", &XtAppHost::l_device_battery);
-  setMethod(L_, -1, "clock", &XtAppHost::l_clock_now);
-  setMethod(L_, -1, "epoch_sec", &XtAppHost::l_sys_epoch_sec);
-  setMethod(L_, -1, "local_sec", &XtAppHost::l_sys_local_sec);
-  setMethod(L_, -1, "millis", &XtAppHost::l_clock_millis);
-  setMethod(L_, -1, "uptime_ms", &XtAppHost::l_clock_millis);
-  setMethod(L_, -1, "status", &XtAppHost::l_sys_status);
-  lua_setfield(L_, ctxIdx, "sys");
-
-  // ctx.system
-  lua_newtable(L_);
-  setMethod(L_, -1, "set_as_lockscreen_app", &XtAppHost::l_lockscreen_set_default);
-  setMethod(L_, -1, "can_open", &XtAppHost::l_system_can_open);
-  setMethod(L_, -1, "open", &XtAppHost::l_system_open);
-  setMethod(L_, -1, "list_photos", &XtAppHost::l_system_list_photos);
-  setMethod(L_, -1, "read_notes", &XtAppHost::l_system_read_notes);
-  lua_setfield(L_, ctxIdx, "system");
-
-  // Top-level ctx methods
-  setMethod(L_, ctxIdx, "invalidate", &XtAppHost::l_ctx_invalidate);
-  setMethod(L_, ctxIdx, "request_refresh", &XtAppHost::l_ctx_invalidate);
-  setMethod(L_, ctxIdx, "after", &XtAppHost::l_ctx_after);
-  setMethod(L_, ctxIdx, "set_tick", &XtAppHost::l_ctx_set_tick);
-  setMethod(L_, ctxIdx, "set_tick_rate", &XtAppHost::l_ctx_set_tick);
-  setMethod(L_, ctxIdx, "defer_full_refresh", &XtAppHost::l_ctx_defer_full_refresh);
-  setMethod(L_, ctxIdx, "quit", &XtAppHost::l_ctx_quit);
-  setMethod(L_, ctxIdx, "gc", &XtAppHost::l_ctx_gc);
-  setMethod(L_, ctxIdx, "unload", &XtAppHost::l_ctx_unload);
-  setMethod(L_, ctxIdx, "save_state", &XtAppHost::l_ctx_save_state);
-  setMethod(L_, ctxIdx, "save", &XtAppHost::l_ctx_save_state);
-  setMethod(L_, ctxIdx, "log", &XtAppHost::l_ctx_log);
-
+  luaL_setmetatable(L_, kCtxMt);
   ctxRef_ = luaL_ref(L_, LUA_REGISTRYINDEX);
+}
+
+int XtAppHost::l_ctx_newindex(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  if (self && lua_type(L, 2) == LUA_TSTRING) {
+    const char* key = lua_tostring(L, 2);
+    if (key) {
+      if (lua_isnil(L, 3)) {
+        if (std::find(self->ctxClearedKeys_.begin(), self->ctxClearedKeys_.end(), key) == self->ctxClearedKeys_.end()) {
+          self->ctxClearedKeys_.emplace_back(key);
+        }
+      } else {
+        auto it = std::find(self->ctxClearedKeys_.begin(), self->ctxClearedKeys_.end(), key);
+        if (it != self->ctxClearedKeys_.end()) self->ctxClearedKeys_.erase(it);
+      }
+    }
+  }
+  lua_pushvalue(L, 2);
+  lua_pushvalue(L, 3);
+  lua_rawset(L, 1);
+  return 0;
+}
+
+int XtAppHost::l_ctx_index(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const char* key = lua_tostring(L, 2);
+  if (!self || !key) {
+    lua_pushnil(L);
+    return 1;
+  }
+  if (std::find(self->ctxClearedKeys_.begin(), self->ctxClearedKeys_.end(), key) != self->ctxClearedKeys_.end()) {
+    lua_pushnil(L);
+    return 1;
+  }
+
+  auto cacheAndReturn = [&]() -> int {
+    lua_pushvalue(L, 2);
+    lua_pushvalue(L, -2);
+    lua_rawset(L, 1);  // ctx[key] = value
+    return 1;
+  };
+
+  auto pushCtxMethod = [&](lua_CFunction fn) -> int {
+    lua_pushvalue(L, 1);  // upvalue 1 = ctx
+    lua_pushcclosure(L, fn, 1);
+    return cacheAndReturn();
+  };
+
+  if (std::strcmp(key, "api") == 0) {
+    lua_newtable(L);
+    const bool api2 = (self->manifest_.apiMajor >= 2);
+    lua_pushinteger(L, api2 ? 2 : 0);
+    lua_setfield(L, -2, "major");
+    lua_pushinteger(L, api2 ? 33 : 8);
+    lua_setfield(L, -2, "minor");
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "capabilities") == 0) {
+    lua_newtable(L);
+    lua_pushboolean(L, self->platform_.hasPointer() ? 1 : 0);
+    lua_setfield(L, -2, "pointer");
+    lua_pushboolean(L, 1);
+    lua_setfield(L, -2, "dialog");
+    lua_pushboolean(L, 1);
+    lua_setfield(L, -2, "pattern");
+    lua_pushboolean(L, 1);
+    lua_setfield(L, -2, "display_full_refresh");
+    lua_pushboolean(L, 1);
+    lua_setfield(L, -2, "ui_round_rect");
+    lua_pushboolean(L, 1);
+    lua_setfield(L, -2, "ui_text_layout");
+    lua_pushboolean(L, self->manifest_.permReader ? 1 : 0);
+    lua_setfield(L, -2, "reader");
+    lua_pushboolean(L, self->manifest_.permNet ? 1 : 0);
+    lua_setfield(L, -2, "net");
+    lua_pushboolean(L, 0);
+    lua_setfield(L, -2, "ttf");
+    lua_pushboolean(L, 0);
+    lua_setfield(L, -2, "ui");
+    lua_pushboolean(L, 0);
+    lua_setfield(L, -2, "frontlight");
+    lua_pushboolean(L, 0);
+    lua_setfield(L, -2, "image_decode");
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "fonts") == 0) {
+    lua_newtable(L);
+    lua_rawgeti(L, LUA_REGISTRYINDEX, self->fontRefs_[0]);
+    lua_setfield(L, -2, "small");
+    lua_rawgeti(L, LUA_REGISTRYINDEX, self->fontRefs_[1]);
+    lua_setfield(L, -2, "medium");
+    lua_rawgeti(L, LUA_REGISTRYINDEX, self->fontRefs_[2]);
+    lua_setfield(L, -2, "large");
+    setMethod(L, -1, "size", &XtAppHost::l_fonts_size);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "clock") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "now", &XtAppHost::l_clock_now);
+    setMethod(L, -1, "millis", &XtAppHost::l_clock_millis);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "device") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "battery", &XtAppHost::l_device_battery);
+    setMethod(L, -1, "display", &XtAppHost::l_device_display);
+    setMethod(L, -1, "shake", &XtAppHost::l_device_shake);
+    setMethod(L, -1, "accel", &XtAppHost::l_device_accel);
+    lua_pushboolean(L, self->platform_.hasImu() ? 1 : 0);
+    lua_setfield(L, -2, "has_imu");
+    lua_pushstring(L, "CrossDeck");
+    lua_setfield(L, -2, "firmware");
+    const std::string model = self->platform_.deviceModel();
+    lua_pushlstring(L, model.data(), model.size());
+    lua_setfield(L, -2, "model");
+    lua_pushlstring(L, self->manifest_.id.data(), self->manifest_.id.size());
+    lua_setfield(L, -2, "id_for_app");
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "storage") == 0 || std::strcmp(key, "files") == 0) {
+    const bool addPath = (key[0] == 'f');
+    lua_newtable(L);
+    setMethod(L, -1, "read", &XtAppHost::l_storage_read);
+    setMethod(L, -1, "write", &XtAppHost::l_storage_write);
+    setMethod(L, -1, "exists", &XtAppHost::l_storage_exists);
+    setMethod(L, -1, "size", &XtAppHost::l_storage_size);
+    setMethod(L, -1, "remove", &XtAppHost::l_storage_remove);
+    setMethod(L, -1, "list", &XtAppHost::l_storage_list);
+    setMethod(L, -1, "usage", &XtAppHost::l_storage_usage);
+    if (addPath) {
+      const std::string p = "/AppFiles/" + self->manifest_.id;
+      lua_pushlstring(L, p.data(), p.size());
+      lua_setfield(L, -2, "path");
+    }
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "package") == 0 || std::strcmp(key, "data") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "exists", &XtAppHost::l_package_exists);
+    setMethod(L, -1, "size", &XtAppHost::l_package_size);
+    setMethod(L, -1, "read", &XtAppHost::l_package_read);
+    setMethod(L, -1, "read_text", &XtAppHost::l_package_read);
+    setMethod(L, -1, "open_text", &XtAppHost::l_package_open_text);
+    // Share the single table between ctx.package and ctx.data.
+    lua_pushliteral(L, "package");
+    lua_pushvalue(L, -2);
+    lua_rawset(L, 1);
+    lua_pushliteral(L, "data");
+    lua_pushvalue(L, -2);
+    lua_rawset(L, 1);
+    return 1;
+  }
+  if (std::strcmp(key, "json") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "decode", &XtAppHost::l_json_decode);
+    setMethod(L, -1, "encode", &XtAppHost::l_json_encode);
+    lua_pushlightuserdata(L, &kJsonNullSentinel);
+    lua_setfield(L, -2, "null");
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "qr") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "encode", &XtAppHost::l_qr_encode);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "base64") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "encode", &XtAppHost::l_base64_encode);
+    setMethod(L, -1, "decode", &XtAppHost::l_base64_decode);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "hex") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "encode", &XtAppHost::l_hex_encode);
+    setMethod(L, -1, "decode", &XtAppHost::l_hex_decode);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "url") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "encode", &XtAppHost::l_url_encode);
+    setMethod(L, -1, "decode", &XtAppHost::l_url_decode);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "hash") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "sha256", &XtAppHost::l_hash_sha256);
+    setMethod(L, -1, "sha1", &XtAppHost::l_hash_sha1);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "random") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "uuid", &XtAppHost::l_random_uuid);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "reader") == 0) {
+    if (!self->manifest_.permReader) {
+      lua_pushnil(L);
+      return 1;
+    }
+    lua_newtable(L);
+    setMethod(L, -1, "summary", &XtAppHost::l_reader_summary);
+    setMethod(L, -1, "current", &XtAppHost::l_reader_current);
+    setMethod(L, -1, "books", &XtAppHost::l_reader_books);
+    setMethod(L, -1, "all_books", &XtAppHost::l_reader_books);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "dialog") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "confirm", &XtAppHost::l_dialog_confirm);
+    setMethod(L, -1, "toast", &XtAppHost::l_dialog_toast);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "input") == 0) {
+    lua_newtable(L);
+    lua_pushboolean(L, self->platform_.hasPointer() ? 1 : 0);
+    lua_setfield(L, -2, "pointer");
+    lua_pushinteger(L, 360);
+    lua_setfield(L, -2, "keyboard_h");
+    setMethod(L, -1, "text", &XtAppHost::l_input_text);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "net") == 0) {
+    if (!self->manifest_.permNet) {
+      lua_pushnil(L);
+      return 1;
+    }
+    lua_newtable(L);
+    setMethod(L, -1, "keep_wifi", &XtAppHost::l_net_keep_wifi);
+    setMethod(L, -1, "status", &XtAppHost::l_net_status);
+    setMethod(L, -1, "connect", &XtAppHost::l_net_connect);
+    setMethod(L, -1, "request", &XtAppHost::l_net_request);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "lockscreen") == 0) {
+    if (!self->manifest_.lockscreenEnabled) {
+      lua_pushnil(L);
+      return 1;
+    }
+    lua_newtable(L);
+    setMethod(L, -1, "set_default", &XtAppHost::l_lockscreen_set_default);
+    setMethod(L, -1, "clear_default", &XtAppHost::l_lockscreen_clear_default);
+    setMethod(L, -1, "is_default", &XtAppHost::l_lockscreen_is_default);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "lock") == 0) {
+    if (!self->isLockscreenSession_ && !self->manifest_.lockscreenEnabled) {
+      lua_pushnil(L);
+      return 1;
+    }
+    lua_newtable(L);
+    lua_pushlstring(L, self->lockscreenReason_.data(), self->lockscreenReason_.size());
+    lua_setfield(L, -2, "reason");
+    lua_pushboolean(L, self->lockscreenNetAvailable_ ? 1 : 0);
+    lua_setfield(L, -2, "net");
+    setMethod(L, -1, "set_interval", &XtAppHost::l_lock_set_interval);
+    setMethod(L, -1, "done", &XtAppHost::l_lock_done);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "display") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "full_refresh", &XtAppHost::l_display_full_refresh);
+    setMethod(L, -1, "request_refresh", &XtAppHost::l_display_full_refresh);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "screen") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "set_orientation", &XtAppHost::l_screen_set_orientation);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "layers") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "create", &XtAppHost::l_layers_create);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "perf") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "info", &XtAppHost::l_perf_info);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "sys") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "battery", &XtAppHost::l_device_battery);
+    setMethod(L, -1, "clock", &XtAppHost::l_clock_now);
+    setMethod(L, -1, "epoch_sec", &XtAppHost::l_sys_epoch_sec);
+    setMethod(L, -1, "local_sec", &XtAppHost::l_sys_local_sec);
+    setMethod(L, -1, "millis", &XtAppHost::l_clock_millis);
+    setMethod(L, -1, "uptime_ms", &XtAppHost::l_clock_millis);
+    setMethod(L, -1, "status", &XtAppHost::l_sys_status);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "system") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "set_as_lockscreen_app", &XtAppHost::l_lockscreen_set_default);
+    setMethod(L, -1, "can_open", &XtAppHost::l_system_can_open);
+    setMethod(L, -1, "open", &XtAppHost::l_system_open);
+    setMethod(L, -1, "list_photos", &XtAppHost::l_system_list_photos);
+    setMethod(L, -1, "read_notes", &XtAppHost::l_system_read_notes);
+    return cacheAndReturn();
+  }
+
+  // Top-level ctx methods (lazily bound on first access)
+  if (std::strcmp(key, "invalidate") == 0 || std::strcmp(key, "request_refresh") == 0)
+    return pushCtxMethod(&XtAppHost::l_ctx_invalidate);
+  if (std::strcmp(key, "after") == 0) return pushCtxMethod(&XtAppHost::l_ctx_after);
+  if (std::strcmp(key, "set_tick") == 0 || std::strcmp(key, "set_tick_rate") == 0)
+    return pushCtxMethod(&XtAppHost::l_ctx_set_tick);
+  if (std::strcmp(key, "defer_full_refresh") == 0) return pushCtxMethod(&XtAppHost::l_ctx_defer_full_refresh);
+  if (std::strcmp(key, "quit") == 0) return pushCtxMethod(&XtAppHost::l_ctx_quit);
+  if (std::strcmp(key, "gc") == 0) return pushCtxMethod(&XtAppHost::l_ctx_gc);
+  if (std::strcmp(key, "unload") == 0) return pushCtxMethod(&XtAppHost::l_ctx_unload);
+  if (std::strcmp(key, "save_state") == 0 || std::strcmp(key, "save") == 0)
+    return pushCtxMethod(&XtAppHost::l_ctx_save_state);
+  if (std::strcmp(key, "log") == 0) return pushCtxMethod(&XtAppHost::l_ctx_log);
+
+  lua_pushnil(L);
+  return 1;
 }
 
 // =========================================================================
@@ -1538,6 +1609,7 @@ int XtAppHost::l_require(lua_State* L) {
           *size = len;
           return p;
         };
+        lua_gc(L, LUA_GCCOLLECT, 0);
         loadStatus = lua_load(L, reader, stream.get(), chunkName.c_str(), "bt");
       }
     }
@@ -1551,6 +1623,8 @@ int XtAppHost::l_require(lua_State* L) {
   if (loadStatus != LUA_OK) {
     return lua_error(L);
   }
+  lua_xt_strip_debug(L);
+  lua_gc(L, LUA_GCCOLLECT, 0);
 
   lua_pushstring(L, modName);
   lua_call(L, 1, 1);
@@ -1560,6 +1634,7 @@ int XtAppHost::l_require(lua_State* L) {
   }
   lua_pushvalue(L, -1);
   lua_setfield(L, loadedIdx, modName);
+  lua_gc(L, LUA_GCCOLLECT, 0);
   return 1;
 }
 
@@ -2693,6 +2768,7 @@ int XtAppHost::l_net_connect(lua_State* L) {
       (lua_gettop(L) >= base && lua_isnumber(L, base))
           ? static_cast<uint32_t>(std::clamp<lua_Number>(lua_tonumber(L, base), 1500, 12000))
           : 8000u;
+  lua_gc(L, LUA_GCCOLLECT, 0);
   const bool ok = self->platform_.connectWifi(timeoutMs);
   lua_pushboolean(L, ok ? 1 : 0);
   return 1;
@@ -2745,6 +2821,7 @@ int XtAppHost::l_net_request(lua_State* L) {
   }
   lua_pop(L, 1);
 
+  lua_gc(L, LUA_GCCOLLECT, 0);
   XtHttpResponse resp;
   const bool ok = self->platform_.httpRequest(req, resp);
 

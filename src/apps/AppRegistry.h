@@ -27,6 +27,9 @@ class AppRegistry final {
   // Rescan /xtapps and /.xtapps without reloading static app config.
   void refreshXtApps();
 
+  // Release cached XTApp manifests/descriptors to free SRAM while an XTApp runs.
+  void clearXtCache();
+
   // Monotonically increases whenever the registry is reloaded so UI activities
   // can detect external reloads and drop stale AppDescriptor* pointers.
   uint32_t generation() const { return generation_; }

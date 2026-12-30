@@ -69,6 +69,13 @@ void AppRegistry::refreshXtApps() {
   ++generation_;
 }
 
+void AppRegistry::clearXtCache() {
+  xtManifests.clear();
+  xtManifests.shrink_to_fit();
+  xtApps.clear();
+  xtApps.shrink_to_fit();
+}
+
 void AppRegistry::scanXtApps() {
   xtManifests = xtapp::discoverApps();
   xtApps.clear();

@@ -359,6 +359,7 @@ class XtAppHost final {
   uint32_t rngState_ = 0x9E3779B9u;
   std::vector<ScheduledTimer> timers_;
   std::vector<PendingCallback> pendingCallbacks_;
+  std::vector<std::string> ctxClearedKeys_;
   std::string lastError_;
 
   static void* luaAlloc(void* ud, void* ptr, size_t osize, size_t nsize);
@@ -459,6 +460,8 @@ class XtAppHost final {
   static int l_lockscreen_is_default(lua_State* L);
   static int l_lock_set_interval(lua_State* L);
   static int l_lock_done(lua_State* L);
+  static int l_ctx_index(lua_State* L);
+  static int l_ctx_newindex(lua_State* L);
   static int l_ctx_invalidate(lua_State* L);
   static int l_ctx_after(lua_State* L);
   static int l_ctx_set_tick(lua_State* L);

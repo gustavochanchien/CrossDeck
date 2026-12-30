@@ -14,6 +14,7 @@
 #include <JpegToBmpConverter.h>
 #include <Logging.h>
 #include <Memory.h>
+#include <MemoryManager.h>
 #include <PngToBmpConverter.h>
 #include <WiFi.h>
 #include <qrcode.h>
@@ -24,6 +25,7 @@
 #include <cstring>
 #include <ctime>
 
+#include "AppRegistry.h"
 #include "CrossPointSettings.h"
 #include "RecentBooksStore.h"
 #include "WifiCredentialStore.h"
@@ -53,7 +55,7 @@ constexpr size_t XTAPP_LUA_MEM_LIMIT = 768 * 1024;
 constexpr size_t XTAPP_HTTP_MAX_BYTES = 128 * 1024;
 #else
 constexpr size_t XTAPP_LUA_MEM_LIMIT_MAX = 180 * 1024;
-constexpr size_t XTAPP_LUA_SYSTEM_RESERVE = 18 * 1024;
+constexpr size_t XTAPP_LUA_SYSTEM_RESERVE = 12 * 1024;
 constexpr size_t XTAPP_HTTP_MAX_BYTES = 32 * 1024;
 #endif
 
@@ -1130,11 +1132,13 @@ void XtAppActivity::onEnter() {
     toastUntilMs_ = 0;
   }
 
-  // Release rebuildable SD font caches before starting Lua on ESP32-C3 so
-  // the app gets maximum contiguous SRAM for compilation and gameplay.
+  // Release rebuildable caches (SD fonts, glyph/shaping caches, XTApp registry)
+  // before starting Lua on ESP32-C3 so the app gets maximum contiguous SRAM.
   if (auto* fcm = renderer.getFontCacheManager()) {
     fcm->releaseSdFontCaches();
   }
+  freeink::MemoryManager::instance().ensureFree(static_cast<size_t>(-1));
+  AppRegistry::instance().clearXtCache();
 
   platform_ = makeUniqueNoThrow<Esp32Platform>(*this, renderer, manifest_, viewW_, viewH_, offsetX_, offsetY_,
                                                /*pointerCap=*/(mappedInput.hasTouch() || useCursorUi));
@@ -1851,6 +1855,8 @@ bool renderActiveXtAppLockscreen(GfxRenderer& renderer, const bool isTimerWake, 
   if (auto* fcm = renderer.getFontCacheManager()) {
     fcm->releaseSdFontCaches();
   }
+  freeink::MemoryManager::instance().ensureFree(static_cast<size_t>(-1));
+  AppRegistry::instance().clearXtCache();
 
   // Scoped platform + VM: destroyed immediately after draw() so heap stays spotless during sleep.
   // disconnectWifiOnDestroy=true ensures any midnight background weather fetch tears Wi-Fi back down cleanly.
