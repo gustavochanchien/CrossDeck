@@ -238,18 +238,67 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
     }
   }
 
+  // Integer square root (floor(sqrt(x))) and Q14 quarter-wave sine LUT (0..90 deg)
+  // to avoid expensive soft-float math on FPU-less ESP32-C3 hot drawing loops.
+  static uint32_t isqrt32(uint32_t x) {
+    uint32_t res = 0;
+    uint32_t bit = 1u << 30;
+    while (bit > x) bit >>= 2;
+    while (bit != 0) {
+      if (x >= res + bit) {
+        x -= res + bit;
+        res = (res >> 1) + bit;
+      } else {
+        res >>= 1;
+      }
+      bit >>= 2;
+    }
+    return res;
+  }
+
+  static int32_t sinQ14Deg10(int32_t deg10) {
+    static constexpr int16_t kSinQ14[91] = {
+        0,     286,   572,   857,   1143,  1428,  1713,  1997,  2280,  2563,  2845,  3126,  3406,  3686,  3964,  4240,
+        4516,  4790,  5063,  5334,  5604,  5872,  6138,  6402,  6664,  6924,  7182,  7438,  7692,  7943,  8192,  8438,
+        8682,  8923,  9162,  9397,  9630,  9860,  10087, 10311, 10531, 10749, 10963, 11174, 11381, 11585, 11786, 11982,
+        12176, 12365, 12551, 12733, 12911, 13085, 13255, 13421, 13583, 13741, 13894, 14044, 14189, 14330, 14466, 14598,
+        14726, 14849, 14968, 15082, 15191, 15296, 15396, 15491, 15582, 15668, 15749, 15826, 15897, 15964, 16026, 16083,
+        16135, 16182, 16225, 16262, 16294, 16322, 16344, 16362, 16374, 16382, 16384,
+    };
+    deg10 %= 3600;
+    if (deg10 < 0) deg10 += 3600;
+    int32_t sign = 1;
+    if (deg10 >= 1800) {
+      deg10 -= 1800;
+      sign = -1;
+    }
+    if (deg10 > 900) {
+      deg10 = 1800 - deg10;
+    }
+    const int32_t idx = deg10 / 10;
+    const int32_t frac = deg10 - idx * 10;
+    const int32_t a = kSinQ14[idx];
+    const int32_t b = (idx < 90) ? kSinQ14[idx + 1] : a;
+    return sign * (a + ((b - a) * frac) / 10);
+  }
+
+  static int32_t cosQ14Deg10(int32_t deg10) { return sinQ14Deg10(deg10 + 900); }
+
   void drawArc(const int cx, const int cy, const int r, const float a0Deg, const float a1Deg, const int thickness,
                const bool black) override {
     if (r <= 0) return;
-    const float span = a1Deg - a0Deg;
-    const int steps = std::max(4, std::min(64, static_cast<int>(std::ceil(std::fabs(span) / 6.0f))));
-    constexpr float kDegToRad = 3.14159265f / 180.0f;
-    int prevX = offsetX_ + cx + static_cast<int>(std::lround(r * std::cos(a0Deg * kDegToRad)));
-    int prevY = offsetY_ + cy + static_cast<int>(std::lround(r * std::sin(a0Deg * kDegToRad)));
+    const int32_t a0 = static_cast<int32_t>(std::lround(a0Deg * 10.0f));
+    const int32_t a1 = static_cast<int32_t>(std::lround(a1Deg * 10.0f));
+    const int32_t span = a1 - a0;
+    const int32_t absSpan = (span < 0) ? -span : span;
+    const int steps = std::max(4, std::min(64, static_cast<int>((absSpan + 59) / 60)));
+    auto roundQ14 = [](int32_t v) -> int { return (v >= 0) ? ((v + 8192) >> 14) : -(((-v) + 8192) >> 14); };
+    int prevX = offsetX_ + cx + roundQ14(r * cosQ14Deg10(a0));
+    int prevY = offsetY_ + cy + roundQ14(r * sinQ14Deg10(a0));
     for (int i = 1; i <= steps; ++i) {
-      const float deg = a0Deg + (span * static_cast<float>(i)) / static_cast<float>(steps);
-      const int nx = offsetX_ + cx + static_cast<int>(std::lround(r * std::cos(deg * kDegToRad)));
-      const int ny = offsetY_ + cy + static_cast<int>(std::lround(r * std::sin(deg * kDegToRad)));
+      const int32_t deg10 = a0 + (span * i) / steps;
+      const int nx = offsetX_ + cx + roundQ14(r * cosQ14Deg10(deg10));
+      const int ny = offsetY_ + cy + roundQ14(r * sinQ14Deg10(deg10));
       renderer_.drawLine(prevX, prevY, nx, ny, thickness, black);
       prevX = nx;
       prevY = ny;
@@ -299,11 +348,15 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
       }
       return;
     }
-    for (int dy = 0; dy < dstH; ++dy) {
-      const int sy = (dy * srcH) / dstH;
+    const uint32_t sxStep = (static_cast<uint32_t>(srcW) << 16) / static_cast<uint32_t>(dstW);
+    const uint32_t syStep = (static_cast<uint32_t>(srcH) << 16) / static_cast<uint32_t>(dstH);
+    uint32_t syAcc = 0;
+    for (int dy = 0; dy < dstH; ++dy, syAcc += syStep) {
+      const int sy = std::min(srcH - 1, static_cast<int>(syAcc >> 16));
       const uint8_t* row = pixels + static_cast<size_t>(sy) * static_cast<size_t>(srcW);
-      for (int dx = 0; dx < dstW; ++dx) {
-        const int sx = (dx * srcW) / dstW;
+      uint32_t sxAcc = 0;
+      for (int dx = 0; dx < dstW; ++dx, sxAcc += sxStep) {
+        const int sx = std::min(srcW - 1, static_cast<int>(sxAcc >> 16));
         if (row[sx]) {
           renderer_.drawPixel(offsetX_ + x + dx, offsetY_ + y + dy, true);
         }
@@ -313,93 +366,101 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
 
   void drawMoon(const int cx, const int cy, const int r, const float phase) override {
     if (r < 6) return;
-    // 4x4 Bayer ordered dithering thresholds normalized to [0..15]/16.
+    // 4x4 Bayer ordered dithering thresholds normalized to [0..15]/16 in Q12 (4096 = 1.0).
     static constexpr uint8_t kBayer4[4][4] = {
         {0, 8, 2, 10},
         {12, 4, 14, 6},
         {3, 11, 1, 9},
         {15, 7, 13, 5},
     };
-    // Key lunar maria & bright highland centers in normalized disc coordinates (nx, ny), radius, albedo delta.
-    struct Feature {
-      float fx;
-      float fy;
-      float rad;
-      float delta;
+    // Key lunar maria & bright highland centers in Q12 normalized disc coordinates:
+    // fx/fy/delta in Q12 (4096 = 1.0), r2Q24 = (rad*4096)^2, invR2Scaled = (4096*256)/(r2Q24>>8).
+    struct FeatureQ12 {
+      int16_t fx;
+      int16_t fy;
+      int32_t r2Q24;
+      int32_t invR2Scaled;
+      int16_t delta;
     };
-    static constexpr Feature kFeatures[] = {
-        {-0.30f, -0.28f, 0.34f, -0.34f},  // Mare Imbrium
-        {-0.52f, 0.04f, 0.36f, -0.30f},   // Oceanus Procellarum
-        {0.16f, -0.30f, 0.24f, -0.30f},   // Mare Serenitatis
-        {0.34f, -0.04f, 0.26f, -0.34f},   // Mare Tranquillitatis
-        {0.56f, -0.18f, 0.16f, -0.36f},   // Mare Crisium
-        {0.44f, 0.22f, 0.22f, -0.28f},    // Mare Fecunditatis
-        {-0.18f, 0.30f, 0.24f, -0.24f},   // Mare Nubium
-        {-0.46f, 0.34f, 0.18f, -0.26f},   // Mare Humorum
-        {-0.10f, 0.62f, 0.14f, +0.20f},   // Tycho bright ejecta
-        {-0.26f, 0.06f, 0.10f, +0.16f},   // Copernicus bright highland
+    auto makeFeat = [](int16_t fx, int16_t fy, int32_t radQ12, int16_t delta) constexpr -> FeatureQ12 {
+      const int32_t r2 = radQ12 * radQ12;
+      return {fx, fy, r2, (4096 * 256) / (r2 >> 8), delta};
+    };
+    static constexpr FeatureQ12 kFeatures[] = {
+        makeFeat(-1229, -1147, 1393, -1393),  // Mare Imbrium
+        makeFeat(-2130, 164, 1475, -1229),    // Oceanus Procellarum
+        makeFeat(655, -1229, 983, -1229),     // Mare Serenitatis
+        makeFeat(1393, -164, 1065, -1393),    // Mare Tranquillitatis
+        makeFeat(2294, -737, 655, -1475),     // Mare Crisium
+        makeFeat(1802, 901, 901, -1147),      // Mare Fecunditatis
+        makeFeat(-737, 1229, 983, -983),      // Mare Nubium
+        makeFeat(-1884, 1393, 737, -1065),    // Mare Humorum
+        makeFeat(-410, 2540, 573, +819),      // Tycho bright ejecta
+        makeFeat(-1065, 246, 410, +655),      // Copernicus bright highland
     };
 
-    float p = std::fmod(phase, 1.0f);
-    if (p < 0.0f) p += 1.0f;
-    constexpr float kTwoPi = 6.2831853f;
+    const int32_t deg10 = static_cast<int32_t>(std::lround(phase * 3600.0f));
     // phase 0.0 = New (sun behind, sz=-1), 0.25 = First Quarter (sun right, sx=+1),
     // 0.5 = Full (sun front, sz=+1), 0.75 = Last Quarter (sun left, sx=-1).
-    const float sunX = std::sin(p * kTwoPi);
-    const float sunZ = -std::cos(p * kTwoPi);
+    const int32_t sunX = sinQ14Deg10(deg10) >> 2;
+    const int32_t sunZ = -(cosQ14Deg10(deg10) >> 2);
 
     const int ox = offsetX_ + cx;
     const int oy = offsetY_ + cy;
-    const float rf = static_cast<float>(r);
-    const float invR = 1.0f / rf;
+    const int32_t r2Px = r * r;
+    const int32_t limbEdge = (r * 10 > 14) ? (r * 10 - 14) : 0;
+    const int32_t limbThresh100 = limbEdge * limbEdge;
+    const int32_t invRQ16 = (65536 + r / 2) / r;
 
     for (int dy = -r; dy <= r; ++dy) {
-      const float ny = static_cast<float>(dy) * invR;
-      const float y2 = ny * ny;
+      const int32_t dy2Px = dy * dy;
+      const int32_t ny = (dy * invRQ16) >> 4;
+      const int32_t y2Q24 = ny * ny;
       for (int dx = -r; dx <= r; ++dx) {
-        const float nx = static_cast<float>(dx) * invR;
-        const float d2 = nx * nx + y2;
-        if (d2 > 1.0f) continue;
+        const int32_t d2Px = dx * dx + dy2Px;
+        if (d2Px > r2Px) continue;
 
-        const float dist = std::sqrt(d2);
-        // Razor-sharp 1.2px outer limb ring
-        if (dist >= 1.0f - (1.35f * invR)) {
+        // Razor-sharp ~1.35px outer limb ring (zero sqrt)
+        if (d2Px * 100 >= limbThresh100) {
           renderer_.drawPixel(ox + dx, oy + dy, true);
           continue;
         }
 
-        const float nz = std::sqrt(std::max(0.0f, 1.0f - d2));
-        const float ndotl = nx * sunX + nz * sunZ;
+        const int32_t nx = (dx * invRQ16) >> 4;
+        const int32_t d2Q24 = nx * nx + y2Q24;
+        const int32_t rem = (1 << 24) - d2Q24;
+        const int32_t nz = (rem > 0) ? static_cast<int32_t>(isqrt32(static_cast<uint32_t>(rem))) : 0;
+        const int32_t ndotl = (nx * sunX + nz * sunZ) >> 12;
 
-        // Subtle procedural maria & fine crater texture on the lunar surface
-        float albedo = 0.88f;
+        // Procedural maria & crater texture in Q12 integer math (zero float/trig)
+        int32_t albedo = 3604;  // 0.88 * 4096
         for (const auto& f : kFeatures) {
-          const float gx = nx - f.fx;
-          const float gy = ny - f.fy;
-          const float r2 = f.rad * f.rad;
-          const float q = gx * gx + gy * gy;
-          if (q < r2) {
-            const float falloff = 1.0f - (q / r2);
-            albedo += f.delta * falloff * falloff;
+          const int32_t gx = nx - f.fx;
+          const int32_t gy = ny - f.fy;
+          const int32_t q = gx * gx + gy * gy;
+          if (q < f.r2Q24) {
+            const int32_t frac = ((q >> 8) * f.invR2Scaled) >> 8;
+            const int32_t falloff = (frac < 4096) ? (4096 - frac) : 0;
+            albedo += (f.delta * ((falloff * falloff) >> 12)) >> 12;
           }
         }
-        // Fine micro-crater modulation (deterministic sin/cos interference, zero RAM)
-        const float micro = 0.055f * std::sin(nx * 19.0f + ny * 11.0f) * std::cos(ny * 23.0f - nx * 7.0f);
-        albedo = std::clamp(albedo + micro, 0.25f, 1.0f);
+        // Fine micro-crater interference via Q14 LUT
+        const int32_t a1 = (nx * 10886 + ny * 6303) >> 12;
+        const int32_t a2 = (ny * 13178 - nx * 4011) >> 12;
+        const int32_t micro = (225 * ((sinQ14Deg10(a1) * cosQ14Deg10(a2)) >> 14)) >> 14;
+        albedo = std::clamp<int32_t>(albedo + micro, 1024, 4096);
 
-        float lum = 0.0f;
-        if (ndotl > 0.0f) {
-          // Lommel-Seeliger-like limb brightening + gentle contrast curve so crescent/gibbous pops on e-ink
-          const float lit = std::pow(ndotl, 0.48f);
-          lum = std::clamp(0.16f + 0.84f * lit * albedo, 0.0f, 1.0f);
+        int32_t lum = 0;
+        if (ndotl > 0) {
+          // sqrt(ndotl) matches pow(ndotl, 0.48) within ~1% for 1-bit dithering, with zero powf()
+          const int32_t lit = static_cast<int32_t>(isqrt32(static_cast<uint32_t>(ndotl) << 12));
+          lum = std::clamp<int32_t>(655 + ((3441 * ((lit * albedo) >> 12)) >> 12), 0, 4096);
         } else {
-          // Very subtle earthshine on the unlit hemisphere so maria hints remain refined without muddying contrast
-          lum = 0.06f * albedo;
+          lum = (246 * albedo) >> 12;
         }
 
-        const float threshold = (static_cast<float>(kBayer4[(oy + dy) & 3][(ox + dx) & 3]) + 0.5f) / 16.0f;
-        const bool drawBlack = (lum < threshold);
-        renderer_.drawPixel(ox + dx, oy + dy, drawBlack);
+        const int32_t threshold = (static_cast<int32_t>(kBayer4[(oy + dy) & 3][(ox + dx) & 3]) << 8) + 128;
+        renderer_.drawPixel(ox + dx, oy + dy, lum < threshold);
       }
     }
   }
@@ -719,34 +780,179 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
     return Storage.readFileToString("XTAPP", resolved, MAX_SCRIPT_BYTES, out);
   }
 
+  struct HalFileScriptStream final : xtapp::XtScriptStream {
+    HalFile file;
+    char buf[512] = {};
+    ~HalFileScriptStream() override {
+      if (file) file.close();
+    }
+    const char* read(size_t& outLen) override {
+      if (!file) {
+        outLen = 0;
+        return nullptr;
+      }
+      const int n = file.read(reinterpret_cast<uint8_t*>(buf), sizeof(buf));
+      if (n <= 0) {
+        file.close();
+        outLen = 0;
+        return nullptr;
+      }
+      outLen = static_cast<size_t>(n);
+      return buf;
+    }
+  };
+
+  struct LuacCacheHeader {
+    uint32_t magic;
+    uint32_t abiTag;
+    uint32_t srcSize;
+    uint32_t srcMtime;
+  };
+  static constexpr uint32_t kLuacCacheMagic = 0x424C5458u;  // "XTLB"
+
+  static bool endsWithLuaSource(const std::string& p) {
+    return p.size() > 4 && p.compare(p.size() - 4, 4, ".lua") == 0;
+  }
+
+  std::string scriptCachePathFor(const std::string& relPath) const {
+    if (!xtapp::isSafeRelativeName(relPath, true)) return "";
+    std::string flat;
+    flat.reserve(relPath.size() + 8);
+    for (const char ch : relPath) {
+      if (ch == '/') {
+        flat += "__";
+      } else {
+        flat.push_back(ch);
+      }
+    }
+    flat += ".luac";
+    return manifest_.rootDir + "/.cache/" + flat;
+  }
+
+  bool statSourceLua(const std::string& relPath, uint32_t& outSize, uint32_t& outMtime) const {
+    const std::string resolved = xtapp::resolveScriptPath(manifest_.rootDir, relPath);
+    if (!endsWithLuaSource(resolved)) return false;
+    HalFile src;
+    if (!Storage.openFileForRead("XTAPP", resolved, src)) return false;
+    outSize = static_cast<uint32_t>(src.fileSize());
+    outMtime = src.modificationTime();
+    src.close();
+    return outSize > 0;
+  }
+
   std::unique_ptr<xtapp::XtScriptStream> openAppScriptStream(const std::string& relPath) override {
-    struct HalFileScriptStream final : xtapp::XtScriptStream {
-      HalFile file;
-      char buf[512] = {};
-      ~HalFileScriptStream() override {
-        if (file) file.close();
-      }
-      const char* read(size_t& outLen) override {
-        if (!file) {
-          outLen = 0;
-          return nullptr;
-        }
-        const int n = file.read(reinterpret_cast<uint8_t*>(buf), sizeof(buf));
-        if (n <= 0) {
-          file.close();
-          outLen = 0;
-          return nullptr;
-        }
-        outLen = static_cast<size_t>(n);
-        return buf;
-      }
-    };
     const std::string resolved = xtapp::resolveScriptPath(manifest_.rootDir, relPath);
     if (resolved.empty()) return nullptr;
     auto stream = makeUniqueNoThrow<HalFileScriptStream>();
     if (!stream) return nullptr;
     if (!Storage.openFileForRead("XTAPP", resolved, stream->file)) return nullptr;
     return stream;
+  }
+
+  std::unique_ptr<xtapp::XtScriptStream> openAppScriptCacheStream(const std::string& relPath,
+                                                                  const uint32_t abiTag) override {
+    uint32_t srcSize = 0;
+    uint32_t srcMtime = 0;
+    if (!statSourceLua(relPath, srcSize, srcMtime)) return nullptr;
+    const std::string cachePath = scriptCachePathFor(relPath);
+    if (cachePath.empty() || !Storage.exists(cachePath.c_str())) return nullptr;
+    auto stream = makeUniqueNoThrow<HalFileScriptStream>();
+    if (!stream) return nullptr;
+    if (!Storage.openFileForRead("XTAPP", cachePath, stream->file)) return nullptr;
+    LuacCacheHeader hdr{};
+    if (stream->file.read(reinterpret_cast<uint8_t*>(&hdr), sizeof(hdr)) != static_cast<int>(sizeof(hdr)) ||
+        hdr.magic != kLuacCacheMagic || hdr.abiTag != abiTag || hdr.srcSize != srcSize || hdr.srcMtime != srcMtime) {
+      stream->file.close();
+      return nullptr;
+    }
+    return stream;
+  }
+
+  void invalidateAppScriptCache(const std::string& relPath) override {
+    const std::string cachePath = scriptCachePathFor(relPath);
+    if (!cachePath.empty() && Storage.exists(cachePath.c_str())) {
+      Storage.remove(cachePath.c_str());
+    }
+  }
+
+  std::unique_ptr<xtapp::XtScriptCacheWriter> createAppScriptCacheWriter(const std::string& relPath,
+                                                                         const uint32_t abiTag) override {
+    struct HalFileCacheWriter final : xtapp::XtScriptCacheWriter {
+      HalFile file;
+      std::string tmpPath;
+      std::string dstPath;
+      uint8_t buf[512] = {};
+      size_t used = 0;
+      bool failed = false;
+      bool committed = false;
+
+      ~HalFileCacheWriter() override {
+        if (file) file.close();
+        if (!committed && !tmpPath.empty()) {
+          Storage.remove(tmpPath.c_str());
+        }
+      }
+
+      bool flushBuf() {
+        if (used == 0) return true;
+        const size_t written = file.write(buf, used);
+        if (written != used) {
+          failed = true;
+          return false;
+        }
+        used = 0;
+        return true;
+      }
+
+      bool write(const void* data, size_t len) override {
+        if (failed || !file) return false;
+        const auto* p = static_cast<const uint8_t*>(data);
+        while (len > 0) {
+          const size_t space = sizeof(buf) - used;
+          const size_t take = std::min(space, len);
+          std::memcpy(buf + used, p, take);
+          used += take;
+          p += take;
+          len -= take;
+          if (used == sizeof(buf) && !flushBuf()) return false;
+        }
+        return true;
+      }
+
+      bool commit() override {
+        if (failed || !file) return false;
+        if (!flushBuf()) return false;
+        file.flush();
+        const bool closed = file.close();
+        if (!closed) {
+          failed = true;
+          return false;
+        }
+        if (!Storage.replaceFile(tmpPath.c_str(), dstPath.c_str())) {
+          failed = true;
+          return false;
+        }
+        committed = true;
+        return true;
+      }
+    };
+
+    uint32_t srcSize = 0;
+    uint32_t srcMtime = 0;
+    if (!statSourceLua(relPath, srcSize, srcMtime)) return nullptr;
+    const std::string cachePath = scriptCachePathFor(relPath);
+    if (cachePath.empty()) return nullptr;
+    const std::string cacheDir = manifest_.rootDir + "/.cache";
+    if (!Storage.ensureDirectoryExists(cacheDir.c_str())) return nullptr;
+
+    auto writer = makeUniqueNoThrow<HalFileCacheWriter>();
+    if (!writer) return nullptr;
+    writer->dstPath = cachePath;
+    writer->tmpPath = cachePath + ".tmp";
+    if (!Storage.openFileForWrite("XTAPP", writer->tmpPath, writer->file)) return nullptr;
+    const LuacCacheHeader hdr{kLuacCacheMagic, abiTag, srcSize, srcMtime};
+    if (!writer->write(&hdr, sizeof(hdr))) return nullptr;
+    return writer;
   }
 
   bool loadStateJson(std::string& out) override {

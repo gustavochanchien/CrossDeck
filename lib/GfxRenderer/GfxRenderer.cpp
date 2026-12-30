@@ -1792,7 +1792,7 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
     // Screen's (0, 0) is the top-left corner.
     int screenY = -cropPixY + (bitmap.isTopDown() ? bmpY : bitmap.getHeight() - 1 - bmpY);
     if (isScaled) {
-      screenY = std::floor(screenY * scale);
+      screenY = static_cast<int>((static_cast<int64_t>(screenY) * static_cast<int64_t>(scaleFp)) >> 20);
     }
     screenY += y;  // the offset should not be scaled
     if (screenY >= screenHeight) {
@@ -1828,7 +1828,7 @@ bool GfxRenderer::drawBitmap(const Bitmap& bitmap, const int x, const int y, con
       for (int bmpX = cropPixX; bmpX < bmpXEnd; bmpX++) {
         int screenX = bmpX - cropPixX;
         if (isScaled) {
-          screenX = std::floor(screenX * scale);
+          screenX = static_cast<int>((static_cast<uint64_t>(screenX) * scaleFp) >> 20);
         }
         screenX += x;  // the offset should not be scaled
         if (screenX >= screenWidth) {
@@ -1914,7 +1914,8 @@ bool GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y,
 
     // Calculate screen Y based on whether BMP is top-down or bottom-up
     const int bmpYOffset = bitmap.isTopDown() ? bmpY : bitmap.getHeight() - 1 - bmpY;
-    int screenY = y + (isScaled ? static_cast<int>(std::floor(bmpYOffset * scale)) : bmpYOffset);
+    int screenY =
+        y + (isScaled ? static_cast<int>((static_cast<uint64_t>(bmpYOffset) * scaleFp) >> 20) : bmpYOffset);
     if (screenY < clipMinY || screenY >= clipMaxY) {
       continue;  // Continue reading to keep row counter in sync
     }
@@ -1926,7 +1927,7 @@ bool GfxRenderer::drawBitmap1Bit(const Bitmap& bitmap, const int x, const int y,
       blitScaledRowDirectFb(outputRow, 0, bmpW, x, screenY, isScaled, scaleFp, clipMinX, clipMaxX, oneBitAction);
     } else {
       for (int bmpX = 0; bmpX < bmpW; bmpX++) {
-        int screenX = x + (isScaled ? static_cast<int>(std::floor(bmpX * scale)) : bmpX);
+        int screenX = x + (isScaled ? static_cast<int>((static_cast<uint64_t>(bmpX) * scaleFp) >> 20) : bmpX);
         if (screenX >= screenWidth) {
           break;
         }

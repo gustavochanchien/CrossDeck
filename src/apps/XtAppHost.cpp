@@ -820,25 +820,14 @@ bool XtAppHost::start(const std::string& entryOverride) {
   }
 
   const std::string entryRel = entryOverride.empty() ? manifest_.entry : entryOverride;
-  auto stream = platform_.openAppScriptStream(entryRel);
-  if (!stream) {
+  const std::string chunkName = "@" + entryRel;
+  const int loadRc = loadScriptChunk(L_, entryRel, chunkName);
+  if (loadRc == LUA_ERRFILE) {
     lastError_ = "Failed to load script: " + entryRel;
     lua_close(L_);
     L_ = nullptr;
     return false;
   }
-
-  auto streamReader = [](lua_State*, void* ud, size_t* size) -> const char* {
-    auto* s = static_cast<XtScriptStream*>(ud);
-    size_t n = 0;
-    const char* ptr = s->read(n);
-    *size = n;
-    return ptr;
-  };
-
-  const std::string chunkName = "@" + entryRel;
-  const int loadRc = lua_load(L_, streamReader, stream.get(), chunkName.c_str(), "bt");
-  stream.reset();
   if (loadRc != LUA_OK) {
     const char* err = lua_tostring(L_, -1);
     lastError_ = std::string("compile: ") + (err ? err : "syntax error");
@@ -847,7 +836,6 @@ bool XtAppHost::start(const std::string& entryOverride) {
     L_ = nullptr;
     return false;
   }
-  lua_xt_strip_debug(L_);
   lua_gc(L_, LUA_GCCOLLECT, 0);
 
   if (!protectedCall(0, 0, "load")) {
@@ -864,6 +852,56 @@ bool XtAppHost::start(const std::string& entryOverride) {
   lua_gc(L_, LUA_GCCOLLECT, 0);
   dirty_ = true;
   return true;
+}
+
+int XtAppHost::loadScriptChunk(lua_State* L, const std::string& relPath, const std::string& chunkName) {
+  static constexpr uint32_t kLuaBytecodeAbiTag =
+      (static_cast<uint32_t>(LUA_VERSION_NUM) << 16) |
+      ((static_cast<uint32_t>(sizeof(lua_Integer)) & 0xFu) << 12) |
+      ((static_cast<uint32_t>(sizeof(lua_Number)) & 0xFu) << 8) |
+      ((static_cast<uint32_t>(sizeof(void*)) & 0xFu) << 4) | 1u;
+
+  auto streamReader = [](lua_State*, void* ud, size_t* size) -> const char* {
+    auto* s = static_cast<XtScriptStream*>(ud);
+    size_t n = 0;
+    const char* ptr = s->read(n);
+    *size = n;
+    return ptr;
+  };
+
+  // Fast path: load up-to-date cached `.luac` bytecode directly (skips lexer/parser peak RAM).
+  if (auto cached = platform_.openAppScriptCacheStream(relPath, kLuaBytecodeAbiTag)) {
+    const int cacheRc = lua_load(L, streamReader, cached.get(), chunkName.c_str(), "b");
+    cached.reset();
+    if (cacheRc == LUA_OK) {
+      return LUA_OK;
+    }
+    lua_pop(L, 1);
+    platform_.invalidateAppScriptCache(relPath);
+  }
+
+  auto stream = platform_.openAppScriptStream(relPath);
+  if (!stream) {
+    return LUA_ERRFILE;
+  }
+  const int loadRc = lua_load(L, streamReader, stream.get(), chunkName.c_str(), "bt");
+  stream.reset();
+  if (loadRc != LUA_OK) {
+    return loadRc;
+  }
+  lua_xt_strip_debug(L);
+
+  // Persist stripped bytecode cache for `.lua` scripts so subsequent launches skip parsing.
+  if (auto writer = platform_.createAppScriptCacheWriter(relPath, kLuaBytecodeAbiTag)) {
+    auto dumpWriter = [](lua_State*, const void* p, size_t sz, void* ud) -> int {
+      auto* w = static_cast<XtScriptCacheWriter*>(ud);
+      return w->write(p, sz) ? 0 : 1;
+    };
+    if (lua_dump(L, dumpWriter, writer.get(), 1) == 0) {
+      writer->commit();
+    }
+  }
+  return LUA_OK;
 }
 
 bool XtAppHost::invokeGlobalCallback(const char* name, const bool passCanvas) {
@@ -1597,20 +1635,11 @@ int XtAppHost::l_require(lua_State* L) {
       badPath = true;
     } else {
       rel += ".lua";
-      auto stream = self->platform_.openAppScriptStream(rel);
-      if (!stream) {
+      const std::string chunkName = "@" + rel;
+      lua_gc(L, LUA_GCCOLLECT, 0);
+      loadStatus = self->loadScriptChunk(L, rel, chunkName);
+      if (loadStatus == LUA_ERRFILE) {
         missingFile = true;
-      } else {
-        const std::string chunkName = "@" + rel;
-        auto reader = [](lua_State*, void* ud, size_t* size) -> const char* {
-          auto* s = static_cast<XtScriptStream*>(ud);
-          size_t len = 0;
-          const char* p = s->read(len);
-          *size = len;
-          return p;
-        };
-        lua_gc(L, LUA_GCCOLLECT, 0);
-        loadStatus = lua_load(L, reader, stream.get(), chunkName.c_str(), "bt");
       }
     }
   }
@@ -1623,7 +1652,6 @@ int XtAppHost::l_require(lua_State* L) {
   if (loadStatus != LUA_OK) {
     return lua_error(L);
   }
-  lua_xt_strip_debug(L);
   lua_gc(L, LUA_GCCOLLECT, 0);
 
   lua_pushstring(L, modName);

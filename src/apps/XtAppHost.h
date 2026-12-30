@@ -133,6 +133,12 @@ struct XtScriptStream {
   virtual const char* read(size_t& outLen) = 0;
 };
 
+struct XtScriptCacheWriter {
+  virtual ~XtScriptCacheWriter() = default;
+  virtual bool write(const void* data, size_t len) = 0;
+  virtual bool commit() = 0;
+};
+
 struct XtHostLimits {
   size_t memoryLimitBytes = 112 * 1024;
   uint32_t maxInstructionsPerCall = 2000000;
@@ -218,6 +224,18 @@ class XtAppPlatform {
     auto s = makeUniqueNoThrow<StringScriptStream>();
     if (!s || !loadAppScript(relPath, s->data) || s->data.empty()) return nullptr;
     return s;
+  }
+  // Optional on-device `.luac` bytecode cache hooks (keyed by relPath + Lua ABI tag).
+  virtual std::unique_ptr<XtScriptStream> openAppScriptCacheStream(const std::string& relPath, uint32_t abiTag) {
+    (void)relPath;
+    (void)abiTag;
+    return nullptr;
+  }
+  virtual void invalidateAppScriptCache(const std::string& relPath) { (void)relPath; }
+  virtual std::unique_ptr<XtScriptCacheWriter> createAppScriptCacheWriter(const std::string& relPath, uint32_t abiTag) {
+    (void)relPath;
+    (void)abiTag;
+    return nullptr;
   }
   virtual bool loadStateJson(std::string& out) = 0;
   virtual bool saveStateJson(const std::string& json) = 0;
@@ -368,6 +386,7 @@ class XtAppHost final {
 
   void armWatchdog();
   void disarmWatchdog();
+  int loadScriptChunk(lua_State* L, const std::string& relPath, const std::string& chunkName);
   bool protectedCall(int nargs, int nresults, const char* stage);
   bool invokeGlobalCallback(const char* name, bool passCanvas);
 

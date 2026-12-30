@@ -15,7 +15,7 @@
 namespace xtapp {
 namespace {
 
-class MockXtPlatform final : public XtAppPlatform {
+class MockXtPlatform : public XtAppPlatform {
  public:
   int width = 480;
   int height = 800;
@@ -342,6 +342,124 @@ TEST(XtAppRuntimeTest, EnforcesMemoryCapWithoutCrash) {
   EXPECT_FALSE(host.start());
   EXPECT_LE(host.memoryPeak(), lim.memoryLimitBytes);
   EXPECT_NE(host.lastError().find("not enough memory"), std::string::npos);
+}
+
+TEST(XtAppRuntimeTest, CachesBytecodeOnFirstLoadAndRecoversFromCorruptCache) {
+  struct CachingPlatform final : MockXtPlatform {
+    std::map<std::string, std::string> cache;
+    int sourceOpens = 0;
+    int cacheHits = 0;
+    int cacheInvalidations = 0;
+
+    std::unique_ptr<XtScriptStream> openAppScriptStream(const std::string& relPath) override {
+      ++sourceOpens;
+      return MockXtPlatform::openAppScriptStream(relPath);
+    }
+
+    std::unique_ptr<XtScriptStream> openAppScriptCacheStream(const std::string& relPath, uint32_t) override {
+      auto it = cache.find(relPath);
+      if (it == cache.end() || it->second.empty()) return nullptr;
+      struct BufStream final : XtScriptStream {
+        std::string data;
+        bool done = false;
+        const char* read(size_t& outLen) override {
+          if (done) {
+            outLen = 0;
+            return nullptr;
+          }
+          done = true;
+          outLen = data.size();
+          return data.data();
+        }
+      };
+      ++cacheHits;
+      auto s = makeUniqueNoThrow<BufStream>();
+      s->data = it->second;
+      return s;
+    }
+
+    void invalidateAppScriptCache(const std::string& relPath) override {
+      ++cacheInvalidations;
+      cache.erase(relPath);
+    }
+
+    std::unique_ptr<XtScriptCacheWriter> createAppScriptCacheWriter(const std::string& relPath, uint32_t) override {
+      struct MapWriter final : XtScriptCacheWriter {
+        std::map<std::string, std::string>& dst;
+        std::string key;
+        std::string buf;
+        MapWriter(std::map<std::string, std::string>& d, std::string k) : dst(d), key(std::move(k)) {}
+        bool write(const void* data, size_t len) override {
+          buf.append(static_cast<const char*>(data), len);
+          return true;
+        }
+        bool commit() override {
+          dst[key] = buf;
+          return true;
+        }
+      };
+      return makeUniqueNoThrow<MapWriter>(cache, relPath);
+    }
+  };
+
+  CachingPlatform plat;
+  plat.scripts["index.lua"] = R"(
+    local helper = require("lib.helper")
+    function on_draw(c, g)
+      g:clear(0)
+      g:text(10, 10, helper.greet("X3"))
+    end
+  )";
+  plat.scripts["lib/helper.lua"] = R"(
+    local M = {}
+    function M.greet(name) return "Hello " .. name end
+    return M
+  )";
+
+  XtAppManifest m;
+  m.id = "cache_test";
+  m.apiMajor = 2;
+  m.apiMinor = 9;
+
+  // 1) Cold start compiles both index.lua and lib/helper.lua and writes stripped `.luac` bytecode caches.
+  {
+    XtAppHost host(plat, m);
+    ASSERT_TRUE(host.start()) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_EQ(plat.sourceOpens, 2);
+    EXPECT_EQ(plat.cacheHits, 0);
+    ASSERT_EQ(plat.cache.count("index.lua"), 1u);
+    ASSERT_EQ(plat.cache.count("lib/helper.lua"), 1u);
+    EXPECT_EQ(plat.cache["index.lua"].substr(0, 4), std::string("\x1bLua", 4));
+    ASSERT_EQ(plat.drawnTexts.size(), 1u);
+    EXPECT_EQ(plat.drawnTexts[0], "Hello X3");
+  }
+
+  // 2) Warm start loads directly from bytecode cache without ever opening `.lua` source!
+  plat.drawnTexts.clear();
+  {
+    XtAppHost host(plat, m);
+    ASSERT_TRUE(host.start()) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_EQ(plat.sourceOpens, 2);  // unchanged!
+    EXPECT_EQ(plat.cacheHits, 2);
+    ASSERT_EQ(plat.drawnTexts.size(), 1u);
+    EXPECT_EQ(plat.drawnTexts[0], "Hello X3");
+  }
+
+  // 3) Corrupt cache triggers automatic invalidation, fallback to `.lua`, and fresh cache rebuild.
+  plat.drawnTexts.clear();
+  plat.cache["index.lua"] = "\x1bLuaCORRUPT_GARBAGE";
+  {
+    XtAppHost host(plat, m);
+    ASSERT_TRUE(host.start()) << host.lastError();
+    ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_EQ(plat.cacheInvalidations, 1);
+    EXPECT_EQ(plat.sourceOpens, 3);
+    EXPECT_EQ(plat.cache["index.lua"].substr(0, 4), std::string("\x1bLua", 4));
+    ASSERT_EQ(plat.drawnTexts.size(), 1u);
+    EXPECT_EQ(plat.drawnTexts[0], "Hello X3");
+  }
 }
 
 TEST(XtAppRuntimeTest, EnforcesInfiniteLoopWatchdog) {

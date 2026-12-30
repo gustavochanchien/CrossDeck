@@ -1213,8 +1213,24 @@ void SleepActivity::renderLastScreenSleepScreen() const {
   const int radius = BoardConfig::ACTIVE.bottomCornerRadius != 0 ? BoardConfig::ACTIVE.bottomCornerRadius
                                                                  : BoardConfig::ACTIVE.cornerRadius;
   const int d = std::max(0, radius - bottom);
-  const int intrusion =
-      radius > 0 ? static_cast<int>(std::ceil(radius - std::sqrt(static_cast<float>(radius * radius - d * d)))) : 0;
+  int intrusion = 0;
+  if (radius > 0) {
+    const uint32_t radicand = static_cast<uint32_t>(std::max(0, radius * radius - d * d));
+    uint32_t root = 0;
+    uint32_t bit = 1u << 30;
+    while (bit > radicand) bit >>= 2;
+    uint32_t rem = radicand;
+    while (bit != 0) {
+      if (rem >= root + bit) {
+        rem -= root + bit;
+        root = (root >> 1) + bit;
+      } else {
+        root >>= 1;
+      }
+      bit >>= 2;
+    }
+    intrusion = radius - static_cast<int>(root);
+  }
   renderer.drawImage(MoonIcon, std::max(left, intrusion), renderer.getScreenHeight() - bottom - MOONICON_HEIGHT,
                      MOONICON_WIDTH, MOONICON_HEIGHT);
   // Only the moon differs from the displayed frame, so a differential FAST
