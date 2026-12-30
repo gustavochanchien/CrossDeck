@@ -448,6 +448,27 @@ TEST(AppIconTest, DecodesValidIcoAndRejectsGarbage) {
   EXPECT_FALSE(apps::decodeIcoToIcon(bad, sizeof(bad), decoded));
 }
 
+TEST(AppIconTest, EmbeddedBuiltinIconsExistForAllCuratedAppsAndTools) {
+  for (const auto& pkg : apps::curatedCrossDeckPackages()) {
+    apps::AppIconBitmap icon;
+    ASSERT_TRUE(apps::renderBuiltinAppIcon(pkg.id, icon)) << "Missing embedded icon for " << pkg.id;
+    bool anyInk = false;
+    for (uint8_t b : icon.bits) {
+      if (b != 0) {
+        anyInk = true;
+        break;
+      }
+    }
+    EXPECT_TRUE(anyInk) << "Blank embedded icon for " << pkg.id;
+  }
+  for (const char* toolId : {"neko_lite", "reading_stats", "display_bench", "pocketai"}) {
+    apps::AppIconBitmap icon;
+    EXPECT_TRUE(apps::renderBuiltinAppIcon(toolId, icon)) << "Missing embedded icon for " << toolId;
+  }
+  apps::AppIconBitmap unknown;
+  EXPECT_FALSE(apps::renderBuiltinAppIcon("nonexistent_app_xyz", unknown));
+}
+
 TEST(AppIconTest, AllCuratedCrossDeckPackagesHaveValidFilesAndIcons) {
   const char* dirEnv = std::getenv("XTAPP_CROSSDECK_APPS_DIR");
   if (!dirEnv || !dirEnv[0]) GTEST_SKIP() << "Set XTAPP_CROSSDECK_APPS_DIR to verify catalog files & favicons";

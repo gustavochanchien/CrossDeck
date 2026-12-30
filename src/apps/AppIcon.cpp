@@ -1,5 +1,7 @@
 #include "AppIcon.h"
 
+#include "CuratedAppIcons.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -411,6 +413,17 @@ bool loadAppIconFromDir(const std::string& dir, AppIconBitmap& out) {
   (void)out;
   return false;
 #endif
+}
+
+bool renderBuiltinAppIcon(const std::string& appId, AppIconBitmap& out) {
+  if (appId.empty()) return false;
+  for (const auto& entry : kBuiltinAppIcons) {
+    if (appId == entry.id) {
+      std::memcpy(out.bits, entry.bits, AppIconBitmap::kByteSize);
+      return true;
+    }
+  }
+  return false;
 }
 
 void loadOrRenderAppIcon(const std::string& dir, const std::string& title, AppIconBitmap& out) {

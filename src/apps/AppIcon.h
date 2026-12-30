@@ -41,6 +41,10 @@ struct AppIconBitmap {
 // Renders a crisp 32x32 circular badge containing the first letter/digit of `title`.
 void renderMonogramIcon(const std::string& title, AppIconBitmap& out);
 
+// Copies an embedded 32x32 icon for known curated CrossDeck apps and built-in tools.
+// Returns false if `appId` has no embedded icon.
+bool renderBuiltinAppIcon(const std::string& appId, AppIconBitmap& out);
+
 // Decodes a Windows .ico payload (supports both embedded BMP/DIB and embedded PNG frames)
 // into a 32x32 1-bit dithered AppIconBitmap.
 bool decodeIcoToIcon(const uint8_t* data, size_t len, AppIconBitmap& out);

@@ -151,7 +151,9 @@ void AppDrawerActivity::reloadAllDataLocked() {
                   ? "Lockscreen"
                   : (isX3Port ? "X3 PORT" : (isLicoriceTouch ? "Licorice" : (e.lockscreenCapable ? "Widget" : "App")));
     e.iconDir = m->rootDir;
-    loadOrRenderAppIcon(e.iconDir, e.title, e.icon);
+    if (!loadAppIconFromDir(e.iconDir, e.icon) && !renderBuiltinAppIcon(e.itemId, e.icon)) {
+      renderMonogramIcon(e.title, e.icon);
+    }
     installedEntries.push_back(std::move(e));
   }
 
@@ -198,7 +200,9 @@ void AppDrawerActivity::reloadAllDataLocked() {
     e.title = d->name;
     e.subtitle = d->subtitle;
     e.badge = "Tool";
-    renderMonogramIcon(e.title, e.icon);
+    if (!renderBuiltinAppIcon(e.itemId, e.icon)) {
+      renderMonogramIcon(e.title, e.icon);
+    }
     installedEntries.push_back(std::move(e));
   }
 
@@ -376,7 +380,7 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
           }
         }
       }
-      if (!copiedInstalled) {
+      if (!copiedInstalled && !renderBuiltinAppIcon(pkg.id, icon)) {
         renderMonogramIcon(pkg.title, icon);
       }
       rowIcons.push_back(icon);
