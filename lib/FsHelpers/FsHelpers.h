@@ -82,6 +82,21 @@ inline bool hasFb2Extension(const String& fileName) {
 // EPUB, TXT, Markdown and FB2: every format EpubReaderActivity lays out.
 bool hasReflowableBookExtension(std::string_view fileName);
 
+// Check for .cbz comic/manga archive extension (case-insensitive)
+bool hasCbzExtension(std::string_view fileName);
+
+// Check for .pdf extension (case-insensitive)
+bool hasPdfExtension(std::string_view fileName);
+
+// Plain-text / code / config formats (.json, .csv, .log, .lua, .ini, .yaml, .yml, .xml, .cfg, .conf)
+bool hasPlainTextCodeExtension(std::string_view fileName);
+
+// Visual reader formats (.cbz, .jpg, .jpeg, .png, .webp, .bmp)
+bool hasVisualReaderExtension(std::string_view fileName);
+
+// Any format supported by the FileReader suite (books, XTC, visual/images/CBZ, PDF, plain-text/code)
+bool hasAnyFileReaderExtension(std::string_view fileName);
+
 // Check for .css extension (case-insensitive)
 bool hasCssExtension(std::string_view fileName);
 std::string extractFolderPath(const std::string& filePath);

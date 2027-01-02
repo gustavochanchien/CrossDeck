@@ -91,6 +91,39 @@ void setMethod(lua_State* L, int tableIdx, const char* name, lua_CFunction fn) {
 }
 
 // Parses a Licorice color option: 0 or "white" => false (white/paper), omitted or non-zero => true (black/ink).
+XtFillShade parseShadeOpt(lua_State* L, int optsIdx, XtFillShade defaultShade = XtFillShade::Black) {
+  if (optsIdx <= 0 || !lua_istable(L, optsIdx)) return defaultShade;
+  lua_getfield(L, optsIdx, "color");
+  XtFillShade shade = defaultShade;
+  if (lua_isnumber(L, -1)) {
+    const int n = static_cast<int>(lua_tonumber(L, -1));
+    if (n == 0)
+      shade = XtFillShade::White;
+    else if (n == 2)
+      shade = XtFillShade::LightGray;
+    else if (n == 3)
+      shade = XtFillShade::DarkGray;
+    else
+      shade = XtFillShade::Black;
+  } else if (lua_isboolean(L, -1)) {
+    shade = (lua_toboolean(L, -1) != 0) ? XtFillShade::Black : XtFillShade::White;
+  } else if (lua_isstring(L, -1)) {
+    const char* s = lua_tostring(L, -1);
+    if (s && (std::strcmp(s, "white") == 0 || std::strcmp(s, "0") == 0)) {
+      shade = XtFillShade::White;
+    } else if (s && (std::strcmp(s, "light_gray") == 0 || std::strcmp(s, "lightgray") == 0 ||
+                     std::strcmp(s, "gray") == 0 || std::strcmp(s, "grey") == 0 || std::strcmp(s, "selection") == 0)) {
+      shade = XtFillShade::LightGray;
+    } else if (s && (std::strcmp(s, "dark_gray") == 0 || std::strcmp(s, "darkgray") == 0)) {
+      shade = XtFillShade::DarkGray;
+    } else {
+      shade = XtFillShade::Black;
+    }
+  }
+  lua_pop(L, 1);
+  return shade;
+}
+
 bool parseColorOpt(lua_State* L, int optsIdx, bool defaultBlack = true) {
   if (optsIdx <= 0 || !lua_istable(L, optsIdx)) return defaultBlack;
   lua_getfield(L, optsIdx, "color");
@@ -1687,6 +1720,9 @@ int XtAppHost::l_require(lua_State* L) {
     return lua_error(L);
   }
   lua_gc(L, LUA_GCCOLLECT, 0);
+  // SD read + Lua compile + bytecode cache write can take several hundred ms;
+  // do not charge native I/O time against the Lua callback watchdog.
+  self->callStartMs_ = self->platform_.millis();
 
   lua_pushstring(L, modName);
   lua_call(L, 1, 1);
@@ -1697,6 +1733,7 @@ int XtAppHost::l_require(lua_State* L) {
   lua_pushvalue(L, -1);
   lua_setfield(L, loadedIdx, modName);
   lua_gc(L, LUA_GCCOLLECT, 0);
+  self->callStartMs_ = self->platform_.millis();
   return 1;
 }
 
@@ -1735,8 +1772,12 @@ int XtAppHost::l_canvas_rect(lua_State* L) {
   const int opts = (lua_gettop(L) >= 6 && lua_istable(L, 6)) ? 6 : 0;
   const bool fill = parseBoolOpt(L, opts, "fill", false);
   const int thickness = parseThicknessOpt(L, opts);
-  const bool black = parseColorOpt(L, opts, true);
-  ud->host->platform_.drawRect(x, y, w, h, fill, thickness, black);
+  const XtFillShade shade = parseShadeOpt(L, opts, XtFillShade::Black);
+  if (fill && (shade == XtFillShade::LightGray || shade == XtFillShade::DarkGray)) {
+    ud->host->platform_.drawShadedRect(x, y, w, h, true, thickness, shade);
+  } else {
+    ud->host->platform_.drawRect(x, y, w, h, fill, thickness, shade != XtFillShade::White);
+  }
   return 0;
 }
 
@@ -1750,8 +1791,12 @@ int XtAppHost::l_canvas_round_rect(lua_State* L) {
   const int opts = (lua_gettop(L) >= 7 && lua_istable(L, 7)) ? 7 : 0;
   const bool fill = parseBoolOpt(L, opts, "fill", false);
   const int thickness = parseThicknessOpt(L, opts);
-  const bool black = parseColorOpt(L, opts, true);
-  ud->host->platform_.drawRoundRect(x, y, w, h, r, fill, thickness, black);
+  const XtFillShade shade = parseShadeOpt(L, opts, XtFillShade::Black);
+  if (fill && (shade == XtFillShade::LightGray || shade == XtFillShade::DarkGray)) {
+    ud->host->platform_.drawShadedRoundRect(x, y, w, h, r, true, thickness, shade);
+  } else {
+    ud->host->platform_.drawRoundRect(x, y, w, h, r, fill, thickness, shade != XtFillShade::White);
+  }
   return 0;
 }
 
@@ -1986,6 +2031,8 @@ int XtAppHost::l_canvas_image_file(lua_State* L) {
   const int w = std::max(1, static_cast<int>(luaL_checknumber(L, 5)));
   const int h = std::max(1, static_cast<int>(luaL_checknumber(L, 6)));
   const bool ok = ud->host->platform_.drawImageFile(path ? path : "", x, y, w, h);
+  // Reset watchdog after SD image decode so photo cards never trip execution timeout.
+  ud->host->callStartMs_ = ud->host->platform_.millis();
   lua_pushboolean(L, ok ? 1 : 0);
   return 1;
 }
@@ -1997,6 +2044,8 @@ int XtAppHost::l_canvas_moon(lua_State* L) {
   const int r = std::clamp(static_cast<int>(luaL_checknumber(L, 4)), 6, 240);
   const float phase = static_cast<float>(luaL_checknumber(L, 5));
   ud->host->platform_.drawMoon(cx, cy, r, phase);
+  // Reset watchdog after native pixel-loop moon render so large moons never trip timeout.
+  ud->host->callStartMs_ = ud->host->platform_.millis();
   return 0;
 }
 
@@ -2949,7 +2998,7 @@ int XtAppHost::l_net_request(lua_State* L) {
         bodyOom = true;
       }
 #if defined(ESP_PLATFORM) && !defined(BOARD_HAS_PSRAM)
-      if (ESP.getFreeHeap() <= bodyHeadroom + 8 * 1024u) {
+      if (ESP.getFreeHeap() <= bodyHeadroom + 4 * 1024u) {
         bodyOom = true;
       }
 #endif
@@ -3726,6 +3775,7 @@ int XtAppHost::l_ctx_unload(lua_State* L) {
     lua_pop(L, 1);
   }
   lua_gc(L, LUA_GCCOLLECT, 0);
+  if (self) self->callStartMs_ = self->platform_.millis();
   return 0;
 }
 

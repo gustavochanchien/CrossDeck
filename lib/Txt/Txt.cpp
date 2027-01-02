@@ -15,7 +15,8 @@
 #include "TxtToHtml.h"
 
 bool Txt::isTxtOrMd(std::string_view path) {
-  return FsHelpers::hasTxtExtension(path) || FsHelpers::hasMarkdownExtension(path);
+  return FsHelpers::hasTxtExtension(path) || FsHelpers::hasMarkdownExtension(path) ||
+         FsHelpers::hasPlainTextCodeExtension(path);
 }
 
 std::string Txt::findCompanionCoverImage(const std::string& filepath) {

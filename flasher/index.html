@@ -348,6 +348,9 @@
         </div>
       </section>
 
+      <!-- Offline / Unplugged PDF -> .xtc host (holds #pdfConverterCard while disconnected) -->
+      <div id="pdfConverterOfflineSlot" class="pdf-offline-wrap"></div>
+
       <!-- Connected SD Workspace (Clean App Shell: Slim Bar + Sidebar + Detail Pane) -->
       <div id="sdWorkspaceBody" class="hidden">
         <!-- Slim Connected SD Toolbar -->
@@ -689,6 +692,122 @@
                 <span>Supports multiple files and nested folders &middot; atomic CRC32 writes over USB-C</span>
               </div>
               <div id="booksFilesList" class="flat-list"></div>
+
+              <div class="pane-divider"></div>
+
+              <div id="pdfConverterFilesSlot">
+                <section id="pdfConverterCard" class="pdf-converter-card" aria-label="PDF to HD XTC Converter">
+                  <div class="pane-head">
+                    <div>
+                      <div class="pdf-title-row">
+                        <h2>PDF &rarr; HD <code>.xtc</code> Converter</h2>
+                        <span class="tag accent">100% Local</span>
+                      </div>
+                      <p>Render PDFs into native 1-bit CrossDeck <code>.xtc</code> e-books with crisp e-ink dithering and 2&times; HD pan/zoom.</p>
+                    </div>
+                    <span id="pdfTargetTag" class="path-tag">/Books/</span>
+                  </div>
+
+                  <div id="pdfDropzone" class="dropzone sd-dropzone pdf-dropzone" tabindex="0" role="button" aria-label="Drop a PDF file or click to browse">
+                    <strong id="pdfDropTitle">Drop a <code>.pdf</code> file here, or click to browse</strong>
+                    <span id="pdfDropSub">Converts locally in your browser &middot; nothing is uploaded to any server</span>
+                  </div>
+                  <input id="pdfFileInput" class="hidden" type="file" accept=".pdf,application/pdf" />
+
+                  <div class="form-grid pdf-controls-grid">
+                    <label class="field">
+                      <span>Device Resolution</span>
+                      <select id="pdfPresetSelect" class="select-input">
+                        <option value="x3">X3 Standard (528&times;792)</option>
+                        <option value="x3_hd" selected>X3 HD 2&times; (1056&times;1584 &middot; crisp pan/zoom)</option>
+                        <option value="x4">X4 / X4 Pro (480&times;800)</option>
+                        <option value="x4_hd">X4 HD 2&times; (960&times;1600 &middot; crisp pan/zoom)</option>
+                      </select>
+                    </label>
+
+                    <label class="field">
+                      <span>Dither Mode</span>
+                      <select id="pdfDitherSelect" class="select-input">
+                        <option value="atkinson" selected>Atkinson (Recommended &middot; crisp e-ink)</option>
+                        <option value="floyd">Floyd-Steinberg (Photos &amp; scans)</option>
+                        <option value="threshold">Crisp B/W (Pure text &amp; diagrams)</option>
+                      </select>
+                    </label>
+
+                    <label class="field">
+                      <span>Upload Destination</span>
+                      <select id="pdfTargetFolderSelect" class="select-input">
+                        <option value="/Books" selected>/Books/ (Books &amp; Documents)</option>
+                        <option value="/Manga">/Manga/ (Comics &amp; Manga)</option>
+                      </select>
+                    </label>
+
+                    <div class="field">
+                      <span>Page Range <span class="pdf-opt-hint">(optional)</span></span>
+                      <div class="pdf-range-pair">
+                        <input id="pdfFromPage" class="text-input mono" type="number" min="1" step="1" placeholder="1" aria-label="Start page" />
+                        <span class="pdf-range-sep">&ndash;</span>
+                        <input id="pdfToPage" class="text-input mono" type="number" min="1" step="1" placeholder="All" aria-label="End page" />
+                      </div>
+                    </div>
+
+                    <label class="field">
+                      <span class="pdf-slider-head">
+                        <span>Contrast</span>
+                        <span id="pdfContrastValue" class="mono">1.00&times;</span>
+                      </span>
+                      <input id="pdfContrastRange" class="pdf-range-slider" type="range" min="0.6" max="1.8" step="0.05" value="1.0" />
+                    </label>
+
+                    <div class="field pdf-trim-field">
+                      <span>Margins</span>
+                      <label class="check-row">
+                        <input id="pdfAutoTrimToggle" type="checkbox" checked />
+                        <span>Auto-trim white margins</span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div id="pdfProgressWrap" class="progress-wrap hidden" aria-live="polite">
+                    <div class="progress-head">
+                      <span id="pdfProgressLabel">Preparing…</span>
+                      <span id="pdfProgressPct" class="mono">0%</span>
+                    </div>
+                    <div class="progress-track">
+                      <div id="pdfProgressFill" class="progress-fill"></div>
+                    </div>
+                  </div>
+
+                  <div id="pdfResultStrip" class="meta-strip hidden">
+                    <div class="meta-cell">
+                      <span>Pages</span>
+                      <strong id="pdfStatPages" class="mono">&mdash;</strong>
+                    </div>
+                    <div class="meta-cell">
+                      <span>Resolution</span>
+                      <strong id="pdfStatRes" class="mono">&mdash;</strong>
+                    </div>
+                    <div class="meta-cell">
+                      <span>Output Size</span>
+                      <strong id="pdfStatSize" class="mono">&mdash;</strong>
+                    </div>
+                    <div class="meta-cell">
+                      <span>Status</span>
+                      <strong id="pdfStatStatus">&mdash;</strong>
+                    </div>
+                  </div>
+
+                  <div class="pdf-footer">
+                    <div class="action-group">
+                      <button id="pdfConvertUploadBtn" class="btn btn-primary" type="button" disabled>Convert &amp; Upload to Device</button>
+                      <button id="pdfConvertDownloadBtn" class="btn" type="button" disabled>Convert &amp; Download .xtc</button>
+                      <button id="pdfCancelBtn" class="btn btn-sm btn-ghost hidden" type="button">Cancel</button>
+                      <button id="pdfClearBtn" class="btn btn-sm btn-ghost hidden" type="button">Clear</button>
+                    </div>
+                    <div id="pdfUploadHint" class="muted-line">Select a PDF to convert locally into an HD <code>.xtc</code> file.</div>
+                  </div>
+                </section>
+              </div>
 
               <div class="pane-divider"></div>
 

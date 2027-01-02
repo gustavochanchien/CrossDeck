@@ -28,7 +28,9 @@ freeink::SecureHttpClient* openClient(freeink::SecureHttpClient* session, freein
                                       const std::function<bool()>& shouldAbort = nullptr) {
   freeink::SecureHttpClient& http = session ? *session : tmp;
   http.setUserAgent("CrossPoint");
-  tlstrust::configureClient(http);
+  if (url.rfind("https://", 0) == 0) {
+    tlstrust::configureClient(http);
+  }
   http.setTimeout(30000);
   if (!http.begin(pluginhttp::escapeUrl(url))) return nullptr;
   // Handshake first: the client's copy of a large header (a session cookie can

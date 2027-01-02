@@ -172,4 +172,5 @@ add_test(NAME WebSettingsStreamingRegression
 add_subdirectory(app_platform)
 add_subdirectory(xtapp_runtime)
 add_subdirectory(benchmark_suite)
+add_subdirectory(lite_pdf)
 add_test(NAME PatchQrCode COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_patch_qrcode.py)

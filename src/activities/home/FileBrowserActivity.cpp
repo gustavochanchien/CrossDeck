@@ -251,8 +251,7 @@ void FileBrowserActivity::loadFiles() {
         if (FsHelpers::checkFileExtension(filename, ".bin")) {
           pushWithMeta(std::string(filename), static_cast<uint32_t>(file.fileSize()), file.modificationTime());
         }
-      } else if (FsHelpers::hasReflowableBookExtension(filename) || FsHelpers::hasXtcExtension(filename) ||
-                 FsHelpers::hasImageExtension(filename)) {
+      } else if (FsHelpers::hasAnyFileReaderExtension(filename)) {
         pushWithMeta(std::string(filename), static_cast<uint32_t>(file.fileSize()), file.modificationTime());
       }
     }

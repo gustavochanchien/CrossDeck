@@ -179,6 +179,7 @@ void UnifiedStoreInstallActivity::startBrowse() {
 HttpDownloader::DownloadError UnifiedStoreInstallActivity::checkAppUpdates() {
   checkedUpdateCount = 0;
   checkedInstalledCount = 0;
+  checkedUpdatablePackages.clear();
 
   if (auto* fcm = renderer.getFontCacheManager()) {
     fcm->releaseSdFontCaches();
@@ -199,6 +200,9 @@ HttpDownloader::DownloadError UnifiedStoreInstallActivity::checkAppUpdates() {
     return HttpDownloader::HTTP_ERROR;
   }
 
+  auto curated = curatedCrossDeckPackages();
+  applyCrossDeckCatalogVersions(curated, fetched);
+
   auto& reg = AppRegistry::instance();
   reg.refreshXtApps();
   const auto allApps = reg.allApps();
@@ -210,6 +214,12 @@ HttpDownloader::DownloadError UnifiedStoreInstallActivity::checkAppUpdates() {
     const std::string remoteVer = remoteVersionForApp(fetched, m->id);
     if (!remoteVer.empty() && isVersionNewer(m->version, remoteVer)) {
       ++checkedUpdateCount;
+      for (const auto& pkg : curated) {
+        if (pkg.id == m->id) {
+          checkedUpdatablePackages.push_back(pkg);
+          break;
+        }
+      }
     }
   }
 
@@ -556,7 +566,26 @@ void UnifiedStoreInstallActivity::downloadFinished(const bool cancelled) {
 
   if (mode == Mode::CheckAppUpdates) {
     RenderLock lock(*this);
-    if (checkedUpdateCount > 0) {
+    if (!checkedUpdatablePackages.empty()) {
+      const size_t n = checkedUpdatablePackages.size();
+      char buf[48];
+      std::snprintf(buf, sizeof(buf), "%u update%s ready", static_cast<unsigned>(n), n == 1 ? "" : "s");
+      doneTitle = buf;
+      doneDetail.clear();
+      const size_t show = std::min<size_t>(n, 3u);
+      for (size_t i = 0; i < show; ++i) {
+        if (i > 0) doneDetail += ", ";
+        doneDetail += checkedUpdatablePackages[i].title;
+        if (n == 1 && !checkedUpdatablePackages[i].version.empty()) {
+          doneDetail += " (" + checkedUpdatablePackages[i].version + ")";
+        }
+      }
+      if (n > show) {
+        char more[16];
+        std::snprintf(more, sizeof(more), " +%u more", static_cast<unsigned>(n - show));
+        doneDetail += more;
+      }
+    } else if (checkedUpdateCount > 0) {
       char buf[48];
       std::snprintf(buf, sizeof(buf), "%u update%s available", static_cast<unsigned>(checkedUpdateCount),
                     checkedUpdateCount == 1 ? "" : "s");
@@ -604,8 +633,27 @@ bool UnifiedStoreInstallActivity::handleCustomInput() {
   if (state != State::DONE) return false;
 
   int x = 0, y = 0;
-  if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
-      mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(x, y)) {
+  const bool back = mappedInput.wasReleased(MappedInputManager::Button::Back);
+  const bool confirm = mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(x, y);
+
+  if (mode == Mode::CheckAppUpdates && !checkedUpdatablePackages.empty()) {
+    if (confirm) {
+      // Install immediately over the already-connected Wi-Fi (no reboot or second Wi-Fi join).
+      batchPackages = std::move(checkedUpdatablePackages);
+      checkedUpdatablePackages.clear();
+      batchResumeIndex = 0;
+      batchUpdatedCount = 0;
+      mode = Mode::UpdateAllPackages;
+      startBrowse();
+      return true;
+    }
+    if (back) {
+      finish();
+    }
+    return true;
+  }
+
+  if (back || confirm) {
     finish();
   }
   return true;
@@ -623,7 +671,12 @@ void UnifiedStoreInstallActivity::drawFooter() {
       labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_RETRY), "", "");
       break;
     case State::DONE:
-      labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_SELECT), "", "");
+      if (mode == Mode::CheckAppUpdates && !checkedUpdatablePackages.empty()) {
+        labels = mappedInput.mapLabels("Later", checkedUpdatablePackages.size() == 1 ? "Update Now" : "Update All", "",
+                                       "");
+      } else {
+        labels = mappedInput.mapLabels(tr(STR_BACK), "Done", "", "");
+      }
       break;
     default:
       labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
@@ -663,10 +716,13 @@ void UnifiedStoreInstallActivity::buildScreen(UiScreen& screen) {
   if (buildStatusScreen(screen, true, mode == Mode::InstallPackage || mode == Mode::UpdateAllPackages)) return;
 
   if (state == State::DONE) {
+    const char* actionHint = (mode == Mode::CheckAppUpdates && !checkedUpdatablePackages.empty())
+                                 ? "Press Select to update now · Back for later"
+                                 : "Press Select to return.";
     if (!doneDetail.empty()) {
-      catalogCenteredBlock(screen, {{doneTitle.c_str(), true}, {doneDetail.c_str()}, {"Press Select to return."}});
+      catalogCenteredBlock(screen, {{doneTitle.c_str(), true}, {doneDetail.c_str()}, {actionHint}});
     } else {
-      catalogCenteredBlock(screen, {{doneTitle.c_str(), true}, {"Press Select to return."}});
+      catalogCenteredBlock(screen, {{doneTitle.c_str(), true}, {actionHint}});
     }
   }
 }

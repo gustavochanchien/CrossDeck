@@ -2,14 +2,14 @@
 
 #include <Utf8.h>
 
-#include "../CompactSort/CompactSort.h"
-
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
 #include <vector>
+
+#include "../CompactSort/CompactSort.h"
 
 namespace FsHelpers {
 
@@ -189,6 +189,32 @@ bool hasFb2Extension(std::string_view fileName) { return checkFileExtension(file
 bool hasReflowableBookExtension(std::string_view fileName) {
   return hasEpubExtension(fileName) || hasTxtExtension(fileName) || hasMarkdownExtension(fileName) ||
          hasFb2Extension(fileName);
+}
+
+bool hasCbzExtension(std::string_view fileName) { return checkFileExtension(fileName, ".cbz"); }
+
+bool hasPdfExtension(std::string_view fileName) { return checkFileExtension(fileName, ".pdf"); }
+
+bool hasPlainTextCodeExtension(std::string_view fileName) {
+  static constexpr const char* kPlainTextCodeExts[] = {
+      ".json", ".csv", ".log", ".lua", ".ini", ".yaml", ".yml", ".xml", ".cfg", ".conf",
+  };
+  for (const char* ext : kPlainTextCodeExts) {
+    if (checkFileExtension(fileName, ext)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool hasVisualReaderExtension(std::string_view fileName) {
+  return hasCbzExtension(fileName) || hasJpgExtension(fileName) || hasPngExtension(fileName) ||
+         hasWebpExtension(fileName) || hasBmpExtension(fileName);
+}
+
+bool hasAnyFileReaderExtension(std::string_view fileName) {
+  return hasReflowableBookExtension(fileName) || hasXtcExtension(fileName) || hasVisualReaderExtension(fileName) ||
+         hasPdfExtension(fileName) || hasPlainTextCodeExtension(fileName);
 }
 
 bool hasCssExtension(std::string_view fileName) { return checkFileExtension(fileName, ".css"); }

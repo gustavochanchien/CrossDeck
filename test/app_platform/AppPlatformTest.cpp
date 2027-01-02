@@ -9,6 +9,7 @@
 #include "apps/UnifiedStore.h"
 #include "util/MidnightSleepSchedule.h"
 #include "util/QrCapacity.h"
+#include "util/ReaderDispatch.h"
 
 #include <cstdlib>
 #include <fstream>
@@ -462,7 +463,7 @@ TEST(AppIconTest, EmbeddedBuiltinIconsExistForAllCuratedAppsAndTools) {
     }
     EXPECT_TRUE(anyInk) << "Blank embedded icon for " << pkg.id;
   }
-  for (const char* toolId : {"neko_lite", "reading_stats", "display_bench", "pocketai"}) {
+  for (const char* toolId : {"file_reader", "neko_lite", "reading_stats", "display_bench", "pocketai"}) {
     apps::AppIconBitmap icon;
     EXPECT_TRUE(apps::renderBuiltinAppIcon(toolId, icon)) << "Missing embedded icon for " << toolId;
   }
@@ -795,6 +796,7 @@ TEST(AppRegistryTest, NekoLiteRemovedFromBuiltinNativeTools) {
     const std::string src = ss.str();
     EXPECT_EQ(src.find("neko_lite"), std::string::npos);
     EXPECT_EQ(src.find("NekoLiteActivity"), std::string::npos);
+    EXPECT_NE(src.find("\"file_reader\""), std::string::npos);
     EXPECT_NE(src.find("\"reading_stats\""), std::string::npos);
     EXPECT_NE(src.find("\"display_bench\""), std::string::npos);
   }
@@ -804,4 +806,71 @@ TEST(AppRegistryTest, NekoLiteRemovedFromBuiltinNativeTools) {
     EXPECT_FALSE(hFile.good()) << "NekoLiteActivity.h should be removed";
     EXPECT_FALSE(cppFile.good()) << "NekoLiteActivity.cpp should be removed";
   }
+}
+
+TEST(ReaderDispatchTest, DefaultsRouteUnsupportedFormatsToFileReader) {
+  const reader_dispatch::ReaderPreferences defaults{};  // all 0s
+
+  // Native CrossPoint books & manga stay on CrossPoint engines by default.
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Books/Dune.epub", defaults),
+            reader_dispatch::ReaderTarget::CrossPointEpub);
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Books/Story.fb2", defaults),
+            reader_dispatch::ReaderTarget::CrossPointEpub);
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Notes/todo.txt", defaults),
+            reader_dispatch::ReaderTarget::CrossPointEpub);
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Notes/readme.md", defaults),
+            reader_dispatch::ReaderTarget::CrossPointEpub);
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Manga/ch01.xtc", defaults),
+            reader_dispatch::ReaderTarget::CrossPointXtc);
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Manga/ch02.xtch", defaults),
+            reader_dispatch::ReaderTarget::CrossPointXtc);
+
+  // Formats CrossPoint does not natively support default to FileReader.
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Comics/vol1.cbz", defaults),
+            reader_dispatch::ReaderTarget::FileReaderVisual);
+  EXPECT_TRUE(reader_dispatch::defaultCbzRtl(defaults));
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Docs/manual.pdf", defaults),
+            reader_dispatch::ReaderTarget::FileReaderPdfAuto);
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Photos/cover.webp", defaults),
+            reader_dispatch::ReaderTarget::FileReaderVisual);
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Photos/scan.jpg", defaults),
+            reader_dispatch::ReaderTarget::FileReaderVisual);
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Photos/page.png", defaults),
+            reader_dispatch::ReaderTarget::FileReaderVisual);
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Photos/art.bmp", defaults),
+            reader_dispatch::ReaderTarget::FileReaderVisual);
+  for (const char* p : {"/cfg/a.json", "/logs/app.log", "/data/t.csv", "/xtapps/x/index.lua", "/a.ini", "/a.yaml",
+                        "/a.yml", "/a.xml", "/a.cfg", "/a.conf"}) {
+    EXPECT_EQ(reader_dispatch::resolveReaderForPath(p, defaults), reader_dispatch::ReaderTarget::FileReaderTextCode)
+        << "Failed for " << p;
+  }
+}
+
+TEST(ReaderDispatchTest, UserOverridesAndUnsupportedFallbacks) {
+  reader_dispatch::ReaderPreferences prefs{};
+  prefs.images = 1;    // CrossPoint BmpViewerActivity for BMP/JPG/PNG
+  prefs.comics = 1;    // FileReader LTR
+  prefs.pdf = 1;       // FileReader Text
+  prefs.textCode = 1;  // CrossPoint
+
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Photos/scan.jpg", prefs),
+            reader_dispatch::ReaderTarget::CrossPointImageViewer);
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Photos/page.png", prefs),
+            reader_dispatch::ReaderTarget::CrossPointImageViewer);
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Photos/art.bmp", prefs),
+            reader_dispatch::ReaderTarget::CrossPointImageViewer);
+  // WebP and CBZ are unsupported by CrossPoint's viewer -> always stay on FileReader.
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Photos/cover.webp", prefs),
+            reader_dispatch::ReaderTarget::FileReaderVisual);
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Comics/vol1.cbz", prefs),
+            reader_dispatch::ReaderTarget::FileReaderVisual);
+  EXPECT_FALSE(reader_dispatch::defaultCbzRtl(prefs));
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Docs/manual.pdf", prefs),
+            reader_dispatch::ReaderTarget::FileReaderPdfText);
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/logs/app.log", prefs),
+            reader_dispatch::ReaderTarget::CrossPointEpub);
+
+  prefs.pdf = 2;  // FileReader Images
+  EXPECT_EQ(reader_dispatch::resolveReaderForPath("/Docs/scan.pdf", prefs),
+            reader_dispatch::ReaderTarget::FileReaderPdfImages);
 }

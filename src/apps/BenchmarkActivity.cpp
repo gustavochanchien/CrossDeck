@@ -1992,8 +1992,9 @@ void BenchmarkActivity::drawHeaderAndTabs(const int tab, const char* badgeText, 
   renderer.drawText(UI_12_FONT_ID, safe.x + OUTER_X, headerY, "Display Bench", true, EpdFontFamily::BOLD);
   if (badgeText && badgeText[0] != '\0') {
     const int bw = renderer.getTextWidth(SMALL_FONT_ID, badgeText, EpdFontFamily::BOLD);
-    renderer.fillRoundedRect(safe.x + safe.width - OUTER_X - bw - 12, headerY + 2, bw + 12, 22, 6, Color::Black);
-    renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - OUTER_X - bw - 6, headerY + 5, badgeText, false,
+    renderer.fillRoundedRect(safe.x + safe.width - OUTER_X - bw - 12, headerY + 2, bw + 12, 22, 6, Color::LightGray);
+    renderer.drawRoundedRect(safe.x + safe.width - OUTER_X - bw - 12, headerY + 2, bw + 12, 22, 1, 6, true);
+    renderer.drawText(SMALL_FONT_ID, safe.x + safe.width - OUTER_X - bw - 6, headerY + 5, badgeText, true,
                       EpdFontFamily::BOLD);
   }
 
@@ -2003,7 +2004,8 @@ void BenchmarkActivity::drawHeaderAndTabs(const int tab, const char* badgeText, 
     const int tx = leftX + t * (tabW + tabGap);
     const bool active = (t == tab);
     if (active) {
-      renderer.fillRoundedRect(tx, tabY, tabW, tabH, 6, Color::Black);
+      renderer.fillRoundedRect(tx, tabY, tabW, tabH, 6, Color::LightGray);
+      renderer.drawRoundedRect(tx, tabY, tabW, tabH, 2, 6, true);
     } else {
       renderer.drawRoundedRect(tx, tabY, tabW, tabH, 1, 6, true);
     }
@@ -2013,9 +2015,9 @@ void BenchmarkActivity::drawHeaderAndTabs(const int tab, const char* badgeText, 
     if (lw > tabW - 4) {
       const std::string clipped = renderer.truncatedText(SMALL_FONT_ID, lbl, tabW - 4, st);
       const int cw = renderer.getTextWidth(SMALL_FONT_ID, clipped.c_str(), st);
-      renderer.drawText(SMALL_FONT_ID, tx + std::max(2, (tabW - cw) / 2), tabY + 5, clipped.c_str(), !active, st);
+      renderer.drawText(SMALL_FONT_ID, tx + std::max(2, (tabW - cw) / 2), tabY + 5, clipped.c_str(), true, st);
     } else {
-      renderer.drawText(SMALL_FONT_ID, tx + std::max(2, (tabW - lw) / 2), tabY + 5, lbl, !active, st);
+      renderer.drawText(SMALL_FONT_ID, tx + std::max(2, (tabW - lw) / 2), tabY + 5, lbl, true, st);
     }
   }
 
@@ -2393,13 +2395,14 @@ void BenchmarkActivity::renderDiagTab(const int tab) {
     const int ctaY = y + 12;
     const int ctaH = std::min(126, std::max(84, bodyBottom - ctaY - 4));
     if (ctaY + 70 <= bodyBottom) {
-      renderer.fillRoundedRect(leftX, ctaY, contentW, ctaH, 10, Color::Black);
-      renderer.drawCenteredText(UI_10_FONT_ID, ctaY + 14, "Press Select to Run Full Diagnostic", false,
+      renderer.fillRoundedRect(leftX, ctaY, contentW, ctaH, 10, Color::LightGray);
+      renderer.drawRoundedRect(leftX, ctaY, contentW, ctaH, 2, 10, true);
+      renderer.drawCenteredText(UI_10_FONT_ID, ctaY + 14, "Press Select to Run Full Diagnostic", true,
                                 EpdFontFamily::BOLD);
-      renderer.drawCenteredText(SMALL_FONT_ID, ctaY + 44, "Measures Turbo / Fast / Half / Full / Grayscale ms,", false);
-      renderer.drawCenteredText(SMALL_FONT_ID, ctaY + 64, "framebuffer fill speed, 16 KB SD I/O & sensors.", false);
+      renderer.drawCenteredText(SMALL_FONT_ID, ctaY + 44, "Measures Turbo / Fast / Half / Full / Grayscale ms,", true);
+      renderer.drawCenteredText(SMALL_FONT_ID, ctaY + 64, "framebuffer fill speed, 16 KB SD I/O & sensors.", true);
       if (report.hasRun && ctaH >= 104) {
-        renderer.drawCenteredText(SMALL_FONT_ID, ctaY + 88, "Press Up / Down to view last scorecard", false,
+        renderer.drawCenteredText(SMALL_FONT_ID, ctaY + 88, "Press Up / Down to view last scorecard", true,
                                   EpdFontFamily::BOLD);
       }
     }
@@ -3173,18 +3176,19 @@ void BenchmarkActivity::renderInputsTab(const int tab) {
     const int ky = y + row * (keyH + GAP);
     const bool active = (i == lastBtn);
     if (active) {
-      renderer.fillRoundedRect(kx, ky, keyW, keyH, 8, Color::Black);
+      renderer.fillRoundedRect(kx, ky, keyW, keyH, 8, Color::LightGray);
+      renderer.drawRoundedRect(kx, ky, keyW, keyH, 2, 8, true);
     } else {
       renderer.drawRoundedRect(kx, ky, keyW, keyH, 2, 8, true);
     }
     const char* name = inputBtnLabel(i);
     const int nw = renderer.getTextWidth(UI_10_FONT_ID, name, EpdFontFamily::BOLD);
-    renderer.drawText(UI_10_FONT_ID, kx + (keyW - nw) / 2, ky + 10, name, !active, EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, kx + (keyW - nw) / 2, ky + 10, name, true, EpdFontFamily::BOLD);
     char cntBuf[24];
     std::snprintf(cntBuf, sizeof(cntBuf), "Hits: %u",
                   static_cast<unsigned>(btnPressCounts[i].load(std::memory_order_relaxed)));
     const int cw = renderer.getTextWidth(SMALL_FONT_ID, cntBuf);
-    renderer.drawText(SMALL_FONT_ID, kx + (keyW - cw) / 2, ky + 40, cntBuf, !active);
+    renderer.drawText(SMALL_FONT_ID, kx + (keyW - cw) / 2, ky + 40, cntBuf, true);
   }
   y += 2 * (keyH + GAP) + 6;
 
@@ -3675,10 +3679,11 @@ void BenchmarkActivity::renderBatteryTab(const int tab) {
   // Start CTA Button
   battStartBtnY = y;
   battStartBtnH = 42;
-  renderer.fillRoundedRect(leftX, y, contentW, battStartBtnH, 8, Color::Black);
+  renderer.fillRoundedRect(leftX, y, contentW, battStartBtnH, 8, Color::LightGray);
+  renderer.drawRoundedRect(leftX, y, contentW, battStartBtnH, 2, 8, true);
   renderer.drawCenteredText(UI_10_FONT_ID, y + 11,
                             isFullStudy ? "Press Select to Start Power Study" : "Press Select to Start Battery Test",
-                            false, EpdFontFamily::BOLD);
+                            true, EpdFontFamily::BOLD);
   y += battStartBtnH + 10;
 
   // Card 3: Learned Device Power Profile (/.crossink/power_profile.json) or Last Single-Stage Run

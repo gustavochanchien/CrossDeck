@@ -16,6 +16,7 @@
 
 #include "Activity.h"
 #include "CrossPointSettings.h"
+#include "util/ReaderDispatch.h"
 #include "HapticFeedback.h"
 #include "OpdsServerStore.h"
 #include "SdCardFontSystem.h"
@@ -464,7 +465,8 @@ void ActivityManager::goToReader(std::string path, const bool allowFastInitialRe
     return;
   }
 
-  if (FsHelpers::hasImageExtension(path)) {
+  const auto target = reader_dispatch::resolveReaderForPath(path, SETTINGS.readerPreferences());
+  if (target == reader_dispatch::ReaderTarget::CrossPointImageViewer) {
     auto activity = makeUniqueNoThrow<BmpViewerActivity>(renderer, mappedInput, std::move(path));
     if (!activity) {
       LOG_ERR("ACT", "OOM: bitmap viewer activity");

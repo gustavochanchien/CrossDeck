@@ -43,6 +43,13 @@ enum class XtFontSlot : uint8_t {
   Large = 2,
 };
 
+enum class XtFillShade : uint8_t {
+  White = 0,
+  Black = 1,
+  LightGray = 2,
+  DarkGray = 3,
+};
+
 struct XtFontMetrics {
   int lineHeight = 24;
   int ascent = 18;
@@ -238,6 +245,12 @@ class XtAppPlatform {
   virtual void clear(bool black) = 0;
   virtual void drawRect(int x, int y, int w, int h, bool fill, int thickness, bool black) = 0;
   virtual void drawRoundRect(int x, int y, int w, int h, int r, bool fill, int thickness, bool black) = 0;
+  virtual void drawShadedRect(int x, int y, int w, int h, bool fill, int thickness, XtFillShade shade) {
+    drawRect(x, y, w, h, fill, thickness, shade != XtFillShade::White);
+  }
+  virtual void drawShadedRoundRect(int x, int y, int w, int h, int r, bool fill, int thickness, XtFillShade shade) {
+    drawRoundRect(x, y, w, h, r, fill, thickness, shade != XtFillShade::White);
+  }
   virtual void drawLine(int x1, int y1, int x2, int y2, int thickness, bool black) = 0;
   virtual void drawPolyline(const int* xs, const int* ys, int count, int thickness, bool black) = 0;
   virtual void drawPolygon(const int* xs, const int* ys, int count, bool fill, int thickness, bool black) = 0;

@@ -3,6 +3,7 @@
 #include <Memory.h>
 
 #include "BenchmarkActivity.h"
+#include "FileReaderActivity.h"
 #include "XtAppActivity.h"
 #include "activities/reader/ReadingStatsActivity.h"
 #include "util/CompactSort.h"
@@ -25,6 +26,8 @@ struct NativeAppSpec {
 };
 
 constexpr NativeAppSpec kNativeSpecs[] = {
+    {"file_reader", "FileReader", "Books, CBZ, PDF, code & images", AppCategory::Tools, AppIconId::Book,
+     &makeNative<FileReaderActivity>},
     {"reading_stats", "Reading Stats", "Reading time, streaks & daily goal", AppCategory::Reading, AppIconId::Book,
      &makeNative<ReadingStatsActivity>},
     {"display_bench", "Display Bench", "Refresh, grayscale & diagnostics", AppCategory::Tools, AppIconId::Benchmark,

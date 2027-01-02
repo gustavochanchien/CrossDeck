@@ -57,6 +57,7 @@ class UnifiedStoreInstallActivity final : public CatalogActivity {
   size_t batchUpdatedCount = 0;
   size_t checkedUpdateCount = 0;
   size_t checkedInstalledCount = 0;
+  std::vector<StorePackage> checkedUpdatablePackages;
   bool wasUpdate = false;
   std::string doneTitle;
   std::string doneDetail;

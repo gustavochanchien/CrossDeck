@@ -117,11 +117,13 @@ class AppDrawerActivity final : public UiTabListActivity {
   void rebuildRowItemsLocked();
   void switchTabTo(int targetTab);
 
-  // Installed row mapping (Row 0 = Check for Updates; Row 1 = Update All when >= 2 updates)
-  bool hasUpdateAllRow() const { return updatablePackageCount >= 2; }
+  // Installed row mapping:
+  // When >= 1 update is ready: Row 0 = Update <App> / Update All (N), Row 1 = Check for Updates.
+  // When 0 updates ready:      Row 0 = Check for Updates.
+  bool hasUpdateAllRow() const { return updatablePackageCount >= 1; }
   int installedRowOffset() const { return hasUpdateAllRow() ? 2 : 1; }
-  bool isInstalledCheckUpdatesRow(int index) const { return index == 0; }
-  bool isInstalledUpdateAllRow(int index) const { return hasUpdateAllRow() && index == 1; }
+  bool isInstalledUpdateAllRow(int index) const { return hasUpdateAllRow() && index == 0; }
+  bool isInstalledCheckUpdatesRow(int index) const { return hasUpdateAllRow() ? (index == 1) : (index == 0); }
   int installedEntryIndexForRow(int index) const;
   std::vector<StorePackage> collectUpdatableXtApps() const;
 

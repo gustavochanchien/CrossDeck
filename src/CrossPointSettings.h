@@ -12,6 +12,7 @@
 
 #include "util/HomeButtonInput.h"
 #include "util/PowerButtonInput.h"
+#include "util/ReaderDispatch.h"
 
 class CrossPointSettings : public PersistableStore<CrossPointSettings> {
  private:
@@ -688,6 +689,36 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t backShortToFileBrowser = 0;
   // Image rendering mode in EPUB reader
   uint8_t imageRendering = IMAGES_DISPLAY;
+  // Default reader per filetype group (0 = FileReader for formats CrossPoint does not natively support).
+  enum DEFAULT_READER_IMAGES : uint8_t {
+    DEFAULT_IMAGES_FILEREADER = 0,
+    DEFAULT_IMAGES_CROSSPOINT = 1,
+    DEFAULT_READER_IMAGES_COUNT
+  };
+  enum DEFAULT_READER_CBZ : uint8_t {
+    DEFAULT_CBZ_FILEREADER_RTL = 0,
+    DEFAULT_CBZ_FILEREADER_LTR = 1,
+    DEFAULT_READER_CBZ_COUNT
+  };
+  enum DEFAULT_READER_PDF : uint8_t {
+    DEFAULT_PDF_AUTO = 0,
+    DEFAULT_PDF_TEXT = 1,
+    DEFAULT_PDF_IMAGES = 2,
+    DEFAULT_READER_PDF_COUNT
+  };
+  enum DEFAULT_READER_TEXT_CODE : uint8_t {
+    DEFAULT_TEXT_CODE_FILEREADER = 0,
+    DEFAULT_TEXT_CODE_CROSSPOINT = 1,
+    DEFAULT_READER_TEXT_CODE_COUNT
+  };
+  uint8_t defaultReaderImages = DEFAULT_IMAGES_FILEREADER;
+  uint8_t defaultReaderCbz = DEFAULT_CBZ_FILEREADER_RTL;
+  uint8_t defaultReaderPdf = DEFAULT_PDF_AUTO;
+  uint8_t defaultReaderTextCode = DEFAULT_TEXT_CODE_FILEREADER;
+
+  reader_dispatch::ReaderPreferences readerPreferences() const {
+    return {defaultReaderImages, defaultReaderCbz, defaultReaderPdf, defaultReaderTextCode};
+  }
   // Tilt-based page turning (X3 only — requires QMI8658 IMU)
   uint8_t tiltPageTurn = TILT_OFF;
   // Master reader-touch toggle on boards with a touch controller.

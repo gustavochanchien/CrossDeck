@@ -300,6 +300,41 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
     }
   }
 
+  static Color toRendererColor(const xtapp::XtFillShade shade) {
+    switch (shade) {
+      case xtapp::XtFillShade::White:
+        return Color::White;
+      case xtapp::XtFillShade::LightGray:
+        return Color::LightGray;
+      case xtapp::XtFillShade::DarkGray:
+        return Color::DarkGray;
+      case xtapp::XtFillShade::Black:
+      default:
+        return Color::Black;
+    }
+  }
+
+  void drawShadedRect(const int x, const int y, const int w, const int h, const bool fill, const int thickness,
+                      const xtapp::XtFillShade shade) override {
+    if (w <= 0 || h <= 0) return;
+    if (fill && (shade == xtapp::XtFillShade::LightGray || shade == xtapp::XtFillShade::DarkGray)) {
+      renderer_.fillRectDither(offsetX_ + x, offsetY_ + y, w, h, toRendererColor(shade));
+    } else {
+      drawRect(x, y, w, h, fill, thickness, shade != xtapp::XtFillShade::White);
+    }
+  }
+
+  void drawShadedRoundRect(const int x, const int y, const int w, const int h, const int r, const bool fill,
+                           const int thickness, const xtapp::XtFillShade shade) override {
+    if (w <= 0 || h <= 0) return;
+    const int radius = std::max(0, std::min(r, std::min(w, h) / 2));
+    if (fill) {
+      renderer_.fillRoundedRect(offsetX_ + x, offsetY_ + y, w, h, radius, toRendererColor(shade));
+    } else {
+      renderer_.drawRoundedRect(offsetX_ + x, offsetY_ + y, w, h, thickness, radius, shade != xtapp::XtFillShade::White);
+    }
+  }
+
   void drawRoundRect(const int x, const int y, const int w, const int h, const int r, const bool fill,
                      const int thickness, const bool black) override {
     if (w <= 0 || h <= 0) return;
@@ -571,6 +606,17 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
       const int32_t dy2Px = dy * dy;
       const int32_t ny = (dy * invRQ16) >> 4;
       const int32_t y2Q24 = ny * ny;
+      // Precompute scanline Y-distance per feature so features outside this row skip immediately.
+      int32_t featGy2[sizeof(kFeatures) / sizeof(kFeatures[0])];
+      uint16_t activeFeatMask = 0;
+      for (size_t fi = 0; fi < sizeof(kFeatures) / sizeof(kFeatures[0]); ++fi) {
+        const int32_t gy = ny - kFeatures[fi].fy;
+        const int32_t gy2 = gy * gy;
+        featGy2[fi] = gy2;
+        if (gy2 < kFeatures[fi].r2Q24) {
+          activeFeatMask |= static_cast<uint16_t>(1u << fi);
+        }
+      }
       for (int dx = -r; dx <= r; ++dx) {
         const int32_t d2Px = dx * dx + dy2Px;
         if (d2Px > r2Px) continue;
@@ -589,10 +635,12 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
 
         // Procedural maria & crater texture in Q12 integer math (zero float/trig)
         int32_t albedo = 3604;  // 0.88 * 4096
-        for (const auto& f : kFeatures) {
+        uint16_t mask = activeFeatMask;
+        for (size_t fi = 0; mask != 0; ++fi, mask >>= 1) {
+          if ((mask & 1u) == 0) continue;
+          const auto& f = kFeatures[fi];
           const int32_t gx = nx - f.fx;
-          const int32_t gy = ny - f.fy;
-          const int32_t q = gx * gx + gy * gy;
+          const int32_t q = gx * gx + featGy2[fi];
           if (q < f.r2Q24) {
             const int32_t frac = ((q >> 8) * f.invR2Scaled) >> 8;
             const int32_t falloff = (frac < 4096) ? (4096 - frac) : 0;
@@ -1244,7 +1292,25 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
     renderer_.displayBuffer(HalDisplay::FAST_REFRESH);
   }
 
-  bool ensureNetworkReadyForUrl(const std::string& url, std::string& errOut) {
+  static bool tryPlainHttpPublicWeatherFallback(std::string& url) {
+#if !defined(BOARD_HAS_PSRAM)
+    // Public read-only weather and IP-geolocation endpoints that serve 200 OK
+    // over plain HTTP without redirects. When ESP32-C3 heap is too tight for
+    // wolfSSL's ~35 KB TLS handshake, automatically use plain HTTP so both new
+    // and older installed weather/lockscreen apps work seamlessly.
+    if (url.rfind("https://api.open-meteo.com/", 0) == 0 ||
+        url.rfind("https://geocoding-api.open-meteo.com/", 0) == 0 || url.rfind("https://ipwho.is/", 0) == 0 ||
+        url.rfind("https://ipinfo.io/", 0) == 0) {
+      url.replace(0, 8, "http://");
+      return true;
+    }
+#else
+    (void)url;
+#endif
+    return false;
+  }
+
+  bool ensureNetworkReadyForUrl(std::string& url, std::string& errOut) {
 #ifndef SIMULATOR
     reclaimFirmwareCaches();
     if (WiFi.status() != WL_CONNECTED && !connectWifi(12000u)) {
@@ -1263,6 +1329,11 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
       const uint32_t freeHeap = ESP.getFreeHeap();
       const uint32_t maxAlloc = ESP.getMaxAllocHeap();
       if (freeHeap < HttpDownloader::MIN_TLS_FREE_HEAP || maxAlloc < HttpDownloader::MIN_TLS_MAX_ALLOC) {
+        if (tryPlainHttpPublicWeatherFallback(url)) {
+          LOG_INF("XTAPP", "[%s] Using plain HTTP fallback for public Open-Meteo endpoint (%u/%u B free)",
+                  manifest_.id.c_str(), static_cast<unsigned>(freeHeap), static_cast<unsigned>(maxAlloc));
+          return true;
+        }
         LOG_ERR("XTAPP", "[%s] Low heap for HTTPS (%u free, %u max, need %u/%u): %s", manifest_.id.c_str(),
                 static_cast<unsigned>(freeHeap), static_cast<unsigned>(maxAlloc),
                 static_cast<unsigned>(HttpDownloader::MIN_TLS_FREE_HEAP),
@@ -1284,7 +1355,8 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
       resp.error = "permission_denied";
       return false;
     }
-    if (!ensureNetworkReadyForUrl(req.url, resp.error)) {
+    std::string effectiveUrl = req.url;
+    if (!ensureNetworkReadyForUrl(effectiveUrl, resp.error)) {
       return false;
     }
 
@@ -1307,10 +1379,12 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
         WifiModemWakeGuard wakeGuard;
         freeink::SecureHttpClient http;
         http.setUserAgent("CrossPoint-ESP32-" CROSSPOINT_VERSION);
-        tlstrust::configureClient(http);
+        if (effectiveUrl.rfind("https://", 0) == 0) {
+          tlstrust::configureClient(http);
+        }
         http.setTimeout(static_cast<uint32_t>(std::clamp(req.timeoutMs, 2000, 60000)));
         http.setFollowRedirects(XTAPP_DOWNLOAD_MAX_REDIRECTS);
-        if (!http.begin(pluginhttp::escapeUrl(req.url)) || !http.connect()) {
+        if (!http.begin(pluginhttp::escapeUrl(effectiveUrl)) || !http.connect()) {
           resp.error = "request_failed";
           return false;
         }
@@ -1392,7 +1466,7 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
     int status = -1;
     {
       WifiModemWakeGuard wakeGuard;
-      status = pluginhttp::request(nullptr, req.url, req.method, req.body, req.headers, bodyOut,
+      status = pluginhttp::request(nullptr, effectiveUrl, req.method, req.body, req.headers, bodyOut,
                                    XTAPP_HTTP_MAX_BYTES, &respHeaders);
     }
     if (status < 0) {
@@ -1436,7 +1510,8 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
       }
     }
 
-    if (!ensureNetworkReadyForUrl(req.url, res.error)) {
+    std::string downloadUrl = req.url;
+    if (!ensureNetworkReadyForUrl(downloadUrl, res.error)) {
       return false;
     }
 
@@ -1473,8 +1548,8 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
     powerEst.reset(transferStartMs);
     powerEst.sampleNow();
 
-    std::string currentUrl = req.url;
-    const std::string startOrigin = freeink::fetchOrigin(req.url);
+    std::string currentUrl = downloadUrl;
+    const std::string startOrigin = freeink::fetchOrigin(downloadUrl);
     bool cancelled = false;
     bool writeFailed = false;
     bool tooLarge = false;
@@ -3110,7 +3185,8 @@ void XtAppActivity::render(RenderLock&&) {
   cursorPatchValid_ = false;
   renderer.clearScreen();
 
-  if (!fatalError_.empty()) {
+  auto drawFatalDialog = [&]() {
+    renderer.clearScreen();
     const int x = offsetX_ + 24;
     const int w = viewW_ - 48;
     renderer.drawRoundedRect(x, 180, w, 240, 2, 10, true);
@@ -3124,6 +3200,10 @@ void XtAppActivity::render(RenderLock&&) {
     }
     renderer.drawText(SMALL_FONT_ID, x + 16, 388, "Press Back to return to Apps", true, EpdFontFamily::BOLD);
     renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+  };
+
+  if (!fatalError_.empty()) {
+    drawFatalDialog();
     return;
   }
 
@@ -3135,6 +3215,11 @@ void XtAppActivity::render(RenderLock&&) {
     }
     renderer.setClipRect(0, 0, renderer.getScreenWidth(), renderer.getScreenHeight());
     fullRefresh = host_->consumeFullRefreshRequest();
+  }
+
+  if (!fatalError_.empty()) {
+    drawFatalDialog();
+    return;
   }
 
   // Crisp subtle viewport frame on wider screens like X3 (528x792)

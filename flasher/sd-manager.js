@@ -3,6 +3,7 @@
 // with an in-memory Demo SD mode so any visitor can explore the workspace immediately.
 
 import { formatBytes } from "./esp-partition.js";
+import { DEVICE_PRESETS, convertPdfToXtc } from "./pdf-to-xtc.js";
 import {
   BUILTIN_APPS,
   BrowserFsAdapter,
@@ -37,6 +38,10 @@ const state = {
   pendingXtLockscreenBytes: null,
   pendingBackupObj: null,
   companionFiles: [],
+  pdfFile: null,
+  pdfConverting: false,
+  pdfAbortController: null,
+  pdfLastResult: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -322,6 +327,208 @@ function renderConnectionState(summary) {
   renderLicoriceCatalog();
   if ($("installXtAppBtn")) {
     $("installXtAppBtn").disabled = !state.store || !state.pendingXtIndexBytes;
+  }
+  syncPdfConverterHostAndState();
+}
+
+// --- PDF -> HD .xtc Converter ---
+
+function syncPdfConverterHostAndState() {
+  const card = $("pdfConverterCard");
+  const filesSlot = $("pdfConverterFilesSlot");
+  const offlineSlot = $("pdfConverterOfflineSlot");
+  const connected = Boolean(state.store);
+
+  if (card && filesSlot && offlineSlot) {
+    const desiredHost = connected ? filesSlot : offlineSlot;
+    if (card.parentElement !== desiredHost) {
+      desiredHost.appendChild(card);
+    }
+    offlineSlot.classList.toggle("hidden", connected);
+  }
+
+  const targetFolder = $("pdfTargetFolderSelect")?.value || "/Books";
+  if ($("pdfTargetTag")) {
+    $("pdfTargetTag").textContent = `${targetFolder}/`;
+  }
+
+  const hasFile = Boolean(state.pdfFile);
+  const busy = state.pdfConverting;
+
+  if ($("pdfConvertUploadBtn")) {
+    $("pdfConvertUploadBtn").disabled = !connected || !hasFile || busy;
+  }
+  if ($("pdfConvertDownloadBtn")) {
+    $("pdfConvertDownloadBtn").disabled = !hasFile || busy;
+  }
+  if ($("pdfCancelBtn")) {
+    $("pdfCancelBtn").classList.toggle("hidden", !busy);
+  }
+  if ($("pdfClearBtn")) {
+    $("pdfClearBtn").classList.toggle("hidden", !hasFile || busy);
+  }
+
+  const hint = $("pdfUploadHint");
+  if (hint && !busy) {
+    if (!hasFile) {
+      hint.textContent = connected
+        ? `Choose a .pdf to convert and upload straight to ${targetFolder}/ or download locally.`
+        : "Choose a .pdf to convert & download offline. Connect via USB-C or SD folder to upload directly.";
+    } else if (!connected) {
+      hint.textContent = "Ready for offline .xtc download. Connect via USB-C or SD folder to enable direct upload.";
+    } else {
+      const via = state.store?.fs?.isUsbSerial
+        ? "over USB-C"
+        : state.store?.fs?.isDemo
+          ? "to Demo SD"
+          : "to SD card";
+      hint.textContent = `Ready to convert "${state.pdfFile.name}" and upload to ${targetFolder}/ ${via}.`;
+    }
+  }
+}
+
+function setPdfSelectedFile(file) {
+  if (!file) {
+    state.pdfFile = null;
+    state.pdfLastResult = null;
+    const dz = $("pdfDropzone");
+    dz?.classList.remove("has-file");
+    if ($("pdfDropTitle")) $("pdfDropTitle").innerHTML = "Drop a <code>.pdf</code> file here, or click to browse";
+    if ($("pdfDropSub")) $("pdfDropSub").textContent = "Converts locally in your browser · nothing is uploaded to any server";
+    $("pdfProgressWrap")?.classList.add("hidden");
+    $("pdfResultStrip")?.classList.add("hidden");
+    if ($("pdfFileInput")) $("pdfFileInput").value = "";
+    syncPdfConverterHostAndState();
+    return;
+  }
+  if (!/\.pdf$/i.test(file.name || "") && file.type && file.type !== "application/pdf") {
+    showSdBanner("Please select a valid .pdf file.", "warn");
+    return;
+  }
+  state.pdfFile = file;
+  state.pdfLastResult = null;
+  const dz = $("pdfDropzone");
+  dz?.classList.add("has-file");
+  if ($("pdfDropTitle")) $("pdfDropTitle").textContent = file.name;
+  if ($("pdfDropSub")) {
+    $("pdfDropSub").textContent = `${formatBytes(file.size)} · Click or drop another .pdf to replace`;
+  }
+  $("pdfResultStrip")?.classList.add("hidden");
+  $("pdfProgressWrap")?.classList.add("hidden");
+  syncPdfConverterHostAndState();
+}
+
+function setPdfProgress(label, pct = 0) {
+  const wrap = $("pdfProgressWrap");
+  if (!wrap) return;
+  if (label === null) {
+    wrap.classList.add("hidden");
+    return;
+  }
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  wrap.classList.remove("hidden");
+  if ($("pdfProgressLabel")) $("pdfProgressLabel").textContent = label;
+  if ($("pdfProgressPct")) $("pdfProgressPct").textContent = `${clamped}%`;
+  if ($("pdfProgressFill")) $("pdfProgressFill").style.width = `${clamped}%`;
+}
+
+function renderPdfResultStrip(result, statusText) {
+  const strip = $("pdfResultStrip");
+  if (!strip || !result) return;
+  strip.classList.remove("hidden");
+  if ($("pdfStatPages")) {
+    $("pdfStatPages").textContent =
+      result.pageCount === result.totalPdfPages
+        ? String(result.pageCount)
+        : `${result.pageCount} / ${result.totalPdfPages}`;
+  }
+  if ($("pdfStatRes")) $("pdfStatRes").textContent = `${result.width}×${result.height}`;
+  if ($("pdfStatSize")) $("pdfStatSize").textContent = formatBytes(result.bytes.length);
+  if ($("pdfStatStatus")) $("pdfStatStatus").textContent = statusText;
+}
+
+function readPdfConverterOptions(signal) {
+  const presetKey = $("pdfPresetSelect")?.value || "x3_hd";
+  const preset = DEVICE_PRESETS[presetKey] || DEVICE_PRESETS.x3_hd;
+  return {
+    preset: preset.id,
+    ditherMode: $("pdfDitherSelect")?.value || "atkinson",
+    contrast: Number($("pdfContrastRange")?.value || 1.0),
+    autoTrim: Boolean($("pdfAutoTrimToggle")?.checked),
+    fromPage: $("pdfFromPage")?.value?.trim() || null,
+    toPage: $("pdfToPage")?.value?.trim() || null,
+    signal,
+  };
+}
+
+async function runPdfConversion(action) {
+  if (!state.pdfFile || state.pdfConverting) return;
+  if (action === "upload" && !state.store) {
+    showSdBanner("Connect via USB-C or open an SD folder first, or use Convert & Download .xtc.", "warn");
+    return;
+  }
+
+  const controller = new AbortController();
+  state.pdfConverting = true;
+  state.pdfAbortController = controller;
+  syncPdfConverterHostAndState();
+  setPdfProgress("Starting PDF conversion…", 2);
+
+  try {
+    const options = readPdfConverterOptions(controller.signal);
+    const result = await convertPdfToXtc(state.pdfFile, options, (evt) => {
+      const label = evt.total > 0 && evt.stage === "render" ? `Page ${evt.page} / ${evt.total}` : evt.message;
+      setPdfProgress(label, evt.pct);
+    });
+
+    state.pdfLastResult = result;
+
+    if (action === "upload") {
+      const folderPath = $("pdfTargetFolderSelect")?.value || "/Books";
+      const startedAt = performance.now();
+      setPdfProgress(`Uploading ${result.fileName} to ${folderPath}/…`, 0);
+      setSdProgress(`Uploading ${result.fileName} to ${folderPath}/…`, 0);
+
+      const uploaded = await state.store.uploadFileToFolder(folderPath, result.fileName, result.bytes, (evt) => {
+        const transferred = evt?.transferred || 0;
+        const pct = result.bytes.length > 0 ? (transferred / result.bytes.length) * 100 : 100;
+        const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
+        const kbps = Math.round(transferred / 1024 / elapsedSec);
+        const msg = `Uploading ${result.fileName} (${kbps} KB/s)`;
+        setPdfProgress(msg, pct);
+        setSdProgress(msg, pct);
+      });
+
+      setSdProgress(null);
+      setPdfProgress(`Uploaded ${uploaded.path}`, 100);
+      renderPdfResultStrip(result, `Uploaded → ${uploaded.path}`);
+      showSdBanner(
+        `Converted & uploaded "${result.fileName}" (${result.pageCount} pages, ${formatBytes(result.bytes.length)}) to ${uploaded.path}.`,
+        "ok"
+      );
+      await refreshAll();
+    } else {
+      downloadBlob(new Blob([result.bytes], { type: "application/octet-stream" }), result.fileName);
+      setPdfProgress(`Downloaded ${result.fileName}`, 100);
+      renderPdfResultStrip(result, `Downloaded (${result.fileName})`);
+      showSdBanner(
+        `Converted "${result.fileName}" (${result.pageCount} pages, ${result.width}×${result.height}, ${formatBytes(result.bytes.length)}).`,
+        "ok"
+      );
+    }
+  } catch (err) {
+    setSdProgress(null);
+    if (err?.name === "AbortError") {
+      setPdfProgress(null);
+      showSdBanner("PDF conversion cancelled.", "warn");
+    } else {
+      setPdfProgress(null);
+      showSdBanner(`PDF conversion failed: ${err?.message || err}`, "error");
+    }
+  } finally {
+    state.pdfConverting = false;
+    state.pdfAbortController = null;
+    syncPdfConverterHostAndState();
   }
 }
 
@@ -1290,6 +1497,52 @@ function initEvents() {
       });
     });
   }
+
+  // PDF -> HD .xtc Converter wiring
+  const pdfDropzone = $("pdfDropzone");
+  const pdfFileInput = $("pdfFileInput");
+  if (pdfDropzone && pdfFileInput) {
+    pdfDropzone.addEventListener("click", () => {
+      if (!state.pdfConverting) pdfFileInput.click();
+    });
+    pdfDropzone.addEventListener("keydown", (e) => {
+      if ((e.key === "Enter" || e.key === " ") && !state.pdfConverting) {
+        e.preventDefault();
+        pdfFileInput.click();
+      }
+    });
+    const setPdfOver = (on) => pdfDropzone.classList.toggle("dragover", on);
+    pdfDropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      if (!state.pdfConverting) setPdfOver(true);
+    });
+    pdfDropzone.addEventListener("dragleave", () => setPdfOver(false));
+    pdfDropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      setPdfOver(false);
+      if (state.pdfConverting) return;
+      const dropped = Array.from(e.dataTransfer?.files || []);
+      const pdf = dropped.find((f) => /\.pdf$/i.test(f.name) || f.type === "application/pdf") || dropped[0];
+      if (pdf) setPdfSelectedFile(pdf);
+    });
+    pdfFileInput.addEventListener("change", (e) => {
+      const f = e.target.files?.[0];
+      if (f) setPdfSelectedFile(f);
+    });
+  }
+
+  $("pdfContrastRange")?.addEventListener("input", (e) => {
+    const val = Number(e.target.value || 1.0);
+    if ($("pdfContrastValue")) $("pdfContrastValue").textContent = `${val.toFixed(2)}×`;
+  });
+
+  $("pdfTargetFolderSelect")?.addEventListener("change", () => syncPdfConverterHostAndState());
+  $("pdfConvertUploadBtn")?.addEventListener("click", () => runPdfConversion("upload"));
+  $("pdfConvertDownloadBtn")?.addEventListener("click", () => runPdfConversion("download"));
+  $("pdfCancelBtn")?.addEventListener("click", () => {
+    state.pdfAbortController?.abort();
+  });
+  $("pdfClearBtn")?.addEventListener("click", () => setPdfSelectedFile(null));
 
   // SD Backup & Restore (v2 lossless, v1 backward-compatible)
   function formatBackupSummary(info) {

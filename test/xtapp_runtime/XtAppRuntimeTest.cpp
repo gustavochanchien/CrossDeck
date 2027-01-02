@@ -38,6 +38,9 @@ class MockXtPlatform : public XtAppPlatform {
   int imageCalls = 0;
   int moonCalls = 0;
   int imageFileCalls = 0;
+  int shadedRectCalls = 0;
+  int shadedRoundRectCalls = 0;
+  XtFillShade lastShade = XtFillShade::Black;
   int wifiConnectCalls = 0;
   bool wifiConnected = false;
   std::vector<std::string> savedSsids = {"Fios-CC", "CoffeeShop"};
@@ -92,6 +95,14 @@ class MockXtPlatform : public XtAppPlatform {
   void clear(bool) override { ++clearCalls; }
   void drawRect(int, int, int, int, bool, int, bool) override { ++rectCalls; }
   void drawRoundRect(int, int, int, int, int, bool, int, bool) override { ++rectCalls; }
+  void drawShadedRect(int, int, int, int, bool, int, XtFillShade shade) override {
+    ++shadedRectCalls;
+    lastShade = shade;
+  }
+  void drawShadedRoundRect(int, int, int, int, int, bool, int, XtFillShade shade) override {
+    ++shadedRoundRectCalls;
+    lastShade = shade;
+  }
   void drawLine(int, int, int, int, int, bool) override { ++lineCalls; }
   void drawPolyline(const int*, const int*, int, int, bool) override { ++polylineCalls; }
   void drawPolygon(const int*, const int*, int, bool, int, bool) override { ++polylineCalls; }
@@ -1880,6 +1891,32 @@ TEST(XtAppRuntimeTest, LibraryNamespaceSandboxingMethodsAndImageFile) {
   EXPECT_EQ(plat.imageFilePaths[1], "tmp/page1.bmp");
   ASSERT_EQ(plat.logs.size(), 1u);
   EXPECT_EQ(plat.logs[0], "library_tests_ok");
+  host.stop();
+}
+
+TEST(XtAppRuntimeTest, ShadedSelectionPillColorsWorkOnRectAndRoundRect) {
+  MockXtPlatform plat;
+  XtAppManifest m;
+  m.id = "shade_test";
+  m.displayName = "Shade Test";
+  m.entry = "index.lua";
+
+  plat.scripts["index.lua"] = R"(
+    function on_draw(ctx, g)
+      g:round_rect(10, 20, 200, 48, 8, { fill = true, color = "light_gray" })
+      g:rect(10, 80, 200, 48, { fill = true, color = "dark_gray" })
+      g:round_rect(10, 140, 200, 48, 8, { fill = true, color = "black" })
+      g:round_rect(10, 200, 200, 48, 8, { thickness = 2, color = "light_gray" })
+    end
+  )";
+
+  XtAppHost host(plat, m);
+  ASSERT_TRUE(host.start()) << host.lastError();
+  ASSERT_TRUE(host.draw()) << host.lastError();
+  EXPECT_EQ(plat.shadedRoundRectCalls, 1);
+  EXPECT_EQ(plat.shadedRectCalls, 1);
+  EXPECT_EQ(plat.lastShade, XtFillShade::DarkGray);
+  EXPECT_EQ(plat.rectCalls, 2);
   host.stop();
 }
 

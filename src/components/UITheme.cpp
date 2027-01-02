@@ -156,13 +156,15 @@ UIIcon UITheme::getFileIcon(const std::string& filename) {
     return Folder;
   }
   if (FsHelpers::hasEpubExtension(filename) || FsHelpers::hasFb2Extension(filename) ||
-      FsHelpers::hasXtcExtension(filename)) {
+      FsHelpers::hasXtcExtension(filename) || FsHelpers::hasCbzExtension(filename) ||
+      FsHelpers::hasPdfExtension(filename)) {
     return Book;
   }
-  if (FsHelpers::hasTxtExtension(filename) || FsHelpers::hasMarkdownExtension(filename)) {
+  if (FsHelpers::hasTxtExtension(filename) || FsHelpers::hasMarkdownExtension(filename) ||
+      FsHelpers::hasPlainTextCodeExtension(filename)) {
     return Text;
   }
-  if (FsHelpers::hasImageExtension(filename)) {
+  if (FsHelpers::hasImageExtension(filename) || FsHelpers::hasWebpExtension(filename)) {
     return Image;
   }
   return File;

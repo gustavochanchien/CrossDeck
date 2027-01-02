@@ -266,7 +266,8 @@ bool BookMetadataCache::buildBookBin(const std::string& epubPath, const BookMeta
   }
 
   const bool isPackage = !packageRoot.empty();
-  const bool isZip = !isPackage && !FsHelpers::hasTxtExtension(epubPath) && !FsHelpers::hasMarkdownExtension(epubPath);
+  const bool isZip = !isPackage && !FsHelpers::hasTxtExtension(epubPath) &&
+                     !FsHelpers::hasMarkdownExtension(epubPath) && !FsHelpers::hasPlainTextCodeExtension(epubPath);
   ZipFile zip(epubPath);
   std::optional<std::deque<uint32_t>> spineSizes;
   size_t rawSize = 0;

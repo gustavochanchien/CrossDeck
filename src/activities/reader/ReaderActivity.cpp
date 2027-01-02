@@ -18,10 +18,14 @@
 #include "ReaderUtils.h"
 #include "RecentBooksStore.h"
 #include "SdCardFontSystem.h"
+#include "VisualFileReaderActivity.h"
 #include "XtcReaderActivity.h"
 #include "activities/RenderLock.h"
+#include "components/UITheme.h"
 #include "sync/ReadingSessionLog.h"
+#include "util/LitePdf.h"
 #include "util/PluginEvents.h"
+#include "util/ReaderDispatch.h"
 
 ReaderActivity::ReaderActivity(const char* name, GfxRenderer& renderer, MappedInputManager& mappedInput,
                                std::string bookPath, const bool allowFastInitialRefresh)
@@ -32,14 +36,108 @@ ReaderActivity::ReaderActivity(const char* name, GfxRenderer& renderer, MappedIn
   }
 }
 
+namespace {
+
+// Build a readable cached TXT path for a PDF so book titles, TOC, and status bar
+// show the real PDF filename while keeping collision-free per-path hashing and
+// automatic re-extraction when the source PDF's byte size changes.
+bool preparePdfTextCache(GfxRenderer& renderer, const std::string& pdfPath, std::string& outTxtPath,
+                         std::string* outError) {
+  std::string base = litepdf::cacheTxtPathForPdf(pdfPath);
+  if (base.size() > 4 && base.compare(base.size() - 4, 4, ".txt") == 0) {
+    base.resize(base.size() - 4);
+  }
+  const std::string cacheDir = base;
+  std::string stem = FsHelpers::getFileNameWithoutExtension(pdfPath);
+  char cleanStem[64] = {};
+  FsHelpers::sanitizePathComponentForFat32(stem.empty() ? "document" : stem.c_str(), cleanStem, sizeof(cleanStem));
+  if (cleanStem[0] == '\0') {
+    std::snprintf(cleanStem, sizeof(cleanStem), "document");
+  }
+  outTxtPath = cacheDir + "/" + cleanStem + ".txt";
+  const std::string sizeMarkerPath = cacheDir + "/size.txt";
+
+  size_t pdfSize = 0;
+  {
+    HalFile f;
+    if (Storage.openFileForRead("PDF", pdfPath, f)) {
+      pdfSize = f.size();
+      f.close();
+    }
+  }
+  const std::string expectedSize = std::to_string(pdfSize);
+
+  if (Storage.exists(outTxtPath.c_str()) && Storage.exists(sizeMarkerPath.c_str())) {
+    const String saved = Storage.readFile(sizeMarkerPath.c_str());
+    if (saved == expectedSize.c_str()) {
+      return true;
+    }
+  }
+
+  Storage.ensureDirectoryExists("/.crosspoint");
+  Storage.ensureDirectoryExists("/.crosspoint/pdf_cache");
+  Storage.ensureDirectoryExists(cacheDir.c_str());
+
+  GUI.drawPopup(renderer, tr(STR_INDEXING));
+  bool ok = false;
+  {
+    GfxRenderer::FrameBufferLoan loan(renderer);
+    ok = litepdf::extractTextToFile(pdfPath, outTxtPath, outError);
+  }
+  if (ok) {
+    Storage.writeFile(sizeMarkerPath.c_str(), String(expectedSize.c_str()));
+  }
+  return ok;
+}
+
+}  // namespace
+
 std::unique_ptr<ReaderActivity> ReaderActivity::create(GfxRenderer& renderer, MappedInputManager& mappedInput,
                                                        std::string path, const bool allowFastInitialRefresh) {
   // ActivityManager requires heap ownership; each branch allocates exactly one screen-lifetime object.
   std::unique_ptr<ReaderActivity> activity;
-  if (FsHelpers::hasXtcExtension(path)) {
-    activity = makeUniqueNoThrow<XtcReaderActivity>(renderer, mappedInput, std::move(path), allowFastInitialRefresh);
-  } else {
-    activity = makeUniqueNoThrow<EpubReaderActivity>(renderer, mappedInput, std::move(path), allowFastInitialRefresh);
+  const auto target = reader_dispatch::resolveReaderForPath(path, SETTINGS.readerPreferences());
+
+  switch (target) {
+    case reader_dispatch::ReaderTarget::CrossPointXtc:
+      activity = makeUniqueNoThrow<XtcReaderActivity>(renderer, mappedInput, std::move(path), allowFastInitialRefresh);
+      break;
+
+    case reader_dispatch::ReaderTarget::FileReaderVisual:
+    case reader_dispatch::ReaderTarget::FileReaderPdfImages:
+      activity =
+          makeUniqueNoThrow<VisualFileReaderActivity>(renderer, mappedInput, std::move(path), allowFastInitialRefresh);
+      break;
+
+    case reader_dispatch::ReaderTarget::FileReaderPdfAuto:
+    case reader_dispatch::ReaderTarget::FileReaderPdfText: {
+      const litepdf::PdfInspection inspection = litepdf::inspectPdf(path);
+      const bool preferText =
+          (inspection.kind == litepdf::PdfKind::Text) ||
+          (target == reader_dispatch::ReaderTarget::FileReaderPdfText &&
+           inspection.kind != litepdf::PdfKind::Encrypted && inspection.kind != litepdf::PdfKind::Invalid);
+      if (preferText) {
+        std::string txtPath;
+        std::string extractErr;
+        if (preparePdfTextCache(renderer, path, txtPath, &extractErr)) {
+          activity =
+              makeUniqueNoThrow<EpubReaderActivity>(renderer, mappedInput, std::move(txtPath), /*allowFast=*/false);
+          break;
+        }
+        LOG_ERR("READER", "PDF text extraction failed for %s: %s", path.c_str(), extractErr.c_str());
+      }
+      // Scanned image PDFs (or clean failure dialogs for encrypted/vector PDFs) route to VisualFileReader.
+      activity =
+          makeUniqueNoThrow<VisualFileReaderActivity>(renderer, mappedInput, std::move(path), allowFastInitialRefresh);
+      break;
+    }
+
+    case reader_dispatch::ReaderTarget::FileReaderTextCode:
+    case reader_dispatch::ReaderTarget::CrossPointEpub:
+    case reader_dispatch::ReaderTarget::CrossPointImageViewer:
+    default:
+      activity = makeUniqueNoThrow<EpubReaderActivity>(renderer, mappedInput, std::move(path), allowFastInitialRefresh);
+      break;
   }
 
   if (!activity) {

@@ -340,6 +340,12 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
                                                       StrId::STR_READER_CRISPNESS_BALANCED,
                                                       StrId::STR_READER_CRISPNESS_CRISP,
                                                       StrId::STR_READER_CRISPNESS_MAX};
+  static constexpr StrId DEFAULT_READER_IMAGES_VALUES[] = {StrId::STR_READER_OPT_FILEREADER, StrId::STR_CROSSPOINT};
+  static constexpr StrId DEFAULT_READER_CBZ_VALUES[] = {StrId::STR_READER_OPT_FILEREADER_RTL,
+                                                        StrId::STR_READER_OPT_FILEREADER_LTR};
+  static constexpr StrId DEFAULT_READER_PDF_VALUES[] = {StrId::STR_READER_OPT_PDF_AUTO, StrId::STR_READER_OPT_PDF_TEXT,
+                                                        StrId::STR_READER_OPT_PDF_IMAGES};
+  static constexpr StrId DEFAULT_READER_TEXT_CODE_VALUES[] = {StrId::STR_READER_OPT_FILEREADER, StrId::STR_CROSSPOINT};
 
   const auto emit = [visit, context](auto&& info) { emitSetting(visit, context, info); };
   // --- Display ---
@@ -456,6 +462,15 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   // Labels follow readingstats::GOAL_MINUTES.
   emit(SettingInfo::StaticEnum(StrId::STR_READING_GOAL, &CrossPointSettings::readingGoal, READING_GOAL_VALUES,
                                "readingGoal", StrId::STR_CAT_READER));
+  // Default readers per filetype group (formats unsupported by CrossPoint default to FileReader).
+  emit(SettingInfo::StaticEnum(StrId::STR_DEFAULT_READER_IMAGES, &CrossPointSettings::defaultReaderImages,
+                               DEFAULT_READER_IMAGES_VALUES, "defaultReaderImages", StrId::STR_CAT_READER));
+  emit(SettingInfo::StaticEnum(StrId::STR_DEFAULT_READER_CBZ, &CrossPointSettings::defaultReaderCbz,
+                               DEFAULT_READER_CBZ_VALUES, "defaultReaderCbz", StrId::STR_CAT_READER));
+  emit(SettingInfo::StaticEnum(StrId::STR_DEFAULT_READER_PDF, &CrossPointSettings::defaultReaderPdf,
+                               DEFAULT_READER_PDF_VALUES, "defaultReaderPdf", StrId::STR_CAT_READER));
+  emit(SettingInfo::StaticEnum(StrId::STR_DEFAULT_READER_TEXT_CODE, &CrossPointSettings::defaultReaderTextCode,
+                               DEFAULT_READER_TEXT_CODE_VALUES, "defaultReaderTextCode", StrId::STR_CAT_READER));
   // --- Controls ---
 #if FREEINK_CAP_HAPTIC
   emit(SettingInfo::StaticEnum(StrId::STR_VIBRATION, &CrossPointSettings::vibration, VIBRATION_VALUES, "vibration",

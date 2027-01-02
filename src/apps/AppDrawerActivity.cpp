@@ -367,7 +367,39 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
     rowHasIcon.reserve(total);
     rowItems.reserve(total);
 
-    // Row 0: Fast CrossDeck app update check (skips full Plugin Hub download).
+    // Row 0 (when >= 1 installed XTApp has an update): immediate 1-tap Update row at the very top.
+    if (hasUpdateAllRow()) {
+      if (updatablePackageCount == 1) {
+        const InstalledEntry* single = nullptr;
+        for (const auto& e : installedEntries) {
+          if (e.kind == InstalledKind::XtApp && e.hasUpdate && findCrossDeckStorePackage(e.itemId) != nullptr) {
+            single = &e;
+            break;
+          }
+        }
+        if (single) {
+          rowLabels.push_back("Update " + single->title);
+          const std::string verDiff = !single->installedVersion.empty()
+                                          ? ("v" + stripLeadingV(single->installedVersion) + " -> v" +
+                                             stripLeadingV(single->remoteVersion) + " · Keeps saved files")
+                                          : ("Update to v" + stripLeadingV(single->remoteVersion));
+          rowSubtitles.push_back(verDiff);
+        } else {
+          rowLabels.emplace_back("Update 1 App");
+          rowSubtitles.emplace_back("Update outdated app (keeps saved files)");
+        }
+      } else {
+        char allBuf[40];
+        std::snprintf(allBuf, sizeof(allBuf), "Update All (%u)", static_cast<unsigned>(updatablePackageCount));
+        rowLabels.emplace_back(allBuf);
+        rowSubtitles.emplace_back("Update all outdated apps (keeps saved files)");
+      }
+      rowValues.emplace_back("Update");
+      rowIcons.emplace_back();
+      rowHasIcon.push_back(false);
+    }
+
+    // Fast CrossDeck app update check (checks and offers 1-tap Update Now over the same Wi-Fi session).
     rowLabels.emplace_back("Check for Updates");
     if (xtAppUpdateCount > 0) {
       char subBuf[64];
@@ -375,24 +407,13 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
                     static_cast<unsigned>(xtAppUpdateCount), xtAppUpdateCount == 1 ? "" : "s");
       rowSubtitles.emplace_back(subBuf);
     } else if (!crossDeckVersions.entries.empty()) {
-      rowSubtitles.emplace_back("Up to date · Check CrossDeck apps via Wi-Fi");
+      rowSubtitles.emplace_back("Up to date · Check & update apps via Wi-Fi");
     } else {
-      rowSubtitles.emplace_back("Check CrossDeck app versions via Wi-Fi");
+      rowSubtitles.emplace_back("Check & update CrossDeck apps via Wi-Fi");
     }
     rowValues.emplace_back("Wi-Fi");
     rowIcons.emplace_back();
     rowHasIcon.push_back(false);
-
-    // Row 1 (when >= 2 installed XTApps have updates): one-tap batch Update All.
-    if (hasUpdateAllRow()) {
-      char allBuf[40];
-      std::snprintf(allBuf, sizeof(allBuf), "Update All (%u)", static_cast<unsigned>(updatablePackageCount));
-      rowLabels.emplace_back(allBuf);
-      rowSubtitles.emplace_back("Update all outdated apps (keeps saved files)");
-      rowValues.emplace_back("Wi-Fi");
-      rowIcons.emplace_back();
-      rowHasIcon.push_back(false);
-    }
 
     for (size_t i = 0; i < n; ++i) {
       const auto& e = installedEntries[i];
@@ -1228,9 +1249,9 @@ void AppDrawerActivity::drawHoldHelp() const {
   } else if (activeTabIndex == TAB_INSTALLED && listCount() > 0) {
     const int row = ringPos() - 1;
     if (isInstalledCheckUpdatesRow(row)) {
-      help = "Select: Check CrossDeck app updates";
+      help = "Select: Check & update apps";
     } else if (isInstalledUpdateAllRow(row)) {
-      help = "Select: Update all outdated apps";
+      help = (updatablePackageCount == 1) ? "Select: Update app now" : "Select: Update all outdated apps";
     } else {
       const int entryIdx = installedEntryIndexForRow(row);
       const bool hasUpd = entryIdx >= 0 && installedEntries[static_cast<size_t>(entryIdx)].hasUpdate;
@@ -1276,7 +1297,7 @@ void AppDrawerActivity::drawFooter() {
     if (isInstalledCheckUpdatesRow(row)) {
       confirmLabel = "Check";
     } else if (isInstalledUpdateAllRow(row)) {
-      confirmLabel = tr(STR_UPDATE_ALL);
+      confirmLabel = (updatablePackageCount == 1) ? "Update" : tr(STR_UPDATE_ALL);
     } else {
       confirmLabel = tr(STR_OPEN);
     }
