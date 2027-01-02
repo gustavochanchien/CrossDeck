@@ -1994,7 +1994,7 @@ int XtAppHost::l_canvas_moon(lua_State* L) {
   auto* ud = static_cast<CanvasUd*>(luaL_checkudata(L, 1, kCanvasMt));
   const int cx = static_cast<int>(luaL_checknumber(L, 2));
   const int cy = static_cast<int>(luaL_checknumber(L, 3));
-  const int r = std::clamp(static_cast<int>(luaL_checknumber(L, 4)), 6, 140);
+  const int r = std::clamp(static_cast<int>(luaL_checknumber(L, 4)), 6, 240);
   const float phase = static_cast<float>(luaL_checknumber(L, 5));
   ud->host->platform_.drawMoon(cx, cy, r, phase);
   return 0;
