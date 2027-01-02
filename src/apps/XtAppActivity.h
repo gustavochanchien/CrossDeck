@@ -83,10 +83,11 @@ class XtAppActivity final : public Activity {
     std::string text;
   } pendingConfirm_;
 
-  // Transient toast & fatal error display
+  // Transient toast, fatal error, and pending reader handoff (ctx.library:open)
   std::string toastMsg_;
   unsigned long toastUntilMs_ = 0;
   std::string fatalError_;
+  std::string pendingOpenBookPath_;
 
   bool supportsVirtualCursor() const;
   void launchPendingPrompts();

@@ -11,6 +11,11 @@ constexpr const char* LICORICE_BASE_URL =
     "https://raw.githubusercontent.com/omer-faruq-xteink/touch-licorice-apps/main/apps/";
 constexpr const char* CROSSDECK_APPS_BASE_URL =
     "https://raw.githubusercontent.com/gustavochanchien/crossdeck-apps/main/apps/";
+constexpr const char* CROSSDECK_CATALOG_URL =
+    "https://raw.githubusercontent.com/gustavochanchien/crossdeck-apps/main/catalog.json";
+constexpr const char* CROSSDECK_CATALOG_CACHE_FILE = "/.crosspoint/crossdeck_catalog_cache.json";
+constexpr size_t MAX_CROSSDECK_CATALOG_ENTRIES = 64;
+constexpr size_t MAX_CROSSDECK_CATALOG_BYTES = 64 * 1024;
 constexpr const char* PLUGIN_HUB_CATALOG_URL =
     "https://raw.githubusercontent.com/crosspoint-reader/crosspoint-plugin-hub/main/catalog.json";
 constexpr const char* PLUGIN_HUB_CACHE_FILE = "/.crosspoint/pluginhub_catalog_cache.json";
@@ -47,6 +52,48 @@ struct StorePackage {
   bool appendLitClockHours = false;
   bool filesDeferredInHubCache = false;
 };
+
+struct CrossDeckAppVersion {
+  std::string id;
+  std::string version;
+};
+
+struct CrossDeckCatalogCache {
+  uint64_t updatedAt = 0;  // Unix epoch seconds (0 if unknown)
+  std::vector<CrossDeckAppVersion> entries;
+};
+
+// Pure dependency-free semver comparison (<0, 0, >0).
+// Handles major.minor.patch, optional leading 'v'/'V', missing minor/patch (e.g. "1.1"), and "-prerelease" tags.
+int compareSemver(const char* a, const char* b);
+
+// Returns true iff remoteVer is strictly newer than installedVer.
+bool isVersionNewer(const std::string& installedVer, const std::string& remoteVer);
+
+// Constant-RAM streaming parsers extracting {id, version} pairs from CrossDeck catalog.json
+// or the compact SD version cache file.
+bool parseCrossDeckCatalogVersions(const char* json, size_t len, CrossDeckCatalogCache& out,
+                                   size_t maxEntries = MAX_CROSSDECK_CATALOG_ENTRIES);
+bool parseCrossDeckCatalogVersionsFile(const char* path, CrossDeckCatalogCache& out, std::string* errOut = nullptr,
+                                       size_t maxEntries = MAX_CROSSDECK_CATALOG_ENTRIES);
+
+// Compact SD-card version cache helpers (/.crosspoint/crossdeck_catalog_cache.json).
+bool saveCrossDeckCatalogVersions(const CrossDeckCatalogCache& cache, const char* path = CROSSDECK_CATALOG_CACHE_FILE);
+bool loadCrossDeckCatalogVersions(CrossDeckCatalogCache& out, const char* path = CROSSDECK_CATALOG_CACHE_FILE);
+
+// Fetches CrossDeck catalog.json over Wi-Fi (when already connected), parses versions in constant RAM,
+// and saves the compact cache to SD. Non-blocking no-op returning false when Wi-Fi is disconnected.
+bool fetchCrossDeckCatalogVersions(CrossDeckCatalogCache& out, std::string* errOut = nullptr);
+
+// Looks up the cached remote version for an app id (empty string if not found).
+std::string remoteVersionForApp(const CrossDeckCatalogCache& cache, const std::string& id);
+
+// Populates `pkg.version` on matching CrossDeckXtApp packages from the version cache.
+void applyCrossDeckCatalogVersions(std::vector<StorePackage>& packages, const CrossDeckCatalogCache& cache);
+
+// Deletes stale compiled `.luac` bytecode caches in an XTApp directory (root, lib/, and .cache/)
+// while strictly preserving user data under `<appDir>/files/`. Returns count of removed `.luac` files.
+size_t invalidateXtAppBytecodeCaches(const std::string& appDir, const std::vector<std::string>& updatedFiles = {});
 
 // Safety validators for catalog metadata and file paths.
 bool isSafeCatalogId(const std::string& id);

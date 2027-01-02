@@ -6,8 +6,10 @@
 #include <Logging.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 #include "CrossPointSettings.h"
 #include "EpubProgressMath.h"
@@ -153,25 +155,32 @@ void ReadingStatsActivity::onEnter() {
   Activity::onEnter();
   confirmPressed = false;
   activePage = PAGE_OVERVIEW;
+  archivedScroll = 0;
   reload();
   requestUpdate();
 }
 
 void ReadingStatsActivity::onExit() {
   cachedAccumulator.reset();
+  archivedBooks.clear();
+  archivedBooks.shrink_to_fit();
   Activity::onExit();
 }
 
 void ReadingStatsActivity::reload() {
-  // Read the SD session log off the render lock, then publish the new summary
-  // briefly under RenderLock so the render task never blocks on SD I/O.
+  // Read the SD session log and archived book stats off the render lock, then
+  // publish briefly under RenderLock so the render task never blocks on SD I/O.
   readingstats::Summary nextSummary;
   std::unique_ptr<readingstats::Accumulator> nextAccumulator;
   readingstats::loadFromSd(nextSummary, &nextAccumulator);
+  std::vector<archivedstats::ArchivedBookRecord> nextArchived;
+  archivedstats::load(nextArchived);
   cachedAccumulator = std::move(nextAccumulator);
   {
     RenderLock lock(*this);
     summary = nextSummary;
+    archivedBooks = std::move(nextArchived);
+    archivedScroll = 0;
   }
 }
 
@@ -197,6 +206,21 @@ void ReadingStatsActivity::switchPage(const int target) {
   {
     RenderLock lock(*this);
     activePage = next;
+    archivedScroll = 0;
+  }
+  requestUpdate();
+}
+
+void ReadingStatsActivity::scrollArchived(const int delta) {
+  if (activePage != PAGE_ARCHIVED || archivedBooks.empty()) return;
+  const int total = static_cast<int>(archivedBooks.size());
+  const int visible = std::max(1, archivedVisibleRows);
+  const int maxScroll = std::max(0, total - visible);
+  const int next = std::clamp(archivedScroll + delta, 0, maxScroll);
+  if (next == archivedScroll) return;
+  {
+    RenderLock lock(*this);
+    archivedScroll = next;
   }
   requestUpdate();
 }
@@ -209,7 +233,21 @@ void ReadingStatsActivity::loop() {
   if (mappedInput.wasPressed(MappedInputManager::Button::Confirm)) confirmPressed = true;
   if (confirmPressed && mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
     confirmPressed = false;
-    cycleGoal();
+    if (activePage == PAGE_ARCHIVED) {
+      if (!BoardConfig::hasHorizontalKeys() &&
+          static_cast<int>(archivedBooks.size()) > std::max(1, archivedVisibleRows)) {
+        const int visible = std::max(1, archivedVisibleRows);
+        const int total = static_cast<int>(archivedBooks.size());
+        const int next = (archivedScroll + visible >= total) ? 0 : (archivedScroll + visible);
+        {
+          RenderLock lock(*this);
+          archivedScroll = next;
+        }
+        requestUpdate();
+      }
+    } else {
+      cycleGoal();
+    }
     return;
   }
 
@@ -222,20 +260,36 @@ void ReadingStatsActivity::loop() {
   const auto navDown =
       hasHoriz ? mappedInput.menuButton(MappedInputManager::Button::Down) : MappedInputManager::Button::Down;
 
-  if (mappedInput.wasPressed(navNext) || (hasHoriz && mappedInput.wasPressed(navDown))) {
+  if (mappedInput.wasPressed(navNext)) {
     switchPage(activePage + 1);
     return;
   }
-  if (mappedInput.wasPressed(navPrev) || (hasHoriz && mappedInput.wasPressed(navUp))) {
+  if (mappedInput.wasPressed(navPrev)) {
     switchPage(activePage - 1);
     return;
   }
+  if (hasHoriz && mappedInput.wasPressed(navDown)) {
+    if (activePage == PAGE_ARCHIVED) {
+      scrollArchived(1);
+    } else {
+      switchPage(activePage + 1);
+    }
+    return;
+  }
+  if (hasHoriz && mappedInput.wasPressed(navUp)) {
+    if (activePage == PAGE_ARCHIVED) {
+      scrollArchived(-1);
+    } else {
+      switchPage(activePage - 1);
+    }
+    return;
+  }
 
-  // Touch support: tap either tab in the top strip or swipe left/right between pages.
+  // Touch support: tap any tab in the top strip or swipe between pages/rows.
   int tx = 0, ty = 0;
   if (mappedInput.wasScreenTapped(tx, ty) && ty >= tabBandTop && ty <= tabBandBottom) {
-    const int halfW = renderer.getScreenWidth() / 2;
-    switchPage(tx < halfW ? PAGE_OVERVIEW : PAGE_DETAILS);
+    const int tabW = std::max(1, renderer.getScreenWidth() / PAGE_COUNT);
+    switchPage(std::clamp(tx / tabW, 0, PAGE_COUNT - 1));
     return;
   }
   const auto swipe = mappedInput.wasSwipe();
@@ -243,6 +297,10 @@ void ReadingStatsActivity::loop() {
     switchPage(activePage + 1);
   } else if (swipe == MappedInputManager::SwipeDir::Right) {
     switchPage(activePage - 1);
+  } else if (activePage == PAGE_ARCHIVED && swipe == MappedInputManager::SwipeDir::Up) {
+    scrollArchived(std::max(1, archivedVisibleRows));
+  } else if (activePage == PAGE_ARCHIVED && swipe == MappedInputManager::SwipeDir::Down) {
+    scrollArchived(-std::max(1, archivedVisibleRows));
   }
 }
 
@@ -469,6 +527,127 @@ void ReadingStatsActivity::renderDetailsPage(const int x, int y, const int width
   }
 }
 
+void ReadingStatsActivity::renderArchivedPage(const int x, int y, const int width, const int bottom) const {
+  const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
+  const int ui10H = renderer.getLineHeight(UI_10_FONT_ID);
+
+  if (archivedBooks.empty()) {
+    renderer.drawText(UI_10_FONT_ID, x, y, tr(STR_STATS_NO_ARCHIVED), true, EpdFontFamily::BOLD);
+    y += ui10H + 6;
+    const std::string hint = renderer.truncatedText(SMALL_FONT_ID, tr(STR_STATS_NO_ARCHIVED_HINT), width);
+    renderer.drawText(SMALL_FONT_ID, x, y, hint.c_str(), true);
+    archivedVisibleRows = 1;
+    return;
+  }
+
+  uint32_t totalArchivedSec = 0;
+  for (const auto& rec : archivedBooks) {
+    if (std::numeric_limits<uint32_t>::max() - totalArchivedSec < rec.totalSeconds) {
+      totalArchivedSec = std::numeric_limits<uint32_t>::max();
+    } else {
+      totalArchivedSec += rec.totalSeconds;
+    }
+  }
+
+  char headerBuf[96];
+  char durBuf[24];
+  int hPos = snprintf(headerBuf, sizeof(headerBuf), tr(STR_STATS_ARCHIVED_COUNT_FORMAT),
+                      static_cast<unsigned>(archivedBooks.size()));
+  if (totalArchivedSec > 0 && hPos > 0 && static_cast<size_t>(hPos) < sizeof(headerBuf)) {
+    formatDuration(durBuf, sizeof(durBuf), totalArchivedSec);
+    snprintf(headerBuf + hPos, sizeof(headerBuf) - static_cast<size_t>(hPos), " · %s", durBuf);
+  }
+  const int bookRowH = ui10H + smallH + 10;
+  const int listTopY = y + smallH + 10;
+  const int visible = std::max(1, (bottom - listTopY) / bookRowH);
+  archivedVisibleRows = visible;
+
+  const int total = static_cast<int>(archivedBooks.size());
+  const int start = std::clamp(archivedScroll, 0, std::max(0, total - visible));
+
+  char rangeBuf[24] = {};
+  if (total > visible) {
+    const int end = std::min(total, start + visible);
+    snprintf(rangeBuf, sizeof(rangeBuf), "%d-%d/%d", start + 1, end, total);
+  }
+  const int rangeW = rangeBuf[0] ? renderer.getTextWidth(SMALL_FONT_ID, rangeBuf) : 0;
+  const std::string headerClip =
+      renderer.truncatedText(SMALL_FONT_ID, headerBuf, std::max(0, width - rangeW - (rangeW > 0 ? 8 : 0)));
+  renderer.drawText(SMALL_FONT_ID, x, y, headerClip.c_str(), true);
+  if (rangeW > 0) {
+    renderer.drawText(SMALL_FONT_ID, x + width - rangeW, y, rangeBuf, true);
+  }
+  y += smallH + 4;
+  renderer.drawLine(x, y, x + width, y, true);
+  y += 6;
+
+  char value[32];
+  char detail[128];
+  for (int i = start; i < total && y + bookRowH <= bottom + 2; ++i) {
+    const auto& rec = archivedBooks[static_cast<size_t>(i)];
+    if (rec.totalSeconds > 0) {
+      formatDuration(value, sizeof(value), rec.totalSeconds);
+    } else if (rec.percent >= 100) {
+      snprintf(value, sizeof(value), "%s", tr(STR_STATS_FINISHED));
+    } else {
+      snprintf(value, sizeof(value), "%u%%", static_cast<unsigned>(rec.percent));
+    }
+    const int valueW = renderer.getTextWidth(UI_10_FONT_ID, value);
+    const std::string title =
+        renderer.truncatedText(UI_10_FONT_ID, rec.title.c_str(), std::max(0, width - valueW - 12), EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, x, y, title.c_str(), true, EpdFontFamily::BOLD);
+    renderer.drawText(UI_10_FONT_ID, x + width - valueW, y, value, true);
+
+    size_t pos = 0;
+    detail[0] = '\0';
+    auto appendPart = [&](const char* part) {
+      if (!part || part[0] == '\0' || pos >= sizeof(detail) - 1) return;
+      if (pos > 0) {
+        const int sep = snprintf(detail + pos, sizeof(detail) - pos, " · ");
+        if (sep <= 0) return;
+        pos = std::min(sizeof(detail) - 1, pos + static_cast<size_t>(sep));
+      }
+      if (pos < sizeof(detail) - 1) {
+        const int n = snprintf(detail + pos, sizeof(detail) - pos, "%s", part);
+        if (n > 0) pos = std::min(sizeof(detail) - 1, pos + static_cast<size_t>(n));
+      }
+    };
+
+    if (!rec.author.empty()) {
+      appendPart(rec.author.c_str());
+    }
+    if (!rec.format.empty()) {
+      char fmtUpper[12];
+      size_t k = 0;
+      for (; k < rec.format.size() && k + 1 < sizeof(fmtUpper); ++k) {
+        fmtUpper[k] = static_cast<char>(std::toupper(static_cast<unsigned char>(rec.format[k])));
+      }
+      fmtUpper[k] = '\0';
+      appendPart(fmtUpper);
+    }
+    char pctBuf[24];
+    if (rec.percent >= 100) {
+      snprintf(pctBuf, sizeof(pctBuf), "%s", tr(STR_STATS_FINISHED));
+    } else {
+      snprintf(pctBuf, sizeof(pctBuf), "%u%%", static_cast<unsigned>(rec.percent));
+    }
+    appendPart(pctBuf);
+    if (rec.pagesRead > 0) {
+      char pgBuf[24];
+      snprintf(pgBuf, sizeof(pgBuf), "%lu pg", static_cast<unsigned long>(rec.pagesRead));
+      appendPart(pgBuf);
+    }
+    if (rec.avgWpm > 0) {
+      char wpmBuf[24];
+      snprintf(wpmBuf, sizeof(wpmBuf), "%u wpm", static_cast<unsigned>(rec.avgWpm));
+      appendPart(wpmBuf);
+    }
+    const std::string sub = renderer.truncatedText(SMALL_FONT_ID, detail, width);
+    renderer.drawText(SMALL_FONT_ID, x, y + ui10H + 2, sub.c_str(), true);
+    y += bookRowH;
+  }
+}
+
 void ReadingStatsActivity::render(RenderLock&&) {
   renderer.clearScreen();
   auto& theme = UITheme::getInstance();
@@ -482,20 +661,20 @@ void ReadingStatsActivity::render(RenderLock&&) {
   const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
   int y = safe.y + metrics.topPadding + metrics.headerHeight + 6;
 
-  // Compact 2-tab bar: Overview | Details & Books
+  // Compact 3-tab bar: Overview | Details | Archived
   const int tabH = smallH + 12;
   tabBandTop = y;
   tabBandBottom = y + tabH;
-  const int halfW = width / 2;
-  static constexpr const char* kTabLabels[PAGE_COUNT] = {"Overview", "Details & Books"};
+  const int tabW = width / PAGE_COUNT;
+  const char* kTabLabels[PAGE_COUNT] = {"Overview", "Details", tr(STR_STATS_ARCHIVED_TAB)};
   for (int t = 0; t < PAGE_COUNT; ++t) {
     const bool active = (t == activePage);
     const EpdFontFamily::Style style = active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
-    const int tx = x + t * halfW;
+    const int tx = x + t * tabW;
     const int tw = renderer.getTextWidth(SMALL_FONT_ID, kTabLabels[t], style);
-    renderer.drawText(SMALL_FONT_ID, tx + (halfW - tw) / 2, y + 4, kTabLabels[t], true, style);
+    renderer.drawText(SMALL_FONT_ID, tx + (tabW - tw) / 2, y + 4, kTabLabels[t], true, style);
     if (active) {
-      renderer.fillRect(tx + 8, y + tabH - 3, halfW - 16, 3, true);
+      renderer.fillRect(tx + 6, y + tabH - 3, tabW - 12, 3, true);
     }
   }
   renderer.drawLine(x, y + tabH, x + width, y + tabH, true);
@@ -503,19 +682,28 @@ void ReadingStatsActivity::render(RenderLock&&) {
 
   if (activePage == PAGE_OVERVIEW) {
     renderOverviewPage(x, y, width, bottom);
-  } else {
+  } else if (activePage == PAGE_DETAILS) {
     renderDetailsPage(x, y, width, bottom);
+  } else {
+    renderArchivedPage(x, y, width, bottom);
   }
+
+  const bool archivedCanScroll =
+      activePage == PAGE_ARCHIVED && static_cast<int>(archivedBooks.size()) > std::max(1, archivedVisibleRows);
+  const char* confirmHint =
+      activePage == PAGE_ARCHIVED ? ((!BoardConfig::hasHorizontalKeys() && archivedCanScroll) ? tr(STR_NEXT_PAGE) : "")
+                                  : tr(STR_STATS_GOAL_BUTTON);
 
   if (BoardConfig::hasHorizontalKeys()) {
     const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
-    const auto hints = mappedInput.mapMenuHints(tr(STR_BACK), tr(STR_STATS_GOAL_BUTTON),
-                                                sideHoriz ? "Tab" : "^", sideHoriz ? "Tab" : "v",
-                                                sideHoriz ? "<" : "Overview", sideHoriz ? ">" : "Details");
+    const char* upHint = sideHoriz ? (activePage == PAGE_ARCHIVED ? tr(STR_DIR_UP) : "Tab") : "^";
+    const char* downHint = sideHoriz ? (activePage == PAGE_ARCHIVED ? tr(STR_DIR_DOWN) : "Tab") : "v";
+    const auto hints = mappedInput.mapMenuHints(tr(STR_BACK), confirmHint, upHint, downHint,
+                                                sideHoriz ? "<" : tr(STR_DIR_LEFT), sideHoriz ? ">" : tr(STR_DIR_RIGHT));
     GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
     GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
   } else {
-    const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_STATS_GOAL_BUTTON), "Overview", "Details");
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), confirmHint, tr(STR_DIR_LEFT), tr(STR_DIR_RIGHT));
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   }
   renderer.displayBuffer();

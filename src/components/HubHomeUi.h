@@ -60,10 +60,10 @@ class HubHomeUi final {
 
  private:
   GfxRenderer& renderer;
-  Rect glanceRect{0, 0, 0, 0};
   Rect heroRect{0, 0, 0, 0};
   std::array<Rect, TILE_COUNT> tileRects;
   int lastHeroCoverHeight = 180;
+  int statusBandY = 12;
 
   // Efficient Mode RAM snapshot of the hero cover region (~2-3 KB) to avoid
   // reopening, parsing, and rescaling the BMP from SD on every tile cursor step.
@@ -76,7 +76,7 @@ class HubHomeUi final {
   bool cachedCoverValid = false;
   bool cachedCoverHasImage = false;
 
-  void drawGlanceStrip(const State& state);
+  void drawTopLeftBrand();
   void drawHeroCard(const State& state, bool selected);
   void drawTile(int tileIndex, const TileSpec& spec, bool selected);
 };

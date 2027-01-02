@@ -15,8 +15,18 @@ class FileBrowserActivity final : public UiListActivity {
  private:
   // File actions. The hold menu lists only the actions that apply to the
   // selected entry, so its rows map back through this id.
-  enum class EntryAction : uint8_t { Open, Sort, Delete, Rename, Move, Favorite, SleepImage };
-  static constexpr int MAX_ENTRY_ACTIONS = 7;
+  enum class EntryAction : uint8_t {
+    Open,
+    Sort,
+    SelectMultiple,
+    DeleteKeepStats,
+    Delete,
+    Rename,
+    Move,
+    Favorite,
+    SleepImage
+  };
+  static constexpr int MAX_ENTRY_ACTIONS = 9;
   bool removeDirFile(const std::string& fullPath);
   void countFolderEntries(const std::string& fullPath, size_t& totalItems, size_t& hiddenItems, bool& capped) const;
   void showFailurePopup(const char* message, bool reloadList = false);
@@ -26,7 +36,17 @@ class FileBrowserActivity final : public UiListActivity {
   void startRename();
   void renameSelectedFile(const std::string& oldPath, const std::string& oldEntry, const std::string& newStem,
                           const std::string& extension);
-  void deleteSelected();
+  void deleteSelected(bool keepStats = false);
+  void showBookDeleteChoice(int index);
+  // Multi-select mode (files only; directories are skipped).
+  bool isIndexSelectable(int index) const;
+  bool isIndexSelected(int index) const;
+  void enterMultiSelectMode(int initialIndex = -1);
+  void exitMultiSelectMode();
+  void toggleIndexSelection(int index);
+  void selectAllFiles();
+  void showMultiSelectActions();
+  void confirmBatchDelete(bool keepStats);
   // Picks a folder (FolderPickerActivity) and moves the selected file there,
   // carrying its caches, progress, bookmarks, and clippings like Rename does.
   void startMove();
@@ -48,6 +68,8 @@ class FileBrowserActivity final : public UiListActivity {
   bool listingTruncated = false;
   std::unique_ptr<char[]> fileNameBuffer;
   OptionPopup optionPopup;
+  bool multiSelectMode = false;
+  std::vector<uint16_t> selectedIndices;
 
   // Pull-based rows: the SDK list resolves each drawn row on demand through
   // provideRow() (fui::ListProps::rowProvider), so the only per-file
@@ -74,13 +96,16 @@ class FileBrowserActivity final : public UiListActivity {
   void activateIndex(int index) override;
   void onRowLongPress(int index) override;
 #if FREEINK_CAP_TOUCH
-  bool canSwipeDelete(int index) const override { return mode == Mode::Books && index >= 0 && index < listCount(); }
+  bool canSwipeDelete(int index) const override {
+    return mode == Mode::Books && !multiSelectMode && index >= 0 && index < listCount();
+  }
   void swipeDelete(int index) override;
 #endif
   // Long-press BACK goes to root; short Back goes up a directory (home/cancel at
   // root), and Confirm activates on release while a hold opens file actions.
   bool handleCustomInput() override;
   bool handleButtons() override;
+  void navigateButtons() override;
   // Header shows the current folder name (battery indicator via GUI.drawHeader);
   // footer labels depend on path depth and picker mode.
   void drawChrome() override;

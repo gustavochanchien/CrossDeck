@@ -6,10 +6,19 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <string_view>
+
+#if defined(ESP_PLATFORM)
+#include <Arduino.h>
+#include <WiFi.h>
+
+#include "network/HttpDownloader.h"
+#endif
 
 #include "util/FirmwareIdentity.h"
 
@@ -33,6 +42,12 @@ constexpr const char* kLockscreenFiles[] = {"manifest.json", "favicon.ico", "ind
 constexpr const char* kLockStudioFiles[] = {"manifest.json", "favicon.ico", "index.lua",       "lockscreen.lua", "lib/cfg.lua",
                                             "lib/weather.lua", "lib/w_reading.lua", "lib/w_sys.lua", "lib/widgets.lua"};
 constexpr const char* kTasksFiles[] = {"manifest.json", "favicon.ico", "index.lua", "lockscreen.lua", "lib/remote.lua"};
+constexpr const char* kFreeBooksFiles[] = {"manifest.json", "favicon.ico",   "index.lua",
+                                           "lib/sources.lua", "lib/downloads.lua", "lib/views.lua"};
+constexpr const char* kNekoLiteFiles[] = {"manifest.json",   "favicon.ico",    "index.lua",     "lib/mangadex.lua",
+                                          "lib/browse.lua", "lib/download.lua", "lib/stream.lua", "lib/downloads.lua"};
+constexpr const char* kCdChessFiles[] = {"manifest.json", "favicon.ico", "index.lua",
+                                         "data/mate1.txt", "data/mate2.txt", "data/tactics.txt"};
 
 // Curated CrossPoint Plugin file lists (used when Plugin Hub hasn't been synced yet).
 constexpr const char* kFiresideFiles[] = {"manifest.json", "device.json", "README.md", "DETAILS.md"};
@@ -96,6 +111,30 @@ constexpr CuratedXtAppSpec kCuratedCrossDeck[] = {
      arrLen(kLockscreenFiles), true, true, false, false},
     {"qrwallet", "QR Wallet", "Save, pin & display scannable QR codes + lockscreen", kLockscreenFiles,
      arrLen(kLockscreenFiles), true, true, false, false},
+    {"cd_tasks", "Checklists", "Fast CrossDeck-native checklists, repeat rules & lockscreen", kLockscreenFiles,
+     arrLen(kLockscreenFiles), true, true, false, false},
+    {"cd_notes", "Quick Notes", "Crisp CrossDeck-native notes, offline QR share & lockscreen", kLockscreenFiles,
+     arrLen(kLockscreenFiles), true, true, false, false},
+    {"cd_weather", "SkyCast Weather", "Offline-first weather dashboard, Dark Mode & lockscreen", kLockscreenFiles,
+     arrLen(kLockscreenFiles), true, true, false, false},
+    {"cd_clocks", "TypoClock", "Word Clock, Swiss Minimal & Analog Bauhaus + Dark Mode", kLockscreenFiles,
+     arrLen(kLockscreenFiles), true, true, false, false},
+    {"cd_sudoku", "Sudoku Zen", "Modern 9x9 Sudoku with pencil marks, hints & instant generator", kBasicGameFiles,
+     arrLen(kBasicGameFiles), false, true, false, false},
+    {"cd_2048", "2048 Crisp", "High-contrast e-ink 2048 with tiered tiles & 1-level undo", kBasicGameFiles,
+     arrLen(kBasicGameFiles), false, true, false, false},
+    {"cd_mines", "Minesweeper Pro", "Crisp Minesweeper with safe first click, auto-chord & flag mode",
+     kBasicGameFiles, arrLen(kBasicGameFiles), false, true, false, false},
+    {"freebooks", "FreeBooks", "Public-domain EPUBs: Gutenberg, Internet Archive, Wikisource & Standard Ebooks",
+     kFreeBooksFiles, arrLen(kFreeBooksFiles), false, true, false, false},
+    {"neko_lite", "Neko-Lite", "MangaDex browser, live reader & HD .xtc offline downloader",
+     kNekoLiteFiles, arrLen(kNekoLiteFiles), false, true, false, false},
+    {"cd_comics", "StripDeck Comics", "Clean xkcd comic reader with offline cache, alt-text & lockscreen",
+     kLockscreenFiles, arrLen(kLockscreenFiles), true, true, false, false},
+    {"cd_chess", "Tactics Chess", "Crisp e-ink chess tactics trainer with 90 mate & tactic puzzles",
+     kCdChessFiles, arrLen(kCdChessFiles), false, true, false, false},
+    {"cd_puzzles", "GridBox Puzzles", "Modern Lights Out (GF(2) solver hint) & Slide Puzzle (3x3-5x5)",
+     kBasicGameFiles, arrLen(kBasicGameFiles), false, true, false, false},
     {"wordclock", "Word Clock", "Typographic word clock & live lockscreen", kLockscreenFiles, arrLen(kLockscreenFiles),
      true, true, true, false},
     {"litclock", "Literary Clock", "Book quotes for every minute & live lockscreen", kLockscreenFiles,
@@ -122,7 +161,7 @@ constexpr CuratedXtAppSpec kCuratedCrossDeck[] = {
      false, true, false},
 };
 
-static_assert(sizeof(kCuratedCrossDeck) / sizeof(kCuratedCrossDeck[0]) == 21, "Expected 21 curated CrossDeck XTApps");
+static_assert(sizeof(kCuratedCrossDeck) / sizeof(kCuratedCrossDeck[0]) == 33, "Expected 33 curated CrossDeck XTApps");
 
 constexpr CuratedPluginSpec kSuggestedPlugins[] = {
     {"fireside-folio", "Fireside Folio", "Free public-domain books, comics & magazines", "1.0.0",
@@ -252,6 +291,122 @@ std::string variantToApiMin(JsonVariantConst v) {
     return buf;
   }
   return {};
+}
+
+struct SemverParts {
+  uint32_t major = 0;
+  uint32_t minor = 0;
+  uint32_t patch = 0;
+  std::string_view prerelease;
+  bool valid = false;
+};
+
+bool parseUint32Component(const char*& p, uint32_t& out) {
+  if (!p || !std::isdigit(static_cast<unsigned char>(*p))) return false;
+  uint32_t val = 0;
+  while (std::isdigit(static_cast<unsigned char>(*p))) {
+    const uint32_t digit = static_cast<uint32_t>(*p - '0');
+    if (val <= (UINT32_MAX - digit) / 10u) {
+      val = val * 10u + digit;
+    } else {
+      val = UINT32_MAX;
+    }
+    ++p;
+  }
+  out = val;
+  return true;
+}
+
+SemverParts parseSemver(const char* raw) {
+  SemverParts parts;
+  if (!raw) return parts;
+  const char* p = raw;
+  while (*p && std::isspace(static_cast<unsigned char>(*p))) ++p;
+  if (*p == 'v' || *p == 'V') ++p;
+  if (!parseUint32Component(p, parts.major)) return parts;
+  parts.valid = true;
+  if (*p == '.') {
+    ++p;
+    if (!parseUint32Component(p, parts.minor)) return parts;
+    if (*p == '.') {
+      ++p;
+      if (!parseUint32Component(p, parts.patch)) return parts;
+    }
+  }
+  if (*p == '-') {
+    ++p;
+    const char* preStart = p;
+    while (*p && *p != '+' && !std::isspace(static_cast<unsigned char>(*p))) ++p;
+    parts.prerelease = std::string_view(preStart, static_cast<size_t>(p - preStart));
+  }
+  return parts;
+}
+
+bool isSafeVersionString(const std::string& ver) {
+  if (ver.empty() || ver.size() > MAX_VERSION_LEN) return false;
+  for (const unsigned char ch : ver) {
+    if (!(std::isalnum(ch) || ch == '.' || ch == '-' || ch == '_' || ch == '+')) return false;
+  }
+  return true;
+}
+
+bool endsWithSuffix(const std::string& s, const char* suffix) {
+  const size_t suffixLen = std::strlen(suffix);
+  return s.size() >= suffixLen && s.compare(s.size() - suffixLen, suffixLen, suffix) == 0;
+}
+
+size_t purgeLuacInSingleDir(const std::string& dirPath) {
+  if (dirPath.empty() || !Storage.exists(dirPath.c_str())) return 0;
+  HalFile dir = Storage.open(dirPath.c_str(), O_RDONLY);
+  if (!dir || !dir.isDirectory()) {
+    if (dir) dir.close();
+    return 0;
+  }
+  std::vector<std::string> toRemove;
+  for (int guard = 0; guard < 128; ++guard) {
+    HalFile entry = dir.openNextFile();
+    if (!entry) break;
+    const bool isDir = entry.isDirectory();
+    char nameBuf[96] = {};
+    entry.getName(nameBuf, sizeof(nameBuf));
+    entry.close();
+    if (isDir || nameBuf[0] == '\0') continue;
+    const std::string name(nameBuf);
+    if (endsWithSuffix(name, ".luac")) {
+      toRemove.push_back(dirPath + "/" + name);
+    }
+  }
+  dir.close();
+
+  size_t removed = 0;
+  for (const auto& fullPath : toRemove) {
+    if (Storage.remove(fullPath.c_str())) {
+      ++removed;
+    }
+  }
+  return removed;
+}
+
+bool parseSingleCrossDeckVersionObject(const std::string& objJson, const JsonDocument& versionFilter, std::string& idOut,
+                                       std::string& versionOut) {
+  JsonDocument doc;
+  const auto err =
+      deserializeJson(doc, objJson.c_str(), objJson.size(), DeserializationOption::Filter(versionFilter));
+  if (err != DeserializationError::Ok || !doc.is<JsonObjectConst>()) {
+    return false;
+  }
+  JsonObjectConst item = doc.as<JsonObjectConst>();
+  const char* rawId = item["id"].as<const char*>();
+  const char* rawVer = item["version"].as<const char*>();
+  if (!rawId || !rawId[0] || !rawVer || !rawVer[0]) return false;
+
+  std::string id(rawId);
+  std::string ver = truncateUtf8Safe(rawVer, MAX_VERSION_LEN);
+  if (!isSafeCatalogId(id) || !isSafeVersionString(ver)) return false;
+
+  idOut = std::move(id);
+  versionOut = std::move(ver);
+  return true;
 }
 
 void populateEntryFilter(JsonObject entryFilter) {
@@ -453,8 +608,27 @@ class JsonArrayStreamer {
     }
   }
 
-  // Advances to right after the '[' of either a root array or root object's "plugins"/"items" array.
-  bool seekToPluginsArray(std::string* errOut) {
+  bool readUint64(uint64_t& out) {
+    skipWs();
+    int c = peek();
+    if (c < '0' || c > '9') return false;
+    uint64_t val = 0;
+    while (true) {
+      c = peek();
+      if (c < '0' || c > '9') break;
+      next();
+      const uint64_t digit = static_cast<uint64_t>(c - '0');
+      if (val <= (UINT64_MAX - digit) / 10ULL) {
+        val = val * 10ULL + digit;
+      }
+    }
+    out = val;
+    return true;
+  }
+
+  // Advances to right after the '[' of either a root array or root object's matching key array.
+  // If `updatedAtOut` is provided and an "updated_at" integer field precedes the array, captures it.
+  bool seekToNamedArray(const char* key1, const char* key2, std::string* errOut, uint64_t* updatedAtOut = nullptr) {
     skipWs();
     const int lead = peek();
     if (lead == '[') {
@@ -471,7 +645,7 @@ class JsonArrayStreamer {
       skipWs();
       const int c = peek();
       if (c < 0 || c == '}') {
-        if (errOut) *errOut = "Missing plugins array";
+        if (errOut) *errOut = "Missing catalog array";
         return false;
       }
       if (c == ',') {
@@ -492,9 +666,17 @@ class JsonArrayStreamer {
         return false;
       }
       skipWs();
-      if ((key == "plugins" || key == "items") && peek() == '[') {
+      const bool matchesKey = (key1 && key == key1) || (key2 && key == key2);
+      if (matchesKey && peek() == '[') {
         next();  // consume '['
         return true;
+      }
+      if (updatedAtOut && key == "updated_at") {
+        uint64_t ts = 0;
+        if (readUint64(ts)) {
+          *updatedAtOut = ts;
+          continue;
+        }
       }
       if (!skipValue()) {
         if (errOut) *errOut = "Malformed JSON value";
@@ -581,7 +763,7 @@ template <typename Source, typename OnPackage>
 bool streamPluginHubPackages(Source& src, const size_t maxEntries, const bool summaryOnly, std::string* errOut,
                              OnPackage onPackage) {
   JsonArrayStreamer<Source> streamer(src);
-  if (!streamer.seekToPluginsArray(errOut)) {
+  if (!streamer.seekToNamedArray("plugins", "items", errOut)) {
     return false;
   }
 
@@ -613,7 +795,270 @@ bool streamPluginHubPackages(Source& src, const size_t maxEntries, const bool su
   return true;
 }
 
+template <typename Source>
+bool streamCrossDeckCatalogVersions(Source& src, const size_t maxEntries, CrossDeckCatalogCache& out,
+                                    std::string* errOut) {
+  out.updatedAt = 0;
+  out.entries.clear();
+
+  JsonArrayStreamer<Source> streamer(src);
+  if (!streamer.seekToNamedArray("apps", nullptr, errOut, &out.updatedAt)) {
+    return false;
+  }
+
+  JsonDocument versionFilter;
+  versionFilter["id"] = true;
+  versionFilter["version"] = true;
+
+  std::string objBuf;
+  objBuf.reserve(512);
+  std::string id;
+  std::string ver;
+
+  while (true) {
+    bool isObject = false;
+    bool oversized = false;
+    bool done = false;
+    if (!streamer.readNextElement(objBuf, isObject, oversized, done, errOut)) {
+      out.entries.clear();
+      return false;
+    }
+    if (done) break;
+    if (!isObject || oversized) continue;
+
+    if (!parseSingleCrossDeckVersionObject(objBuf, versionFilter, id, ver)) continue;
+
+    bool updatedExisting = false;
+    for (auto& existing : out.entries) {
+      if (existing.id == id) {
+        existing.version = std::move(ver);
+        updatedExisting = true;
+        break;
+      }
+    }
+    if (!updatedExisting && out.entries.size() < maxEntries) {
+      out.entries.push_back(CrossDeckAppVersion{std::move(id), std::move(ver)});
+    }
+  }
+  return true;
+}
+
 }  // namespace
+
+int compareSemver(const char* a, const char* b) {
+  const SemverParts pa = parseSemver(a);
+  const SemverParts pb = parseSemver(b);
+  if (pa.major != pb.major) return (pa.major < pb.major) ? -1 : 1;
+  if (pa.minor != pb.minor) return (pa.minor < pb.minor) ? -1 : 1;
+  if (pa.patch != pb.patch) return (pa.patch < pb.patch) ? -1 : 1;
+  if (pa.prerelease.empty() && pb.prerelease.empty()) return 0;
+  if (!pa.prerelease.empty() && pb.prerelease.empty()) return -1;
+  if (pa.prerelease.empty() && !pb.prerelease.empty()) return 1;
+  const int cmp = pa.prerelease.compare(pb.prerelease);
+  return (cmp < 0) ? -1 : (cmp > 0 ? 1 : 0);
+}
+
+bool isVersionNewer(const std::string& installedVer, const std::string& remoteVer) {
+  if (remoteVer.empty()) return false;
+  return compareSemver(remoteVer.c_str(), installedVer.c_str()) > 0;
+}
+
+bool parseCrossDeckCatalogVersions(const char* json, const size_t len, CrossDeckCatalogCache& out,
+                                   const size_t maxEntries) {
+  out.updatedAt = 0;
+  out.entries.clear();
+  if (!json || len == 0 || maxEntries == 0) return false;
+  MemByteSource src{json, len, 0};
+  return streamCrossDeckCatalogVersions(src, maxEntries, out, nullptr);
+}
+
+bool parseCrossDeckCatalogVersionsFile(const char* path, CrossDeckCatalogCache& out, std::string* errOut,
+                                       const size_t maxEntries) {
+  out.updatedAt = 0;
+  out.entries.clear();
+  if (!path || !path[0] || maxEntries == 0) {
+    if (errOut) *errOut = "Invalid path";
+    return false;
+  }
+  HalFile file = Storage.open(path, O_RDONLY);
+  if (!file) {
+    if (errOut) *errOut = "Cannot open file";
+    return false;
+  }
+  const size_t fileSize = file.size();
+  if (fileSize == 0 || fileSize > MAX_CROSSDECK_CATALOG_BYTES) {
+    file.close();
+    if (errOut) *errOut = (fileSize == 0) ? "Empty response" : "Catalog too large";
+    return false;
+  }
+
+  HalFileByteSource src{file};
+  const bool ok = streamCrossDeckCatalogVersions(src, maxEntries, out, errOut);
+  file.close();
+  if (!ok) {
+    LOG_ERR("STORE", "CrossDeck catalog version stream parse error: %s", errOut ? errOut->c_str() : "parse failed");
+    out.entries.clear();
+  }
+  return ok;
+}
+
+bool saveCrossDeckCatalogVersions(const CrossDeckCatalogCache& cache, const char* path) {
+  if (!path || !path[0]) return false;
+  const std::string p(path);
+  const size_t slash = p.rfind('/');
+  if (slash != std::string::npos && slash > 0) {
+    const std::string parent = p.substr(0, slash);
+    if (!Storage.exists(parent.c_str()) && !Storage.ensureDirectoryExists(parent.c_str())) {
+      LOG_ERR("STORE", "Unable to create directory for catalog cache: %s", parent.c_str());
+      return false;
+    }
+  }
+
+  std::string json;
+  json.reserve(64 + cache.entries.size() * 48);
+  char head[48];
+  std::snprintf(head, sizeof(head), "{\"updated_at\":%llu,\"apps\":[",
+                static_cast<unsigned long long>(cache.updatedAt));
+  json += head;
+
+  bool first = true;
+  for (const auto& entry : cache.entries) {
+    if (!isSafeCatalogId(entry.id) || !isSafeVersionString(entry.version)) continue;
+    if (!first) json.push_back(',');
+    first = false;
+    json += "{\"id\":\"";
+    json += entry.id;
+    json += "\",\"version\":\"";
+    json += entry.version;
+    json += "\"}";
+  }
+  json += "]}";
+
+  if (!Storage.writeFile(path, String(json.c_str()))) {
+    LOG_ERR("STORE", "Failed writing CrossDeck catalog version cache: %s", path);
+    return false;
+  }
+  return true;
+}
+
+bool loadCrossDeckCatalogVersions(CrossDeckCatalogCache& out, const char* path) {
+  out.updatedAt = 0;
+  out.entries.clear();
+  if (!path || !path[0]) return false;
+  if (Storage.exists(path) && parseCrossDeckCatalogVersionsFile(path, out)) {
+    return true;
+  }
+  const std::string bakPath = std::string(path) + ".bak";
+  if (Storage.exists(bakPath.c_str()) && parseCrossDeckCatalogVersionsFile(bakPath.c_str(), out)) {
+    return true;
+  }
+  return false;
+}
+
+bool fetchCrossDeckCatalogVersions(CrossDeckCatalogCache& out, std::string* errOut) {
+#if defined(ESP_PLATFORM)
+  if (WiFi.status() != WL_CONNECTED || WiFi.localIP() == IPAddress(0, 0, 0, 0)) {
+    if (errOut) *errOut = "Wi-Fi not connected";
+    return false;
+  }
+  if (ESP.getFreeHeap() < HttpDownloader::MIN_TLS_FREE_HEAP ||
+      ESP.getMaxAllocHeap() < HttpDownloader::MIN_TLS_MAX_ALLOC) {
+    if (errOut) *errOut = "Low RAM";
+    LOG_ERR("STORE", "Low heap for CrossDeck catalog fetch (%u free, %u max)", ESP.getFreeHeap(),
+            ESP.getMaxAllocHeap());
+    return false;
+  }
+  if (!Storage.exists("/.crosspoint") && !Storage.ensureDirectoryExists("/.crosspoint")) {
+    if (errOut) *errOut = "SD mkdir failed";
+    return false;
+  }
+
+  const std::string rawTmp = std::string(CROSSDECK_CATALOG_CACHE_FILE) + ".raw";
+  if (Storage.exists(rawTmp.c_str())) Storage.remove(rawTmp.c_str());
+
+  const auto dlErr = HttpDownloader::downloadToFile(CROSSDECK_CATALOG_URL, rawTmp);
+  if (dlErr != HttpDownloader::OK) {
+    if (Storage.exists(rawTmp.c_str())) Storage.remove(rawTmp.c_str());
+    if (errOut) {
+      *errOut = !HttpDownloader::lastErrorDetail().empty() ? HttpDownloader::lastErrorDetail() : "Download failed";
+    }
+    LOG_ERR("STORE", "CrossDeck catalog download failed: %d", static_cast<int>(dlErr));
+    return false;
+  }
+
+  CrossDeckCatalogCache parsed;
+  std::string parseErr;
+  const bool ok = parseCrossDeckCatalogVersionsFile(rawTmp.c_str(), parsed, &parseErr);
+  Storage.remove(rawTmp.c_str());
+  if (!ok || parsed.entries.empty()) {
+    if (errOut) *errOut = !parseErr.empty() ? parseErr : "Empty catalog";
+    LOG_ERR("STORE", "CrossDeck catalog parse failed: %s", parseErr.c_str());
+    return false;
+  }
+
+  const std::time_t now = std::time(nullptr);
+  parsed.updatedAt = (now > 0) ? static_cast<uint64_t>(now) : 0;
+  if (!saveCrossDeckCatalogVersions(parsed)) {
+    if (errOut) *errOut = "SD save failed";
+    return false;
+  }
+
+  out = std::move(parsed);
+  LOG_INF("STORE", "Synced CrossDeck catalog versions (%u apps)", static_cast<unsigned>(out.entries.size()));
+  return true;
+#else
+  (void)out;
+  if (errOut) *errOut = "Unsupported on host";
+  return false;
+#endif
+}
+
+std::string remoteVersionForApp(const CrossDeckCatalogCache& cache, const std::string& id) {
+  if (id.empty()) return {};
+  for (const auto& entry : cache.entries) {
+    if (entry.id == id) return entry.version;
+  }
+  return {};
+}
+
+void applyCrossDeckCatalogVersions(std::vector<StorePackage>& packages, const CrossDeckCatalogCache& cache) {
+  if (cache.entries.empty()) return;
+  for (auto& pkg : packages) {
+    if (pkg.kind != StorePackageKind::CrossDeckXtApp) continue;
+    const std::string ver = remoteVersionForApp(cache, pkg.id);
+    if (!ver.empty()) {
+      pkg.version = ver;
+    }
+  }
+}
+
+size_t invalidateXtAppBytecodeCaches(const std::string& appDir, const std::vector<std::string>& updatedFiles) {
+  if (appDir.empty()) return 0;
+
+  size_t removed = 0;
+  // 1. Delete stale sibling .luac files in app root and lib/ (never touches <appDir>/files/).
+  removed += purgeLuacInSingleDir(appDir);
+  removed += purgeLuacInSingleDir(appDir + "/lib");
+
+  // 2. Delete sibling .luac beside any other updated .lua scripts (guarding against files/).
+  for (const auto& rel : updatedFiles) {
+    if (rel == "files" || rel.rfind("files/", 0) == 0) continue;
+    if (!endsWithSuffix(rel, ".lua")) continue;
+    const std::string siblingLuac = appDir + "/" + rel + "c";
+    if (Storage.exists(siblingLuac.c_str()) && Storage.remove(siblingLuac.c_str())) {
+      ++removed;
+    }
+  }
+
+  // 3. Clear on-device compiled bytecode cache directory (<appDir>/.cache/*.luac).
+  const std::string cacheDir = appDir + "/.cache";
+  if (Storage.exists(cacheDir.c_str())) {
+    removed += purgeLuacInSingleDir(cacheDir);
+    Storage.removeDir(cacheDir.c_str());
+  }
+
+  return removed;
+}
 
 bool isSafeCatalogId(const std::string& id) {
   if (id.empty() || id.size() > 64) return false;

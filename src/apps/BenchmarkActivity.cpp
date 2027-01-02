@@ -1,7 +1,9 @@
 #include "BenchmarkActivity.h"
 
 #include <Arduino.h>
+#include <BatteryMonitor.h>
 #include <BitmapHelpers.h>
+#include <BlePageTurner.h>
 #include <BoardConfig.h>
 #include <GfxRenderer.h>
 #include <HalClock.h>
@@ -12,15 +14,26 @@
 #include <HalPowerManager.h>
 #include <HalStorage.h>
 #include <HalTiltSensor.h>
+#include <Logging.h>
+#ifndef SIMULATOR
+#include <WiFi.h>
+#include <WiFiClient.h>
+#endif
 
 #include <Memory.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <optional>
 
 #include "CrossPointSettings.h"
+#include "WifiCredentialStore.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/HttpDownloader.h"
+#include "util/PowerEstimator.h"
 
 namespace apps {
 namespace {
@@ -28,10 +41,143 @@ namespace {
 constexpr int OUTER_X = 32;
 constexpr unsigned long IMU_POLL_MS = 180;
 constexpr const char* DIAG_SD_TMP_PATH = "/.crossink/_diag_bench.tmp";
+constexpr unsigned long BATT_SAMPLE_MS = 5000;
+constexpr unsigned long BATT_WIFI_CONNECT_TIMEOUT_MS = 8000;
+constexpr unsigned long BATT_WIFI_RETRY_BACKOFF_MS = 15000;
+constexpr unsigned long BATT_WIFI_DL_BURST_MS = 1600;
+constexpr unsigned long BATT_BLE_SERVICE_MS = 250;
+constexpr uint32_t BATT_BLE_SCAN_MS = 10000;
+constexpr uint32_t BATT_CHECKPOINT_SEC = 60;
+constexpr uint32_t BATT_FULL_REFRESH_EVERY = 12;
+constexpr const char* kStudyDlFallbackUrl =
+    "https://raw.githubusercontent.com/gustavochanchien/crossdeck-apps/main/catalog.json";
 constexpr uint32_t DIAG_SD_CHUNK_BYTES = 256;
 constexpr uint32_t DIAG_SD_LARGE_CHUNK_BYTES = 4096;
 constexpr uint32_t DIAG_SD_CHUNKS = 64;  // 256 KB w/ 4 KB heap buf, or 16 KB stack fallback
 constexpr uint8_t kFrontlightSteps[5] = {0, 25, 50, 75, 100};
+
+enum StageRunState : uint8_t {
+  STAGE_WAITING = 0,
+  STAGE_ACTIVE = 1,
+  STAGE_DONE = 2,
+  STAGE_SKIPPED = 3,
+};
+
+// Two realistic book-prose pages in flash so alternating page turns flip real typography pixels.
+constexpr const char* kBookPageA[] = {
+    "Chapter IV — The Harbor Clock",
+    "By the time the morning ferry rounded the breakwater, fog had thinned to a pale ribbon along the stone quay. "
+    "Lanterns along the timber pier still burned amber against the salt mist as fishermen coiled damp hemp lines "
+    "beside crates of silver mackerel.",
+    "Julian adjusted the leather strap of his satchel and checked the pocket chronometer his grandfather had left "
+    "him. Three minutes past six. Inside the customhouse, brass pendulums swung behind frosted glass, keeping "
+    "steadier measure than any tide chart pinned to the wall.",
+    "He opened the narrow notebook to a fresh leaf and copied the barometer reading from the harbor board. Falling "
+    "pressure before noon meant squalls beyond the outer shoal, yet the mail packet rarely waited for fair weather "
+    "once the sacks were sealed with red wax.",
+    "Across the cobbled square, shutters rattled open above the bakery, releasing the warm scent of rye loaves and "
+    "roasted chicory. A gull settled on the iron bollard, eyeing the quay with calm indifference while the bell "
+    "tower struck the quarter hour.",
+};
+
+constexpr const char* kBookPageB[] = {
+    "Chapter V — Letters from the Ridge",
+    "High above the valley floor, the observatory dome caught the last copper glint of sunset while shadows pooled "
+    "deep indigo among the cedar groves. Wind moved steadily through the telegraph wires, humming a low fifth that "
+    "shifted whenever gusts swept over the granite saddle.",
+    "Clara trimmed the brass lamp wick and spread the folded surveyor maps across the oak drafting table. Every "
+    "contour line had been inked by hand during the previous autumn, marking dry creek beds, timber bridges, and "
+    "stone cairns built by shepherds a century earlier.",
+    "Near the eastern margin, a faint pencil annotation noted an unmarked spring half a mile below the fire tower. "
+    "If the cistern at the relay station ran low before October rains arrived, that narrow seam in the basalt cliff "
+    "would be worth more than any supply wagon climbing the switchbacks.",
+    "She weighed the corners of the parchment with smooth river pebbles, poured a cup of dark tea from the tin "
+    "kettle, and listened to the distant click of the anemometer counting each gust into the quiet mountain night.",
+};
+
+void formatElapsedHms(const uint32_t totalSec, char* out, const size_t cap) {
+  const uint32_t h = totalSec / 3600u;
+  const uint32_t m = (totalSec % 3600u) / 60u;
+  const uint32_t s = totalSec % 60u;
+  std::snprintf(out, cap, "%02u:%02u:%02u", static_cast<unsigned>(h), static_cast<unsigned>(m),
+                static_cast<unsigned>(s));
+}
+
+const char* batteryProfileDesc(const bench::BatteryProfile p, const bool bleSupported, const bool hasFrontlight) {
+  switch (p) {
+    case bench::BatteryProfile::FullPowerStudy:
+      return "Auto 5-stage study: Idle, Turns, BLE, Wi-Fi Idle & DL";
+    case bench::BatteryProfile::PageTurnsRead:
+      return "Alternating book pages every 15s (reading cadence)";
+    case bench::BatteryProfile::WifiDownload:
+      return "Sustained Wi-Fi HTTP download (measures %/hr & %/10MB)";
+    case bench::BatteryProfile::BleDrain:
+      return bleSupported ? "Keep BLE radio active + scan cycle every 15s" : "BLE radio not compiled in on this build";
+    case bench::BatteryProfile::IdleFrontlight:
+    default:
+      return hasFrontlight ? "Static screen baseline with frontlight held ON"
+                           : "Static screen baseline (no frontlight on board)";
+  }
+}
+
+void drawWrappedProse(const GfxRenderer& renderer, const int fontId, const int x, const int startY, const int maxW,
+                      const int maxY, const char* const* paras, const size_t paraCount) {
+  const int lineH = renderer.getLineHeight(fontId) + 3;
+  int y = startY;
+  char lineBuf[96];
+
+  for (size_t pi = 0; pi < paraCount && y + lineH <= maxY; ++pi) {
+    const char* p = paras[pi];
+    const bool isHeading = (pi == 0);
+    const auto style = isHeading ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
+    size_t lineLen = 0;
+    lineBuf[0] = '\0';
+
+    while (*p != '\0' && y + lineH <= maxY) {
+      while (*p == ' ') ++p;
+      if (*p == '\0') break;
+      const char* wStart = p;
+      while (*p != '\0' && *p != ' ') ++p;
+      const size_t wLen = static_cast<size_t>(p - wStart);
+
+      char candidate[96];
+      size_t candLen = 0;
+      if (lineLen > 0) {
+        if (lineLen + 1 + wLen < sizeof(candidate)) {
+          std::memcpy(candidate, lineBuf, lineLen);
+          candidate[lineLen] = ' ';
+          std::memcpy(candidate + lineLen + 1, wStart, wLen);
+          candLen = lineLen + 1 + wLen;
+          candidate[candLen] = '\0';
+        } else {
+          candLen = sizeof(candidate);  // force flush
+        }
+      } else {
+        const size_t copyLen = std::min(wLen, sizeof(candidate) - 1);
+        std::memcpy(candidate, wStart, copyLen);
+        candLen = copyLen;
+        candidate[candLen] = '\0';
+      }
+
+      if (lineLen > 0 && (candLen >= sizeof(candidate) || renderer.getTextWidth(fontId, candidate, style) > maxW)) {
+        renderer.drawText(fontId, x, y, lineBuf, true, style);
+        y += lineH;
+        const size_t copyLen = std::min(wLen, sizeof(lineBuf) - 1);
+        std::memcpy(lineBuf, wStart, copyLen);
+        lineLen = copyLen;
+        lineBuf[lineLen] = '\0';
+      } else {
+        std::memcpy(lineBuf, candidate, candLen + 1);
+        lineLen = candLen;
+      }
+    }
+    if (lineLen > 0 && y + lineH <= maxY) {
+      renderer.drawText(fontId, x, y, lineBuf, true, style);
+      y += lineH;
+    }
+    y += isHeading ? 8 : 10;
+  }
+}
 
 const char* controllerFallbackName(const BoardConfig::DisplayController c) {
   switch (c) {
@@ -129,8 +275,10 @@ const char* BenchmarkActivity::tabTitle(const int tab) {
     case 3:
       return "Pixels";
     case 4:
-    default:
       return "Inputs";
+    case 5:
+    default:
+      return "Battery";
   }
 }
 
@@ -170,6 +318,1231 @@ void BenchmarkActivity::ensureImuForInputsTab(const bool wantActive) {
 #endif
 }
 
+void BenchmarkActivity::sampleBatteryLive(uint16_t& outPct, uint16_t& outMv) const {
+  outPct = powerManager.getBatteryPercentage();
+#ifndef SIMULATOR
+  static const BatteryMonitor battery;
+  outMv = battery.readMillivolts();
+#else
+  outMv = 3950u;
+#endif
+}
+
+void BenchmarkActivity::loadLastBatteryResult() {
+  std::string raw;
+  bench::BatteryBenchResult parsed{};
+  if (Storage.readFileToString("BENCH", bench::kBatteryBenchPath, 512, raw) && !raw.empty()) {
+    bench::parseBatteryResultJson(raw.c_str(), parsed);
+  }
+  {
+    RenderLock lock(*this);
+    battLastSaved = parsed;
+  }
+}
+
+void BenchmarkActivity::saveBatteryCheckpoint(const bench::BatteryBenchResult& res) {
+  if (!Storage.ensureDirectoryExists("/.crossink")) {
+    LOG_ERR("BENCH", "Failed to ensure /.crossink for battery checkpoint");
+    return;
+  }
+  char jsonBuf[352];
+  const size_t n = bench::formatBatteryResultJson(res, jsonBuf, sizeof(jsonBuf));
+  if (n == 0) {
+    LOG_ERR("BENCH", "Failed to format battery checkpoint JSON");
+    return;
+  }
+  if (!Storage.writeFile(bench::kBatteryBenchPath, String(jsonBuf))) {
+    LOG_ERR("BENCH", "Failed to write %s", bench::kBatteryBenchPath);
+  }
+}
+
+void BenchmarkActivity::loadLastPowerProfile() {
+  std::string raw;
+  bench::DevicePowerProfile parsed{};
+  if (Storage.readFileToString("BENCH", bench::kPowerProfilePath, 640, raw) && !raw.empty()) {
+    bench::parsePowerProfileJson(raw.c_str(), parsed);
+  }
+  {
+    RenderLock lock(*this);
+    lastPowerProfile = parsed;
+  }
+}
+
+void BenchmarkActivity::savePowerProfileCheckpoint(const bench::DevicePowerProfile& prof) {
+  if (!Storage.ensureDirectoryExists("/.crossink")) {
+    LOG_ERR("BENCH", "Failed to ensure /.crossink for power profile");
+    return;
+  }
+  char jsonBuf[512];
+  const size_t n = bench::formatPowerProfileJson(prof, jsonBuf, sizeof(jsonBuf));
+  if (n == 0) {
+    LOG_ERR("BENCH", "Failed to format power profile JSON");
+    return;
+  }
+  if (!Storage.writeFile(bench::kPowerProfilePath, String(jsonBuf))) {
+    LOG_ERR("BENCH", "Failed to write %s", bench::kPowerProfilePath);
+    return;
+  }
+  PowerEstimator::invalidateDeviceProfile();
+  if (prof.valid && prof.wifiDlPctPerHrTenths > 0u) {
+    PowerEstimator::setDeviceProfileRate(static_cast<float>(prof.wifiDlPctPerHrTenths) * 0.1f,
+                                         static_cast<float>(prof.wifiDlMvPerHr) / 60.0f);
+  }
+}
+
+void BenchmarkActivity::releaseBatterySubsystems() {
+#ifndef SIMULATOR
+  if (battWifiActivated) {
+    WiFi.disconnect(true);
+    WiFi.mode(WIFI_OFF);
+    battWifiActivated = false;
+  }
+  battWifiConnecting = false;
+#endif
+  if (battBleActivated) {
+    bleturner::scan(0);
+    bleturner::switchOff();
+    SETTINGS.ble.enabled = battSavedBleEnabled;
+    battBleActivated = false;
+  }
+  if (battFrontlightOverridden && savedFrontlightPresent) {
+    Frontlight.setBrightness(savedFrontlightLevel);
+    Frontlight.setOn(savedFrontlightOn);
+    battFrontlightOverridden = false;
+  }
+}
+
+bool BenchmarkActivity::beginWifiAttempt(const size_t credIndex) {
+#ifndef SIMULATOR
+  const size_t total = WIFI_STORE.getCredentialCount();
+  if (total == 0 || credIndex >= total) return false;
+
+  std::optional<WifiCredential> picked;
+  const std::string lastSsid = WIFI_STORE.getLastConnectedSsid();
+  const auto lastCred = !lastSsid.empty() ? WIFI_STORE.findCredential(lastSsid) : std::nullopt;
+  if (lastCred.has_value()) {
+    if (credIndex == 0) {
+      picked = lastCred;
+    } else {
+      size_t seen = 1;
+      for (size_t i = 0; i < total; ++i) {
+        auto c = WIFI_STORE.getCredentialAt(i);
+        if (!c || c->ssid == lastCred->ssid) continue;
+        if (seen == credIndex) {
+          picked = std::move(c);
+          break;
+        }
+        ++seen;
+      }
+    }
+  } else {
+    picked = WIFI_STORE.getCredentialAt(credIndex);
+  }
+
+  if (!picked || picked->ssid.empty()) return false;
+
+  WiFi.persistent(false);
+  WiFi.mode(WIFI_STA);
+  WiFi.setScanMethod(WIFI_FAST_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SECURITY);
+  // Use modem sleep during Wi-Fi Idle to reflect realistic power-managed idle;
+  // full active RX (setSleep(false)) is enabled when Wi-Fi Download starts.
+  const auto activeProfile = static_cast<bench::BatteryProfile>(battProfileIdx.load(std::memory_order_relaxed));
+  WiFi.setSleep(activeProfile == bench::BatteryProfile::FullPowerStudy && studyStage == bench::StudyStage::WifiIdle);
+  battWifiActivated = true;
+  battWifiConnecting = true;
+  battWifiAttemptMs = millis();
+  if (picked->password.empty()) {
+    WiFi.begin(picked->ssid.c_str());
+  } else {
+    WiFi.begin(picked->ssid.c_str(), picked->password.c_str());
+  }
+  {
+    RenderLock lock(*this);
+    std::snprintf(battRadioNote, sizeof(battRadioNote), "Connecting: %s", picked->ssid.c_str());
+  }
+  return true;
+#else
+  (void)credIndex;
+  return false;
+#endif
+}
+
+bool BenchmarkActivity::runWifiKeepaliveProbe() {
+#ifndef SIMULATOR
+  if (WiFi.status() != WL_CONNECTED) return false;
+  WiFiClient client;
+  client.setTimeout(2000);
+  client.setConnectionTimeout(2000);
+
+  bool ok = false;
+  if (client.connect("connectivitycheck.gstatic.com", 80)) {
+    static constexpr const char kReq[] =
+        "HEAD /generate_204 HTTP/1.1\r\nHost: connectivitycheck.gstatic.com\r\nConnection: close\r\n\r\n";
+    client.write(reinterpret_cast<const uint8_t*>(kReq), sizeof(kReq) - 1);
+    const unsigned long deadline = millis() + 1200ul;
+    while (client.connected() && client.available() == 0 && static_cast<long>(deadline - millis()) > 0) {
+      delay(20);
+      yield();
+    }
+    if (client.available() > 0) {
+      char resp[64];
+      const int n = client.read(reinterpret_cast<uint8_t*>(resp), sizeof(resp) - 1);
+      if (n > 0) {
+        resp[n] = '\0';
+        ok = (std::strncmp(resp, "HTTP/", 5) == 0);
+      }
+    }
+    client.stop();
+  }
+
+  if (!ok) {
+    const IPAddress gw = WiFi.gatewayIP();
+    if (gw != IPAddress(0, 0, 0, 0) && client.connect(gw, 80)) {
+      ok = true;
+      client.stop();
+    }
+  }
+  return ok;
+#else
+  return true;
+#endif
+}
+
+bool BenchmarkActivity::runWifiDownloadBurst(const uint32_t maxDurationMs, uint32_t& outBytes, uint32_t& outElapsedMs) {
+  outBytes = 0;
+  outElapsedMs = 0;
+#ifndef SIMULATOR
+  if (WiFi.status() != WL_CONNECTED) return false;
+
+  const unsigned long t0 = millis();
+  const unsigned long deadline = t0 + maxDurationMs;
+
+  // Primary: plain HTTP 256 KB stream into a small stack discard buffer (zero TLS heap overhead).
+  {
+    WiFiClient client;
+    client.setTimeout(2000);
+    client.setConnectionTimeout(2000);
+    if (client.connect("speed.cloudflare.com", 80)) {
+      static constexpr const char kReq[] =
+          "GET /__down?bytes=262144 HTTP/1.1\r\n"
+          "Host: speed.cloudflare.com\r\n"
+          "Connection: close\r\n\r\n";
+      client.write(reinterpret_cast<const uint8_t*>(kReq), sizeof(kReq) - 1);
+
+      uint8_t discardBuf[512];
+      bool headersDone = false;
+      bool statusOk = false;
+      uint8_t crlfState = 0;
+      char statusLine[16];
+      size_t statusLen = 0;
+      uint32_t bodyBytes = 0;
+
+      while (static_cast<long>(deadline - millis()) > 0 && (client.connected() || client.available() > 0)) {
+        const int avail = client.available();
+        if (avail <= 0) {
+          delay(10);
+          yield();
+          continue;
+        }
+        const size_t toRead = std::min<size_t>(static_cast<size_t>(avail), sizeof(discardBuf));
+        const int n = client.read(discardBuf, toRead);
+        if (n <= 0) break;
+        if (headersDone) {
+          bodyBytes += static_cast<uint32_t>(n);
+        } else {
+          for (int i = 0; i < n; ++i) {
+            const uint8_t b = discardBuf[i];
+            if (statusLen < sizeof(statusLine) - 1 && b != '\r' && b != '\n') {
+              statusLine[statusLen++] = static_cast<char>(b);
+            }
+            if ((crlfState == 0 && b == '\r') || (crlfState == 1 && b == '\n') || (crlfState == 2 && b == '\r') ||
+                (crlfState == 3 && b == '\n')) {
+              crlfState++;
+              if (crlfState == 4) {
+                headersDone = true;
+                statusLine[statusLen] = '\0';
+                statusOk = (std::strstr(statusLine, " 200") != nullptr);
+                if (!statusOk) break;
+                bodyBytes += static_cast<uint32_t>(n - i - 1);
+                break;
+              }
+            } else {
+              crlfState = (b == '\r') ? 1 : 0;
+            }
+          }
+          if (headersDone && !statusOk) break;
+        }
+        yield();
+      }
+      client.stop();
+      if (statusOk && bodyBytes > 0u) {
+        outBytes = bodyBytes;
+        outElapsedMs = std::max<uint32_t>(1u, static_cast<uint32_t>(millis() - t0));
+        return true;
+      }
+    }
+  }
+
+  // Fallback: HTTPS raw catalog stream (guarded by wolfSSL heap headroom floor).
+  if (ESP.getFreeHeap() >= HttpDownloader::MIN_TLS_FREE_HEAP &&
+      ESP.getMaxAllocHeap() >= HttpDownloader::MIN_TLS_MAX_ALLOC && static_cast<long>(deadline - millis()) > 300) {
+    const unsigned long tTls = millis();
+    uint32_t tlsBytes = 0;
+    const bool ok = HttpDownloader::fetchUrl(kStudyDlFallbackUrl, [&](const uint8_t*, const size_t len) -> bool {
+      tlsBytes += static_cast<uint32_t>(len);
+      return static_cast<long>(deadline - millis()) > 0;
+    });
+    if (ok && tlsBytes > 0u) {
+      outBytes = tlsBytes;
+      outElapsedMs = std::max<uint32_t>(1u, static_cast<uint32_t>(millis() - tTls));
+      return true;
+    }
+  }
+  return false;
+#else
+  (void)maxDurationMs;
+  outBytes = 262144u;
+  outElapsedMs = 1000u;
+  return true;
+#endif
+}
+
+void BenchmarkActivity::enterStudyStage(const bench::StudyStage stage) {
+  const unsigned long now = millis();
+  studyStage = stage;
+  studyStageStartMs = now;
+  studyStageBaseMs = 0;
+  studyStageSettled = false;
+  studyStageBaseTurns = 0;
+  studyStageBaseDlBytes = 0;
+  studyStageBaseDlMs = 0;
+  battLastActionMs = now;
+
+  const int sIdx = static_cast<int>(stage);
+  {
+    RenderLock lock(*this);
+    studyStageStates[sIdx] = STAGE_ACTIVE;
+    studyStageElapsedSec = 0;
+    studyStageInSettle = true;
+    battRadioNote[0] = '\0';
+  }
+
+  if (stage == bench::StudyStage::Idle) {
+    releaseBatterySubsystems();
+    if (savedFrontlightPresent) {
+      Frontlight.setOn(false);
+      battFrontlightOverridden = true;
+    }
+    {
+      RenderLock lock(*this);
+      std::snprintf(battRadioNote, sizeof(battRadioNote), "Radios off · 10s settle");
+    }
+  } else if (stage == bench::StudyStage::Ble) {
+    if (!bleturner::status().compiledIn) {
+      {
+        RenderLock lock(*this);
+        studyStageStates[sIdx] = STAGE_SKIPPED;
+        std::snprintf(studyStageSummary[sIdx], sizeof(studyStageSummary[sIdx]), "Skipped (No BLE)");
+      }
+      enterStudyStage(bench::StudyStage::PageTurns);
+      return;
+    }
+    battSavedBleEnabled = SETTINGS.ble.enabled;
+    SETTINGS.ble.enabled = 1;
+    battBleActivated = true;
+    battLastBleServiceMs = now;
+    const bool started = bleturner::switchOn();
+    if (started) {
+      bleturner::scan(BATT_BLE_SCAN_MS);
+    }
+    {
+      RenderLock lock(*this);
+      std::snprintf(battRadioNote, sizeof(battRadioNote),
+                    started ? "BLE active scanning · 10s settle" : "BLE start pending...");
+    }
+  } else if (stage == bench::StudyStage::PageTurns) {
+    if (battBleActivated) {
+      bleturner::scan(0);
+      bleturner::switchOff();
+      SETTINGS.ble.enabled = battSavedBleEnabled;
+      battBleActivated = false;
+    }
+    {
+      RenderLock lock(*this);
+      battLive.turns = 0;
+      battPendingFullRefresh = true;
+      std::snprintf(battRadioNote, sizeof(battRadioNote), "Alternating book pages every 2s");
+    }
+  } else if (stage == bench::StudyStage::WifiIdle) {
+    // Tear down BLE cleanly before measuring pre-Wi-Fi resting voltage!
+    if (battBleActivated) {
+      bleturner::scan(0);
+      bleturner::switchOff();
+      SETTINGS.ble.enabled = battSavedBleEnabled;
+      battBleActivated = false;
+    }
+    uint16_t restPct = 0;
+    uint16_t restMv = 0;
+    sampleBatteryLive(restPct, restMv);
+    studyPreWifiRestingMv = restMv;
+    studyWifiSagMeasured = false;
+    studyWifiConnectedMs = 0;
+    studyWifiAvailable = false;
+
+#ifndef SIMULATOR
+    if (WiFi.status() == WL_CONNECTED) {
+      studyWifiConnectedMs = now;
+      studyWifiAvailable = true;
+      battWifiConnecting = false;
+      RenderLock lock(*this);
+      std::snprintf(battRadioNote, sizeof(battRadioNote), "Wi-Fi: %s (%ddBm)", WiFi.SSID().c_str(), WiFi.RSSI());
+    } else {
+      WIFI_STORE.loadFromFile();
+      if (WIFI_STORE.getCredentialCount() == 0) {
+        {
+          RenderLock lock(*this);
+          studyStageStates[static_cast<int>(bench::StudyStage::WifiIdle)] = STAGE_SKIPPED;
+          studyStageStates[static_cast<int>(bench::StudyStage::WifiDownload)] = STAGE_SKIPPED;
+          std::snprintf(studyStageSummary[static_cast<int>(bench::StudyStage::WifiIdle)], sizeof(studyStageSummary[0]),
+                        "Skipped (No Wi-Fi)");
+          std::snprintf(studyStageSummary[static_cast<int>(bench::StudyStage::WifiDownload)],
+                        sizeof(studyStageSummary[0]), "Skipped (No Wi-Fi)");
+        }
+        // Finalize study right away without Wi-Fi stages.
+        bench::DevicePowerProfile finalProf{};
+        {
+          RenderLock lock(*this);
+          studyLiveProfile.endPct = restPct;
+          studyLiveProfile.endMv = restMv;
+          bench::mergePowerProfileBaseline(studyLiveProfile, lastPowerProfile, true);
+          lastPowerProfile = studyLiveProfile;
+          finalProf = studyLiveProfile;
+        }
+        savePowerProfileCheckpoint(finalProf);
+        stopBatteryTest("Study Complete");
+        return;
+      }
+      battWifiCredIdx = 0;
+      battWifiRetryAfterMs = 0;
+      beginWifiAttempt(0);
+    }
+#else
+    studyWifiConnectedMs = now;
+    studyWifiAvailable = true;
+#endif
+  } else if (stage == bench::StudyStage::WifiDownload) {
+    battDlBytes = 0;
+    battDlActiveMs = 0;
+    battLastActionMs = 0;
+#ifndef SIMULATOR
+    if (WiFi.status() == WL_CONNECTED) {
+      WiFi.setSleep(false);
+    }
+    if (!studyWifiAvailable && WiFi.status() != WL_CONNECTED) {
+      {
+        RenderLock lock(*this);
+        studyStageStates[sIdx] = STAGE_SKIPPED;
+        std::snprintf(studyStageSummary[sIdx], sizeof(studyStageSummary[sIdx]), "Skipped (No Wi-Fi)");
+      }
+      bench::DevicePowerProfile finalProf{};
+      uint16_t pct = 0, mv = 0;
+      sampleBatteryLive(pct, mv);
+      {
+        RenderLock lock(*this);
+        studyLiveProfile.endPct = pct;
+        studyLiveProfile.endMv = mv;
+        bench::mergePowerProfileBaseline(studyLiveProfile, lastPowerProfile, true);
+        lastPowerProfile = studyLiveProfile;
+        finalProf = studyLiveProfile;
+      }
+      savePowerProfileCheckpoint(finalProf);
+      stopBatteryTest("Study Complete");
+      return;
+    }
+#endif
+    {
+      RenderLock lock(*this);
+      std::snprintf(battRadioNote, sizeof(battRadioNote), "Streaming HTTP payload · 10s settle");
+    }
+  }
+  userDirty.store(true, std::memory_order_release);
+}
+
+void BenchmarkActivity::finishCurrentStudyStage(const bool aborted) {
+  const unsigned long now = millis();
+  uint16_t curPct = 0;
+  uint16_t curMv = 0;
+  sampleBatteryLive(curPct, curMv);
+
+  const uint16_t basePct = studyStageSettled ? studyStageBasePct : studyLiveProfile.startPct;
+  const uint16_t baseMv = studyStageSettled ? studyStageBaseMv : studyLiveProfile.startMv;
+  const uint32_t settledSec = studyStageSettled ? static_cast<uint32_t>((now - studyStageBaseMs) / 1000ul)
+                                                : static_cast<uint32_t>((now - studyStageStartMs) / 1000ul);
+
+  const uint32_t mvHr = (settledSec >= 10u) ? bench::batteryDrainMvPerHr(baseMv, curMv, settledSec) : 0u;
+  const uint32_t pctHrT =
+      (settledSec >= 10u) ? bench::batteryStagePctPerHrTenths(basePct, curPct, baseMv, curMv, settledSec) : 0u;
+
+  const int sIdx = static_cast<int>(studyStage);
+  bench::DevicePowerProfile snap{};
+  {
+    RenderLock lock(*this);
+    studyLiveProfile.valid = true;
+    studyLiveProfile.endPct = curPct;
+    studyLiveProfile.endMv = curMv;
+    if (!aborted) {
+      studyStageStates[sIdx] = STAGE_DONE;
+    }
+
+    switch (studyStage) {
+      case bench::StudyStage::Idle:
+        studyLiveProfile.idleMvPerHr = mvHr;
+        studyLiveProfile.idlePctPerHrTenths = pctHrT;
+        std::snprintf(studyStageSummary[sIdx], sizeof(studyStageSummary[sIdx]), "%u.%u%%/h · %umV/h",
+                      static_cast<unsigned>(pctHrT / 10u), static_cast<unsigned>(pctHrT % 10u),
+                      static_cast<unsigned>(mvHr));
+        break;
+      case bench::StudyStage::PageTurns: {
+        const uint32_t settledTurns =
+            (battLive.turns > studyStageBaseTurns) ? (battLive.turns - studyStageBaseTurns) : battLive.turns;
+        const uint32_t tPctT =
+            bench::batteryStageTurnsPerPctTenths(settledTurns, basePct, curPct, baseMv, curMv, settledSec);
+        studyLiveProfile.pageTurnMvPerHr = mvHr;
+        studyLiveProfile.pageTurnPctPerHrTenths = pctHrT;
+        studyLiveProfile.pageTurnsPerPctTenths = tPctT;
+        std::snprintf(studyStageSummary[sIdx], sizeof(studyStageSummary[sIdx]), "%u.%u t/1%% · %u.%u%%/h",
+                      static_cast<unsigned>(tPctT / 10u), static_cast<unsigned>(tPctT % 10u),
+                      static_cast<unsigned>(pctHrT / 10u), static_cast<unsigned>(pctHrT % 10u));
+        break;
+      }
+      case bench::StudyStage::Ble:
+        studyLiveProfile.bleMvPerHr = mvHr;
+        studyLiveProfile.blePctPerHrTenths = pctHrT;
+        std::snprintf(studyStageSummary[sIdx], sizeof(studyStageSummary[sIdx]), "%u.%u%%/h · %umV/h",
+                      static_cast<unsigned>(pctHrT / 10u), static_cast<unsigned>(pctHrT % 10u),
+                      static_cast<unsigned>(mvHr));
+        break;
+      case bench::StudyStage::WifiIdle:
+        studyLiveProfile.wifiIdleMvPerHr = mvHr;
+        studyLiveProfile.wifiIdlePctPerHrTenths = pctHrT;
+        std::snprintf(studyStageSummary[sIdx], sizeof(studyStageSummary[sIdx]), "%u.%u%%/h · Sag %umV",
+                      static_cast<unsigned>(pctHrT / 10u), static_cast<unsigned>(pctHrT % 10u),
+                      static_cast<unsigned>(studyLiveProfile.wifiSagMv));
+        break;
+      case bench::StudyStage::WifiDownload: {
+        const uint64_t bytes =
+            (battDlBytes > studyStageBaseDlBytes) ? (battDlBytes - studyStageBaseDlBytes) : battDlBytes;
+        const uint32_t actMs =
+            (battDlActiveMs > studyStageBaseDlMs) ? (battDlActiveMs - studyStageBaseDlMs) : battDlActiveMs;
+        const uint32_t kbps =
+            (actMs > 0u) ? static_cast<uint32_t>((bytes * 1000ull) / (1024ull * static_cast<uint64_t>(actMs))) : 0u;
+        studyLiveProfile.wifiDlMvPerHr = mvHr;
+        studyLiveProfile.wifiDlPctPerHrTenths = pctHrT;
+        studyLiveProfile.wifiDlAvgKbps = kbps;
+        std::snprintf(studyStageSummary[sIdx], sizeof(studyStageSummary[sIdx]), "%u.%u%%/h · %uKB/s",
+                      static_cast<unsigned>(pctHrT / 10u), static_cast<unsigned>(pctHrT % 10u),
+                      static_cast<unsigned>(kbps));
+        break;
+      }
+    }
+
+    const bool completedAll = (!aborted && studyStage == bench::StudyStage::WifiDownload);
+    bench::mergePowerProfileBaseline(studyLiveProfile, lastPowerProfile, completedAll);
+    if (completedAll || !lastPowerProfile.valid) {
+      lastPowerProfile = studyLiveProfile;
+    }
+    snap = studyLiveProfile;
+  }
+
+  savePowerProfileCheckpoint(snap);
+}
+
+void BenchmarkActivity::tickPowerStudy() {
+  const unsigned long now = millis();
+  const uint32_t totalElapsedSec = static_cast<uint32_t>((now - battStartMs) / 1000ul);
+  const uint32_t stageElapsedMs = static_cast<uint32_t>(now - studyStageStartMs);
+  const uint32_t stageElapsedSec = stageElapsedMs / 1000ul;
+
+  // Periodic battery sampling + safety floor & USB plug-in guard (every 5s)
+  if (now - battLastSampleMs >= BATT_SAMPLE_MS) {
+    battLastSampleMs = now;
+    uint16_t pct = 0;
+    uint16_t mv = 0;
+    sampleBatteryLive(pct, mv);
+    const bool usb = gpio.isUsbConnected();
+
+    {
+      RenderLock lock(*this);
+      battLive.endPct = pct;
+      battLive.endMv = mv;
+      battLive.elapsedSec = totalElapsedSec;
+      studyLiveProfile.endPct = pct;
+      studyLiveProfile.endMv = mv;
+      studyStageElapsedSec = stageElapsedSec;
+    }
+
+    const char* stopReason = nullptr;
+    if (bench::batteryShouldStop(bench::BatteryStopTarget::Floor20, studyLiveProfile.startPct, pct, totalElapsedSec,
+                                 usb, &stopReason)) {
+      finishCurrentStudyStage(true);
+      stopBatteryTest(stopReason);
+      return;
+    }
+  }
+
+  // Stage-specific radio/workload driver
+  if (studyStage == bench::StudyStage::PageTurns) {
+    if (!studyStageSettled && stageElapsedMs >= bench::kStudySettleMs) {
+      uint16_t pct = 0, mv = 0;
+      sampleBatteryLive(pct, mv);
+      studyStageBasePct = pct;
+      studyStageBaseMv = mv;
+      studyStageBaseMs = now;
+      studyStageBaseTurns = battLive.turns;
+      studyStageSettled = true;
+      RenderLock lock(*this);
+      studyStageInSettle = false;
+    }
+    if (!frameInFlight.load(std::memory_order_acquire) && (now - battLastActionMs) >= 2000ul) {
+      battLastActionMs = now;
+      {
+        RenderLock lock(*this);
+        battLive.turns++;
+        battLive.elapsedSec = totalElapsedSec;
+        studyStageElapsedSec = stageElapsedSec;
+        battPendingFullRefresh = (battLive.turns % BATT_FULL_REFRESH_EVERY) == 0u;
+      }
+      userDirty.store(true, std::memory_order_release);
+    }
+  } else if (studyStage == bench::StudyStage::Ble) {
+    if (!studyStageSettled && stageElapsedMs >= bench::kStudySettleMs) {
+      uint16_t pct = 0, mv = 0;
+      sampleBatteryLive(pct, mv);
+      studyStageBasePct = pct;
+      studyStageBaseMv = mv;
+      studyStageBaseMs = now;
+      studyStageSettled = true;
+      RenderLock lock(*this);
+      studyStageInSettle = false;
+      userDirty.store(true, std::memory_order_release);
+    }
+    if (now - battLastBleServiceMs >= BATT_BLE_SERVICE_MS) {
+      battLastBleServiceMs = now;
+      bleturner::service();
+    }
+    if ((now - battLastActionMs) >= 15000ul) {
+      battLastActionMs = now;
+      auto st = bleturner::status();
+      if (!st.running && !st.starting && !st.stopping) {
+        bleturner::switchOn();
+        st = bleturner::status();
+      }
+      if (st.running && !st.scanning && !st.connected) {
+        bleturner::scan(BATT_BLE_SCAN_MS);
+        st = bleturner::status();
+      }
+      {
+        RenderLock lock(*this);
+        studyStageElapsedSec = stageElapsedSec;
+        std::snprintf(battRadioNote, sizeof(battRadioNote),
+                      st.running ? "BLE: %s (%u found)" : "BLE: Radio paused/low heap",
+                      st.scanning ? "Scanning" : "Active", static_cast<unsigned>(bleturner::foundCount()));
+      }
+      userDirty.store(true, std::memory_order_release);
+    }
+  } else if (studyStage == bench::StudyStage::WifiIdle) {
+#ifndef SIMULATOR
+    if (battWifiConnecting) {
+      if (WiFi.status() == WL_CONNECTED) {
+        battWifiConnecting = false;
+        studyWifiConnectedMs = now;
+        studyWifiAvailable = true;
+        {
+          RenderLock lock(*this);
+          studyStageElapsedSec = stageElapsedSec;
+          std::snprintf(battRadioNote, sizeof(battRadioNote), "Wi-Fi: %s (%ddBm) · measuring sag", WiFi.SSID().c_str(),
+                        WiFi.RSSI());
+        }
+        userDirty.store(true, std::memory_order_release);
+      } else if (now - battWifiAttemptMs >= BATT_WIFI_CONNECT_TIMEOUT_MS) {
+        WiFi.disconnect(false);
+        battWifiCredIdx++;
+        if (battWifiCredIdx < WIFI_STORE.getCredentialCount()) {
+          beginWifiAttempt(battWifiCredIdx);
+        } else {
+          // Could not connect to any saved AP: skip Wi-Fi stages cleanly so study finishes.
+          battWifiConnecting = false;
+          {
+            RenderLock lock(*this);
+            studyStageStates[static_cast<int>(bench::StudyStage::WifiIdle)] = STAGE_SKIPPED;
+            studyStageStates[static_cast<int>(bench::StudyStage::WifiDownload)] = STAGE_SKIPPED;
+            std::snprintf(studyStageSummary[static_cast<int>(bench::StudyStage::WifiIdle)],
+                          sizeof(studyStageSummary[0]), "Skipped (AP Unreach)");
+            std::snprintf(studyStageSummary[static_cast<int>(bench::StudyStage::WifiDownload)],
+                          sizeof(studyStageSummary[0]), "Skipped (AP Unreach)");
+            bench::mergePowerProfileBaseline(studyLiveProfile, lastPowerProfile, true);
+            lastPowerProfile = studyLiveProfile;
+          }
+          savePowerProfileCheckpoint(studyLiveProfile);
+          stopBatteryTest("Study Complete");
+          return;
+        }
+      }
+    } else if (WiFi.status() == WL_CONNECTED) {
+      if (studyWifiConnectedMs == 0) studyWifiConnectedMs = now;
+      studyWifiAvailable = true;
+      // Measure immediate Wi-Fi TX internal-resistance voltage sag ~3s after connection.
+      if (!studyWifiSagMeasured && (now - studyWifiConnectedMs) >= bench::kStudyWifiSagDelayMs) {
+        uint16_t pct = 0, loadedMv = 0;
+        sampleBatteryLive(pct, loadedMv);
+        const uint16_t sagMv = bench::batteryDropMv(studyPreWifiRestingMv, loadedMv);
+        studyWifiSagMeasured = true;
+        {
+          RenderLock lock(*this);
+          studyLiveProfile.wifiSagMv = sagMv;
+          studyStageElapsedSec = stageElapsedSec;
+          std::snprintf(battRadioNote, sizeof(battRadioNote), "Wi-Fi %ddBm · Sag %u mV", WiFi.RSSI(),
+                        static_cast<unsigned>(sagMv));
+        }
+        userDirty.store(true, std::memory_order_release);
+      }
+      if (!studyStageSettled && (now - studyWifiConnectedMs) >= bench::kStudySettleMs) {
+        uint16_t pct = 0, mv = 0;
+        sampleBatteryLive(pct, mv);
+        studyStageBasePct = pct;
+        studyStageBaseMv = mv;
+        studyStageBaseMs = now;
+        studyStageSettled = true;
+        RenderLock lock(*this);
+        studyStageInSettle = false;
+        userDirty.store(true, std::memory_order_release);
+      }
+      if ((now - battLastActionMs) >= 15000ul) {
+        battLastActionMs = now;
+        runWifiKeepaliveProbe();
+        {
+          RenderLock lock(*this);
+          studyStageElapsedSec = stageElapsedSec;
+          std::snprintf(battRadioNote, sizeof(battRadioNote), "Wi-Fi Idle %ddBm · Sag %u mV", WiFi.RSSI(),
+                        static_cast<unsigned>(studyLiveProfile.wifiSagMv));
+        }
+        userDirty.store(true, std::memory_order_release);
+      }
+    }
+#else
+    if (!studyStageSettled && stageElapsedMs >= bench::kStudySettleMs) {
+      studyStageBasePct = studyLiveProfile.endPct;
+      studyStageBaseMv = studyLiveProfile.endMv;
+      studyStageBaseMs = now;
+      studyStageSettled = true;
+      RenderLock lock(*this);
+      studyStageInSettle = false;
+    }
+#endif
+  } else if (studyStage == bench::StudyStage::WifiDownload) {
+    if (!studyStageSettled && stageElapsedMs >= bench::kStudySettleMs) {
+      uint16_t pct = 0, mv = 0;
+      sampleBatteryLive(pct, mv);
+      studyStageBasePct = pct;
+      studyStageBaseMv = mv;
+      studyStageBaseMs = now;
+      studyStageBaseDlBytes = battDlBytes;
+      studyStageBaseDlMs = battDlActiveMs;
+      studyStageSettled = true;
+      RenderLock lock(*this);
+      studyStageInSettle = false;
+      userDirty.store(true, std::memory_order_release);
+    }
+    if (battLastActionMs == 0 || (now - battLastActionMs) >= 2200ul) {
+      battLastActionMs = now;
+      uint32_t bytes = 0;
+      uint32_t ms = 0;
+      const bool ok = runWifiDownloadBurst(BATT_WIFI_DL_BURST_MS, bytes, ms);
+      if (ok && bytes > 0u) {
+        battDlBytes += bytes;
+        battDlActiveMs += ms;
+      }
+      const uint32_t kbps =
+          (battDlActiveMs > 0u)
+              ? static_cast<uint32_t>((battDlBytes * 1000ull) / (1024ull * static_cast<uint64_t>(battDlActiveMs)))
+              : 0u;
+      {
+        RenderLock lock(*this);
+        if (ok) {
+          battLive.probesOk++;
+        } else {
+          battLive.probesFail++;
+        }
+        battLive.dlAvgKbps = kbps;
+        studyLiveProfile.wifiDlAvgKbps = kbps;
+        studyStageElapsedSec = stageElapsedSec;
+        const uint32_t mbTenths = static_cast<uint32_t>((battDlBytes * 10ull) / (1024ull * 1024ull));
+        std::snprintf(battRadioNote, sizeof(battRadioNote), "DL %u KB/s · %u.%u MB (%u OK/%u Fail)",
+                      static_cast<unsigned>(kbps), static_cast<unsigned>(mbTenths / 10u),
+                      static_cast<unsigned>(mbTenths % 10u), static_cast<unsigned>(battLive.probesOk),
+                      static_cast<unsigned>(battLive.probesFail));
+      }
+      userDirty.store(true, std::memory_order_release);
+    }
+  } else {
+    // Stage 1: Idle Baseline
+    if (!studyStageSettled && stageElapsedMs >= bench::kStudySettleMs) {
+      uint16_t pct = 0, mv = 0;
+      sampleBatteryLive(pct, mv);
+      studyStageBasePct = pct;
+      studyStageBaseMv = mv;
+      studyStageBaseMs = now;
+      studyStageSettled = true;
+      RenderLock lock(*this);
+      studyStageInSettle = false;
+      std::snprintf(battRadioNote, sizeof(battRadioNote), "Radios off · Measuring idle slope");
+      userDirty.store(true, std::memory_order_release);
+    }
+    if ((now - battLastActionMs) >= 15000ul) {
+      battLastActionMs = now;
+      {
+        RenderLock lock(*this);
+        studyStageElapsedSec = stageElapsedSec;
+      }
+      userDirty.store(true, std::memory_order_release);
+    }
+  }
+
+  // Advance stage when stage duration completes
+  if (stageElapsedSec >= studyStageTargetSec) {
+    finishCurrentStudyStage(false);
+    const int nextStageIdx = static_cast<int>(studyStage) + 1;
+    if (nextStageIdx < bench::kStudyStageCount) {
+      enterStudyStage(static_cast<bench::StudyStage>(nextStageIdx));
+    } else {
+      stopBatteryTest("Study Complete");
+    }
+  }
+}
+
+void BenchmarkActivity::startBatteryTest() {
+  const auto profile = static_cast<bench::BatteryProfile>(battProfileIdx.load(std::memory_order_relaxed));
+  const auto target = static_cast<bench::BatteryStopTarget>(battTargetIdx.load(std::memory_order_relaxed));
+
+  // Clear previous notice
+  {
+    RenderLock lock(*this);
+    battNotice[0] = '\0';
+    battRadioNote[0] = '\0';
+  }
+
+  if (profile == bench::BatteryProfile::BleDrain && !bleturner::status().compiledIn) {
+    RenderLock lock(*this);
+    std::snprintf(battNotice, sizeof(battNotice), "BLE not supported on this build");
+    userDirty.store(true, std::memory_order_release);
+    return;
+  }
+
+  uint16_t pct = 0;
+  uint16_t mv = 0;
+  sampleBatteryLive(pct, mv);
+  const bool usb = gpio.isUsbConnected();
+
+  const auto checkTarget =
+      (profile == bench::BatteryProfile::FullPowerStudy) ? bench::BatteryStopTarget::Floor20 : target;
+  const char* earlyReason = nullptr;
+  if (bench::batteryShouldStop(checkTarget, pct, pct, 0u, usb, &earlyReason)) {
+    RenderLock lock(*this);
+    battIdlePct = pct;
+    battIdleMv = mv;
+    battIdleUsb = usb;
+    std::snprintf(battNotice, sizeof(battNotice), "Cannot start: %s", earlyReason ? earlyReason : "Stop condition");
+    userDirty.store(true, std::memory_order_release);
+    return;
+  }
+
+  const unsigned long now = millis();
+  battStartMs = now;
+  battLastSampleMs = now;
+  battLastActionMs = now;
+  battLastCheckpointSec = 0;
+  battLastCheckpointPct = pct;
+  battDlBytes = 0;
+  battDlActiveMs = 0;
+
+  if (profile == bench::BatteryProfile::FullPowerStudy) {
+    studyActive = true;
+    const auto durChoice = static_cast<bench::StudyStageDuration>(studyDurationIdx.load(std::memory_order_relaxed));
+    const uint32_t stageSec = bench::studyStageDurationSec(durChoice);
+
+    // Ensure clean baseline (radios off) before Stage 1
+#ifndef SIMULATOR
+    if (WiFi.getMode() != WIFI_OFF) {
+      WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
+    }
+#endif
+    bleturner::stopNow(1000);
+
+    uint32_t epochSec = 0;
+    time_t utcNow = 0;
+    if (halClock.utcNow(utcNow) && utcNow > 0) {
+      epochSec = static_cast<uint32_t>(utcNow);
+    }
+
+    bench::DevicePowerProfile initProf{};
+    initProf.valid = true;
+    initProf.epochSec = epochSec;
+    initProf.startPct = pct;
+    initProf.endPct = pct;
+    initProf.startMv = mv;
+    initProf.endMv = mv;
+
+    bench::BatteryBenchResult initial{};
+    initial.valid = true;
+    initial.profile = profile;
+    initial.target = bench::BatteryStopTarget::Floor20;
+    initial.startPct = pct;
+    initial.endPct = pct;
+    initial.startMv = mv;
+    initial.endMv = mv;
+    std::snprintf(initial.stopReason, sizeof(initial.stopReason), "Running");
+
+    {
+      RenderLock lock(*this);
+      bench::mergePowerProfileBaseline(initProf, lastPowerProfile, false);
+      studyLiveProfile = initProf;
+      battLive = initial;
+      studyStageTargetSec = stageSec;
+      studyStageElapsedSec = 0;
+      studyStageInSettle = true;
+      for (int i = 0; i < bench::kStudyStageCount; ++i) {
+        studyStageStates[i] = STAGE_WAITING;
+        studyStageSummary[i][0] = '\0';
+      }
+    }
+
+    battRunning.store(true, std::memory_order_release);
+    enterStudyStage(bench::StudyStage::Idle);
+    return;
+  }
+
+  studyActive = false;
+
+  // Bring up subsystem required by standalone profile
+  uint8_t flPct = 0;
+  char initNote[64] = "";
+  if (profile == bench::BatteryProfile::WifiDownload) {
+#ifndef SIMULATOR
+    if (WiFi.status() == WL_CONNECTED) {
+      battWifiActivated = false;
+      battWifiConnecting = false;
+      battLastActionMs = 0;
+      std::snprintf(initNote, sizeof(initNote), "Wi-Fi: %s (%ddBm)", WiFi.SSID().c_str(), WiFi.RSSI());
+    } else {
+      bleturner::stopNow(1000);
+      WIFI_STORE.loadFromFile();
+      if (WIFI_STORE.getCredentialCount() == 0) {
+        RenderLock lock(*this);
+        std::snprintf(battNotice, sizeof(battNotice), "No saved Wi-Fi networks in store");
+        userDirty.store(true, std::memory_order_release);
+        return;
+      }
+      battWifiCredIdx = 0;
+      battWifiRetryAfterMs = 0;
+      if (!beginWifiAttempt(0)) {
+        RenderLock lock(*this);
+        std::snprintf(battNotice, sizeof(battNotice), "Failed to start Wi-Fi connection");
+        userDirty.store(true, std::memory_order_release);
+        return;
+      }
+      std::snprintf(initNote, sizeof(initNote), "Connecting to saved Wi-Fi...");
+    }
+#else
+    std::snprintf(initNote, sizeof(initNote), "Wi-Fi: Simulator");
+#endif
+  } else if (profile == bench::BatteryProfile::BleDrain) {
+    battSavedBleEnabled = SETTINGS.ble.enabled;
+    SETTINGS.ble.enabled = 1;
+    battBleActivated = true;
+    battLastBleServiceMs = now;
+    const bool started = bleturner::switchOn();
+    if (started) {
+      bleturner::scan(BATT_BLE_SCAN_MS);
+      std::snprintf(initNote, sizeof(initNote), "BLE: Active scanning");
+    } else {
+      std::snprintf(initNote, sizeof(initNote), "BLE: Start pending (retrying)");
+    }
+  } else if (profile == bench::BatteryProfile::IdleFrontlight) {
+    if (savedFrontlightPresent) {
+      flPct = (savedFrontlightOn && savedFrontlightLevel > 0) ? savedFrontlightLevel : 50u;
+      Frontlight.setBrightness(flPct);
+      Frontlight.setOn(true);
+      battFrontlightOverridden = true;
+      std::snprintf(initNote, sizeof(initNote), "Static screen · Frontlight %u%%", static_cast<unsigned>(flPct));
+    } else {
+      std::snprintf(initNote, sizeof(initNote), "Static screen baseline (no frontlight)");
+    }
+  } else {
+    std::snprintf(initNote, sizeof(initNote), "Book page turn cadence active");
+  }
+
+  bench::BatteryBenchResult initial{};
+  initial.valid = true;
+  initial.profile = profile;
+  initial.target = target;
+  initial.startPct = pct;
+  initial.endPct = pct;
+  initial.startMv = mv;
+  initial.endMv = mv;
+  initial.frontlightPct = flPct;
+  std::snprintf(initial.stopReason, sizeof(initial.stopReason), "Running");
+
+  {
+    RenderLock lock(*this);
+    battLive = initial;
+    battPendingFullRefresh = true;
+    if (initNote[0] != '\0') {
+      std::snprintf(battRadioNote, sizeof(battRadioNote), "%s", initNote);
+    }
+  }
+
+  saveBatteryCheckpoint(initial);
+  battRunning.store(true, std::memory_order_release);
+  userDirty.store(true, std::memory_order_release);
+}
+
+void BenchmarkActivity::stopBatteryTest(const char* reason) {
+  if (!battRunning.exchange(false, std::memory_order_acq_rel)) {
+    studyActive = false;
+    releaseBatterySubsystems();
+    return;
+  }
+
+  const bool wasStudy = studyActive;
+  studyActive = false;
+
+  uint16_t pct = 0;
+  uint16_t mv = 0;
+  sampleBatteryLive(pct, mv);
+  const uint32_t elapsedSec = static_cast<uint32_t>((millis() - battStartMs) / 1000ul);
+
+  bench::BatteryBenchResult finalRes{};
+  {
+    RenderLock lock(*this);
+    battLive.endPct = pct;
+    battLive.endMv = mv;
+    battLive.elapsedSec = elapsedSec;
+    std::snprintf(battLive.stopReason, sizeof(battLive.stopReason), "%s", (reason && reason[0]) ? reason : "Stopped");
+    if (!wasStudy) {
+      battLastSaved = battLive;
+    }
+    battIdlePct = pct;
+    battIdleMv = mv;
+    battIdleUsb = gpio.isUsbConnected();
+    std::snprintf(battNotice, sizeof(battNotice), "Saved (%s)", battLive.stopReason);
+    finalRes = battLive;
+  }
+
+  releaseBatterySubsystems();
+  if (!wasStudy) {
+    saveBatteryCheckpoint(finalRes);
+  }
+  userDirty.store(true, std::memory_order_release);
+}
+
+void BenchmarkActivity::tickBatteryTest() {
+  if (studyActive) {
+    tickPowerStudy();
+    return;
+  }
+
+  const unsigned long now = millis();
+  const uint32_t elapsedSec = static_cast<uint32_t>((now - battStartMs) / 1000ul);
+  const auto profile = static_cast<bench::BatteryProfile>(battProfileIdx.load(std::memory_order_relaxed));
+  const auto target = static_cast<bench::BatteryStopTarget>(battTargetIdx.load(std::memory_order_relaxed));
+
+  // Periodic battery & stop-condition sampling (every 5s)
+  if (now - battLastSampleMs >= BATT_SAMPLE_MS) {
+    battLastSampleMs = now;
+    uint16_t pct = 0;
+    uint16_t mv = 0;
+    sampleBatteryLive(pct, mv);
+    const bool usb = gpio.isUsbConnected();
+
+    uint16_t startPct = 0;
+    bool needCheckpoint = false;
+    bench::BatteryBenchResult checkpointSnap{};
+    {
+      RenderLock lock(*this);
+      startPct = battLive.startPct;
+      const bool pctChanged = (pct != battLive.endPct);
+      battLive.endPct = pct;
+      battLive.endMv = mv;
+      battLive.elapsedSec = elapsedSec;
+      if (pctChanged) {
+        userDirty.store(true, std::memory_order_release);
+      }
+      if (pct < battLastCheckpointPct || (elapsedSec - battLastCheckpointSec) >= BATT_CHECKPOINT_SEC) {
+        battLastCheckpointPct = pct;
+        battLastCheckpointSec = elapsedSec;
+        checkpointSnap = battLive;
+        needCheckpoint = true;
+      }
+    }
+
+    const char* stopReason = nullptr;
+    if (bench::batteryShouldStop(target, startPct, pct, elapsedSec, usb, &stopReason)) {
+      stopBatteryTest(stopReason);
+      return;
+    }
+    if (needCheckpoint) {
+      saveBatteryCheckpoint(checkpointSnap);
+    }
+  } else if (target == bench::BatteryStopTarget::Duration15m && elapsedSec >= bench::kBatteryDuration15mSec) {
+    stopBatteryTest("15m Complete");
+    return;
+  }
+
+  // Profile-specific active workload
+  const uint32_t intervalMs = bench::batteryProfileIntervalMs(profile);
+  if (bench::batteryProfileIsPageTurns(profile)) {
+    if (!frameInFlight.load(std::memory_order_acquire) && (now - battLastActionMs) >= intervalMs) {
+      battLastActionMs = now;
+      {
+        RenderLock lock(*this);
+        battLive.turns++;
+        battLive.elapsedSec = elapsedSec;
+        battPendingFullRefresh = (battLive.turns % BATT_FULL_REFRESH_EVERY) == 0u;
+      }
+      userDirty.store(true, std::memory_order_release);
+    }
+  } else if (profile == bench::BatteryProfile::WifiDownload) {
+#ifndef SIMULATOR
+    if (battWifiConnecting) {
+      if (WiFi.status() == WL_CONNECTED) {
+        battWifiConnecting = false;
+        battLastActionMs = 0;  // trigger download burst immediately
+        {
+          RenderLock lock(*this);
+          battLive.elapsedSec = elapsedSec;
+          std::snprintf(battRadioNote, sizeof(battRadioNote), "Wi-Fi: %s (%ddBm)", WiFi.SSID().c_str(), WiFi.RSSI());
+        }
+        userDirty.store(true, std::memory_order_release);
+      } else if (now - battWifiAttemptMs >= BATT_WIFI_CONNECT_TIMEOUT_MS) {
+        WiFi.disconnect(false);
+        battWifiCredIdx++;
+        if (battWifiCredIdx < WIFI_STORE.getCredentialCount()) {
+          beginWifiAttempt(battWifiCredIdx);
+        } else {
+          battWifiConnecting = false;
+          battWifiRetryAfterMs = now + BATT_WIFI_RETRY_BACKOFF_MS;
+          {
+            RenderLock lock(*this);
+            battLive.probesFail++;
+            battLive.elapsedSec = elapsedSec;
+            std::snprintf(battRadioNote, sizeof(battRadioNote), "Wi-Fi: Retrying in 15s...");
+          }
+          userDirty.store(true, std::memory_order_release);
+        }
+      }
+    } else if (WiFi.status() != WL_CONNECTED) {
+      if (battWifiRetryAfterMs == 0 || static_cast<long>(now - battWifiRetryAfterMs) >= 0) {
+        battWifiCredIdx = 0;
+        battWifiRetryAfterMs = 0;
+        beginWifiAttempt(0);
+      }
+    } else if (battLastActionMs == 0 || (now - battLastActionMs) >= intervalMs) {
+      battLastActionMs = now;
+      uint32_t bytes = 0;
+      uint32_t ms = 0;
+      const bool ok = runWifiDownloadBurst(BATT_WIFI_DL_BURST_MS, bytes, ms);
+      if (ok && bytes > 0u) {
+        battDlBytes += bytes;
+        battDlActiveMs += ms;
+      }
+      const uint32_t kbps =
+          (battDlActiveMs > 0u)
+              ? static_cast<uint32_t>((battDlBytes * 1000ull) / (1024ull * static_cast<uint64_t>(battDlActiveMs)))
+              : 0u;
+      const int rssi = WiFi.RSSI();
+      {
+        RenderLock lock(*this);
+        if (ok) {
+          battLive.probesOk++;
+        } else {
+          battLive.probesFail++;
+        }
+        battLive.dlAvgKbps = kbps;
+        battLive.elapsedSec = elapsedSec;
+        const uint32_t mbTenths = static_cast<uint32_t>((battDlBytes * 10ull) / (1024ull * 1024ull));
+        std::snprintf(battRadioNote, sizeof(battRadioNote), "%ddBm · %u KB/s · %u.%u MB", rssi,
+                      static_cast<unsigned>(kbps), static_cast<unsigned>(mbTenths / 10u),
+                      static_cast<unsigned>(mbTenths % 10u));
+      }
+      userDirty.store(true, std::memory_order_release);
+    }
+#else
+    if ((now - battLastActionMs) >= intervalMs) {
+      battLastActionMs = now;
+      RenderLock lock(*this);
+      battLive.probesOk++;
+      battLive.dlAvgKbps = 256;
+      battLive.elapsedSec = elapsedSec;
+      userDirty.store(true, std::memory_order_release);
+    }
+#endif
+  } else if (profile == bench::BatteryProfile::BleDrain) {
+    if (now - battLastBleServiceMs >= BATT_BLE_SERVICE_MS) {
+      battLastBleServiceMs = now;
+      bleturner::service();
+    }
+    if ((now - battLastActionMs) >= intervalMs) {
+      battLastActionMs = now;
+      auto st = bleturner::status();
+      if (!st.running && !st.starting && !st.stopping) {
+        bleturner::switchOn();
+        st = bleturner::status();
+      }
+      bool ok = false;
+      if (st.running) {
+        ok = true;
+        if (!st.scanning && !st.connected) {
+          bleturner::scan(BATT_BLE_SCAN_MS);
+          st = bleturner::status();
+        }
+      }
+      {
+        RenderLock lock(*this);
+        if (ok) {
+          battLive.probesOk++;
+        } else {
+          battLive.probesFail++;
+        }
+        battLive.elapsedSec = elapsedSec;
+        if (st.connected) {
+          std::snprintf(battRadioNote, sizeof(battRadioNote), "BLE: Connected · Cycles %u",
+                        static_cast<unsigned>(battLive.probesOk));
+        } else if (st.running) {
+          std::snprintf(battRadioNote, sizeof(battRadioNote), "BLE: %s (%u found) · #%u",
+                        st.scanning ? "Scanning" : "Active", static_cast<unsigned>(bleturner::foundCount()),
+                        static_cast<unsigned>(battLive.probesOk));
+        } else {
+          std::snprintf(battRadioNote, sizeof(battRadioNote), "BLE: Radio paused/low heap (%u fail)",
+                        static_cast<unsigned>(battLive.probesFail));
+        }
+      }
+      userDirty.store(true, std::memory_order_release);
+    }
+  } else {
+    // Idle / Frontlight baseline: gentle 60s UI refresh so e-ink flips don't skew baseline
+    if ((now - battLastActionMs) >= intervalMs) {
+      battLastActionMs = now;
+      {
+        RenderLock lock(*this);
+        battLive.elapsedSec = elapsedSec;
+      }
+      userDirty.store(true, std::memory_order_release);
+    }
+  }
+}
+
 void BenchmarkActivity::onEnter() {
   Activity::onEnter();
   activeTab.store(0, std::memory_order_relaxed);
@@ -199,6 +1572,59 @@ void BenchmarkActivity::onEnter() {
   lastTapX.store(-1, std::memory_order_relaxed);
   lastTapY.store(-1, std::memory_order_relaxed);
 
+  battProfileIdx.store(0, std::memory_order_relaxed);
+  battTargetIdx.store(0, std::memory_order_relaxed);
+  studyDurationIdx.store(0, std::memory_order_relaxed);
+  battRunning.store(false, std::memory_order_relaxed);
+  battStartMs = 0;
+  battLastSampleMs = 0;
+  battLastActionMs = 0;
+  battLastBleServiceMs = 0;
+  battWifiAttemptMs = 0;
+  battWifiRetryAfterMs = 0;
+  battLastCheckpointSec = 0;
+  battLastCheckpointPct = 100;
+  battWifiCredIdx = 0;
+  battWifiActivated = false;
+  battWifiConnecting = false;
+  battBleActivated = false;
+  battSavedBleEnabled = 0;
+  battFrontlightOverridden = false;
+  battDlBytes = 0;
+  battDlActiveMs = 0;
+  studyActive = false;
+  studyStage = bench::StudyStage::Idle;
+  studyStageStartMs = 0;
+  studyStageBaseMs = 0;
+  studyWifiConnectedMs = 0;
+  studyStageBasePct = 0;
+  studyStageBaseMv = 0;
+  studyPreWifiRestingMv = 0;
+  studyStageBaseTurns = 0;
+  studyStageBaseDlBytes = 0;
+  studyStageBaseDlMs = 0;
+  studyStageSettled = false;
+  studyWifiSagMeasured = false;
+  studyWifiAvailable = false;
+  battLive = bench::BatteryBenchResult{};
+  battLastSaved = bench::BatteryBenchResult{};
+  studyLiveProfile = bench::DevicePowerProfile{};
+  lastPowerProfile = bench::DevicePowerProfile{};
+  for (int i = 0; i < bench::kStudyStageCount; ++i) {
+    studyStageStates[i] = STAGE_WAITING;
+    studyStageSummary[i][0] = '\0';
+  }
+  studyStageElapsedSec = 0;
+  studyStageTargetSec = bench::studyStageDurationSec(bench::StudyStageDuration::Min3);
+  studyStageInSettle = true;
+  battRadioNote[0] = '\0';
+  battNotice[0] = '\0';
+  battPendingFullRefresh = false;
+  sampleBatteryLive(battIdlePct, battIdleMv);
+  battIdleUsb = gpio.isUsbConnected();
+  loadLastBatteryResult();
+  loadLastPowerProfile();
+
   report = bench::DiagReport{};
   refreshStats.reset();
   statsMode = initMode;
@@ -221,6 +1647,14 @@ void BenchmarkActivity::onEnter() {
 }
 
 void BenchmarkActivity::onExit() {
+  if (battRunning.load(std::memory_order_relaxed)) {
+    if (studyActive) {
+      finishCurrentStudyStage(true);
+    }
+    stopBatteryTest("Exited");
+  } else {
+    releaseBatterySubsystems();
+  }
   ensureImuForInputsTab(false);
   display.setOverlayFullTone(false);
   renderer.setRenderMode(GfxRenderer::BW);
@@ -238,8 +1672,27 @@ void BenchmarkActivity::onExit() {
 void BenchmarkActivity::loop() {
   const int curTab = activeTab.load(std::memory_order_relaxed);
 
-  // Inputs tab lock-in mode captures every key safely; hold Back (800 ms) unlocks.
-  if (curTab == 4 && inputLockActive.load(std::memory_order_relaxed)) {
+  // Active battery drain benchmark / Power Study captures Back/Select to stop cleanly and save results.
+  if (curTab == 5 && battRunning.load(std::memory_order_relaxed)) {
+    bool stopRequested = mappedInput.wasLongPressed(MappedInputManager::Button::Back, 600) ||
+                         mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+                         mappedInput.wasReleased(MappedInputManager::Button::Confirm);
+    if (!stopRequested && mappedInput.hasTouch()) {
+      int tx = 0, ty = 0;
+      if (mappedInput.wasScreenTapped(tx, ty)) {
+        stopRequested = true;
+      }
+    }
+    if (stopRequested) {
+      if (studyActive) {
+        finishCurrentStudyStage(true);
+      }
+      stopBatteryTest("Stopped");
+    } else {
+      tickBatteryTest();
+    }
+  } else if (curTab == 4 && inputLockActive.load(std::memory_order_relaxed)) {
+    // Inputs tab lock-in mode captures every key safely; hold Back (800 ms) unlocks.
     if (mappedInput.wasLongPressed(MappedInputManager::Button::Back, 800)) {
       inputLockActive.store(false, std::memory_order_relaxed);
       userDirty.store(true, std::memory_order_release);
@@ -362,6 +1815,122 @@ void BenchmarkActivity::loop() {
         lastPressedBtn.store(-1, std::memory_order_relaxed);
         changed = true;
       }
+    } else if (curTab == 5) {
+      // Battery tab (Idle): Up cycles Profile, Down cycles Stage Duration (Full Study) or Stop Target, Select starts
+      if (mappedInput.wasPressed(navUp)) {
+        const uint8_t next = static_cast<uint8_t>((battProfileIdx.load(std::memory_order_relaxed) + 1u) %
+                                                  static_cast<uint8_t>(bench::kBatteryProfileCount));
+        battProfileIdx.store(next, std::memory_order_relaxed);
+        {
+          RenderLock lock(*this);
+          battNotice[0] = '\0';
+        }
+        changed = true;
+      } else if (mappedInput.wasPressed(navDown)) {
+        const auto prof = static_cast<bench::BatteryProfile>(battProfileIdx.load(std::memory_order_relaxed));
+        if (prof == bench::BatteryProfile::FullPowerStudy) {
+          const uint8_t next = static_cast<uint8_t>((studyDurationIdx.load(std::memory_order_relaxed) + 1u) %
+                                                    static_cast<uint8_t>(bench::kStudyDurationCount));
+          studyDurationIdx.store(next, std::memory_order_relaxed);
+        } else {
+          const uint8_t next = static_cast<uint8_t>((battTargetIdx.load(std::memory_order_relaxed) + 1u) %
+                                                    static_cast<uint8_t>(bench::kBatteryStopTargetCount));
+          battTargetIdx.store(next, std::memory_order_relaxed);
+        }
+        {
+          RenderLock lock(*this);
+          battNotice[0] = '\0';
+        }
+        changed = true;
+      } else if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+        startBatteryTest();
+      }
+    }
+
+    // Touch hit-testing for the 6-tab bar + Battery idle controls + Inputs tap probe.
+    if (mappedInput.hasTouch()) {
+      int tx = 0;
+      int ty = 0;
+      if (mappedInput.wasScreenTapped(tx, ty)) {
+        int tabLeft = 0, tabY = 0, tabW = 0, tabH = 0, tabGap = 0;
+        getTabBarGeometry(tabLeft, tabY, tabW, tabH, tabGap);
+        bool handledTab = false;
+        if (ty >= tabY - 4 && ty <= tabY + tabH + 4 && tx >= tabLeft) {
+          const int step = tabW + tabGap;
+          const int hitIdx = (step > 0) ? ((tx - tabLeft) / step) : -1;
+          const int offsetInCell = (step > 0) ? ((tx - tabLeft) % step) : 0;
+          if (hitIdx >= 0 && hitIdx < TAB_COUNT && offsetInCell <= tabW) {
+            if (hitIdx != curTab) {
+              activeTab.store(hitIdx, std::memory_order_relaxed);
+              refreshLive.store(false, std::memory_order_relaxed);
+              ensureImuForInputsTab(hitIdx == 4);
+              changed = true;
+            }
+            handledTab = true;
+          }
+        }
+        if (!handledTab && curTab == 4) {
+          lastTapX.store(tx, std::memory_order_relaxed);
+          lastTapY.store(ty, std::memory_order_relaxed);
+          changed = true;
+        } else if (!handledTab && curTab == 5 && !battRunning.load(std::memory_order_relaxed)) {
+          int profY = 0, targY = 0, startY = 0, startH = 0;
+          {
+            RenderLock lock(*this);
+            profY = battProfileRowY;
+            targY = battTargetRowY;
+            startY = battStartBtnY;
+            startH = battStartBtnH;
+          }
+          if (startH > 0 && ty >= startY && ty <= startY + startH) {
+            startBatteryTest();
+          } else if (profY > 0 && ty >= profY && ty < profY + 46) {
+            const uint8_t next = static_cast<uint8_t>((battProfileIdx.load(std::memory_order_relaxed) + 1u) %
+                                                      static_cast<uint8_t>(bench::kBatteryProfileCount));
+            battProfileIdx.store(next, std::memory_order_relaxed);
+            {
+              RenderLock lock(*this);
+              battNotice[0] = '\0';
+            }
+            changed = true;
+          } else if (targY > 0 && ty >= targY && ty < targY + 34) {
+            const auto prof = static_cast<bench::BatteryProfile>(battProfileIdx.load(std::memory_order_relaxed));
+            if (prof == bench::BatteryProfile::FullPowerStudy) {
+              const uint8_t next = static_cast<uint8_t>((studyDurationIdx.load(std::memory_order_relaxed) + 1u) %
+                                                        static_cast<uint8_t>(bench::kStudyDurationCount));
+              studyDurationIdx.store(next, std::memory_order_relaxed);
+            } else {
+              const uint8_t next = static_cast<uint8_t>((battTargetIdx.load(std::memory_order_relaxed) + 1u) %
+                                                        static_cast<uint8_t>(bench::kBatteryStopTargetCount));
+              battTargetIdx.store(next, std::memory_order_relaxed);
+            }
+            {
+              RenderLock lock(*this);
+              battNotice[0] = '\0';
+            }
+            changed = true;
+          }
+        }
+      }
+    }
+
+    // Gentle 5s live battery refresh while idle on Battery tab.
+    if (activeTab.load(std::memory_order_relaxed) == 5 && !battRunning.load(std::memory_order_relaxed)) {
+      const unsigned long now = millis();
+      if (battLastSampleMs == 0 || now - battLastSampleMs >= BATT_SAMPLE_MS) {
+        battLastSampleMs = now;
+        uint16_t pct = 0, mv = 0;
+        sampleBatteryLive(pct, mv);
+        const bool usb = gpio.isUsbConnected();
+        RenderLock lock(*this);
+        if (pct != battIdlePct || usb != battIdleUsb ||
+            std::abs(static_cast<int>(mv) - static_cast<int>(battIdleMv)) >= 15) {
+          battIdlePct = pct;
+          battIdleMv = mv;
+          battIdleUsb = usb;
+          changed = true;
+        }
+      }
     }
 
     if (changed) {
@@ -369,17 +1938,8 @@ void BenchmarkActivity::loop() {
     }
   }
 
-  // Optional touch probe and gentle IMU polling while on Inputs tab.
+  // Gentle IMU polling while on Inputs tab.
   if (activeTab.load(std::memory_order_relaxed) == 4) {
-    if (mappedInput.hasTouch()) {
-      int tx = 0;
-      int ty = 0;
-      if (mappedInput.wasScreenTapped(tx, ty)) {
-        lastTapX.store(tx, std::memory_order_relaxed);
-        lastTapY.store(ty, std::memory_order_relaxed);
-        userDirty.store(true, std::memory_order_release);
-      }
-    }
 #ifndef SIMULATOR
     if (imuAcquired) {
       const unsigned long now = millis();
@@ -413,10 +1973,20 @@ void BenchmarkActivity::loop() {
   }
 }
 
+void BenchmarkActivity::getTabBarGeometry(int& outLeftX, int& outTabY, int& outTabW, int& outTabH, int& outGap) const {
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int contentW = safe.width - OUTER_X * 2;
+  const int headerY = safe.y + 8;
+  outLeftX = safe.x + OUTER_X;
+  outTabY = headerY + renderer.getLineHeight(UI_12_FONT_ID) + 10;
+  outTabH = 28;
+  outGap = 4;
+  outTabW = (contentW - outGap * (TAB_COUNT - 1)) / TAB_COUNT;
+}
+
 void BenchmarkActivity::drawHeaderAndTabs(const int tab, const char* badgeText, int& outBodyTop,
                                           int& outBodyBottom) const {
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  const int contentW = safe.width - OUTER_X * 2;
   const int headerY = safe.y + 8;
 
   renderer.drawText(UI_12_FONT_ID, safe.x + OUTER_X, headerY, "Display Bench", true, EpdFontFamily::BOLD);
@@ -427,25 +1997,29 @@ void BenchmarkActivity::drawHeaderAndTabs(const int tab, const char* badgeText, 
                       EpdFontFamily::BOLD);
   }
 
-  const int tabY = headerY + renderer.getLineHeight(UI_12_FONT_ID) + 10;
-  constexpr int TAB_H = 28;
-  constexpr int TAB_GAP = 5;
-  const int tabW = (contentW - TAB_GAP * (TAB_COUNT - 1)) / TAB_COUNT;
+  int leftX = 0, tabY = 0, tabW = 0, tabH = 0, tabGap = 0;
+  getTabBarGeometry(leftX, tabY, tabW, tabH, tabGap);
   for (int t = 0; t < TAB_COUNT; ++t) {
-    const int tx = safe.x + OUTER_X + t * (tabW + TAB_GAP);
+    const int tx = leftX + t * (tabW + tabGap);
     const bool active = (t == tab);
     if (active) {
-      renderer.fillRoundedRect(tx, tabY, tabW, TAB_H, 6, Color::Black);
+      renderer.fillRoundedRect(tx, tabY, tabW, tabH, 6, Color::Black);
     } else {
-      renderer.drawRoundedRect(tx, tabY, tabW, TAB_H, 1, 6, true);
+      renderer.drawRoundedRect(tx, tabY, tabW, tabH, 1, 6, true);
     }
     const char* lbl = tabTitle(t);
     const auto st = active ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR;
     const int lw = renderer.getTextWidth(SMALL_FONT_ID, lbl, st);
-    renderer.drawText(SMALL_FONT_ID, tx + std::max(2, (tabW - lw) / 2), tabY + 5, lbl, !active, st);
+    if (lw > tabW - 4) {
+      const std::string clipped = renderer.truncatedText(SMALL_FONT_ID, lbl, tabW - 4, st);
+      const int cw = renderer.getTextWidth(SMALL_FONT_ID, clipped.c_str(), st);
+      renderer.drawText(SMALL_FONT_ID, tx + std::max(2, (tabW - cw) / 2), tabY + 5, clipped.c_str(), !active, st);
+    } else {
+      renderer.drawText(SMALL_FONT_ID, tx + std::max(2, (tabW - lw) / 2), tabY + 5, lbl, !active, st);
+    }
   }
 
-  outBodyTop = tabY + TAB_H + 10;
+  outBodyTop = tabY + tabH + 10;
   outBodyBottom = safe.y + safe.height - 8;
 }
 
@@ -494,8 +2068,8 @@ void BenchmarkActivity::runFullDiagnostic() {
       renderer.fillRect(0, 0, screenW, screenH, true);
     }
     report.fillUs = static_cast<uint32_t>(std::max<unsigned long>(1, (micros() - tFill0) / 4ul));
-    report.fillMpixTenths = bench::drawMpixTenths(static_cast<uint32_t>(screenW) * static_cast<uint32_t>(screenH),
-                                                  report.fillUs);
+    report.fillMpixTenths =
+        bench::drawMpixTenths(static_cast<uint32_t>(screenW) * static_cast<uint32_t>(screenH), report.fillUs);
 
     const unsigned long tDith0 = micros();
     renderer.clearScreen(0xFF);
@@ -590,7 +2164,8 @@ void BenchmarkActivity::runFullDiagnostic() {
     } else if (absGray) {
       baseOk = renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute, HalDisplay::HALF_REFRESH);
     } else {
-      if (renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Overlay).base == HalDisplay::GrayscaleBase::Combined) {
+      if (renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Overlay).base ==
+          HalDisplay::GrayscaleBase::Combined) {
         renderer.displayGrayscaleBase(HalDisplay::HALF_REFRESH);
       } else {
         renderer.displayBuffer(HalDisplay::HALF_REFRESH);
@@ -612,7 +2187,8 @@ void BenchmarkActivity::runFullDiagnostic() {
     renderer.cleanupGrayscaleWithFrameBuffer();
     lastGrayPassMs = report.grayMs;
   }
-  report.displayStatus = (report.fastAvgMs > 0 && report.fullMs > 0) ? bench::CheckStatus::Pass : bench::CheckStatus::Fail;
+  report.displayStatus =
+      (report.fastAvgMs > 0 && report.fullMs > 0) ? bench::CheckStatus::Pass : bench::CheckStatus::Fail;
   yield();
 
   // Step 4/5: SD Card 256 KB integrity, throughput & worst-stall latency test (always cleaned up)
@@ -829,8 +2405,8 @@ void BenchmarkActivity::renderDiagTab(const int tab) {
     }
   } else {
     // Diagnostic Scorecard view
-    const bool allGood = (report.countByStatus(bench::CheckStatus::Fail) == 0 &&
-                          report.countByStatus(bench::CheckStatus::Warn) == 0);
+    const bool allGood =
+        (report.countByStatus(bench::CheckStatus::Fail) == 0 && report.countByStatus(bench::CheckStatus::Warn) == 0);
     const int bannerH = 38;
     if (allGood) {
       renderer.fillRoundedRect(leftX, y, contentW, bannerH, 8, Color::Black);
@@ -1363,7 +2939,8 @@ void BenchmarkActivity::renderGrayTab(const int tab) {
   } else if (absGray) {
     baseOk = renderer.displayGrayscaleBase(HalDisplay::GrayscaleMode::Absolute, baseMode);
   } else {
-    if (renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Overlay).base == HalDisplay::GrayscaleBase::Combined) {
+    if (renderer.grayscaleCapabilities(HalDisplay::GrayscaleMode::Overlay).base ==
+        HalDisplay::GrayscaleBase::Combined) {
       renderer.displayGrayscaleBase(baseMode);
     } else {
       renderer.displayBuffer(baseMode);
@@ -1620,8 +3197,8 @@ void BenchmarkActivity::renderInputsTab(const int tab) {
 
   char buf[80];
   std::snprintf(buf, sizeof(buf), "Battery: %u%%  ·  USB: %s  ·  RTC: %s",
-                static_cast<unsigned>(powerManager.getBatteryPercentage()),
-                gpio.isUsbConnected() ? "Connected" : "No", halClock.isAvailable() ? "OK" : "None");
+                static_cast<unsigned>(powerManager.getBatteryPercentage()), gpio.isUsbConnected() ? "Connected" : "No",
+                halClock.isAvailable() ? "OK" : "None");
   renderer.drawText(SMALL_FONT_ID, leftX + 12, sy, buf, true);
   sy += 24;
 
@@ -1668,8 +3245,11 @@ void BenchmarkActivity::renderInputsTab(const int tab) {
       renderer.drawRoundedRect(cx - rad / 2, cy - rad / 2, rad, rad, 1, rad / 2, true);
       renderer.drawLine(cx - rad, cy, cx + rad, cy, true);
       renderer.drawLine(cx, cy - rad, cx, cy + rad, true);
-      const int bx = cx + std::clamp<int>((ax * (rad - 8)) / 1000, -(rad - 8), rad - 8);
-      const int by = cy + std::clamp<int>((-ay * (rad - 8)) / 1000, -(rad - 8), rad - 8);
+      int dx = 0;
+      int dy = 0;
+      bench::mapImuBullseye(ax, ay, rad - 8, dx, dy);
+      const int bx = cx + dx;
+      const int by = cy + dy;
       renderer.fillRoundedRect(bx - 6, by - 6, 12, 12, 6, Color::Black);
     }
   } else {
@@ -1677,12 +3257,585 @@ void BenchmarkActivity::renderInputsTab(const int tab) {
   }
 
   const char* upLbl = savedFrontlightPresent ? "Light" : "Reset";
-  const auto hints = mappedInput.mapMenuHints(locked ? "Hold" : "Back", locked ? "Test" : "Lock", upLbl, "Reset", "<",
-                                              ">");
+  const auto hints =
+      mappedInput.mapMenuHints(locked ? "Hold" : "Back", locked ? "Test" : "Lock", upLbl, "Reset", "<", ">");
   GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
   GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
   renderer.setFastUiMode(false);
   renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+}
+
+void BenchmarkActivity::renderBatteryBookPage(const bench::BatteryBenchResult& snap, const bool fullRefresh,
+                                              const char* headerOverride) {
+  renderer.clearScreen(0xFF);
+  const Rect area = UITheme::getInstance().getScreenSafeArea(renderer, false, false);
+  const int leftX = area.x + 22;
+  const int contentW = area.width - 44;
+
+  // Compact top status header strip
+  const int hdrY = area.y + 6;
+  const int hdrH = 26;
+  renderer.fillRoundedRect(leftX, hdrY, contentW, hdrH, 6, Color::Black);
+  char leftHdr[40];
+  if (headerOverride && headerOverride[0] != '\0') {
+    std::snprintf(leftHdr, sizeof(leftHdr), "%s", headerOverride);
+  } else {
+    std::snprintf(leftHdr, sizeof(leftHdr), "BATT · %s", bench::batteryProfileShort(snap.profile));
+  }
+  renderer.drawText(SMALL_FONT_ID, leftX + 10, hdrY + 4, leftHdr, false, EpdFontFamily::BOLD);
+
+  char hms[16];
+  char rightHdr[40];
+  if (headerOverride && headerOverride[0] != '\0') {
+    const uint32_t elMin = studyStageElapsedSec / 60u;
+    const uint32_t elSec = studyStageElapsedSec % 60u;
+    const uint32_t tgMin = studyStageTargetSec / 60u;
+    const uint32_t tgSec = studyStageTargetSec % 60u;
+    std::snprintf(rightHdr, sizeof(rightHdr), "#%u  %02u:%02u/%02u:%02u", static_cast<unsigned>(snap.turns),
+                  static_cast<unsigned>(elMin), static_cast<unsigned>(elSec), static_cast<unsigned>(tgMin),
+                  static_cast<unsigned>(tgSec));
+  } else {
+    formatElapsedHms(snap.elapsedSec, hms, sizeof(hms));
+    std::snprintf(rightHdr, sizeof(rightHdr), "#%u  %s", static_cast<unsigned>(snap.turns), hms);
+  }
+  const int rw = renderer.getTextWidth(SMALL_FONT_ID, rightHdr, EpdFontFamily::BOLD);
+  renderer.drawText(SMALL_FONT_ID, leftX + contentW - 10 - rw, hdrY + 4, rightHdr, false, EpdFontFamily::BOLD);
+
+  // Compact bottom telemetry footer bar
+  const int footerH = 54;
+  const int footerY = area.y + area.height - footerH - 6;
+
+  // Realistic alternating full-page book prose
+  const int proseTop = hdrY + hdrH + 14;
+  const int proseBottom = footerY - 10;
+  if ((snap.turns & 1u) == 0u) {
+    drawWrappedProse(renderer, UI_10_FONT_ID, leftX, proseTop, contentW, proseBottom, kBookPageA,
+                     sizeof(kBookPageA) / sizeof(kBookPageA[0]));
+  } else {
+    drawWrappedProse(renderer, UI_10_FONT_ID, leftX, proseTop, contentW, proseBottom, kBookPageB,
+                     sizeof(kBookPageB) / sizeof(kBookPageB[0]));
+  }
+
+  renderer.drawRoundedRect(leftX, footerY, contentW, footerH, 2, 6, true);
+  const uint16_t drop = bench::batteryDropPct(snap.startPct, snap.endPct);
+  const uint32_t pctHrT = bench::batteryDrainPctPerHrTenths(snap.startPct, snap.endPct, snap.elapsedSec);
+  const uint32_t turnsPctT = bench::batteryTurnsPerPctTenths(snap.turns, snap.startPct, snap.endPct);
+  const uint32_t estTurns = bench::batteryEstTurns100to20(snap.turns, snap.startPct, snap.endPct);
+  const uint32_t estHrsT = bench::batteryEstHours100to20Tenths(snap.startPct, snap.endPct, snap.elapsedSec);
+
+  char f1[96];
+  char f2[96];
+  if (headerOverride && headerOverride[0] != '\0') {
+    std::snprintf(f1, sizeof(f1), "Study %u%%->%u%% (%umV) · %u turns · %s", static_cast<unsigned>(snap.startPct),
+                  static_cast<unsigned>(snap.endPct), static_cast<unsigned>(snap.endMv),
+                  static_cast<unsigned>(snap.turns), studyStageInSettle ? "10s settle" : "measuring");
+    std::snprintf(f2, sizeof(f2), "Auto-advances to Stage 3/5 (BLE) · Back: Stop & Save");
+  } else if (drop > 0u) {
+    std::snprintf(f1, sizeof(f1), "%u%%->%u%% (%umV) · %u.%u t/1%% · %u.%u%%/h", static_cast<unsigned>(snap.startPct),
+                  static_cast<unsigned>(snap.endPct), static_cast<unsigned>(snap.endMv),
+                  static_cast<unsigned>(turnsPctT / 10u), static_cast<unsigned>(turnsPctT % 10u),
+                  static_cast<unsigned>(pctHrT / 10u), static_cast<unsigned>(pctHrT % 10u));
+    std::snprintf(f2, sizeof(f2), "Est 100->20%%: %u turns (~%u.%uh) · Back: Stop", static_cast<unsigned>(estTurns),
+                  static_cast<unsigned>(estHrsT / 10u), static_cast<unsigned>(estHrsT % 10u));
+  } else {
+    std::snprintf(f1, sizeof(f1), "Start %u%% -> %u%% (%umV) · Measuring first 1%% drop...",
+                  static_cast<unsigned>(snap.startPct), static_cast<unsigned>(snap.endPct),
+                  static_cast<unsigned>(snap.endMv));
+    std::snprintf(f2, sizeof(f2), "Stop: %s · Auto-saves to SD · Back: Stop",
+                  bench::batteryStopTargetName(snap.target));
+  }
+  const std::string cf1 = renderer.truncatedText(SMALL_FONT_ID, f1, contentW - 16, EpdFontFamily::BOLD);
+  const std::string cf2 = renderer.truncatedText(SMALL_FONT_ID, f2, contentW - 16);
+  renderer.drawText(SMALL_FONT_ID, leftX + 8, footerY + 7, cf1.c_str(), true, EpdFontFamily::BOLD);
+  renderer.drawText(SMALL_FONT_ID, leftX + 8, footerY + 29, cf2.c_str(), true);
+
+  renderer.setFastUiMode(false);
+  renderer.displayBuffer(fullRefresh ? HalDisplay::FULL_REFRESH : HalDisplay::FAST_REFRESH);
+}
+
+void BenchmarkActivity::renderPowerStudyDashboard(const int tab) {
+  renderer.clearScreen(0xFF);
+  const int curStageIdx = static_cast<int>(studyStage);
+  char badge[20];
+  std::snprintf(badge, sizeof(badge), "STAGE %d/5", curStageIdx + 1);
+  int bodyTop = 0, bodyBottom = 0;
+  drawHeaderAndTabs(tab, badge, bodyTop, bodyBottom);
+
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int leftX = safe.x + OUTER_X;
+  const int contentW = safe.width - OUTER_X * 2;
+  int y = bodyTop + 2;
+
+  // Active stage banner
+  const int banH = 38;
+  renderer.fillRoundedRect(leftX, y, contentW, banH, 8, Color::Black);
+  char titleBuf[44];
+  std::snprintf(titleBuf, sizeof(titleBuf), "Stage %d/5 · %s", curStageIdx + 1, bench::studyStageName(studyStage));
+  renderer.drawText(UI_10_FONT_ID, leftX + 12, y + 9, titleBuf, false, EpdFontFamily::BOLD);
+
+  const uint32_t remSec =
+      (studyStageTargetSec > studyStageElapsedSec) ? (studyStageTargetSec - studyStageElapsedSec) : 0u;
+  char remBuf[20];
+  std::snprintf(remBuf, sizeof(remBuf), "%02u:%02u left", static_cast<unsigned>(remSec / 60u),
+                static_cast<unsigned>(remSec % 60u));
+  const int rw = renderer.getTextWidth(SMALL_FONT_ID, remBuf, EpdFontFamily::BOLD);
+  renderer.drawText(SMALL_FONT_ID, leftX + contentW - 12 - rw, y + 11, remBuf, false, EpdFontFamily::BOLD);
+  y += banH + 10;
+
+  // Stage progress & live power card
+  const int liveTop = y;
+  y += 10;
+  char line[96];
+  std::snprintf(line, sizeof(line), "Battery: %u%% -> %u%%  ·  %u mV", static_cast<unsigned>(studyLiveProfile.startPct),
+                static_cast<unsigned>(studyLiveProfile.endPct), static_cast<unsigned>(studyLiveProfile.endMv));
+  renderer.drawText(UI_10_FONT_ID, leftX + 12, y, line, true, EpdFontFamily::BOLD);
+  y += 26;
+
+  // Progress bar
+  const int barX = leftX + 12;
+  const int barW = contentW - 24;
+  const int barH = 16;
+  renderer.drawRoundedRect(barX, y, barW, barH, 1, 5, true);
+  const int pctDone =
+      (studyStageTargetSec > 0u)
+          ? std::clamp<int>(static_cast<int>((studyStageElapsedSec * 100u) / studyStageTargetSec), 0, 100)
+          : 0;
+  const int fillW = (barW * pctDone) / 100;
+  if (fillW > 4) {
+    renderer.fillRoundedRect(barX + 2, y + 2, fillW - 4, barH - 4, 3, Color::Black);
+  }
+  y += barH + 10;
+
+  if (studyLiveProfile.wifiSagMv > 0u) {
+    std::snprintf(line, sizeof(line), "%s · Wi-Fi Sag: %u mV", studyStageInSettle ? "Settling 10s..." : "Measuring",
+                  static_cast<unsigned>(studyLiveProfile.wifiSagMv));
+  } else {
+    std::snprintf(line, sizeof(line), "%s · %s", studyStageInSettle ? "Settling 10s (IR sag)" : "Measuring slope",
+                  battRadioNote[0] ? battRadioNote : "Active");
+  }
+  const std::string cNote = renderer.truncatedText(SMALL_FONT_ID, line, contentW - 24);
+  renderer.drawText(SMALL_FONT_ID, leftX + 12, y, cNote.c_str(), true);
+  y += 22;
+
+  if (studyLiveProfile.wifiSagMv > 0u && battRadioNote[0] != '\0') {
+    const std::string cSub = renderer.truncatedText(SMALL_FONT_ID, battRadioNote, contentW - 24);
+    renderer.drawText(SMALL_FONT_ID, leftX + 12, y, cSub.c_str(), true);
+    y += 22;
+  }
+  renderer.drawRoundedRect(leftX, liveTop, contentW, y - liveTop + 4, 2, 10, true);
+  y += 14;
+
+  // 5-Stage Progress Scorecard
+  const int scTop = y;
+  y += 10;
+  renderer.drawText(UI_10_FONT_ID, leftX + 12, y, "Study Stages", true, EpdFontFamily::BOLD);
+  y += 26;
+
+  for (int i = 0; i < bench::kStudyStageCount; ++i) {
+    const uint8_t st = studyStageStates[i];
+    const char* tag = (st == STAGE_DONE)      ? "DONE"
+                      : (st == STAGE_ACTIVE)  ? "RUN"
+                      : (st == STAGE_SKIPPED) ? "SKIP"
+                                              : "WAIT";
+    char label[32];
+    std::snprintf(label, sizeof(label), "%d. %s", i + 1, bench::studyStageName(static_cast<bench::StudyStage>(i)));
+    renderer.drawText(SMALL_FONT_ID, leftX + 12, y + 2, label, true,
+                      (st == STAGE_ACTIVE) ? EpdFontFamily::BOLD : EpdFontFamily::REGULAR);
+
+    const int tagW = renderer.getTextWidth(SMALL_FONT_ID, tag, EpdFontFamily::BOLD) + 10;
+    const int tagX = leftX + contentW - 10 - tagW;
+    if (st == STAGE_DONE || st == STAGE_ACTIVE) {
+      renderer.fillRoundedRect(tagX, y, tagW, 20, 4, Color::Black);
+      renderer.drawText(SMALL_FONT_ID, tagX + 5, y + 2, tag, false, EpdFontFamily::BOLD);
+    } else {
+      renderer.drawRoundedRect(tagX, y, tagW, 20, 1, 4, true);
+      renderer.drawText(SMALL_FONT_ID, tagX + 5, y + 2, tag, true, EpdFontFamily::BOLD);
+    }
+
+    if (studyStageSummary[i][0] != '\0') {
+      const int maxSumW = tagX - (leftX + 158) - 6;
+      if (maxSumW > 40) {
+        const std::string cl = renderer.truncatedText(SMALL_FONT_ID, studyStageSummary[i], maxSumW);
+        const int cw = renderer.getTextWidth(SMALL_FONT_ID, cl.c_str());
+        renderer.drawText(SMALL_FONT_ID, tagX - 6 - cw, y + 2, cl.c_str(), true);
+      }
+    }
+    y += 28;
+  }
+  renderer.drawRoundedRect(leftX, scTop, contentW, y - scTop + 4, 2, 10, true);
+  y += 14;
+
+  if (y + 38 <= bodyBottom) {
+    renderer.drawRoundedRect(leftX, y, contentW, 34, 2, 8, true);
+    renderer.drawCenteredText(SMALL_FONT_ID, y + 8, "Press Back or Select to Stop & Save Progress", true,
+                              EpdFontFamily::BOLD);
+  }
+
+  const auto hints = mappedInput.mapMenuHints("Stop", "Stop", "", "", "", "");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
+  renderer.setFastUiMode(false);
+  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+}
+
+void BenchmarkActivity::renderBatteryTelemetry(const int tab, const bench::BatteryBenchResult& snap,
+                                               const char* radioNote) {
+  renderer.clearScreen(0xFF);
+  int bodyTop = 0, bodyBottom = 0;
+  drawHeaderAndTabs(tab, "RUNNING", bodyTop, bodyBottom);
+
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int leftX = safe.x + OUTER_X;
+  const int contentW = safe.width - OUTER_X * 2;
+  int y = bodyTop + 2;
+
+  // Profile + Elapsed banner
+  const int banH = 38;
+  renderer.fillRoundedRect(leftX, y, contentW, banH, 8, Color::Black);
+  renderer.drawText(UI_10_FONT_ID, leftX + 12, y + 9, bench::batteryProfileName(snap.profile), false,
+                    EpdFontFamily::BOLD);
+  char hms[16];
+  formatElapsedHms(snap.elapsedSec, hms, sizeof(hms));
+  const int tw = renderer.getTextWidth(UI_10_FONT_ID, hms, EpdFontFamily::BOLD);
+  renderer.drawText(UI_10_FONT_ID, leftX + contentW - 12 - tw, y + 9, hms, false, EpdFontFamily::BOLD);
+  y += banH + 12;
+
+  // Live telemetry card
+  const int cardTop = y;
+  y += 10;
+  renderer.drawText(UI_10_FONT_ID, leftX + 12, y, "Live Subsystem Drain Telemetry", true, EpdFontFamily::BOLD);
+  y += 28;
+
+  char line[96];
+  auto drawKv = [&](const char* key, const char* val) {
+    renderer.drawText(SMALL_FONT_ID, leftX + 12, y, key, true, EpdFontFamily::BOLD);
+    const int maxValW = contentW - 134;
+    const std::string clipped = renderer.truncatedText(SMALL_FONT_ID, val, maxValW);
+    const int cw = renderer.getTextWidth(SMALL_FONT_ID, clipped.c_str());
+    renderer.drawText(SMALL_FONT_ID, leftX + contentW - 12 - cw, y, clipped.c_str(), true);
+    y += 26;
+  };
+
+  const uint16_t dropPct = bench::batteryDropPct(snap.startPct, snap.endPct);
+  const uint16_t dropMv = bench::batteryDropMv(snap.startMv, snap.endMv);
+  const uint32_t pctHrT =
+      bench::batteryStagePctPerHrTenths(snap.startPct, snap.endPct, snap.startMv, snap.endMv, snap.elapsedSec);
+  const uint32_t mvHr = bench::batteryDrainMvPerHr(snap.startMv, snap.endMv, snap.elapsedSec);
+  const uint32_t estHrsT = bench::batteryEstHours100to20Tenths(snap.startPct, snap.endPct, snap.elapsedSec);
+
+  std::snprintf(line, sizeof(line), "%u%% -> %u%%  (-%u%%)", static_cast<unsigned>(snap.startPct),
+                static_cast<unsigned>(snap.endPct), static_cast<unsigned>(dropPct));
+  drawKv("Battery", line);
+
+  std::snprintf(line, sizeof(line), "%u mV -> %u mV  (-%u mV)", static_cast<unsigned>(snap.startMv),
+                static_cast<unsigned>(snap.endMv), static_cast<unsigned>(dropMv));
+  drawKv("Voltage", line);
+
+  if (pctHrT > 0u) {
+    std::snprintf(line, sizeof(line), "%u.%u %%/hr  ·  %u mV/hr", static_cast<unsigned>(pctHrT / 10u),
+                  static_cast<unsigned>(pctHrT % 10u), static_cast<unsigned>(mvHr));
+  } else if (mvHr > 0u) {
+    std::snprintf(line, sizeof(line), "<1%% drop  ·  %u mV/hr", static_cast<unsigned>(mvHr));
+  } else {
+    std::snprintf(line, sizeof(line), "Measuring drain rate...");
+  }
+  drawKv("Drain Rate", line);
+
+  if (snap.profile == bench::BatteryProfile::WifiDownload && snap.dlAvgKbps > 0u) {
+    const uint32_t per10MbT = bench::batteryPctPer10MbTenths(pctHrT, snap.dlAvgKbps);
+    std::snprintf(line, sizeof(line), "%u.%u%%/10MB · %u KB/s", static_cast<unsigned>(per10MbT / 10u),
+                  static_cast<unsigned>(per10MbT % 10u), static_cast<unsigned>(snap.dlAvgKbps));
+    drawKv("DL Cost", line);
+  } else if (estHrsT > 0u) {
+    std::snprintf(line, sizeof(line), "~%u.%u hrs (100%% -> 20%%)", static_cast<unsigned>(estHrsT / 10u),
+                  static_cast<unsigned>(estHrsT % 10u));
+    drawKv("Projected", line);
+  } else {
+    drawKv("Projected", "Pending >=1% drop");
+  }
+
+  drawKv("Stop Target", bench::batteryStopTargetName(snap.target));
+  drawKv("Subsystem", (radioNote && radioNote[0]) ? radioNote : "Active");
+  drawKv("Checkpoint", bench::kBatteryBenchPath);
+
+  y += 6;
+  renderer.drawRoundedRect(leftX, cardTop, contentW, y - cardTop, 2, 10, true);
+  y += 14;
+
+  if (y + 42 <= bodyBottom) {
+    renderer.drawRoundedRect(leftX, y, contentW, 38, 2, 8, true);
+    renderer.drawCenteredText(SMALL_FONT_ID, y + 10, "Press Back or Select to Stop & Save Results", true,
+                              EpdFontFamily::BOLD);
+  }
+
+  const auto hints = mappedInput.mapMenuHints("Stop", "Stop", "", "", "", "");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
+  renderer.setFastUiMode(false);
+  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+}
+
+void BenchmarkActivity::renderBatteryTab(const int tab) {
+  const bool running = battRunning.load(std::memory_order_acquire);
+  if (running) {
+    const bench::BatteryBenchResult snap = battLive;
+    const bool full = battPendingFullRefresh;
+    battPendingFullRefresh = false;
+    if (studyActive) {
+      if (studyStage == bench::StudyStage::PageTurns) {
+        renderBatteryBookPage(snap, full, "STUDY 2/5 · PAGE TURNS");
+      } else {
+        renderPowerStudyDashboard(tab);
+      }
+    } else if (bench::batteryProfileIsPageTurns(snap.profile)) {
+      renderBatteryBookPage(snap, full, nullptr);
+    } else {
+      renderBatteryTelemetry(tab, snap, battRadioNote);
+    }
+    return;
+  }
+
+  const auto profile = static_cast<bench::BatteryProfile>(battProfileIdx.load(std::memory_order_relaxed));
+  const auto target = static_cast<bench::BatteryStopTarget>(battTargetIdx.load(std::memory_order_relaxed));
+  const auto studyDur = static_cast<bench::StudyStageDuration>(studyDurationIdx.load(std::memory_order_relaxed));
+  const bool isFullStudy = (profile == bench::BatteryProfile::FullPowerStudy);
+  const bool bleSupported = bleturner::status().compiledIn;
+
+  renderer.clearScreen(0xFF);
+  int bodyTop = 0, bodyBottom = 0;
+  drawHeaderAndTabs(tab, battIdleUsb ? "USB" : "BATTERY", bodyTop, bodyBottom);
+
+  const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
+  const int leftX = safe.x + OUTER_X;
+  const int contentW = safe.width - OUTER_X * 2;
+  int y = bodyTop + 2;
+  char line[96];
+
+  // Card 1: Live Power & USB Warning
+  const int pwrTop = y;
+  y += 10;
+  renderer.drawText(UI_10_FONT_ID, leftX + 12, y, "Power Status", true, EpdFontFamily::BOLD);
+  std::snprintf(line, sizeof(line), "%u%%  ·  %u mV", static_cast<unsigned>(battIdlePct),
+                static_cast<unsigned>(battIdleMv));
+  const int pw = renderer.getTextWidth(UI_10_FONT_ID, line, EpdFontFamily::BOLD);
+  renderer.drawText(UI_10_FONT_ID, leftX + contentW - 12 - pw, y, line, true, EpdFontFamily::BOLD);
+  y += 28;
+
+  if (battIdleUsb) {
+    renderer.fillRoundedRect(leftX + 10, y, contentW - 20, 24, 5, Color::Black);
+    renderer.drawCenteredText(SMALL_FONT_ID, y + 4, "Unplug USB for accurate battery test", false, EpdFontFamily::BOLD);
+    y += 30;
+  } else {
+    renderer.drawText(SMALL_FONT_ID, leftX + 12, y, "On Battery · Unplugged & ready for power study", true);
+    y += 24;
+  }
+  renderer.drawRoundedRect(leftX, pwrTop, contentW, y - pwrTop, 2, 10, true);
+  y += 10;
+
+  // Card 2: Test Profile & Stage Duration / Stop Target Config
+  const int cfgTop = y;
+  y += 10;
+  renderer.drawText(UI_10_FONT_ID, leftX + 12, y, "Power Study & Drain Setup", true, EpdFontFamily::BOLD);
+  y += 26;
+
+  battProfileRowY = y;
+  renderer.drawText(SMALL_FONT_ID, leftX + 12, y, "Mode [Up]:", true, EpdFontFamily::BOLD);
+  const char* pName = bench::batteryProfileName(profile);
+  const int pnw = renderer.getTextWidth(SMALL_FONT_ID, pName, EpdFontFamily::BOLD);
+  renderer.drawText(SMALL_FONT_ID, leftX + contentW - 12 - pnw, y, pName, true, EpdFontFamily::BOLD);
+  y += 20;
+
+  const char* pDesc = batteryProfileDesc(profile, bleSupported, savedFrontlightPresent);
+  const std::string cDesc = renderer.truncatedText(SMALL_FONT_ID, pDesc, contentW - 24);
+  renderer.drawText(SMALL_FONT_ID, leftX + 12, y, cDesc.c_str(), true);
+  y += 24;
+
+  battTargetRowY = y;
+  if (isFullStudy) {
+    renderer.drawText(SMALL_FONT_ID, leftX + 12, y, "Duration [Down]:", true, EpdFontFamily::BOLD);
+    const char* dName = bench::studyStageDurationName(studyDur);
+    const int dnw = renderer.getTextWidth(SMALL_FONT_ID, dName, EpdFontFamily::BOLD);
+    renderer.drawText(SMALL_FONT_ID, leftX + contentW - 12 - dnw, y, dName, true, EpdFontFamily::BOLD);
+  } else {
+    renderer.drawText(SMALL_FONT_ID, leftX + 12, y, "Stop At [Down]:", true, EpdFontFamily::BOLD);
+    const char* tName = bench::batteryStopTargetName(target);
+    const int tnw = renderer.getTextWidth(SMALL_FONT_ID, tName, EpdFontFamily::BOLD);
+    renderer.drawText(SMALL_FONT_ID, leftX + contentW - 12 - tnw, y, tName, true, EpdFontFamily::BOLD);
+  }
+  y += 24;
+
+  if (battNotice[0] != '\0') {
+    const std::string cNotice = renderer.truncatedText(SMALL_FONT_ID, battNotice, contentW - 24, EpdFontFamily::BOLD);
+    renderer.drawText(SMALL_FONT_ID, leftX + 12, y, cNotice.c_str(), true, EpdFontFamily::BOLD);
+    y += 22;
+  }
+  renderer.drawRoundedRect(leftX, cfgTop, contentW, y - cfgTop, 2, 10, true);
+  y += 10;
+
+  // Start CTA Button
+  battStartBtnY = y;
+  battStartBtnH = 42;
+  renderer.fillRoundedRect(leftX, y, contentW, battStartBtnH, 8, Color::Black);
+  renderer.drawCenteredText(UI_10_FONT_ID, y + 11,
+                            isFullStudy ? "Press Select to Start Power Study" : "Press Select to Start Battery Test",
+                            false, EpdFontFamily::BOLD);
+  y += battStartBtnH + 10;
+
+  // Card 3: Learned Device Power Profile (/.crossink/power_profile.json) or Last Single-Stage Run
+  if (y + 70 <= bodyBottom) {
+    const int sumTop = y;
+    y += 10;
+
+    auto drawSumKv = [&](const char* key, const char* val) {
+      if (y + 20 > bodyBottom - 4) return;
+      renderer.drawText(SMALL_FONT_ID, leftX + 12, y, key, true, EpdFontFamily::BOLD);
+      const std::string cl = renderer.truncatedText(SMALL_FONT_ID, val, contentW - 124);
+      const int cw = renderer.getTextWidth(SMALL_FONT_ID, cl.c_str());
+      renderer.drawText(SMALL_FONT_ID, leftX + contentW - 12 - cw, y, cl.c_str(), true);
+      y += 22;
+    };
+
+    if (lastPowerProfile.valid) {
+      const uint16_t healthPct = bench::computeBatteryHealthPct(lastPowerProfile);
+      renderer.drawText(UI_10_FONT_ID, leftX + 12, y, "Device Power Profile", true, EpdFontFamily::BOLD);
+      char hBadge[28];
+      if (lastPowerProfile.runCount <= 1u) {
+        std::snprintf(hBadge, sizeof(hBadge), "Baseline · #%u", static_cast<unsigned>(lastPowerProfile.runCount));
+      } else {
+        std::snprintf(hBadge, sizeof(hBadge), "Health %u%% · #%u", static_cast<unsigned>(healthPct),
+                      static_cast<unsigned>(lastPowerProfile.runCount));
+      }
+      const int hbw = renderer.getTextWidth(SMALL_FONT_ID, hBadge, EpdFontFamily::BOLD);
+      renderer.drawText(SMALL_FONT_ID, leftX + contentW - 12 - hbw, y + 2, hBadge, true, EpdFontFamily::BOLD);
+      y += 26;
+
+      if (lastPowerProfile.wifiSagMv > 0u) {
+        if (lastPowerProfile.runCount <= 1u) {
+          std::snprintf(line, sizeof(line), "Baseline · Wi-Fi Sag %u mV",
+                        static_cast<unsigned>(lastPowerProfile.wifiSagMv));
+        } else {
+          std::snprintf(line, sizeof(line), "Health %u%% · Sag %u mV (Base %u)", static_cast<unsigned>(healthPct),
+                        static_cast<unsigned>(lastPowerProfile.wifiSagMv),
+                        static_cast<unsigned>(lastPowerProfile.baselineSagMv));
+        }
+      } else {
+        std::snprintf(line, sizeof(line), "Health %u%% · Run #%u (No Wi-Fi sag)", static_cast<unsigned>(healthPct),
+                      static_cast<unsigned>(lastPowerProfile.runCount));
+      }
+      drawSumKv("Health", line);
+
+      if (lastPowerProfile.pageTurnsPerPctTenths > 0u) {
+        const uint32_t estTurns = bench::batteryProfileEstTurns100to20(lastPowerProfile.pageTurnsPerPctTenths);
+        std::snprintf(line, sizeof(line), "Est %u (100->20%%) · %u.%u t/1%%", static_cast<unsigned>(estTurns),
+                      static_cast<unsigned>(lastPowerProfile.pageTurnsPerPctTenths / 10u),
+                      static_cast<unsigned>(lastPowerProfile.pageTurnsPerPctTenths % 10u));
+      } else if (lastPowerProfile.pageTurnPctPerHrTenths > 0u) {
+        std::snprintf(line, sizeof(line), "%u.%u%%/h · %u mV/h",
+                      static_cast<unsigned>(lastPowerProfile.pageTurnPctPerHrTenths / 10u),
+                      static_cast<unsigned>(lastPowerProfile.pageTurnPctPerHrTenths % 10u),
+                      static_cast<unsigned>(lastPowerProfile.pageTurnMvPerHr));
+      } else {
+        std::snprintf(line, sizeof(line), "Not measured");
+      }
+      drawSumKv("Page Turns", line);
+
+      if (lastPowerProfile.wifiDlPctPerHrTenths > 0u) {
+        const uint32_t per10MbT =
+            bench::batteryPctPer10MbTenths(lastPowerProfile.wifiDlPctPerHrTenths, lastPowerProfile.wifiDlAvgKbps);
+        std::snprintf(line, sizeof(line), "%u.%u%%/h · %u.%u%%/10MB · %uKB/s",
+                      static_cast<unsigned>(lastPowerProfile.wifiDlPctPerHrTenths / 10u),
+                      static_cast<unsigned>(lastPowerProfile.wifiDlPctPerHrTenths % 10u),
+                      static_cast<unsigned>(per10MbT / 10u), static_cast<unsigned>(per10MbT % 10u),
+                      static_cast<unsigned>(lastPowerProfile.wifiDlAvgKbps));
+      } else {
+        std::snprintf(line, sizeof(line), "N/A");
+      }
+      drawSumKv("Wi-Fi DL", line);
+
+      if (lastPowerProfile.wifiIdlePctPerHrTenths > 0u || lastPowerProfile.wifiIdleMvPerHr > 0u) {
+        std::snprintf(line, sizeof(line), "%u.%u%%/h · %u mV/h",
+                      static_cast<unsigned>(lastPowerProfile.wifiIdlePctPerHrTenths / 10u),
+                      static_cast<unsigned>(lastPowerProfile.wifiIdlePctPerHrTenths % 10u),
+                      static_cast<unsigned>(lastPowerProfile.wifiIdleMvPerHr));
+      } else {
+        std::snprintf(line, sizeof(line), "N/A");
+      }
+      drawSumKv("Wi-Fi Idle", line);
+
+      if (lastPowerProfile.blePctPerHrTenths > 0u || lastPowerProfile.bleMvPerHr > 0u) {
+        std::snprintf(line, sizeof(line), "BLE %u.%u%%/h · Idle %u.%u%%/h",
+                      static_cast<unsigned>(lastPowerProfile.blePctPerHrTenths / 10u),
+                      static_cast<unsigned>(lastPowerProfile.blePctPerHrTenths % 10u),
+                      static_cast<unsigned>(lastPowerProfile.idlePctPerHrTenths / 10u),
+                      static_cast<unsigned>(lastPowerProfile.idlePctPerHrTenths % 10u));
+      } else {
+        std::snprintf(line, sizeof(line), "BLE N/A · Idle %u.%u%%/h (%umV/h)",
+                      static_cast<unsigned>(lastPowerProfile.idlePctPerHrTenths / 10u),
+                      static_cast<unsigned>(lastPowerProfile.idlePctPerHrTenths % 10u),
+                      static_cast<unsigned>(lastPowerProfile.idleMvPerHr));
+      }
+      drawSumKv("BLE / Idle", line);
+    } else if (battLastSaved.valid) {
+      renderer.drawText(UI_10_FONT_ID, leftX + 12, y, "Last Saved Run", true, EpdFontFamily::BOLD);
+      if (battLastSaved.stopReason[0] != '\0') {
+        const int srw = renderer.getTextWidth(SMALL_FONT_ID, battLastSaved.stopReason, EpdFontFamily::BOLD);
+        renderer.drawText(SMALL_FONT_ID, leftX + contentW - 12 - srw, y + 2, battLastSaved.stopReason, true,
+                          EpdFontFamily::BOLD);
+      }
+      y += 26;
+
+      char hms[16];
+      formatElapsedHms(battLastSaved.elapsedSec, hms, sizeof(hms));
+      std::snprintf(line, sizeof(line), "%s · %s", bench::batteryProfileName(battLastSaved.profile), hms);
+      drawSumKv("Mode", line);
+
+      const uint16_t drop = bench::batteryDropPct(battLastSaved.startPct, battLastSaved.endPct);
+      std::snprintf(line, sizeof(line), "%u%%->%u%% (-%u%%) · %u->%umV", static_cast<unsigned>(battLastSaved.startPct),
+                    static_cast<unsigned>(battLastSaved.endPct), static_cast<unsigned>(drop),
+                    static_cast<unsigned>(battLastSaved.startMv), static_cast<unsigned>(battLastSaved.endMv));
+      drawSumKv("Battery", line);
+
+      const uint32_t pctHrT =
+          bench::batteryStagePctPerHrTenths(battLastSaved.startPct, battLastSaved.endPct, battLastSaved.startMv,
+                                            battLastSaved.endMv, battLastSaved.elapsedSec);
+      const uint32_t mvHr =
+          bench::batteryDrainMvPerHr(battLastSaved.startMv, battLastSaved.endMv, battLastSaved.elapsedSec);
+      std::snprintf(line, sizeof(line), "%u.%u%%/h · %u mV/h", static_cast<unsigned>(pctHrT / 10u),
+                    static_cast<unsigned>(pctHrT % 10u), static_cast<unsigned>(mvHr));
+      drawSumKv("Drain", line);
+
+      if (battLastSaved.turns > 0u) {
+        const uint32_t tPctT =
+            bench::batteryStageTurnsPerPctTenths(battLastSaved.turns, battLastSaved.startPct, battLastSaved.endPct,
+                                                 battLastSaved.startMv, battLastSaved.endMv, battLastSaved.elapsedSec);
+        std::snprintf(line, sizeof(line), "%u turns · %u.%u t/1%%", static_cast<unsigned>(battLastSaved.turns),
+                      static_cast<unsigned>(tPctT / 10u), static_cast<unsigned>(tPctT % 10u));
+        drawSumKv("Turns", line);
+      } else if (battLastSaved.dlAvgKbps > 0u) {
+        const uint32_t per10MbT = bench::batteryPctPer10MbTenths(pctHrT, battLastSaved.dlAvgKbps);
+        std::snprintf(line, sizeof(line), "%u.%u%%/10MB · %u KB/s", static_cast<unsigned>(per10MbT / 10u),
+                      static_cast<unsigned>(per10MbT % 10u), static_cast<unsigned>(battLastSaved.dlAvgKbps));
+        drawSumKv("Download", line);
+      }
+    } else {
+      renderer.drawText(UI_10_FONT_ID, leftX + 12, y, "Device Power Profile", true, EpdFontFamily::BOLD);
+      y += 26;
+      renderer.drawText(SMALL_FONT_ID, leftX + 12, y, "No power study saved yet on this device.", true);
+      y += 22;
+      renderer.drawText(SMALL_FONT_ID, leftX + 12, y, "Run Full Power Study to calibrate battery health &", true);
+      y += 20;
+      renderer.drawText(SMALL_FONT_ID, leftX + 12, y, "download estimator (/.crossink/power_profile.json).", true);
+      y += 22;
+    }
+    const int sumH = std::min(bodyBottom - sumTop, y - sumTop + 6);
+    renderer.drawRoundedRect(leftX, sumTop, contentW, sumH, 2, 10, true);
+  }
+
+  const auto hints = mappedInput.mapMenuHints("Back", "Start", "Mode", isFullStudy ? "Time" : "Target", "<", ">");
+  GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+  GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
+  renderer.setFastUiMode(false);
+  renderer.displayBuffer(HalDisplay::HALF_REFRESH);
 }
 
 void BenchmarkActivity::render(RenderLock&&) {
@@ -1701,8 +3854,11 @@ void BenchmarkActivity::render(RenderLock&&) {
       renderPixelsTab(tab);
       break;
     case 4:
-    default:
       renderInputsTab(tab);
+      break;
+    case 5:
+    default:
+      renderBatteryTab(tab);
       break;
   }
 

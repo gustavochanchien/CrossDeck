@@ -106,4 +106,5 @@ class UiListActivity : public Activity, protected UiAppHost {
 #endif
 
   const bool wantsTouchLongPress;
+  int lastRenderedTop_ = -1;
 };

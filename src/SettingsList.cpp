@@ -334,6 +334,12 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
       StrId::STR_STATE_OFF, StrId::STR_STATUS_BAR_HINTS_INLINE, StrId::STR_STATUS_BAR_HINTS_ALIGNED};
   static constexpr StrId CLOCK_FORMAT_VALUES[] = {StrId::STR_CLOCK_FORMAT_24H, StrId::STR_CLOCK_FORMAT_12H};
   static constexpr StrId CLOCK_DST_VALUES[] = {StrId::STR_CLOCK_DST_AUTO, StrId::STR_STATE_ON, StrId::STR_STATE_OFF};
+  static constexpr StrId HUB_TOP_BAR_VALUES[] = {StrId::STR_HUB_HEADER_FULL, StrId::STR_HUB_HEADER_VERSION,
+                                                 StrId::STR_STATE_OFF};
+  static constexpr StrId READER_CRISPNESS_VALUES[] = {StrId::STR_READER_CRISPNESS_SOFT,
+                                                      StrId::STR_READER_CRISPNESS_BALANCED,
+                                                      StrId::STR_READER_CRISPNESS_CRISP,
+                                                      StrId::STR_READER_CRISPNESS_MAX};
 
   const auto emit = [visit, context](auto&& info) { emitSetting(visit, context, info); };
   // --- Display ---
@@ -353,6 +359,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(SettingInfo::StaticEnum(StrId::STR_REFRESH_FREQ, &CrossPointSettings::refreshFrequency, REFRESH_FREQ_VALUES,
                                "refreshFrequency", StrId::STR_CAT_DISPLAY));
   emit(buildHomeThemeSetting());
+  emit(SettingInfo::StaticEnum(StrId::STR_HUB_TOP_BAR, &CrossPointSettings::hubTopBar, HUB_TOP_BAR_VALUES, "hubTopBar",
+                               StrId::STR_CAT_DISPLAY));
   emit(SettingInfo::Toggle(StrId::STR_EFFICIENT_MODE, &CrossPointSettings::efficientMode, "efficientMode",
                            StrId::STR_CAT_DISPLAY));
   if (!BoardConfig::hasTouch()) {
@@ -437,6 +445,8 @@ void forEachBaseSetting(SettingVisitor visit, void* context) {
   emit(SettingInfo::Toggle(StrId::STR_TEXT_AA, &CrossPointSettings::textAntiAliasing, "textAntiAliasing",
                            StrId::STR_CAT_READER)
            .withTextSettings());
+  emit(SettingInfo::StaticEnum(StrId::STR_READER_CRISPNESS, &CrossPointSettings::readerCrispness,
+                               READER_CRISPNESS_VALUES, "readerCrispness", StrId::STR_CAT_READER));
   emit(SettingInfo::StaticEnum(StrId::STR_IMAGES, &CrossPointSettings::imageRendering, IMAGE_RENDER_VALUES,
                                "imageRendering", StrId::STR_CAT_READER));
   emit(SettingInfo::StaticEnum(StrId::STR_READER_MENU_STYLE, &CrossPointSettings::readerMenuStyle, READER_MENU_VALUES,

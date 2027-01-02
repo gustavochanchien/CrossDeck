@@ -192,17 +192,26 @@ inline bool isTouchMenuGesture(const GfxRenderer& renderer, const MappedInputMan
 // renderer.waitRefreshComplete() and must rebuild the differential baseline
 // before the next page turn (the tiled grayscale cleanup does).
 inline void displayWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntilFullRefresh, bool async = false) {
-  const auto mode = (pagesUntilFullRefresh <= 1) ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;
-  if (async) {
-    renderer.displayBufferAsync(mode);
-  } else {
-    renderer.displayBuffer(mode);
+  const bool fullClean = pagesUntilFullRefresh <= 1;
+  if (fullClean) {
+    if (async) {
+      renderer.displayBufferAsync(HalDisplay::HALF_REFRESH);
+    } else {
+      renderer.displayBuffer(HalDisplay::HALF_REFRESH);
+    }
+    pagesUntilFullRefresh = SETTINGS.getEffectiveRefreshFrequency();
+    return;
   }
-  if (pagesUntilFullRefresh <= 1) {
-    pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+  if (!async && SETTINGS.readerCrispness >= CrossPointSettings::CRISPNESS_CRISP) {
+    // Crisp / Max Crisp: non-flashing 24-frame _half scrub on X3 UC8253
+    // (brighter whites & deeper blacks without full-flash; FAST_REFRESH elsewhere).
+    renderer.displayBufferScrub();
+  } else if (async) {
+    renderer.displayBufferAsync(HalDisplay::FAST_REFRESH);
   } else {
-    pagesUntilFullRefresh--;
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
   }
+  pagesUntilFullRefresh--;
 }
 
 // Clean-first-load B&W refresh cycle for dense-ink pages (e.g. zoomed manga):
@@ -211,7 +220,7 @@ inline void displayWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntil
 inline void displayScrubWithRefreshCycle(const GfxRenderer& renderer, int& pagesUntilFullRefresh) {
   if (pagesUntilFullRefresh <= 1) {
     renderer.displayBuffer(HalDisplay::HALF_REFRESH);
-    pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+    pagesUntilFullRefresh = SETTINGS.getEffectiveRefreshFrequency();
   } else {
     renderer.displayBufferScrub();
     pagesUntilFullRefresh--;
@@ -231,16 +240,25 @@ inline void displayBaseWithRefreshCycle(const GfxRenderer& renderer, int& pagesU
   const auto mode = (pagesUntilFullRefresh <= 1) ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;
   renderer.displayGrayscaleBase(mode);
   if (pagesUntilFullRefresh <= 1) {
-    pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+    pagesUntilFullRefresh = SETTINGS.getEffectiveRefreshFrequency();
   } else {
     pagesUntilFullRefresh--;
   }
 }
 
-// Book page presentation: lets the panel use its reading waveform.
+// Book page presentation: lets the panel use its reading waveform and tells
+// GfxRenderer not to apply the UI menu scrub counter to reader page turns.
 struct ReaderRefreshScope {
+  const GfxRenderer* renderer_ = nullptr;
   ReaderRefreshScope() { display.setReaderRefresh(true); }
-  ~ReaderRefreshScope() { display.setReaderRefresh(false); }
+  explicit ReaderRefreshScope(const GfxRenderer& renderer) : renderer_(&renderer) {
+    display.setReaderRefresh(true);
+    renderer_->setReaderRefresh(true);
+  }
+  ~ReaderRefreshScope() {
+    if (renderer_) renderer_->setReaderRefresh(false);
+    display.setReaderRefresh(false);
+  }
   ReaderRefreshScope(const ReaderRefreshScope&) = delete;
   ReaderRefreshScope& operator=(const ReaderRefreshScope&) = delete;
 };

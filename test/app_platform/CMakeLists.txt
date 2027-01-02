@@ -15,4 +15,7 @@ target_link_libraries(AppPlatformTest PRIVATE
   GTest::gtest_main
   ArduinoJson
 )
+target_compile_definitions(AppPlatformTest PRIVATE
+  CROSSDECK_REPO_ROOT="${REPO_ROOT}"
+)
 gtest_discover_tests(AppPlatformTest)

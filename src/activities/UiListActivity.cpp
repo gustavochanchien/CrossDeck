@@ -5,6 +5,7 @@
 #include <Logging.h>
 
 #include <algorithm>
+#include <cstdlib>
 
 #include "MappedInputManager.h"
 #include "components/UITheme.h"
@@ -22,6 +23,7 @@ UiListActivity::UiListActivity(const char* name, GfxRenderer& renderer, MappedIn
 void UiListActivity::onEnter() {
   Activity::onEnter();
   activeNav().reset();
+  lastRenderedTop_ = -1;
   resetUi();
   app.on(ACTION_ROW, &UiListActivity::rowActionTrampoline, this);
 #if FREEINK_CAP_TOUCH
@@ -264,5 +266,12 @@ void UiListActivity::render(RenderLock&&) {
     renderUi();
   }
   drawFooter();
-  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+  const int curTop = activeNav().top;
+  const bool bigViewportJump = lastRenderedTop_ >= 0 && std::abs(curTop - lastRenderedTop_) >= 2;
+  lastRenderedTop_ = curTop;
+  if (bigViewportJump) {
+    renderer.displayBufferScrub();
+  } else {
+    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+  }
 }

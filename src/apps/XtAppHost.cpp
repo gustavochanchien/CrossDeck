@@ -1,6 +1,7 @@
 #include "XtAppHost.h"
 
 #include <ArduinoJson.h>
+#include <HalStorage.h>
 #if defined(ESP_PLATFORM)
 #include <Arduino.h>
 #endif
@@ -13,6 +14,9 @@
 #include <cstring>
 #include <lua.hpp>
 #include <new>
+
+#include "PocketAiAtlas.h"
+#include "PocketAiEngine.h"
 
 extern "C" void lua_xt_strip_debug(lua_State* L);
 
@@ -1068,6 +1072,7 @@ bool XtAppHost::deliverTextResult(const int callbackToken, const bool accepted, 
     }
   }
   if (ref == LUA_NOREF) return false;
+  lua_gc(L_, LUA_GCCOLLECT, 0);
   lua_rawgeti(L_, LUA_REGISTRYINDEX, ref);
   luaL_unref(L_, LUA_REGISTRYINDEX, ref);
   if (!lua_isfunction(L_, -1)) {
@@ -1096,6 +1101,7 @@ bool XtAppHost::deliverConfirmResult(const int callbackToken, const bool confirm
     }
   }
   if (ref == LUA_NOREF) return false;
+  lua_gc(L_, LUA_GCCOLLECT, 0);
   lua_rawgeti(L_, LUA_REGISTRYINDEX, ref);
   luaL_unref(L_, LUA_REGISTRYINDEX, ref);
   if (!lua_isfunction(L_, -1)) {
@@ -1369,6 +1375,10 @@ int XtAppHost::l_ctx_index(lua_State* L) {
     lua_setfield(L, -2, "frontlight");
     lua_pushboolean(L, 0);
     lua_setfield(L, -2, "image_decode");
+    lua_pushboolean(L, 1);
+    lua_setfield(L, -2, "ai");
+    lua_pushboolean(L, 1);
+    lua_setfield(L, -2, "library");
     return cacheAndReturn();
   }
   if (std::strcmp(key, "fonts") == 0) {
@@ -1517,6 +1527,23 @@ int XtAppHost::l_ctx_index(lua_State* L) {
     setMethod(L, -1, "status", &XtAppHost::l_net_status);
     setMethod(L, -1, "connect", &XtAppHost::l_net_connect);
     setMethod(L, -1, "request", &XtAppHost::l_net_request);
+    setMethod(L, -1, "download", &XtAppHost::l_net_download);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "library") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "open", &XtAppHost::l_library_open);
+    setMethod(L, -1, "list", &XtAppHost::l_library_list);
+    setMethod(L, -1, "exists", &XtAppHost::l_library_exists);
+    setMethod(L, -1, "stat", &XtAppHost::l_library_stat);
+    setMethod(L, -1, "remove", &XtAppHost::l_library_remove);
+    setMethod(L, -1, "mkdir", &XtAppHost::l_library_mkdir);
+    setMethod(L, -1, "mark_read", &XtAppHost::l_library_mark_read);
+    setMethod(L, -1, "free_mb", &XtAppHost::l_library_free_mb);
+    setMethod(L, -1, "probe_image", &XtAppHost::l_library_probe_image);
+    setMethod(L, -1, "convert_page_bmp", &XtAppHost::l_library_convert_page_bmp);
+    setMethod(L, -1, "build_xtc", &XtAppHost::l_library_build_xtc);
+    setMethod(L, -1, "xtc_complete", &XtAppHost::l_library_xtc_complete);
     return cacheAndReturn();
   }
   if (std::strcmp(key, "lockscreen") == 0) {
@@ -1583,6 +1610,13 @@ int XtAppHost::l_ctx_index(lua_State* L) {
     setMethod(L, -1, "open", &XtAppHost::l_system_open);
     setMethod(L, -1, "list_photos", &XtAppHost::l_system_list_photos);
     setMethod(L, -1, "read_notes", &XtAppHost::l_system_read_notes);
+    return cacheAndReturn();
+  }
+  if (std::strcmp(key, "ai") == 0) {
+    lua_newtable(L);
+    setMethod(L, -1, "list_models", &XtAppHost::l_ai_list_models);
+    setMethod(L, -1, "search", &XtAppHost::l_ai_search);
+    setMethod(L, -1, "generate", &XtAppHost::l_ai_generate);
     return cacheAndReturn();
   }
 
@@ -2497,6 +2531,10 @@ int XtAppHost::l_json_decode(lua_State* L) {
   const int base = argBase(L);
   size_t len = 0;
   const char* s = luaL_checklstring(L, base, &len);
+  if (len >= 512u) {
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    s = luaL_checklstring(L, base, &len);
+  }
   JsonDocument doc;
   const auto err = deserializeJson(doc, s, len);
   if (err != DeserializationError::Ok) {
@@ -2792,14 +2830,35 @@ int XtAppHost::l_net_status(lua_State* L) {
 int XtAppHost::l_net_connect(lua_State* L) {
   XtAppHost* self = fromState(L);
   const int base = argBase(L);
+  if (!self->manifest_.permNet) {
+    lua_pushboolean(L, 0);
+    lua_pushstring(L, "permission_denied");
+    return 2;
+  }
   const uint32_t timeoutMs =
       (lua_gettop(L) >= base && lua_isnumber(L, base))
-          ? static_cast<uint32_t>(std::clamp<lua_Number>(lua_tonumber(L, base), 1500, 12000))
-          : 8000u;
+          ? static_cast<uint32_t>(std::clamp<lua_Number>(lua_tonumber(L, base), 1500, 15000))
+          : 10000u;
   lua_gc(L, LUA_GCCOLLECT, 0);
   const bool ok = self->platform_.connectWifi(timeoutMs);
-  lua_pushboolean(L, ok ? 1 : 0);
-  return 1;
+  if (ok) {
+    lua_pushboolean(L, 1);
+    return 1;
+  }
+  const XtWifiStatus ws = self->platform_.wifiStatus();
+  const char* reason = "wifi_timeout";
+  if (ws.savedSsids.empty()) {
+    reason = "no_saved_wifi";
+  } else {
+#if defined(ESP_PLATFORM) && !defined(BOARD_HAS_PSRAM)
+    if (ESP.getFreeHeap() < 20 * 1024u) {
+      reason = "low_memory";
+    }
+#endif
+  }
+  lua_pushboolean(L, 0);
+  lua_pushstring(L, reason);
+  return 2;
 }
 
 int XtAppHost::l_net_request(lua_State* L) {
@@ -2849,19 +2908,70 @@ int XtAppHost::l_net_request(lua_State* L) {
   }
   lua_pop(L, 1);
 
+  lua_getfield(L, base, "json_filter");
+  if (lua_istable(L, -1)) {
+    JsonDocument filterDoc;
+    luaToJson(L, -1, filterDoc.to<JsonVariant>());
+    serializeJson(filterDoc, req.jsonFilterJson);
+  }
+  lua_pop(L, 1);
+
+  const int maxItemsOpt = parseIntOpt(L, base, "max_items", 0);
+  if (maxItemsOpt > 0) req.maxItems = maxItemsOpt;
+
+  const std::string savedFilter = req.jsonFilterJson;
+  const int savedMaxItems = req.maxItems;
+
   lua_gc(L, LUA_GCCOLLECT, 0);
   XtHttpResponse resp;
   const bool ok = self->platform_.httpRequest(req, resp);
+  // Release request buffers immediately once the HTTP call finishes.
+  req = XtHttpRequest{};
+
+  // Apply filter + max_items post-filtering when platform returned raw JSON (idempotent if already filtered).
+  if (ok && !resp.body.empty() && (!savedFilter.empty() || savedMaxItems > 0)) {
+    std::string filtered;
+    if (filterJsonString(resp.body, savedFilter, savedMaxItems, filtered)) {
+      resp.body = std::move(filtered);
+    }
+  }
+
+  // Reset Lua callback watchdog so slow network calls don't trigger a false timeout.
+  self->callStartMs_ = self->platform_.millis();
+  self->hookInstructions_ = 0;
 
   if (lua_isfunction(L, base + 1)) {
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    bool bodyOom = false;
+    const size_t bodyHeadroom = resp.body.size() + 2048u;
+    if (!resp.body.empty()) {
+      if (self->alloc_.used + bodyHeadroom > self->alloc_.limit) {
+        bodyOom = true;
+      }
+#if defined(ESP_PLATFORM) && !defined(BOARD_HAS_PSRAM)
+      if (ESP.getFreeHeap() <= bodyHeadroom + 8 * 1024u) {
+        bodyOom = true;
+      }
+#endif
+    }
+    if (bodyOom) {
+      resp.body.clear();
+      resp.body.shrink_to_fit();
+      resp.headers.clear();
+      resp.headers.shrink_to_fit();
+      resp.error = "low_memory";
+    }
     lua_pushvalue(L, base + 1);
     lua_rawgeti(L, LUA_REGISTRYINDEX, self->ctxRef_);
     lua_newtable(L);
-    lua_pushboolean(L, ok ? 1 : 0);
+    lua_pushboolean(L, (ok && !bodyOom) ? 1 : 0);
     lua_setfield(L, -2, "ok");
     lua_pushinteger(L, resp.status);
     lua_setfield(L, -2, "status");
     lua_pushlstring(L, resp.body.data(), resp.body.size());
+    // Free C++ response body immediately so C++ and Lua never hold duplicate copies.
+    resp.body.clear();
+    resp.body.shrink_to_fit();
     lua_setfield(L, -2, "body");
     if (!resp.error.empty()) {
       lua_pushlstring(L, resp.error.data(), resp.error.size());
@@ -2872,6 +2982,8 @@ int XtAppHost::l_net_request(lua_State* L) {
       lua_pushlstring(L, kv.second.data(), kv.second.size());
       lua_setfield(L, -2, kv.first.c_str());
     }
+    resp.headers.clear();
+    resp.headers.shrink_to_fit();
     lua_setfield(L, -2, "headers");
     self->protectedCall(2, 0, "net.request");
   }
@@ -2880,6 +2992,596 @@ int XtAppHost::l_net_request(lua_State* L) {
   lua_newtable(L);
   lua_pushcfunction(L, [](lua_State*) -> int { return 0; });
   lua_setfield(L, -2, "cancel");
+  return 1;
+}
+
+namespace {
+
+void truncateJsonDocArrays(JsonDocument& doc, const int maxItems) {
+  if (maxItems <= 0) return;
+  const size_t limit = static_cast<size_t>(maxItems);
+  if (doc.is<JsonArray>()) {
+    JsonArray arr = doc.as<JsonArray>();
+    while (arr.size() > limit) {
+      arr.remove(arr.size() - 1);
+    }
+  } else if (doc.is<JsonObject>()) {
+    for (JsonPair kv : doc.as<JsonObject>()) {
+      if (kv.value().is<JsonArray>()) {
+        JsonArray arr = kv.value().as<JsonArray>();
+        while (arr.size() > limit) {
+          arr.remove(arr.size() - 1);
+        }
+      }
+    }
+  }
+}
+
+void pushU64ToLua(lua_State* L, const uint64_t v) {
+  if (v <= static_cast<uint64_t>(LUA_MAXINTEGER)) {
+    lua_pushinteger(L, static_cast<lua_Integer>(v));
+  } else {
+    lua_pushnumber(L, static_cast<lua_Number>(v));
+  }
+}
+
+void pushDownloadResultTable(lua_State* L, const XtDownloadResult& res) {
+  lua_newtable(L);
+  lua_pushboolean(L, res.ok ? 1 : 0);
+  lua_setfield(L, -2, "ok");
+  lua_pushinteger(L, res.status);
+  lua_setfield(L, -2, "status");
+  pushU64ToLua(L, res.bytes);
+  lua_setfield(L, -2, "bytes");
+  pushU64ToLua(L, res.totalBytes);
+  lua_setfield(L, -2, "total_bytes");
+  lua_pushlstring(L, res.path.data(), res.path.size());
+  lua_setfield(L, -2, "path");
+  lua_pushboolean(L, res.resumed ? 1 : 0);
+  lua_setfield(L, -2, "resumed");
+  lua_pushboolean(L, res.cancelled ? 1 : 0);
+  lua_setfield(L, -2, "cancelled");
+  if (!res.error.empty()) {
+    lua_pushlstring(L, res.error.data(), res.error.size());
+    lua_setfield(L, -2, "error");
+  }
+}
+
+void pushXtcBuildResultTable(lua_State* L, const XtXtcBuildResult& res) {
+  lua_newtable(L);
+  lua_pushboolean(L, res.ok ? 1 : 0);
+  lua_setfield(L, -2, "ok");
+  lua_pushinteger(L, static_cast<lua_Integer>(res.pages));
+  lua_setfield(L, -2, "pages");
+  lua_pushlstring(L, res.path.data(), res.path.size());
+  lua_setfield(L, -2, "path");
+  lua_pushboolean(L, res.cancelled ? 1 : 0);
+  lua_setfield(L, -2, "cancelled");
+  if (!res.error.empty()) {
+    lua_pushlstring(L, res.error.data(), res.error.size());
+    lua_setfield(L, -2, "error");
+  }
+}
+
+}  // namespace
+
+bool isValidLibraryPath(const std::string& path, const bool allowRoot, std::string& normalizedOut) {
+  normalizedOut.clear();
+  if (path.empty() || path.size() > 240u) return false;
+  for (const unsigned char ch : path) {
+    if (ch < 0x20 || ch == 0x7F || ch == '\\' || ch == ':') return false;
+  }
+  if (path.find("..") != std::string::npos) return false;
+
+  std::string p = path;
+  if (allowRoot && (p == "/Books/" || p == "/Manga/")) {
+    p.pop_back();
+  }
+  if (p == "/Books" || p == "/Manga") {
+    if (!allowRoot) return false;
+    normalizedOut = std::move(p);
+    return true;
+  }
+
+  size_t prefixLen = 0;
+  if (p.rfind("/Books/", 0) == 0) {
+    prefixLen = 7;
+  } else if (p.rfind("/Manga/", 0) == 0) {
+    prefixLen = 7;
+  } else {
+    return false;
+  }
+
+  if (p.size() <= prefixLen) return false;
+  size_t segStart = prefixLen;
+  for (size_t i = prefixLen; i <= p.size(); ++i) {
+    const bool atEnd = (i == p.size());
+    if (atEnd || p[i] == '/') {
+      const size_t segLen = i - segStart;
+      if (segLen == 0) return false;  // empty segment, "//", or trailing "/"
+      if (segLen == 1 && p[segStart] == '.') return false;
+      if (segLen == 2 && p[segStart] == '.' && p[segStart + 1] == '.') return false;
+      segStart = i + 1;
+    }
+  }
+  normalizedOut = std::move(p);
+  return true;
+}
+
+bool isValidMediaOrDownloadPath(const std::string& path, std::string& normalizedOut) {
+  normalizedOut.clear();
+  if (path.empty() || path.size() > 240u) return false;
+  if (path.rfind("data:", 0) == 0) {
+    const std::string name = path.substr(5);
+    if (!isSafeRelativeName(name, /*allowSlash=*/false) || name[0] == '.') return false;
+    normalizedOut = path;
+    return true;
+  }
+  if (path.rfind("tmp/", 0) == 0) {
+    const std::string name = path.substr(4);
+    if (!isSafeRelativeName(name, /*allowSlash=*/false) || name[0] == '.') return false;
+    normalizedOut = path;
+    return true;
+  }
+  return isValidLibraryPath(path, /*allowRoot=*/false, normalizedOut);
+}
+
+bool filterJsonString(const std::string& rawJson, const std::string& filterJson, const int maxItems,
+                      std::string& outCompactJson) {
+  outCompactJson.clear();
+  if (rawJson.empty()) return false;
+  JsonDocument doc;
+  if (!filterJson.empty()) {
+    JsonDocument filterDoc;
+    if (deserializeJson(filterDoc, filterJson.c_str(), filterJson.size()) != DeserializationError::Ok) {
+      return false;
+    }
+    if (deserializeJson(doc, rawJson.c_str(), rawJson.size(), DeserializationOption::Filter(filterDoc)) !=
+        DeserializationError::Ok) {
+      return false;
+    }
+  } else {
+    if (deserializeJson(doc, rawJson.c_str(), rawJson.size()) != DeserializationError::Ok) {
+      return false;
+    }
+  }
+  truncateJsonDocArrays(doc, maxItems);
+  serializeJson(doc, outCompactJson);
+  return true;
+}
+
+bool verifyZipFileOnStorage(const std::string& path) {
+  HalFile f;
+  if (!Storage.openFileForRead("XTAPP", path, f)) return false;
+#if defined(ESP_PLATFORM)
+  const uint64_t sz = f.fileSize64();
+#else
+  const uint64_t sz = static_cast<uint64_t>(f.fileSize());
+#endif
+  if (sz < 26u) {
+    f.close();
+    return false;
+  }
+  uint8_t magic[4] = {};
+  if (f.read(magic, 4) != 4 || magic[0] != 0x50 || magic[1] != 0x4B || magic[2] != 0x03 || magic[3] != 0x04) {
+    f.close();
+    return false;
+  }
+
+  constexpr uint64_t kEocdTailMax = 66ULL * 1024ULL;
+  const uint64_t startOff = (sz > kEocdTailMax) ? (sz - kEocdTailMax) : 0ULL;
+#if defined(ESP_PLATFORM)
+  const bool seekOk = f.seek64(startOff);
+#else
+  const bool seekOk = f.seekSet(static_cast<size_t>(startOff));
+#endif
+  if (!seekOk) {
+    f.close();
+    return false;
+  }
+
+  uint8_t buf[515];  // 3-byte carry overlap + 512-byte read chunk
+  size_t carry = 0;
+  uint64_t pos = startOff;
+  bool foundEocd = false;
+  while (pos < sz) {
+    const int n = f.read(buf + carry, 512);
+    if (n <= 0) break;
+    const size_t total = carry + static_cast<size_t>(n);
+    const uint64_t bufStartOff = pos - carry;
+    if (total >= 4) {
+      for (size_t i = 0; i + 4 <= total; ++i) {
+        if (buf[i] == 0x50 && buf[i + 1] == 0x4B && buf[i + 2] == 0x05 && buf[i + 3] == 0x06) {
+          const uint64_t sigOff = bufStartOff + i;
+          if (sigOff + 22ULL <= sz) {
+            foundEocd = true;
+            break;
+          }
+        }
+      }
+    }
+    if (foundEocd) break;
+    pos += static_cast<uint64_t>(n);
+    if (total >= 3) {
+      std::memmove(buf, buf + total - 3, 3);
+      carry = 3;
+    } else {
+      carry = total;
+    }
+  }
+  f.close();
+  return foundEocd;
+}
+
+int XtAppHost::l_net_download(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  if (!lua_istable(L, base)) return luaL_argerror(L, base, "table expected");
+  const bool hasCb = lua_isfunction(L, base + 1);
+
+  auto finishWithResult = [&](const XtDownloadResult& res) -> int {
+    pushDownloadResultTable(L, res);
+    if (hasCb) {
+      const int resIdx = lua_gettop(L);
+      lua_pushvalue(L, base + 1);
+      lua_rawgeti(L, LUA_REGISTRYINDEX, self->ctxRef_);
+      lua_pushvalue(L, resIdx);
+      self->protectedCall(2, 0, "net.download");
+    }
+    return 1;
+  };
+
+  if (!self->manifest_.permNet) {
+    XtDownloadResult res;
+    res.error = "permission_denied";
+    return finishWithResult(res);
+  }
+
+  XtDownloadRequest req;
+  lua_getfield(L, base, "url");
+  if (lua_isstring(L, -1)) req.url = lua_tostring(L, -1);
+  lua_pop(L, 1);
+
+  std::string rawDest;
+  lua_getfield(L, base, "dest");
+  if (lua_isstring(L, -1)) rawDest = lua_tostring(L, -1);
+  lua_pop(L, 1);
+
+  if ((req.url.rfind("http://", 0) != 0 && req.url.rfind("https://", 0) != 0) ||
+      !isValidMediaOrDownloadPath(rawDest, req.dest)) {
+    XtDownloadResult res;
+    res.error = "invalid_argument";
+    return finishWithResult(res);
+  }
+
+  lua_getfield(L, base, "headers");
+  if (lua_istable(L, -1)) {
+    lua_pushnil(L);
+    while (lua_next(L, -2) != 0) {
+      if (lua_isstring(L, -2) && lua_isstring(L, -1)) {
+        req.headers.emplace_back(lua_tostring(L, -2), lua_tostring(L, -1));
+      }
+      lua_pop(L, 1);
+    }
+  }
+  lua_pop(L, 1);
+
+  req.timeoutMs = std::clamp(parseIntOpt(L, base, "timeout_ms", 30000), 2000, 120000);
+  req.resume = parseBoolOpt(L, base, "resume", false);
+  req.verifyZip = parseBoolOpt(L, base, "verify_zip", false);
+
+  lua_getfield(L, base, "min_bytes");
+  if (lua_isnumber(L, -1)) {
+    const double v = static_cast<double>(lua_tonumber(L, -1));
+    req.minBytes = (v > 0.0) ? static_cast<uint64_t>(v) : 0ULL;
+  }
+  lua_pop(L, 1);
+
+  lua_getfield(L, base, "max_bytes");
+  if (lua_isnumber(L, -1)) {
+    const double v = static_cast<double>(lua_tonumber(L, -1));
+    if (v >= 1.0) {
+      req.maxBytes = std::min<uint64_t>(static_cast<uint64_t>(v), 512ULL * 1024ULL * 1024ULL);
+    }
+  }
+  lua_pop(L, 1);
+
+  const bool isAppPrivate = (req.dest.rfind("data:", 0) == 0 || req.dest.rfind("tmp/", 0) == 0);
+  const int defaultReserve = isAppPrivate ? 2 : 16;
+  req.reserveMb = static_cast<uint32_t>(std::clamp(parseIntOpt(L, base, "reserve_mb", defaultReserve), 0, 1024));
+
+  lua_getfield(L, base, "label");
+  if (lua_isstring(L, -1)) req.label = lua_tostring(L, -1);
+  lua_pop(L, 1);
+
+  lua_gc(L, LUA_GCCOLLECT, 0);
+  XtDownloadResult res;
+  res.path = req.dest;
+  self->platform_.httpDownload(req, res);
+  if (res.path.empty()) res.path = req.dest;
+
+  // Reset Lua callback watchdog so multi-second downloads do not trip timeout.
+  self->callStartMs_ = self->platform_.millis();
+  self->hookInstructions_ = 0;
+
+  return finishWithResult(res);
+}
+
+// =========================================================================
+// ctx.library (strictly sandboxed to /Books, /Manga, and app media/tmp)
+// =========================================================================
+
+int XtAppHost::l_library_open(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  const char* raw = luaL_optstring(L, base, "");
+  std::string path;
+  if (!isValidLibraryPath(raw ? raw : "", /*allowRoot=*/false, path)) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  const bool ok = self->platform_.libraryOpen(path);
+  if (ok) {
+    self->quitRequested_ = true;
+  }
+  lua_pushboolean(L, ok ? 1 : 0);
+  return 1;
+}
+
+int XtAppHost::l_library_list(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  const char* raw = luaL_optstring(L, base, "");
+  std::string dir;
+  lua_newtable(L);
+  if (!isValidLibraryPath(raw ? raw : "", /*allowRoot=*/true, dir)) {
+    return 1;
+  }
+  const auto entries = self->platform_.libraryList(dir);
+  lua_Integer idx = 1;
+  for (const auto& e : entries) {
+    lua_newtable(L);
+    lua_pushlstring(L, e.name.data(), e.name.size());
+    lua_setfield(L, -2, "name");
+    lua_pushlstring(L, e.path.data(), e.path.size());
+    lua_setfield(L, -2, "path");
+    lua_pushboolean(L, e.isDir ? 1 : 0);
+    lua_setfield(L, -2, "is_dir");
+    pushU64ToLua(L, e.size);
+    lua_setfield(L, -2, "size");
+    lua_pushboolean(L, e.isRead ? 1 : 0);
+    lua_setfield(L, -2, "is_read");
+    lua_rawseti(L, -2, idx++);
+  }
+  return 1;
+}
+
+int XtAppHost::l_library_exists(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  const char* raw = luaL_optstring(L, base, "");
+  std::string path;
+  if (!isValidLibraryPath(raw ? raw : "", /*allowRoot=*/true, path)) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  lua_pushboolean(L, self->platform_.libraryExists(path) ? 1 : 0);
+  return 1;
+}
+
+int XtAppHost::l_library_stat(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  const char* raw = luaL_optstring(L, base, "");
+  XtLibraryStat st;
+  std::string path;
+  if (isValidLibraryPath(raw ? raw : "", /*allowRoot=*/true, path)) {
+    st = self->platform_.libraryStat(path);
+  }
+  lua_newtable(L);
+  lua_pushboolean(L, st.exists ? 1 : 0);
+  lua_setfield(L, -2, "exists");
+  lua_pushboolean(L, st.isDir ? 1 : 0);
+  lua_setfield(L, -2, "is_dir");
+  pushU64ToLua(L, st.size);
+  lua_setfield(L, -2, "size");
+  lua_pushboolean(L, st.isRead ? 1 : 0);
+  lua_setfield(L, -2, "is_read");
+  return 1;
+}
+
+int XtAppHost::l_library_remove(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  const char* raw = luaL_optstring(L, base, "");
+  std::string path;
+  if (!isValidLibraryPath(raw ? raw : "", /*allowRoot=*/false, path)) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  lua_pushboolean(L, self->platform_.libraryRemove(path) ? 1 : 0);
+  return 1;
+}
+
+int XtAppHost::l_library_mkdir(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  const char* raw = luaL_optstring(L, base, "");
+  std::string dir;
+  if (!isValidLibraryPath(raw ? raw : "", /*allowRoot=*/true, dir)) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  lua_pushboolean(L, self->platform_.libraryMkdir(dir) ? 1 : 0);
+  return 1;
+}
+
+int XtAppHost::l_library_mark_read(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  const char* raw = luaL_optstring(L, base, "");
+  std::string path;
+  if (!isValidLibraryPath(raw ? raw : "", /*allowRoot=*/false, path)) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  const bool isRead = (lua_gettop(L) >= base + 1) ? (lua_toboolean(L, base + 1) != 0) : true;
+  lua_pushboolean(L, self->platform_.libraryMarkRead(path, isRead) ? 1 : 0);
+  return 1;
+}
+
+int XtAppHost::l_library_free_mb(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  lua_pushinteger(L, static_cast<lua_Integer>(self->platform_.libraryFreeMb()));
+  return 1;
+}
+
+int XtAppHost::l_library_probe_image(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  const char* raw = luaL_optstring(L, base, "");
+  XtImageProbe probe;
+  probe.format = "unknown";
+  std::string path;
+  if (isValidMediaOrDownloadPath(raw ? raw : "", path)) {
+    probe = self->platform_.libraryProbeImage(path);
+    if (probe.format.empty()) probe.format = "unknown";
+  }
+  lua_newtable(L);
+  lua_pushboolean(L, probe.ok ? 1 : 0);
+  lua_setfield(L, -2, "ok");
+  lua_pushlstring(L, probe.format.data(), probe.format.size());
+  lua_setfield(L, -2, "format");
+  lua_pushinteger(L, probe.width);
+  lua_setfield(L, -2, "width");
+  lua_pushinteger(L, probe.height);
+  lua_setfield(L, -2, "height");
+  lua_pushboolean(L, probe.decodable ? 1 : 0);
+  lua_setfield(L, -2, "decodable");
+  lua_pushboolean(L, probe.fullRes ? 1 : 0);
+  lua_setfield(L, -2, "full_res");
+  lua_pushboolean(L, probe.oversized ? 1 : 0);
+  lua_setfield(L, -2, "oversized");
+  return 1;
+}
+
+int XtAppHost::l_library_convert_page_bmp(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  const char* rawSrc = luaL_optstring(L, base, "");
+  const char* rawDst = luaL_optstring(L, base + 1, "");
+  std::string src;
+  std::string dst;
+  if (!isValidMediaOrDownloadPath(rawSrc ? rawSrc : "", src) ||
+      !isValidMediaOrDownloadPath(rawDst ? rawDst : "", dst)) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  const int defW = std::max(16, self->platform_.screenWidth());
+  const int defH = std::max(16, self->platform_.screenHeight());
+  const int maxW = std::clamp(static_cast<int>(luaL_optinteger(L, base + 2, defW)), 16, 4096);
+  const int maxH = std::clamp(static_cast<int>(luaL_optinteger(L, base + 3, defH)), 16, 4096);
+  lua_gc(L, LUA_GCCOLLECT, 0);
+  const bool ok = self->platform_.libraryConvertPageBmp(src, dst, maxW, maxH);
+  self->callStartMs_ = self->platform_.millis();
+  self->hookInstructions_ = 0;
+  lua_pushboolean(L, ok ? 1 : 0);
+  return 1;
+}
+
+int XtAppHost::l_library_build_xtc(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  if (!lua_istable(L, base)) return luaL_argerror(L, base, "table expected");
+
+  XtXtcBuildRequest req;
+  std::string rawOut;
+  lua_getfield(L, base, "output");
+  if (lua_isstring(L, -1)) rawOut = lua_tostring(L, -1);
+  lua_pop(L, 1);
+
+  if (!isValidLibraryPath(rawOut, /*allowRoot=*/false, req.output)) {
+    XtXtcBuildResult res;
+    res.error = "invalid_output";
+    pushXtcBuildResultTable(L, res);
+    return 1;
+  }
+
+  lua_getfield(L, base, "pages");
+  if (!lua_istable(L, -1)) {
+    lua_pop(L, 1);
+    XtXtcBuildResult res;
+    res.path = req.output;
+    res.error = "invalid_pages";
+    pushXtcBuildResultTable(L, res);
+    return 1;
+  }
+  const lua_Integer n = luaL_len(L, -1);
+  if (n <= 0 || n > 512) {
+    lua_pop(L, 1);
+    XtXtcBuildResult res;
+    res.path = req.output;
+    res.error = "invalid_pages";
+    pushXtcBuildResultTable(L, res);
+    return 1;
+  }
+  req.pages.reserve(static_cast<size_t>(n));
+  for (lua_Integer i = 1; i <= n; ++i) {
+    lua_rawgeti(L, -1, i);
+    const char* rawPage = lua_isstring(L, -1) ? lua_tostring(L, -1) : nullptr;
+    std::string pagePath;
+    const bool valid = rawPage && isValidMediaOrDownloadPath(rawPage, pagePath);
+    lua_pop(L, 1);
+    if (!valid) {
+      lua_pop(L, 1);
+      XtXtcBuildResult res;
+      res.path = req.output;
+      res.error = "invalid_page_path";
+      pushXtcBuildResultTable(L, res);
+      return 1;
+    }
+    req.pages.push_back(std::move(pagePath));
+  }
+  lua_pop(L, 1);
+
+  lua_getfield(L, base, "title");
+  if (lua_isstring(L, -1)) req.title = lua_tostring(L, -1);
+  lua_pop(L, 1);
+
+  lua_getfield(L, base, "author");
+  if (lua_isstring(L, -1)) req.author = lua_tostring(L, -1);
+  lua_pop(L, 1);
+
+  req.width = static_cast<uint16_t>(std::clamp(parseIntOpt(L, base, "width", 0), 0, 4096));
+  req.height = static_cast<uint16_t>(std::clamp(parseIntOpt(L, base, "height", 0), 0, 4096));
+  req.hd = parseBoolOpt(L, base, "hd", false);
+
+  lua_gc(L, LUA_GCCOLLECT, 0);
+  XtXtcBuildResult res;
+  res.path = req.output;
+  self->platform_.libraryBuildXtc(req, res);
+  if (res.path.empty()) res.path = req.output;
+
+  self->callStartMs_ = self->platform_.millis();
+  self->hookInstructions_ = 0;
+
+  pushXtcBuildResultTable(L, res);
+  return 1;
+}
+
+int XtAppHost::l_library_xtc_complete(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  const char* raw = luaL_optstring(L, base, "");
+  std::string path;
+  if (!isValidLibraryPath(raw ? raw : "", /*allowRoot=*/false, path)) {
+    lua_pushboolean(L, 0);
+    return 1;
+  }
+  const uint16_t expectedPages =
+      static_cast<uint16_t>(std::clamp<lua_Integer>(luaL_optinteger(L, base + 1, 0), 0, 65535));
+  const uint16_t minWidth = static_cast<uint16_t>(std::clamp<lua_Integer>(luaL_optinteger(L, base + 2, 0), 0, 65535));
+  lua_pushboolean(L, self->platform_.libraryXtcComplete(path, expectedPages, minWidth) ? 1 : 0);
   return 1;
 }
 
@@ -3073,6 +3775,486 @@ int XtAppHost::l_perf_info(lua_State* L) {
   lua_setfield(L, -2, "heap_peak");
   lua_pushinteger(L, static_cast<lua_Integer>(self->alloc_.limit));
   lua_setfield(L, -2, "heap_limit");
+  return 1;
+}
+
+// =========================================================================
+// ctx.ai (Native PocketAI Engine + 0-Byte BM25+ Atlas)
+// =========================================================================
+
+namespace {
+
+constexpr const char* kAiDir = "/.crossink/ai";
+constexpr const char* kAiNotesDir = "/.crossink/ai/notes";
+constexpr const char* kAiClippingsDir = "/.crosspoint/clippings";
+constexpr const char* kAiAppNotesDir = "/.crossink/apps/pocketai/data/notes";
+constexpr const char* kAiMyClippingsPath = "/My Clippings.txt";
+constexpr const char* kAiTokenizerPath = "/.crossink/ai/tokenizer.ttk1";
+constexpr size_t kAiComposedCap = 768u;
+constexpr size_t kAiResponseCap = 1024u;
+
+bool aiEndsWithIgnoreCase(const char* str, const char* suffix) {
+  if (!str || !suffix) return false;
+  const size_t sl = std::strlen(str);
+  const size_t fl = std::strlen(suffix);
+  if (sl < fl) return false;
+  const char* tail = str + (sl - fl);
+  for (size_t i = 0; i < fl; ++i) {
+    char a = tail[i];
+    char b = suffix[i];
+    if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+    if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+    if (a != b) return false;
+  }
+  return true;
+}
+
+struct AiModelInfo {
+  std::string name;
+  std::string path;
+  size_t sizeBytes = 0;
+};
+
+std::vector<AiModelInfo> scanAiModels() {
+  std::vector<AiModelInfo> out;
+  if (!Storage.exists(kAiDir)) return out;
+  HalFile dir = Storage.open(kAiDir, O_RDONLY);
+  if (!dir || !dir.isDirectory()) return out;
+  for (int guard = 0; guard < 64 && out.size() < 24; ++guard) {
+    HalFile entry = dir.openNextFile();
+    if (!entry) break;
+    const bool isDir = entry.isDirectory();
+    char nameBuf[128] = {};
+    entry.getName(nameBuf, sizeof(nameBuf));
+    const size_t sz = isDir ? 0u : entry.fileSize();
+    entry.close();
+    if (isDir || !nameBuf[0] || nameBuf[0] == '.') continue;
+    if (!aiEndsWithIgnoreCase(nameBuf, ".ttb2")) continue;
+    AiModelInfo mi;
+    mi.name = nameBuf;
+    mi.path = std::string(kAiDir) + "/" + mi.name;
+    mi.sizeBytes = sz;
+    out.push_back(std::move(mi));
+  }
+  dir.close();
+  std::sort(out.begin(), out.end(), [](const AiModelInfo& a, const AiModelInfo& b) {
+    const bool aDefault = (a.name == "model.ttb2");
+    const bool bDefault = (b.name == "model.ttb2");
+    if (aDefault != bDefault) return aDefault;
+    const bool a15 = (a.name.find("1.5M") != std::string::npos);
+    const bool b15 = (b.name.find("1.5M") != std::string::npos);
+    if (a15 != b15) return a15;
+    return a.name < b.name;
+  });
+  return out;
+}
+
+struct AiHalReaderCtx {
+  HalFile* file = nullptr;
+  size_t curPos = 0;
+};
+
+size_t aiHalReadAt(void* ctx, const size_t offset, uint8_t* dst, const size_t len) {
+  auto* rc = static_cast<AiHalReaderCtx*>(ctx);
+  if (!rc || !rc->file || !rc->file->isOpen() || !dst) return 0;
+  if (rc->curPos != offset) {
+    if (!rc->file->seekSet(offset)) return 0;
+    rc->curPos = offset;
+  }
+  const int got = rc->file->read(dst, len);
+  if (got <= 0) return 0;
+  rc->curPos += static_cast<size_t>(got);
+  return static_cast<size_t>(got);
+}
+
+size_t aiHalStreamNext(void* ctx, char* dst, const size_t cap) {
+  auto* file = static_cast<HalFile*>(ctx);
+  if (!file || !file->isOpen() || !dst || cap == 0u) return 0;
+  const int got = file->read(dst, cap);
+  return (got > 0) ? static_cast<size_t>(got) : 0u;
+}
+
+void runAiVaultSearch(pocketai::PocketAiAtlas& atlas, const char* query, const size_t queryLen,
+                      const std::string& appRootDir) {
+  if (!query || queryLen == 0u) return;
+  if (atlas.beginQuery(query, queryLen) == 0u) return;
+
+  struct VaultSource {
+    std::string path;
+    std::string label;
+    bool isClippings = false;
+  };
+  std::vector<VaultSource> sources;
+  sources.reserve(24);
+  std::vector<std::string> visitedDirs;
+  visitedDirs.reserve(4);
+
+  auto collectDir = [&](const std::string& dirPath) {
+    if (dirPath.empty() || !Storage.exists(dirPath.c_str())) return;
+    for (const auto& seen : visitedDirs) {
+      if (seen == dirPath) return;
+    }
+    visitedDirs.push_back(dirPath);
+
+    HalFile dir = Storage.open(dirPath.c_str(), O_RDONLY);
+    if (!dir || !dir.isDirectory()) return;
+    for (int guard = 0; guard < 64 && sources.size() < 32u; ++guard) {
+      HalFile entry = dir.openNextFile();
+      if (!entry) break;
+      const bool isDir = entry.isDirectory();
+      char nameBuf[128] = {};
+      entry.getName(nameBuf, sizeof(nameBuf));
+      entry.close();
+      if (isDir || !nameBuf[0] || nameBuf[0] == '.') continue;
+      if (aiEndsWithIgnoreCase(nameBuf, ".txt") || aiEndsWithIgnoreCase(nameBuf, ".md")) {
+        VaultSource vs;
+        vs.path = dirPath + "/" + nameBuf;
+        vs.label = nameBuf;
+        vs.isClippings = false;
+        sources.push_back(std::move(vs));
+      }
+    }
+    dir.close();
+  };
+
+  collectDir(kAiNotesDir);
+  collectDir(kAiClippingsDir);
+  collectDir(kAiAppNotesDir);
+  if (!appRootDir.empty()) {
+    collectDir(appRootDir + "/data/notes");
+  }
+
+  if (Storage.exists(kAiMyClippingsPath)) {
+    VaultSource vs;
+    vs.path = kAiMyClippingsPath;
+    vs.label = "My Clippings";
+    vs.isClippings = true;
+    sources.push_back(std::move(vs));
+  }
+
+  for (const auto& src : sources) {
+    HalFile f;
+    if (!Storage.openFileForRead("XTAPP", src.path, f)) continue;
+    pocketai::TextStreamReader sr{&aiHalStreamNext, &f};
+    atlas.observeStreamPass1(sr, src.isClippings);
+    f.close();
+  }
+
+  atlas.beginScorePass();
+  uint32_t chunkIdx = 0;
+  for (const auto& src : sources) {
+    HalFile f;
+    if (!Storage.openFileForRead("XTAPP", src.path, f)) continue;
+    pocketai::TextStreamReader sr{&aiHalStreamNext, &f};
+    atlas.scoreStreamPass2(src.label.c_str(), sr, chunkIdx, src.isClippings);
+    f.close();
+  }
+}
+
+void pushAiResultTable(lua_State* L, const std::string& text, const std::string& vault, const uint32_t tokens,
+                       const double tokS, const uint32_t elapsedMs, const uint32_t heapKb, const uint32_t freeHeapKb,
+                       const std::string& model, const uint32_t kLoops, const bool cancelled, const std::string& err) {
+  lua_newtable(L);
+  lua_pushlstring(L, text.data(), text.size());
+  lua_setfield(L, -2, "text");
+  lua_pushlstring(L, vault.data(), vault.size());
+  lua_setfield(L, -2, "vault");
+  lua_pushinteger(L, static_cast<lua_Integer>(tokens));
+  lua_setfield(L, -2, "tokens");
+  lua_pushnumber(L, tokS);
+  lua_setfield(L, -2, "tok_s");
+  lua_pushinteger(L, static_cast<lua_Integer>(elapsedMs));
+  lua_setfield(L, -2, "elapsed_ms");
+  lua_pushinteger(L, static_cast<lua_Integer>(heapKb));
+  lua_setfield(L, -2, "heap_kb");
+  lua_pushinteger(L, static_cast<lua_Integer>(freeHeapKb));
+  lua_setfield(L, -2, "free_heap_kb");
+  lua_pushlstring(L, model.data(), model.size());
+  lua_setfield(L, -2, "model");
+  lua_pushinteger(L, static_cast<lua_Integer>(kLoops));
+  lua_setfield(L, -2, "k_loops");
+  lua_pushboolean(L, cancelled ? 1 : 0);
+  lua_setfield(L, -2, "cancelled");
+  if (!err.empty()) {
+    lua_pushlstring(L, err.data(), err.size());
+    lua_setfield(L, -2, "err");
+  }
+}
+
+}  // namespace
+
+int XtAppHost::l_ai_list_models(lua_State* L) {
+  const auto models = scanAiModels();
+  lua_newtable(L);
+  lua_Integer idx = 1;
+  for (const auto& m : models) {
+    lua_newtable(L);
+    lua_pushlstring(L, m.name.data(), m.name.size());
+    lua_setfield(L, -2, "name");
+    lua_pushlstring(L, m.path.data(), m.path.size());
+    lua_setfield(L, -2, "path");
+    const size_t kb = (m.sizeBytes > 0u) ? ((m.sizeBytes + 1023u) / 1024u) : 0u;
+    lua_pushinteger(L, static_cast<lua_Integer>(kb));
+    lua_setfield(L, -2, "size_kb");
+    lua_rawseti(L, -2, idx++);
+  }
+  return 1;
+}
+
+int XtAppHost::l_ai_search(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  size_t qLen = 0;
+  const char* query = luaL_optlstring(L, base, "", &qLen);
+  const int rawMax = static_cast<int>(luaL_optinteger(L, base + 1, static_cast<lua_Integer>(pocketai::kAtlasTopK)));
+  const size_t maxHits = static_cast<size_t>(std::clamp(rawMax, 1, static_cast<int>(pocketai::kAtlasTopK)));
+
+  lua_newtable(L);
+  if (!self || !query || qLen == 0u) return 1;
+
+  auto atlas = makeUniqueNoThrow<pocketai::PocketAiAtlas>();
+  if (!atlas) return 1;
+
+  runAiVaultSearch(*atlas, query, qLen, self->manifest_.rootDir);
+  lua_Integer outIdx = 1;
+  for (size_t i = 0; i < maxHits && i < pocketai::kAtlasTopK; ++i) {
+    const auto& p = atlas->topPassage(i);
+    if (!p.valid) continue;
+    lua_newtable(L);
+    lua_pushstring(L, p.source);
+    lua_setfield(L, -2, "title");
+    lua_pushstring(L, p.snippet);
+    lua_setfield(L, -2, "snippet");
+    lua_pushnumber(L, static_cast<lua_Number>(p.score));
+    lua_setfield(L, -2, "score");
+    lua_rawseti(L, -2, outIdx++);
+  }
+  self->callStartMs_ = self->platform_.millis();
+  self->hookInstructions_ = 0;
+  return 1;
+}
+
+int XtAppHost::l_ai_generate(lua_State* L) {
+  XtAppHost* self = fromState(L);
+  const int base = argBase(L);
+  if (!lua_istable(L, base)) return luaL_argerror(L, base, "table expected");
+
+  std::string reqModel;
+  lua_getfield(L, base, "model");
+  if (lua_isstring(L, -1)) reqModel = lua_tostring(L, -1);
+  lua_pop(L, 1);
+
+  std::string prompt;
+  lua_getfield(L, base, "prompt");
+  if (lua_isstring(L, -1)) {
+    size_t plen = 0;
+    const char* p = lua_tolstring(L, -1, &plen);
+    if (p) prompt.assign(p, plen);
+  }
+  lua_pop(L, 1);
+
+  const uint32_t kLoops = static_cast<uint32_t>(std::clamp(parseIntOpt(L, base, "k_loops", 1), 1, 4));
+  const uint32_t maxTokens = static_cast<uint32_t>(std::clamp(parseIntOpt(L, base, "max_tokens", 48), 1, 128));
+  const bool useVault = parseBoolOpt(L, base, "use_vault", true);
+  lua_getfield(L, base, "temperature");
+  const double temperature = lua_isnumber(L, -1) ? static_cast<double>(lua_tonumber(L, -1)) : 0.0;
+  lua_pop(L, 1);
+  (void)temperature;
+
+  const uint32_t startMs = self->platform_.millis();
+  if (prompt.empty()) {
+    pushAiResultTable(L, "", "", 0, 0.0, 0, 0, self->platform_.freeHeapKb(), reqModel, kLoops, false, "empty_prompt");
+    return 1;
+  }
+
+  // Reclaim Lua garbage before native engine allocation so C3 SRAM headroom is maximized.
+  lua_gc(L, LUA_GCCOLLECT, 0);
+
+  // Step 1: Optional 0-byte BM25+ Atlas retrieval (freed before opening PocketAiEngine).
+  std::string vaultSummary;
+  std::string genPrompt = prompt;
+  if (useVault) {
+    auto atlas = makeUniqueNoThrow<pocketai::PocketAiAtlas>();
+    if (atlas) {
+      runAiVaultSearch(*atlas, prompt.data(), prompt.size(), self->manifest_.rootDir);
+      for (size_t i = 0; i < pocketai::kAtlasTopK; ++i) {
+        const auto& p = atlas->topPassage(i);
+        if (!p.valid) continue;
+        if (!vaultSummary.empty()) vaultSummary.push_back('\n');
+        vaultSummary.push_back('[');
+        vaultSummary.append(p.source);
+        vaultSummary.append("] ");
+        vaultSummary.append(p.snippet);
+      }
+      auto composed = makeUniqueNoThrow<char[]>(kAiComposedCap);
+      if (composed) {
+        const size_t n = atlas->formatContextPrompt(prompt.c_str(), composed.get(), kAiComposedCap);
+        if (n > 0u) {
+          genPrompt.assign(composed.get(), n);
+        }
+      }
+    }
+  }
+
+  // Step 2: Resolve requested or default .ttb2 model inside /.crossink/ai/.
+  std::string modelName;
+  std::string modelPath;
+  if (reqModel.empty()) {
+    const auto models = scanAiModels();
+    if (!models.empty()) {
+      modelName = models[0].name;
+      modelPath = models[0].path;
+    }
+  } else {
+    const std::string aiPrefix = std::string(kAiDir) + "/";
+    if (reqModel.rfind(aiPrefix, 0) == 0) {
+      modelName = reqModel.substr(aiPrefix.size());
+    } else {
+      modelName = reqModel;
+    }
+    if (isSafeRelativeName(modelName, false) && aiEndsWithIgnoreCase(modelName.c_str(), ".ttb2")) {
+      modelPath = aiPrefix + modelName;
+    }
+  }
+
+  if (modelPath.empty() || !Storage.exists(modelPath.c_str())) {
+    const uint32_t elapsedMs = self->platform_.millis() - startMs;
+    self->callStartMs_ = self->platform_.millis();
+    self->hookInstructions_ = 0;
+    pushAiResultTable(L, "", vaultSummary, 0, 0.0, elapsedMs, 0, self->platform_.freeHeapKb(), modelName, kLoops, false,
+                      "no_model");
+    return 1;
+  }
+
+  HalFile modelFile;
+  if (!Storage.openFileForRead("XTAPP", modelPath, modelFile)) {
+    const uint32_t elapsedMs = self->platform_.millis() - startMs;
+    self->callStartMs_ = self->platform_.millis();
+    self->hookInstructions_ = 0;
+    pushAiResultTable(L, "", vaultSummary, 0, 0.0, elapsedMs, 0, self->platform_.freeHeapKb(), modelName, kLoops, false,
+                      "open_model_failed");
+    return 1;
+  }
+
+  // Step 3: Allocate PocketAiEngine on demand via makeUniqueNoThrow.
+  auto engine = makeUniqueNoThrow<pocketai::PocketAiEngine>();
+  if (!engine) {
+    modelFile.close();
+    const uint32_t elapsedMs = self->platform_.millis() - startMs;
+    self->callStartMs_ = self->platform_.millis();
+    self->hookInstructions_ = 0;
+    pushAiResultTable(L, "", vaultSummary, 0, 0.0, elapsedMs, 0, self->platform_.freeHeapKb(), modelName, kLoops, false,
+                      "oom");
+    return 1;
+  }
+
+  AiHalReaderCtx modelCtx{&modelFile, 0};
+  pocketai::Reader modelReader{&aiHalReadAt, &modelCtx, modelFile.fileSize()};
+
+  HalFile tokFile;
+  AiHalReaderCtx tokCtx{};
+  pocketai::Reader tokReader{};
+  const pocketai::Reader* tokReaderPtr = nullptr;
+  if (Storage.exists(kAiTokenizerPath) && Storage.openFileForRead("XTAPP", kAiTokenizerPath, tokFile)) {
+    tokCtx.file = &tokFile;
+    tokCtx.curPos = 0;
+    tokReader = pocketai::Reader{&aiHalReadAt, &tokCtx, tokFile.fileSize()};
+    tokReaderPtr = &tokReader;
+  }
+
+  pocketai::EngineConfig cfg;
+  cfg.kLoops = kLoops;
+  cfg.maxSeq = 96;
+  cfg.heapBudgetBytes = pocketai::kDefaultC3HeapBudget;
+#if defined(ESP_PLATFORM) && !defined(BOARD_HAS_PSRAM)
+  {
+    const size_t freeNow = ESP.getFreeHeap();
+    constexpr size_t kSystemReserve = 20u * 1024u;
+    if (freeNow > kSystemReserve) {
+      cfg.heapBudgetBytes = std::min<size_t>(pocketai::kDefaultC3HeapBudget, freeNow - kSystemReserve);
+    }
+  }
+#endif
+  cfg.streamBufBytes = 8192;
+  cfg.allowPsramCache = true;
+  cfg.repetitionPenalty = 1.15f;
+
+  const bool opened = engine->open(modelReader, cfg, tokReaderPtr);
+  if (tokFile.isOpen()) tokFile.close();
+
+  if (!opened) {
+    const std::string errStr =
+        (engine->lastError() && engine->lastError()[0]) ? std::string(engine->lastError()) : "model_init_failed";
+    engine->close();
+    engine.reset();
+    modelFile.close();
+    const uint32_t elapsedMs = self->platform_.millis() - startMs;
+    self->callStartMs_ = self->platform_.millis();
+    self->hookInstructions_ = 0;
+    pushAiResultTable(L, "", vaultSummary, 0, 0.0, elapsedMs, 0, self->platform_.freeHeapKb(), modelName, kLoops, false,
+                      errStr);
+    return 1;
+  }
+
+  struct GenSink {
+    XtAppPlatform* platform = nullptr;
+    std::string response;
+  } sink{&self->platform_, {}};
+  sink.response.reserve(256);
+
+  pocketai::TokenCallback tokCb{
+      [](void* ctx, uint16_t /*tokenId*/, const char* text, size_t textLen, uint32_t /*stepIdx*/) -> bool {
+        auto* s = static_cast<GenSink*>(ctx);
+        if (!s) return false;
+        for (size_t i = 0; i < textLen && s->response.size() < kAiResponseCap; ++i) {
+          const unsigned char c = static_cast<unsigned char>(text[i]);
+          if (c == '\n' || c == '\t' || (c >= 0x20u && c <= 0x7Eu)) {
+            s->response.push_back((c == '\t') ? ' ' : static_cast<char>(c));
+          }
+        }
+        return !(s->platform && s->platform->aiYieldAndCheckCancel());
+      },
+      &sink,
+  };
+
+  pocketai::YieldHook yieldHook{
+      [](void* ctx) -> bool {
+        auto* p = static_cast<XtAppPlatform*>(ctx);
+        return p ? p->aiYieldAndCheckCancel() : false;
+      },
+      &self->platform_,
+  };
+
+  const uint32_t genStartMs = self->platform_.millis();
+  pocketai::GenStats stats;
+  const bool ok = engine->generateText(genPrompt.data(), genPrompt.size(), maxTokens, tokCb, yieldHook, stats);
+  const uint32_t genElapsedMs = self->platform_.millis() - genStartMs;
+
+  const uint32_t engineHeapKb = static_cast<uint32_t>(engine->allocatedHeapBytes() / 1024u);
+  const uint32_t activeK = engine->activeKLoops();
+  std::string errStr;
+  if (!ok) {
+    errStr = (engine->lastError() && engine->lastError()[0]) ? std::string(engine->lastError()) : "inference_error";
+  }
+
+  // Immediately release engine buffers & SD file before returning to Lua.
+  engine->close();
+  engine.reset();
+  modelFile.close();
+
+  const uint32_t totalElapsedMs = self->platform_.millis() - startMs;
+  const double tokS =
+      (genElapsedMs > 0u && stats.generatedTokens > 0u)
+          ? (static_cast<double>(stats.generatedTokens) * 1000.0 / static_cast<double>(genElapsedMs))
+          : 0.0;
+  const uint32_t freeHeapKb = self->platform_.freeHeapKb();
+
+  // Reset Lua callback watchdog so long native inference does not trigger a false timeout.
+  self->callStartMs_ = self->platform_.millis();
+  self->hookInstructions_ = 0;
+
+  pushAiResultTable(L, sink.response, vaultSummary, stats.generatedTokens, tokS, totalElapsedMs, engineHeapKb,
+                    freeHeapKb, modelName, activeK, stats.cancelled, errStr);
   return 1;
 }
 

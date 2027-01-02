@@ -219,3 +219,55 @@ TEST(GlyphBitmap, SmoothViewSoftensDiagonalStepsWithoutMuddyingStemsOrCounters) 
   EXPECT_EQ((msb[1] >> 6) & 1u, 0u);
   EXPECT_EQ((lsb[1] >> 6) & 1u, 0u);
 }
+
+TEST(GlyphBitmap, ReaderCrispnessAdjustsBwAndGrayThresholds) {
+  // Single 4-pixel 2bpp row holding ink values 0 (0%), 1 (25%), 2 (50%), 3 (75%+).
+  const uint8_t row = static_cast<uint8_t>((0u << 6) | (1u << 4) | (2u << 2) | 3u);
+  const glyphBitmap::Clip clip{0, 0, 4, 1};
+
+  auto renderBits = [&](Plane plane, bool crispBw, uint8_t crispness, uint8_t initByte) {
+    uint8_t buf[1] = {initByte};
+    const glyphBitmap::Target target{buf, 8, 1, 0, 1, {0, 0, 1, 0, 0, 1}};
+    glyphBitmap::draw(&row, 4, 1, /*twoBit=*/true, plane, /*state=*/true, target, clip, crispBw, /*smoothText=*/false,
+                      crispness);
+    return static_cast<uint8_t>(buf[0] >> 4);
+  };
+
+  // Soft (0): full coverage (1,2,3 inked even when crispBw=true); full 4-level AA planes.
+  EXPECT_EQ(renderBits(Plane::BW, false, 0, 0xFF), 0b1000);
+  EXPECT_EQ(renderBits(Plane::BW, true, 0, 0xFF), 0b1000);
+  EXPECT_EQ(renderBits(Plane::GrayMSB, false, 0, 0x00), 0b0110);
+  EXPECT_EQ(renderBits(Plane::GrayLSB, false, 0, 0x00), 0b0010);
+
+  // Balanced (1): default behavior (BW 0x0e with AA / 0x0c without AA; MSB 0x06, LSB 0x04).
+  EXPECT_EQ(renderBits(Plane::BW, false, 1, 0xFF), 0b1000);
+  EXPECT_EQ(renderBits(Plane::BW, true, 1, 0xFF), 0b1100);
+  EXPECT_EQ(renderBits(Plane::GrayMSB, false, 1, 0x00), 0b0110);
+  EXPECT_EQ(renderBits(Plane::GrayLSB, false, 1, 0x00), 0b0010);
+
+  // Crisp (2): snaps 25% light-gray fringe cleanly to pure white (BW 0x0c, MSB 0x04, LSB 0x04),
+  // keeping 50% edges dark gray and 75%+ stems pure black.
+  EXPECT_EQ(renderBits(Plane::BW, false, 2, 0xFF), 0b1100);
+  EXPECT_EQ(renderBits(Plane::BW, true, 2, 0xFF), 0b1100);
+  EXPECT_EQ(renderBits(Plane::GrayMSB, false, 2, 0x00), 0b0010);
+  EXPECT_EQ(renderBits(Plane::GrayLSB, false, 2, 0x00), 0b0010);
+
+  // Max Crisp (3): snaps 25% fringe to pure white AND 50% edges to pure black (MSB=0, LSB=0).
+  EXPECT_EQ(renderBits(Plane::BW, false, 3, 0xFF), 0b1100);
+  EXPECT_EQ(renderBits(Plane::BW, true, 3, 0xFF), 0b1100);
+  EXPECT_EQ(renderBits(Plane::GrayMSB, false, 3, 0x00), 0b0000);
+  EXPECT_EQ(renderBits(Plane::GrayLSB, false, 3, 0x00), 0b0000);
+
+  // Paired gray path (PSRAM Overlay) honors Crisp (2) and Max Crisp (3) for both LSB and MSB planes.
+  auto renderPair = [&](uint8_t crispness) {
+    uint8_t lsb[1] = {0x00};
+    uint8_t msb[1] = {0x00};
+    const glyphBitmap::Target target{lsb, 8, 1, 0, 1, {0, 0, 1, 0, 0, 1}};
+    glyphBitmap::drawGrayPair(&row, 4, 1, /*twoBit=*/true, /*absolute=*/false, /*state=*/true, target, msb, clip,
+                              /*smoothText=*/false, crispness);
+    return std::pair<uint8_t, uint8_t>{static_cast<uint8_t>(lsb[0] >> 4), static_cast<uint8_t>(msb[0] >> 4)};
+  };
+  EXPECT_EQ(renderPair(1), (std::pair<uint8_t, uint8_t>{0b0010, 0b0110}));
+  EXPECT_EQ(renderPair(2), (std::pair<uint8_t, uint8_t>{0b0010, 0b0010}));
+  EXPECT_EQ(renderPair(3), (std::pair<uint8_t, uint8_t>{0b0000, 0b0000}));
+}

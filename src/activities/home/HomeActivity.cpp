@@ -30,6 +30,7 @@
 #include "util/BookProgress.h"
 #include "util/EfficientUi.h"
 #include "util/PluginLocations.h"
+#include "util/ReadingStats.h"
 
 int HomeActivity::getMenuItemCount() const {
   int count = 5;  // File Browser, Library, Apps, File transfer, Settings

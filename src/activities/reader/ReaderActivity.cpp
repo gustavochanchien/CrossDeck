@@ -27,7 +27,7 @@ ReaderActivity::ReaderActivity(const char* name, GfxRenderer& renderer, MappedIn
                                std::string bookPath, const bool allowFastInitialRefresh)
     : Activity(name, renderer, mappedInput), bookPath(std::move(bookPath)) {
   if (allowFastInitialRefresh) {
-    const int refreshFrequency = SETTINGS.getRefreshFrequency();
+    const int refreshFrequency = SETTINGS.getEffectiveRefreshFrequency();
     pagesUntilFullRefresh = refreshFrequency > 1 ? refreshFrequency : 2;
   }
 }

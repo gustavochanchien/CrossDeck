@@ -13,6 +13,8 @@ class OtaUpdater {
   bool hasExpectedSha256 = false;
   size_t processedSize = 0;
   size_t totalSize = 0;
+  int lastHttpCode_ = 0;
+  std::string lastErrorDetail_;
 
  public:
   using ProgressCallback = void (*)(void* ctx);
@@ -35,6 +37,10 @@ class OtaUpdater {
   size_t getProcessedSize() const { return processedSize; }
 
   size_t getTotalSize() const { return totalSize; }
+
+  int lastHttpCode() const { return lastHttpCode_; }
+
+  const std::string& lastErrorDetail() const { return lastErrorDetail_; }
 
   OtaUpdater() = default;
   bool isUpdateNewer() const;

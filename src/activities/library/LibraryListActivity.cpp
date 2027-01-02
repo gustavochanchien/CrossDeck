@@ -2,6 +2,7 @@
 
 #include <BoardConfig.h>
 #include <CompactSort.h>
+#include <Epub.h>
 #include <FreeInkUIIcon.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
@@ -12,16 +13,19 @@
 #include <Logging.h>
 #include <Memory.h>
 #include <Utf8.h>
+#include <Xtc.h>
 
 #include <algorithm>
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 
 #include "CrossPointSettings.h"
 #include "FavoriteBooksStore.h"
 #include "MappedInputManager.h"
 #include "RecentBooksStore.h"
+#include "activities/reader/ProgressFile.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UIScale.h"
@@ -30,10 +34,11 @@
 #include "components/icons/listIcons.h"
 #include "components/icons/search32.h"
 #include "fontIds.h"
+#include "util/ArchivedBookStats.h"
 #include "util/BookCacheUtils.h"
 #include "util/BookProgress.h"
-#include "util/LibrarySeriesHelper.h"
 #include "util/HoldGestures.h"
+#include "util/LibrarySeriesHelper.h"
 
 namespace fui = freeink::ui;
 
@@ -94,6 +99,69 @@ std::string basenameOf(const std::string& path) {
   return slash == std::string::npos ? path : path.substr(slash + 1);
 }
 
+uint32_t readLe32(const uint8_t* p) {
+  return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+
+void removeProgressFiles(const std::string& cachePath) {
+  Storage.remove((cachePath + "/progress.bin").c_str());
+  Storage.remove((cachePath + "/progress.bin.tmp").c_str());
+  Storage.remove((cachePath + "/progress.bin.bak").c_str());
+}
+
+// Updates on-SD progress.bin for a book so Mark as Read / Unread reflects immediately in Library.
+void setBookReadProgress(const std::string& path, const bool markRead) {
+  if (FsHelpers::hasXtcExtension(path)) {
+    const std::string cachePath = "/.crosspoint/xtc_" + std::to_string(std::hash<std::string>{}(path));
+    if (!markRead) {
+      removeProgressFiles(cachePath);
+      return;
+    }
+    uint8_t hdr[8]{};
+    HalFile xtcFile;
+    if (!Storage.openFileForRead("LIB", path.c_str(), xtcFile) || xtcFile.read(hdr, sizeof(hdr)) != sizeof(hdr)) {
+      return;
+    }
+    xtcFile.close();
+    const uint32_t magic = readLe32(hdr);
+    if (magic != xtc::XTC_MAGIC && magic != xtc::XTCH_MAGIC) return;
+    const uint32_t pageCount = static_cast<uint32_t>(hdr[6] | (hdr[7] << 8));
+    if (pageCount == 0) return;
+    const uint8_t data[4] = {
+        static_cast<uint8_t>(pageCount & 0xFF),
+        static_cast<uint8_t>((pageCount >> 8) & 0xFF),
+        static_cast<uint8_t>((pageCount >> 16) & 0xFF),
+        static_cast<uint8_t>((pageCount >> 24) & 0xFF),
+    };
+    if (Storage.ensureDirectoryExists(cachePath.c_str())) {
+      ProgressFile::writeAtomic(cachePath, data, sizeof(data));
+    }
+    return;
+  }
+
+  if (FsHelpers::hasReflowableBookExtension(path)) {
+    auto epub = makeUniqueNoThrow<Epub>(path, "/.crosspoint");
+    if (!epub) return;
+    const std::string cachePath = epub->getCachePath();
+    if (!markRead) {
+      removeProgressFiles(cachePath);
+      return;
+    }
+    if (!epub->load(true, true)) return;
+    const int spineCount = epub->getSpineItemsCount();
+    if (spineCount <= 0) return;
+    const uint8_t data[4] = {
+        static_cast<uint8_t>(spineCount & 0xFF),
+        static_cast<uint8_t>((spineCount >> 8) & 0xFF),
+        0,
+        0,
+    };
+    if (Storage.ensureDirectoryExists(cachePath.c_str())) {
+      ProgressFile::writeAtomic(cachePath, data, sizeof(data));
+    }
+  }
+}
+
 }  // namespace
 
 LibraryListActivity::LibraryListActivity(GfxRenderer& renderer, MappedInputManager& mappedInput)
@@ -148,6 +216,9 @@ void LibraryListActivity::onEnter() {
   seriesChapters.clear();
   activeSeriesFolderPath.clear();
   activeSeriesName.clear();
+  multiSelectMode = false;
+  selectedEntries.clear();
+  multiSelectHeaderTitle.clear();
 
   // Recent is backed by the resident store. Prune missing files only; never
   // remove existing books in hidden folders that the user opened from File Browser.
@@ -194,6 +265,9 @@ void LibraryListActivity::onEnter() {
 }
 
 void LibraryListActivity::onExit() {
+  multiSelectMode = false;
+  selectedEntries.clear();
+  multiSelectHeaderTitle.clear();
   index.close();
   readStore.clearMemory();
   FAVORITE_BOOKS.releaseMemory();
@@ -729,6 +803,10 @@ void LibraryListActivity::openBookByPath(const std::string& path) {
 }
 
 void LibraryListActivity::activateIndex(const int index) {
+  if (multiSelectMode) {
+    toggleEntrySelection(index);
+    return;
+  }
   if (groupsCollapsed) {
     expandGroup(index);
   } else {
@@ -741,6 +819,10 @@ bool LibraryListActivity::deleteEligible() const {
 }
 
 void LibraryListActivity::onRowLongPress(const int entry) {
+  if (multiSelectMode) {
+    showMultiSelectActions();
+    return;
+  }
   if (inSeriesFolder) {
     showSeriesChapterOptions(entry);
     return;
@@ -801,9 +883,10 @@ void LibraryListActivity::showSeriesChapterOptions(const int entry) {
     }
     const std::string label = library::formatSeriesChapterLabel(ch.fileName, bookTitle, activeSeriesName);
     const bool isRead = ch.markedRead;
-    const char* OPTIONS[] = {tr(STR_OPEN), isRead ? "Mark as Unread" : "Mark as Read", tr(STR_DELETE)};
+    const char* OPTIONS[] = {tr(STR_OPEN), isRead ? tr(STR_MARK_AS_UNREAD) : tr(STR_MARK_AS_READ),
+                             tr(STR_SELECT_MULTIPLE), tr(STR_DELETE_KEEP_STATS), tr(STR_DELETE)};
     app.clearTapFlash();
-    optionPopup.show(activeSeriesName.c_str(), label.c_str(), OPTIONS, 3, 0,
+    optionPopup.show(activeSeriesName.c_str(), label.c_str(), OPTIONS, 5, 0,
                      [this, entry, fullPath, label, isRead](const int choice) {
                        swallowHeldReleases();
                        switch (choice) {
@@ -817,6 +900,8 @@ void LibraryListActivity::showSeriesChapterOptions(const int entry) {
                              if (readStore.setReadPath(fullPath, nextRead)) {
                                readStore.save();
                              }
+                             setBookReadProgress(fullPath, nextRead);
+                             clearProgressCache();
                              if (entry >= 0 && entry < static_cast<int>(seriesChapters.size())) {
                                seriesChapters[static_cast<size_t>(entry)].markedRead = nextRead;
                              }
@@ -836,7 +921,13 @@ void LibraryListActivity::showSeriesChapterOptions(const int entry) {
                            break;
                          }
                          case 2:
-                           promptDeleteBookByPath(fullPath, label);
+                           enterMultiSelectMode(entry);
+                           break;
+                         case 3:
+                           promptDeleteBookByPath(fullPath, label, activeSeriesName, true);
+                           break;
+                         case 4:
+                           promptDeleteBookByPath(fullPath, label, activeSeriesName, false);
                            break;
                          default:
                            break;
@@ -897,7 +988,16 @@ void LibraryListActivity::showRecentBookOptions(const int entry) {
         }
       }
 
-      enum : uint8_t { OPT_OPEN, OPT_FAVORITE, OPT_REMOVE_RECENT, OPT_DELETE, OPT_REBUILD, OPT_COUNT };
+      enum : uint8_t {
+        OPT_OPEN,
+        OPT_FAVORITE,
+        OPT_REMOVE_RECENT,
+        OPT_SELECT_MULTI,
+        OPT_DELETE_KEEP_STATS,
+        OPT_DELETE,
+        OPT_REBUILD,
+        OPT_COUNT
+      };
       std::array<uint8_t, OPT_COUNT> ids{};
       const char* labels[OPT_COUNT] = {};
       int optionCount = 0;
@@ -908,12 +1008,14 @@ void LibraryListActivity::showRecentBookOptions(const int entry) {
       add(OPT_OPEN, tr(STR_OPEN));
       add(OPT_FAVORITE, FAVORITE_BOOKS.contains(path) ? tr(STR_REMOVE_FAVORITE) : tr(STR_ADD_FAVORITE));
       if (isStoreRow && !favoritesOnly()) add(OPT_REMOVE_RECENT, tr(STR_REMOVE_FROM_RECENTS));
+      add(OPT_SELECT_MULTI, tr(STR_SELECT_MULTIPLE));
+      add(OPT_DELETE_KEEP_STATS, tr(STR_DELETE_KEEP_STATS));
       add(OPT_DELETE, tr(STR_DELETE));
       add(OPT_REBUILD, tr(STR_LIBRARY_REBUILD));
 
       app.clearTapFlash();
       optionPopup.show(tr(STR_LIBRARY), title.c_str(), labels, optionCount, 0,
-                       [this, path, title, author, ids, optionCount](const int choice) {
+                       [this, entry, path, title, author, ids, optionCount](const int choice) {
                          swallowHeldReleases();
                          if (choice < 0 || choice >= optionCount) return;
                          switch (ids[choice]) {
@@ -926,8 +1028,14 @@ void LibraryListActivity::showRecentBookOptions(const int entry) {
                            case OPT_REMOVE_RECENT:
                              promptRemoveRecentBook(path, title);
                              break;
+                           case OPT_SELECT_MULTI:
+                             enterMultiSelectMode(entry);
+                             break;
+                           case OPT_DELETE_KEEP_STATS:
+                             promptDeleteBookByPath(path, title, author, true);
+                             break;
                            case OPT_DELETE:
-                             promptDeleteBookByPath(path, title);
+                             promptDeleteBookByPath(path, title, author, false);
                              break;
                            case OPT_REBUILD:
                              promptRebuildIndex();
@@ -977,34 +1085,13 @@ void LibraryListActivity::toggleFavorite(const std::string& path, const std::str
 
 #if FREEINK_CAP_TOUCH
 bool LibraryListActivity::canSwipeDelete(const int index) const {
-  if (groupsCollapsed || index < 0 || index >= listCount()) return false;
+  if (multiSelectMode || groupsCollapsed || index < 0 || index >= listCount()) return false;
   if (isSeriesFolderEntry(index)) return false;
   return true;
 }
 
 void LibraryListActivity::swipeDelete(const int entry) {
   activeNav().selected = entry + 1;
-  if (inSeriesFolder) {
-    if (entry < 0 || entry >= static_cast<int>(seriesChapters.size())) return;
-    const auto& ch = seriesChapters[static_cast<size_t>(entry)];
-    const std::string fullPath = library::joinLibraryPath(activeSeriesFolderPath, ch.fileName);
-    const std::string label = library::formatSeriesChapterLabel(ch.fileName, "", activeSeriesName);
-    promptDeleteBookByPath(fullPath, label);
-    return;
-  }
-  if (isSeriesFolderEntry(entry)) return;
-  if (useGroupedTopView()) {
-    const auto& te = topEntries[static_cast<size_t>(entry)];
-    if (te.kind == TopEntry::Kind::StoreBook) {
-      const RecentBook* book = storeBook(te.ref);
-      if (book) promptDeleteBookByPath(book->path, book->title);
-      return;
-    }
-  } else if (isRecentSort(sortOrder) && entry < pinnedCount()) {
-    const RecentBook* book = storeBook(entry);
-    if (book) promptDeleteBookByPath(book->path, book->title);
-    return;
-  }
   promptDeleteBook(entry);
 }
 #endif
@@ -1069,59 +1156,123 @@ void LibraryListActivity::promptRemoveRecentBook(const std::string& path, const 
   });
 }
 
-void LibraryListActivity::promptDeleteBook(const int entry) {
+bool LibraryListActivity::resolveEntryBookInfo(const int entry, std::string& path, std::string& title,
+                                               std::string& author) {
+  path.clear();
+  title.clear();
+  author.clear();
   if (inSeriesFolder) {
-    if (entry < 0 || entry >= static_cast<int>(seriesChapters.size())) return;
+    if (entry < 0 || entry >= static_cast<int>(seriesChapters.size())) return false;
     const auto& ch = seriesChapters[static_cast<size_t>(entry)];
-    const std::string fullPath = library::joinLibraryPath(activeSeriesFolderPath, ch.fileName);
-    const std::string label = library::formatSeriesChapterLabel(ch.fileName, "", activeSeriesName);
-    promptDeleteBookByPath(fullPath, label);
-    return;
+    path = library::joinLibraryPath(activeSeriesFolderPath, ch.fileName);
+    std::string bookTitle;
+    if (!startsWithChPrefix(ch.fileName) && index.isOpen()) {
+      library::ClixRecord rec{};
+      if (index.readRecord(ch.ordinal, rec)) index.readTitle(rec, bookTitle);
+    }
+    title = library::formatSeriesChapterLabel(ch.fileName, bookTitle, activeSeriesName);
+    author = activeSeriesName;
+    return true;
   }
-  if (isSeriesFolderEntry(entry)) return;
-  if (!index.isOpen() || entry < 0 || entry >= bookRowCount()) return;
+  if (groupsCollapsed || isSeriesFolderEntry(entry) || entry < 0 || entry >= bookRowCount()) return false;
 
-  uint16_t ordinal = 0xFFFF;
   if (useGroupedTopView()) {
     const auto& te = topEntries[static_cast<size_t>(entry)];
     if (te.kind == TopEntry::Kind::StoreBook) {
       const RecentBook* book = storeBook(te.ref);
-      if (book) promptDeleteBookByPath(book->path, book->title);
-      return;
+      if (!book) return false;
+      path = book->path;
+      title = book->title;
+      author = book->author;
+      return true;
     }
-    ordinal = te.ref;
-  } else {
-    ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
+    if (!index.isOpen()) return false;
+    library::ClixRecord record{};
+    if (!index.readRecord(te.ref, record) || !index.readPath(record, path)) return false;
+    rowTextFor(entry, title, author);
+    return true;
   }
-  if (ordinal == 0xFFFF) return;
 
-  std::string path;
+  if (entry < pinnedCount()) {
+    const RecentBook* book = storeBook(entry);
+    if (!book) return false;
+    path = book->path;
+    title = book->title;
+    author = book->author;
+    return true;
+  }
+  if (!index.isOpen()) return false;
+  const uint16_t ordinal = index.ordinalForRow(sortOrder, static_cast<uint16_t>(rowFor(entry)));
   library::ClixRecord record{};
-  if (!index.readRecord(ordinal, record) || !index.readPath(record, path)) {
+  if (ordinal == 0xFFFF || !index.readRecord(ordinal, record) || !index.readPath(record, path)) return false;
+  rowTextFor(entry, title, author);
+  return true;
+}
+
+void LibraryListActivity::showDeleteChoicePopup(const int entry, const std::string& path, const std::string& title,
+                                                const std::string& author) {
+  {
+    RenderLock lock(*this);
+    const char* OPTIONS[] = {tr(STR_DELETE_KEEP_STATS), tr(STR_DELETE), tr(STR_SELECT_MULTIPLE), tr(STR_CANCEL)};
+    app.clearTapFlash();
+    optionPopup.show(tr(STR_DELETE_ITEM_CONFIRM), title.c_str(), OPTIONS, 4, 0,
+                     [this, entry, path, title, author](const int choice) {
+                       swallowHeldReleases();
+                       switch (choice) {
+                         case 0:
+                           promptDeleteBookByPath(path, title, author, true);
+                           break;
+                         case 1:
+                           promptDeleteBookByPath(path, title, author, false);
+                           break;
+                         case 2:
+                           enterMultiSelectMode(entry);
+                           break;
+                         default:
+                           break;
+                       }
+                     });
+  }
+  requestUpdate();
+}
+
+void LibraryListActivity::promptDeleteBook(const int entry) {
+  std::string path;
+  std::string title;
+  std::string author;
+  if (!resolveEntryBookInfo(entry, path, title, author)) {
     LOG_ERR("LIB", "cannot resolve path for row %d", entry);
     return;
   }
-  std::string title;
-  std::string author;
-  rowTextFor(entry, title, author);
-  promptDeleteBookByPath(path, title);
+  showDeleteChoicePopup(entry, path, title, author);
 }
 
-void LibraryListActivity::promptDeleteBookByPath(const std::string& path, const std::string& title) {
+void LibraryListActivity::promptDeleteBookByPath(const std::string& path, const std::string& title,
+                                                 const std::string& author, const bool keepStats) {
+  bool markedRead = false;
+  const int pct = cachedBookProgress(path, &markedRead);
+  const uint8_t archivePct = markedRead ? 100 : (pct > 0 ? static_cast<uint8_t>(std::min(pct, 100)) : 0);
+
   index.close();
   auto confirmation =
-      makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_ITEM_CONFIRM), title);
+      keepStats
+          ? makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_KEEP_STATS_CONFIRM), title)
+          : makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_ITEM_CONFIRM), title);
   if (!confirmation) {
     LOG_ERR("LIB", "OOM: delete confirmation");
     if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
     return;
   }
 
-  startActivityForResult(std::move(confirmation), [this, path](const ActivityResult& result) {
+  startActivityForResult(std::move(confirmation), [this, path, title, author, archivePct, keepStats](
+                                                      const ActivityResult& result) {
     swallowHeldReleases();
     {
       RenderLock lock(*this);
       if (!result.isCancelled) {
+        if (keepStats) {
+          archivedstats::archiveBook(path, title, author, archivePct);
+        }
         LOG_DBG("LIB", "deleting %s", path.c_str());
         if (!removeBookFile(path)) LOG_ERR("LIB", "cannot delete %s", path.c_str());
         RECENT_BOOKS.removeByPath(path);
@@ -1139,6 +1290,261 @@ void LibraryListActivity::promptDeleteBookByPath(const std::string& path, const 
       requestUpdate(true);
     }
   });
+}
+
+bool LibraryListActivity::isEntrySelectable(const int entry) const {
+  if (groupsCollapsed || entry < 0 || entry >= listCount()) return false;
+  if (!inSeriesFolder && isSeriesFolderEntry(entry)) return false;
+  return true;
+}
+
+bool LibraryListActivity::isEntrySelected(const int entry) const {
+  if (entry < 0 || entry > UINT16_MAX) return false;
+  return std::binary_search(selectedEntries.begin(), selectedEntries.end(), static_cast<uint16_t>(entry));
+}
+
+void LibraryListActivity::updateMultiSelectHeader() {
+  char buf[32];
+  snprintf(buf, sizeof(buf), tr(STR_SELECT_COUNT_FORMAT), static_cast<unsigned>(selectedEntries.size()));
+  multiSelectHeaderTitle = buf;
+}
+
+void LibraryListActivity::enterMultiSelectMode(const int initialEntry) {
+  {
+    RenderLock lock(*this);
+    if (groupsCollapsed || listCount() <= 0) return;
+#if FREEINK_CAP_TOUCH
+    closeSwipeDelete();
+#endif
+    multiSelectMode = true;
+    selectedEntries.clear();
+    if (isEntrySelectable(initialEntry)) {
+      selectedEntries.push_back(static_cast<uint16_t>(initialEntry));
+    }
+    if (activeNav().selected < 1 && listCount() > 0) {
+      activeNav().selected = 1;
+      activeNav().followOnBuild = true;
+    }
+    updateMultiSelectHeader();
+  }
+  requestUpdate();
+}
+
+void LibraryListActivity::exitMultiSelectMode() {
+  {
+    RenderLock lock(*this);
+    if (!multiSelectMode) return;
+    multiSelectMode = false;
+    selectedEntries.clear();
+    multiSelectHeaderTitle.clear();
+  }
+  requestUpdate();
+}
+
+void LibraryListActivity::toggleEntrySelection(const int entry) {
+  {
+    RenderLock lock(*this);
+    if (!multiSelectMode || !isEntrySelectable(entry) || entry > UINT16_MAX) return;
+    const uint16_t key = static_cast<uint16_t>(entry);
+    auto it = std::lower_bound(selectedEntries.begin(), selectedEntries.end(), key);
+    if (it != selectedEntries.end() && *it == key) {
+      selectedEntries.erase(it);
+    } else {
+      selectedEntries.insert(it, key);
+    }
+    updateMultiSelectHeader();
+  }
+  requestUpdate();
+}
+
+void LibraryListActivity::selectAllEntries() {
+  {
+    RenderLock lock(*this);
+    if (!multiSelectMode) return;
+    const int count = listCount();
+    size_t selectableCount = 0;
+    for (int i = 0; i < count; ++i) {
+      if (isEntrySelectable(i)) ++selectableCount;
+    }
+    if (selectedEntries.size() == selectableCount) {
+      selectedEntries.clear();
+    } else {
+      selectedEntries.clear();
+      selectedEntries.reserve(selectableCount);
+      for (int i = 0; i < count && i <= UINT16_MAX; ++i) {
+        if (isEntrySelectable(i)) selectedEntries.push_back(static_cast<uint16_t>(i));
+      }
+    }
+    updateMultiSelectHeader();
+  }
+  requestUpdate();
+}
+
+void LibraryListActivity::showMultiSelectActions() {
+  if (!multiSelectMode || optionPopup.isActive()) return;
+  {
+    RenderLock lock(*this);
+    enum : uint8_t {
+      ACT_DEL_KEEP,
+      ACT_DEL,
+      ACT_MARK_READ,
+      ACT_MARK_UNREAD,
+      ACT_SELECT_ALL,
+      ACT_EXIT,
+      ACT_COUNT
+    };
+    std::array<uint8_t, ACT_COUNT> ids{};
+    const char* labels[ACT_COUNT] = {};
+    int optCount = 0;
+    const auto add = [&](const uint8_t id, const char* label) {
+      ids[optCount] = id;
+      labels[optCount++] = label;
+    };
+    if (!selectedEntries.empty()) {
+      add(ACT_DEL_KEEP, tr(STR_DELETE_KEEP_STATS));
+      add(ACT_DEL, tr(STR_DELETE));
+      add(ACT_MARK_READ, tr(STR_MARK_AS_READ));
+      add(ACT_MARK_UNREAD, tr(STR_MARK_AS_UNREAD));
+    }
+    add(ACT_SELECT_ALL, tr(STR_SELECT_ALL));
+    add(ACT_EXIT, tr(STR_EXIT_SELECT_MODE));
+
+    app.clearTapFlash();
+    optionPopup.show(multiSelectHeaderTitle.c_str(), labels, optCount, 0, [this, ids, optCount](const int choice) {
+      swallowHeldReleases();
+      if (choice < 0 || choice >= optCount) return;
+      switch (ids[choice]) {
+        case ACT_DEL_KEEP:
+          confirmBatchDelete(true);
+          break;
+        case ACT_DEL:
+          confirmBatchDelete(false);
+          break;
+        case ACT_MARK_READ:
+          batchSetReadStatus(true);
+          break;
+        case ACT_MARK_UNREAD:
+          batchSetReadStatus(false);
+          break;
+        case ACT_SELECT_ALL:
+          selectAllEntries();
+          break;
+        case ACT_EXIT:
+          exitMultiSelectMode();
+          break;
+        default:
+          break;
+      }
+    });
+  }
+  requestUpdate();
+}
+
+void LibraryListActivity::confirmBatchDelete(const bool keepStats) {
+  if (selectedEntries.empty()) return;
+
+  std::vector<archivedstats::BookToArchive> targets;
+  targets.reserve(selectedEntries.size());
+  std::string path;
+  std::string title;
+  std::string author;
+  for (const uint16_t entry : selectedEntries) {
+    if (!resolveEntryBookInfo(static_cast<int>(entry), path, title, author)) continue;
+    bool markedRead = false;
+    const int pct = cachedBookProgress(path, &markedRead);
+    const uint8_t archivePct = markedRead ? 100 : (pct > 0 ? static_cast<uint8_t>(std::min(pct, 100)) : 0);
+    targets.push_back({path, title, author, archivePct});
+  }
+  if (targets.empty()) return;
+
+  char sub[48];
+  snprintf(sub, sizeof(sub), tr(STR_SELECTED_BOOKS_FORMAT), static_cast<unsigned>(targets.size()));
+  index.close();
+  auto confirmation =
+      keepStats
+          ? makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_KEEP_STATS_CONFIRM), sub)
+          : makeUniqueNoThrow<ConfirmationActivity>(renderer, mappedInput, tr(STR_DELETE_ITEM_CONFIRM), sub);
+  if (!confirmation) {
+    LOG_ERR("LIB", "OOM: batch delete confirmation");
+    if (!index.open(library::libraryIndexPath())) LOG_ERR("LIB", "cannot reopen library index");
+    return;
+  }
+
+  startActivityForResult(std::move(confirmation),
+                         [this, targets = std::move(targets), keepStats](const ActivityResult& result) {
+                           swallowHeldReleases();
+                           {
+                             RenderLock lock(*this);
+                             if (!result.isCancelled) {
+                               if (keepStats) {
+                                 archivedstats::archiveBooks(targets);
+                               }
+                               for (const auto& t : targets) {
+                                 LOG_DBG("LIB", "batch deleting %s", t.path.c_str());
+                                 if (!removeBookFile(t.path)) LOG_ERR("LIB", "cannot delete %s", t.path.c_str());
+                                 RECENT_BOOKS.removeByPath(t.path);
+                                 FAVORITE_BOOKS.remove(t.path);
+                               }
+                               multiSelectMode = false;
+                               selectedEntries.clear();
+                               multiSelectHeaderTitle.clear();
+                               GUI.drawPopup(renderer, tr(STR_LIBRARY_REBUILDING));
+                               rebuildIndex();
+                             }
+                             if (!index.open(library::libraryIndexPath())) {
+                               LOG_ERR("LIB", "cannot reopen library index");
+                             }
+                             if (!result.isCancelled) {
+                               resetAfterRebuild();
+                             }
+                           }
+                           if (!result.isCancelled) {
+                             closeRouting();
+                             requestUpdate(true);
+                           }
+                         });
+}
+
+void LibraryListActivity::batchSetReadStatus(const bool markRead) {
+  if (selectedEntries.empty()) return;
+  {
+    RenderLock lock(*this);
+    bool readStoreChanged = false;
+    std::string path;
+    std::string title;
+    std::string author;
+    for (const uint16_t entry : selectedEntries) {
+      if (!resolveEntryBookInfo(static_cast<int>(entry), path, title, author)) continue;
+      if (readStore.setReadPath(path, markRead)) readStoreChanged = true;
+      setBookReadProgress(path, markRead);
+      if (inSeriesFolder && entry < seriesChapters.size()) {
+        seriesChapters[entry].markedRead = markRead;
+      }
+    }
+    if (readStoreChanged) readStore.save();
+    clearProgressCache();
+    if (inSeriesFolder) {
+      for (auto& s : seriesFolders) {
+        if (s.folderPath == activeSeriesFolderPath) {
+          uint16_t rc = 0;
+          for (const auto& ch : seriesChapters) {
+            if (ch.markedRead) ++rc;
+          }
+          s.readCount = rc;
+          if (!s.activeChapterPath.empty()) {
+            bool mr = false;
+            const int pct = cachedBookProgress(s.activeChapterPath, &mr);
+            s.activeChapterProgress = mr ? 100 : static_cast<int8_t>(pct);
+          }
+          break;
+        }
+      }
+    }
+    multiSelectMode = false;
+    selectedEntries.clear();
+    multiSelectHeaderTitle.clear();
+  }
+  requestUpdate(true);
 }
 
 void LibraryListActivity::openSearch() {
@@ -1394,6 +1800,10 @@ void LibraryListActivity::applyFilter() {
 }
 
 void LibraryListActivity::handleBackAction() {
+  if (multiSelectMode) {
+    exitMultiSelectMode();
+    return;
+  }
   if (inSeriesFolder) {
     closeSeriesFolder();
     return;
@@ -1507,6 +1917,22 @@ bool LibraryListActivity::handleCustomInput() {
 bool LibraryListActivity::handleButtons() {
   const int count = listCount();
 
+  if (multiSelectMode) {
+    if (mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, LONG_PRESS_MS)) {
+      showMultiSelectActions();
+      return true;
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back)) {
+      exitMultiSelectMode();
+      return true;
+    }
+    if (mappedInput.wasReleased(MappedInputManager::Button::Confirm)) {
+      if (count > 0) toggleEntrySelection(selectedEntry());
+      return true;
+    }
+    return false;
+  }
+
   if (mappedInput.wasLongPressed(MappedInputManager::Button::Confirm, LONG_PRESS_MS)) {
     if (inSeriesFolder) {
       if (count > 0) showSeriesChapterOptions(selectedEntry());
@@ -1548,6 +1974,43 @@ bool LibraryListActivity::handleButtons() {
 
 void LibraryListActivity::navigateButtons() {
   const int count = listCount();
+
+  if (multiSelectMode) {
+    if (count <= 0) return;
+    if (!BoardConfig::hasHorizontalKeys()) {
+      buttonNavigator.onNextPress([this, count] { moveRingTo(ringPos() >= count ? 1 : ringPos() + 1); });
+      buttonNavigator.onPreviousPress([this, count] { moveRingTo(ringPos() <= 1 ? count : ringPos() - 1); });
+      buttonNavigator.onNextContinuous([this, count] {
+        moveRingTo(ButtonNavigator::nextPageIndex(selectedEntry(), count, activeNav().pageRows()) + 1);
+      });
+      buttonNavigator.onPreviousContinuous([this, count] {
+        moveRingTo(ButtonNavigator::previousPageIndex(selectedEntry(), count, activeNav().pageRows()) + 1);
+      });
+      return;
+    }
+    const auto navUp = mappedInput.menuButton(MappedInputManager::Button::Up);
+    const auto navDown = mappedInput.menuButton(MappedInputManager::Button::Down);
+    const auto navLeft = mappedInput.menuButton(MappedInputManager::Button::Left);
+    const auto navRight = mappedInput.menuButton(MappedInputManager::Button::Right);
+
+    if (mappedInput.wasPressed(navRight)) {
+      showMultiSelectActions();
+      return;
+    }
+    if (mappedInput.wasPressed(navLeft)) {
+      selectAllEntries();
+      return;
+    }
+    buttonNavigator.onPress({navDown}, [this, count] { moveRingTo(ringPos() >= count ? 1 : ringPos() + 1); });
+    buttonNavigator.onPress({navUp}, [this, count] { moveRingTo(ringPos() <= 1 ? count : ringPos() - 1); });
+    buttonNavigator.onContinuous({navDown}, [this, count] {
+      moveRingTo(ButtonNavigator::nextPageIndex(selectedEntry(), count, activeNav().pageRows()) + 1);
+    });
+    buttonNavigator.onContinuous({navUp}, [this, count] {
+      moveRingTo(ButtonNavigator::previousPageIndex(selectedEntry(), count, activeNav().pageRows()) + 1);
+    });
+    return;
+  }
 
   if (inSeriesFolder) {
     if (count <= 0) return;
@@ -1725,6 +2188,9 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
         if (index.readRecord(ch.ordinal, rec)) index.readTitle(rec, bookTitle);
       }
       title = library::formatSeriesChapterLabel(ch.fileName, bookTitle, activeSeriesName);
+      if (multiSelectMode) {
+        title.insert(0, isEntrySelected(entry) ? "[x] " : "[ ] ");
+      }
       bool markedRead = ch.markedRead;
       const int pct = cachedBookProgress(rowFullPath, &markedRead);
       value = library::formatBookProgressValue(pct, markedRead || ch.markedRead);
@@ -1783,6 +2249,9 @@ void LibraryListActivity::buildRows(UiScreen& screen) {
         value = library::formatBookProgressValue(pct, markedRead);
         item.value = value.c_str();
         if (!rowFile.empty()) item.icon = listIconFor(UITheme::getFileIcon(rowFile), 32);
+        if (multiSelectMode) {
+          title.insert(0, isEntrySelected(entry) ? "[x] " : "[ ] ");
+        }
       }
     }
 
@@ -1841,7 +2310,7 @@ void LibraryListActivity::buildHeader(UiScreen& screen) {
     header.leadingIcon = fui::bitmapFromIcon(icon_header_back_32);
     header.leadingAction = ACTION_BACK;
   }
-  if (!degraded && !inSeriesFolder) {
+  if (!degraded && !inSeriesFolder && !multiSelectMode) {
     header.trailingIcon = fui::bitmapFromIcon(icon_search_32);
     header.trailingAction = ACTION_SEARCH;
     if (mappedInput.hasTouch()) {
@@ -1868,7 +2337,7 @@ void LibraryListActivity::buildScreen(UiScreen& screen) {
       fui::Insets{static_cast<int16_t>(metrics.topPadding + metrics.headerHeight), 0,
                   static_cast<int16_t>(bottomInset + metrics.buttonHintsHeight + readoutReserved), 0});
 
-  if (!degraded && !inSeriesFolder) buildTabBar(screen);
+  if (!degraded && !inSeriesFolder && !multiSelectMode) buildTabBar(screen);
   if (bookRowCount() == 0) {
     const char* message = tr(STR_LIBRARY_NO_RESULTS);
     if (filterFailed) {
@@ -1907,6 +2376,7 @@ void LibraryListActivity::drawPositionReadout() const {
 }
 
 const char* LibraryListActivity::headerTitle() const {
+  if (multiSelectMode && !multiSelectHeaderTitle.empty()) return multiSelectHeaderTitle.c_str();
   if (inSeriesFolder && !activeSeriesName.empty()) return activeSeriesName.c_str();
   if (!headerSearchTitle.empty()) return headerSearchTitle.c_str();
   return degraded ? tr(STR_LIBRARY_TITLE_UNSORTED) : tr(STR_LIBRARY);
@@ -1915,7 +2385,9 @@ const char* LibraryListActivity::headerTitle() const {
 void LibraryListActivity::drawHoldHelp() const {
   if (mappedInput.hasTouch() || groupsCollapsed) return;
   const char* help = nullptr;
-  if (inSeriesFolder && listCount() > 0)
+  if (multiSelectMode)
+    help = tr(STR_LIBRARY_HOLD_OPTIONS);
+  else if (inSeriesFolder && listCount() > 0)
     help = tr(STR_LIBRARY_HOLD_OPTIONS);
   else if (tabsFocused() && !degraded)
     help = tr(STR_LIBRARY_HOLD_SORT);
@@ -1944,6 +2416,21 @@ void LibraryListActivity::render(RenderLock&& lock) {
 void LibraryListActivity::drawFooter() {
   drawPositionReadout();
   drawHoldHelp();
+
+  if (multiSelectMode) {
+    if (degraded || !BoardConfig::hasHorizontalKeys()) {
+      const auto labels = mappedInput.mapLabels(tr(STR_BACK), tr(STR_TOGGLE), tr(STR_DIR_UP), tr(STR_DIR_DOWN));
+      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
+      return;
+    }
+    const bool sideHoriz = mappedInput.usesHorizontalSideButtonsInMenus();
+    const auto hints = mappedInput.mapMenuHints(
+        tr(STR_BACK), tr(STR_TOGGLE), sideHoriz ? tr(STR_DIR_UP) : "^", sideHoriz ? tr(STR_DIR_DOWN) : "v",
+        sideHoriz ? "All" : tr(STR_SELECT_ALL), sideHoriz ? "Act" : tr(STR_ACTIONS));
+    GUI.drawButtonHints(renderer, hints.front.btn1, hints.front.btn2, hints.front.btn3, hints.front.btn4);
+    GUI.drawSideButtonHints(renderer, hints.sideTop, hints.sideBottom);
+    return;
+  }
 
   const bool backGoesHome = !inSeriesFolder && tabsFocused() && !groupsCollapsed && query.empty();
   const char* backLabel = backGoesHome ? tr(STR_HOME) : tr(STR_BACK);

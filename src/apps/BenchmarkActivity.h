@@ -18,9 +18,12 @@ class BenchmarkActivity final : public Activity {
   void loop() override;
   void render(RenderLock&& lock) override;
   bool controlsFastUiMode() const override { return true; }
+  bool preventAutoSleep() override {
+    return refreshLive.load(std::memory_order_relaxed) || battRunning.load(std::memory_order_relaxed);
+  }
 
  private:
-  static constexpr int TAB_COUNT = 5;  // Diag, Refresh, Gray, Pixels, Inputs
+  static constexpr int TAB_COUNT = 6;  // Diag, Refresh, Gray, Pixels, Inputs, Battery
   static constexpr int BTN_TEST_COUNT = 6;
   static constexpr int GRAY_CHART_COUNT = 3;
   static constexpr int PIXEL_PATTERN_COUNT = 5;
@@ -37,6 +40,7 @@ class BenchmarkActivity final : public Activity {
   static RefreshModeChoice nextRefreshMode(RefreshModeChoice cur, bool turboSupported);
 
   // Render helpers (render task)
+  void getTabBarGeometry(int& outLeftX, int& outTabY, int& outTabW, int& outTabH, int& outGap) const;
   void drawHeaderAndTabs(int tab, const char* badgeText, int& outBodyTop, int& outBodyBottom) const;
   void renderDiagTab(int tab);
   void runFullDiagnostic();
@@ -44,6 +48,10 @@ class BenchmarkActivity final : public Activity {
   void renderGrayTab(int tab);
   void renderPixelsTab(int tab);
   void renderInputsTab(int tab);
+  void renderBatteryTab(int tab);
+  void renderBatteryBookPage(const bench::BatteryBenchResult& snap, bool fullRefresh, const char* headerOverride);
+  void renderBatteryTelemetry(int tab, const bench::BatteryBenchResult& snap, const char* radioNote);
+  void renderPowerStudyDashboard(int tab);
 
   void drawGrayChartPass(int chartIdx, bool inverted, bool absolute, int bodyTop, int bodyBottom) const;
   void drawGrayLevelRect(int x, int y, int w, int h, uint8_t level, bool absolute) const;
@@ -51,6 +59,21 @@ class BenchmarkActivity final : public Activity {
   void drawContinuousBayerBar(int x, int y, int w, int h, bool inverted) const;
 
   void ensureImuForInputsTab(bool wantActive);
+  void sampleBatteryLive(uint16_t& outPct, uint16_t& outMv) const;
+  void loadLastBatteryResult();
+  void saveBatteryCheckpoint(const bench::BatteryBenchResult& res);
+  void loadLastPowerProfile();
+  void savePowerProfileCheckpoint(const bench::DevicePowerProfile& prof);
+  void startBatteryTest();
+  void stopBatteryTest(const char* reason);
+  void tickBatteryTest();
+  void enterStudyStage(bench::StudyStage stage);
+  void finishCurrentStudyStage(bool aborted);
+  void tickPowerStudy();
+  bool beginWifiAttempt(size_t credIndex);
+  bool runWifiKeepaliveProbe();
+  bool runWifiDownloadBurst(uint32_t maxDurationMs, uint32_t& outBytes, uint32_t& outElapsedMs);
+  void releaseBatterySubsystems();
 
   // Main-task state
   bool imuAcquired = false;
@@ -59,6 +82,39 @@ class BenchmarkActivity final : public Activity {
   uint8_t savedFrontlightLevel = 0;
   uint8_t frontlightStepIdx = 0;
   unsigned long lastImuPollMs = 0;
+
+  // Main-task battery test & multi-stage power study runtime state
+  unsigned long battStartMs = 0;
+  unsigned long battLastSampleMs = 0;
+  unsigned long battLastActionMs = 0;
+  unsigned long battLastBleServiceMs = 0;
+  unsigned long battWifiAttemptMs = 0;
+  unsigned long battWifiRetryAfterMs = 0;
+  uint32_t battLastCheckpointSec = 0;
+  uint16_t battLastCheckpointPct = 100;
+  size_t battWifiCredIdx = 0;
+  bool battWifiActivated = false;
+  bool battWifiConnecting = false;
+  bool battBleActivated = false;
+  uint8_t battSavedBleEnabled = 0;
+  bool battFrontlightOverridden = false;
+  uint64_t battDlBytes = 0;
+  uint32_t battDlActiveMs = 0;
+
+  bool studyActive = false;
+  bench::StudyStage studyStage = bench::StudyStage::Idle;
+  unsigned long studyStageStartMs = 0;
+  unsigned long studyStageBaseMs = 0;
+  unsigned long studyWifiConnectedMs = 0;
+  uint16_t studyStageBasePct = 0;
+  uint16_t studyStageBaseMv = 0;
+  uint16_t studyPreWifiRestingMv = 0;
+  uint32_t studyStageBaseTurns = 0;
+  uint64_t studyStageBaseDlBytes = 0;
+  uint32_t studyStageBaseDlMs = 0;
+  bool studyStageSettled = false;
+  bool studyWifiSagMeasured = false;
+  bool studyWifiAvailable = false;
 
   // Lock-free main -> render task state
   std::atomic<int> activeTab{0};
@@ -86,6 +142,32 @@ class BenchmarkActivity final : public Activity {
   std::atomic<bool> imuHasSample{false};
   std::atomic<int> lastTapX{-1};
   std::atomic<int> lastTapY{-1};
+
+  // Battery tab state (scalars atomic; structs/buffers synced under RenderLock)
+  std::atomic<uint8_t> battProfileIdx{0};
+  std::atomic<uint8_t> battTargetIdx{0};
+  std::atomic<uint8_t> studyDurationIdx{0};
+  std::atomic<bool> battRunning{false};
+  bench::BatteryBenchResult battLive{};
+  bench::BatteryBenchResult battLastSaved{};
+  bench::DevicePowerProfile studyLiveProfile{};
+  bench::DevicePowerProfile lastPowerProfile{};
+  uint8_t studyStageStates[bench::kStudyStageCount]{};
+  char studyStageSummary[bench::kStudyStageCount][36]{};
+  uint32_t studyStageElapsedSec = 0;
+  uint32_t studyStageTargetSec = 180;
+  bool studyStageInSettle = true;
+  uint16_t battIdlePct = 0;
+  uint16_t battIdleMv = 0;
+  bool battIdleUsb = false;
+  bool battPendingFullRefresh = false;
+  char battRadioNote[64] = "";
+  char battNotice[64] = "";
+  // Idle touch hitboxes updated during render (guarded by RenderLock)
+  int battProfileRowY = 0;
+  int battTargetRowY = 0;
+  int battStartBtnY = 0;
+  int battStartBtnH = 0;
 
   // 1:1 refresh pacing for live refresh test
   std::atomic<bool> frameInFlight{false};

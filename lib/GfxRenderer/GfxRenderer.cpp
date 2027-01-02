@@ -220,6 +220,7 @@ void GfxRenderer::begin() {
   panelWidthBytes = display.getDisplayWidthBytes();
   frameBufferSize = display.getBufferSize();
   prevTileHashesValid_ = false;
+  x3FastRefreshStreak_ = 0;
   bwBufferChunks.assign((frameBufferSize + BW_BUFFER_CHUNK_SIZE - 1) / BW_BUFFER_CHUNK_SIZE, nullptr);
 
   // Evictable-cache sinks for the SDK memory manager: layout's OOM choke
@@ -284,6 +285,7 @@ bool GfxRenderer::restoreFrameBufferAfterBuild() {
   display.returnFrameBufferStorage();  // cannot fail: the allocation was never freed
   frameBuffer = display.getFrameBuffer();
   prevTileHashesValid_ = false;
+  x3FastRefreshStreak_ = 0;
   return frameBuffer != nullptr;
 }
 
@@ -670,11 +672,12 @@ void GfxRenderer::drawGlyphBitmap(const uint8_t* bitmap, const int width, const 
 #ifdef BOARD_HAS_PSRAM
   if (_grayPairMsb) {
     glyphBitmap::drawGrayPair(bitmap, width, height, twoBit, absoluteGrayPlanes, state, target, _grayPairMsb, clip,
-                              smoothText_);
+                              smoothText_, textCrispness_);
     return;
   }
 #endif
-  glyphBitmap::draw(bitmap, width, height, twoBit, plane, state, target, clip, crispBwText_, smoothText_);
+  glyphBitmap::draw(bitmap, width, height, twoBit, plane, state, target, clip, crispBwText_, smoothText_,
+                    textCrispness_);
 }
 
 // IMPORTANT: This function is in critical rendering path and is called for every pixel. Please keep it as simple and
@@ -2190,48 +2193,97 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode) const {
     prevTileHashesValid_ = false;
   }
 
+  const bool isUc8253 = display.getController() == HalDisplay::Controller::UC8253;
+  const bool largeAdaptiveDelta = fastUiActive && adaptiveFastUi_ && changedTiles >= ADAPTIVE_ULTRA_MAX_TILES;
+  // On X3 UC8253, _fast under-drives B->W (18 frames vs 24 in _half) and pulses
+  // WW (0x20) on every subsequent FAST_REFRESH, causing faint grayish ghosting
+  // from previous screens and cursor bars to shift on every keypress (#150).
+  // Promote screen transitions (suppressRequested), large adaptive-UI repaints,
+  // and every X3_FAST_SCRUB_INTERVAL consecutive non-reader FAST_REFRESH frames
+  // to the non-flashing _half scrub (displayBufferScrub) so menus stay crisp
+  // without full-screen flashing or slowing down rapid key scrolling.
+  const bool periodicMenuScrub =
+      isUc8253 && !readerRefresh_ && refreshMode == HalDisplay::FAST_REFRESH &&
+      (x3FastRefreshStreak_ + 1 >= X3_FAST_SCRUB_INTERVAL);
+  const bool promoteToX3Scrub =
+      isUc8253 && !readerRefresh_ && refreshMode == HalDisplay::FAST_REFRESH &&
+      (suppressRequested || largeAdaptiveDelta || periodicMenuScrub);
+
   // Only use the 6-frame _ultra UI LUT when the screen delta is small (in-screen
   // cursor/selection move). Full screen transitions, tab switches, page flips, and
-  // popup open/close automatically drop to the clean 19-frame _fast waveform so
-  // previous-screen ghosting clears immediately instead of waiting 1.2 s for idle settle.
+  // popup open/close drop out of _ultra cleanly.
   const bool forceCleanFast =
-      fastUiActive && refreshMode == HalDisplay::FAST_REFRESH &&
-      (suppressRequested || (adaptiveFastUi_ && changedTiles >= ADAPTIVE_ULTRA_MAX_TILES));
-  const bool usedUltra = fastUiActive && refreshMode == HalDisplay::FAST_REFRESH && !forceCleanFast;
+      fastUiActive && refreshMode == HalDisplay::FAST_REFRESH && (suppressRequested || largeAdaptiveDelta);
+  const bool usedUltra =
+      fastUiActive && refreshMode == HalDisplay::FAST_REFRESH && !forceCleanFast && !promoteToX3Scrub;
 
-  if (forceCleanFast) {
+  if (forceCleanFast && !promoteToX3Scrub) {
     display.setFastUiMode(false);
   }
   const unsigned long epdStartUs = benchNowUs();
-  display.displayBuffer(refreshMode, fadingFix);
+  if (promoteToX3Scrub) {
+    display.displayBufferScrub(fadingFix);
+    x3FastRefreshStreak_ = 0;
+  } else {
+    display.displayBuffer(refreshMode, fadingFix);
+    if (isUc8253 && !readerRefresh_ && refreshMode == HalDisplay::FAST_REFRESH) {
+      ++x3FastRefreshStreak_;
+    } else if (refreshMode != HalDisplay::FAST_REFRESH) {
+      x3FastRefreshStreak_ = 0;
+    }
+  }
   const unsigned long epdUs = benchNowUs() - epdStartUs;
-  if (forceCleanFast) {
+  if (forceCleanFast && !promoteToX3Scrub) {
     display.setFastUiMode(true);
   }
 
   lastFrameBench_.drawUs = static_cast<uint32_t>(drawUs);
   lastFrameBench_.epdUs = static_cast<uint32_t>(epdUs);
-  lastFrameBench_.refreshMode = refreshMode;
+  lastFrameBench_.refreshMode = promoteToX3Scrub ? HalDisplay::HALF_REFRESH : refreshMode;
   lastFrameBench_.changedTiles = changedTiles;
   lastFrameBench_.usedUltra = usedUltra;
   ++lastFrameBench_.frameSeq;
 }
 
 void GfxRenderer::displayBufferScrub() const {
+  const unsigned long drawEndUs = benchNowUs();
+  const unsigned long drawUs = drawEndUs - start_us;
   auto elapsed = millis() - start_ms;
   LOG_DBG("GFX", "Time = %lu ms from clearScreen to displayBufferScrub", elapsed);
+  suppressFastUiNext_ = false;
+  x3FastRefreshStreak_ = 0;
   if (promotedRefreshPending_) {
     const auto mode = applyPromotedRefresh(HalDisplay::FAST_REFRESH);
+    const unsigned long epdStartUs = benchNowUs();
     display.displayBuffer(mode, fadingFix);
+    const unsigned long epdUs = benchNowUs() - epdStartUs;
+    lastFrameBench_.drawUs = static_cast<uint32_t>(drawUs);
+    lastFrameBench_.epdUs = static_cast<uint32_t>(epdUs);
+    lastFrameBench_.refreshMode = mode;
+    lastFrameBench_.changedTiles = 0;
+    lastFrameBench_.usedUltra = false;
+    ++lastFrameBench_.frameSeq;
     return;
   }
+  const unsigned long epdStartUs = benchNowUs();
   display.displayBufferScrub(fadingFix);
+  const unsigned long epdUs = benchNowUs() - epdStartUs;
+  lastFrameBench_.drawUs = static_cast<uint32_t>(drawUs);
+  lastFrameBench_.epdUs = static_cast<uint32_t>(epdUs);
+  lastFrameBench_.refreshMode =
+      display.getController() == HalDisplay::Controller::UC8253 ? HalDisplay::HALF_REFRESH : HalDisplay::FAST_REFRESH;
+  lastFrameBench_.changedTiles = 0;
+  lastFrameBench_.usedUltra = false;
+  ++lastFrameBench_.frameSeq;
 }
 
 void GfxRenderer::displayBufferAsync(HalDisplay::RefreshMode refreshMode) const {
   refreshMode = applyPromotedRefresh(refreshMode);
   suppressFastUiNext_ = false;
   prevTileHashesValid_ = false;
+  if (refreshMode != HalDisplay::FAST_REFRESH) {
+    x3FastRefreshStreak_ = 0;
+  }
   // The async path has no turn-off-screen hook, which the sunlight fading fix
   // relies on; keep those users on the blocking path.
   if (fadingFix) {
@@ -2989,12 +3041,16 @@ size_t GfxRenderer::getBufferSize() const { return frameBufferSize; }
 void GfxRenderer::displayGrayscaleBase(HalDisplay::RefreshMode fallback) const {
   absoluteGrayPlanes = false;
   prevTileHashesValid_ = false;
+  suppressFastUiNext_ = false;
+  x3FastRefreshStreak_ = 0;
   display.displayGrayscaleBase(applyPromotedRefresh(fallback), fadingFix);
 }
 
 bool GfxRenderer::displayGrayscaleBase(HalDisplay::GrayscaleMode mode, HalDisplay::RefreshMode fallback) const {
   absoluteGrayPlanes = false;
   prevTileHashesValid_ = false;
+  suppressFastUiNext_ = false;
+  x3FastRefreshStreak_ = 0;
   if (!display.displayGrayscaleBase(mode, promotedRefreshPending_ ? promotedRefresh_ : fallback, fadingFix))
     return false;
   promotedRefreshPending_ = false;

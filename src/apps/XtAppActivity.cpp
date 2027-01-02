@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <Bitmap.h>
+#include <BlePageTurner.h>
 #include <FontCacheManager.h>
 #include <FsHelpers.h>
 #include <GfxRenderer.h>
@@ -12,16 +13,21 @@
 #include <HalStorage.h>
 #include <HalTiltSensor.h>
 #include <JpegToBmpConverter.h>
+#include <LibraryBuilder.h>
 #include <Logging.h>
 #include <Memory.h>
 #include <MemoryManager.h>
 #include <PngToBmpConverter.h>
+#include <ResumableFetch.h>
+#include <SecureHttpClient.h>
+#include <TlsTrust.h>
 #include <WiFi.h>
 #include <qrcode.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <ctime>
 
@@ -29,11 +35,16 @@
 #include "CrossPointSettings.h"
 #include "RecentBooksStore.h"
 #include "WifiCredentialStore.h"
+#include "activities/ActivityManager.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/KeyboardEntryActivity.h"
 #include "components/UITheme.h"
 #include "fontIds.h"
+#include "network/HttpDownloader.h"
+#include "util/MangaXtcBuilder.h"
+#include "util/NekoReadStore.h"
 #include "util/PluginHttp.h"
+#include "util/PowerEstimator.h"
 #include "util/QrCapacity.h"
 #include "util/ReadingStats.h"
 
@@ -50,14 +61,153 @@ constexpr int CURSOR_PATCH_HALF_PX = 13;  // 27x27 px patch around cursor crossh
 constexpr size_t MAX_STORAGE_READ_BYTES = 128 * 1024;
 constexpr size_t MAX_SCRIPT_BYTES = 192 * 1024;
 constexpr size_t MAX_STATE_BYTES = 32 * 1024;
+constexpr const char* XTAPP_TMP_ROOT = "/.crossink/tmp";
+constexpr const char* XTAPP_HTTP_TMP_PATH = "/.crossink/tmp/xtapp_http.tmp";
+constexpr size_t XTAPP_HTTP_FILTERED_RAW_MAX_BYTES = 256 * 1024;
+constexpr int XTAPP_DOWNLOAD_MAX_REDIRECTS = 5;
 #ifdef BOARD_HAS_PSRAM
 constexpr size_t XTAPP_LUA_MEM_LIMIT = 768 * 1024;
 constexpr size_t XTAPP_HTTP_MAX_BYTES = 128 * 1024;
 #else
 constexpr size_t XTAPP_LUA_MEM_LIMIT_MAX = 180 * 1024;
 constexpr size_t XTAPP_LUA_SYSTEM_RESERVE = 12 * 1024;
-constexpr size_t XTAPP_HTTP_MAX_BYTES = 32 * 1024;
+constexpr size_t XTAPP_HTTP_MAX_BYTES = 16 * 1024;
 #endif
+
+bool ensureDirectoryPath(const std::string& dirPath) {
+  if (dirPath.empty() || dirPath[0] != '/') return false;
+  if (Storage.exists(dirPath.c_str())) return true;
+  size_t pos = 1;
+  while (pos <= dirPath.size()) {
+    const size_t slash = dirPath.find('/', pos);
+    const std::string sub = (slash == std::string::npos) ? dirPath : dirPath.substr(0, slash);
+    if (!sub.empty() && !Storage.ensureDirectoryExists(sub.c_str())) return false;
+    if (slash == std::string::npos) break;
+    pos = slash + 1;
+  }
+  return true;
+}
+
+bool ensureParentDirs(const std::string& filePath) {
+  const size_t slash = filePath.find_last_of('/');
+  if (slash == std::string::npos || slash == 0) return true;
+  return ensureDirectoryPath(filePath.substr(0, slash));
+}
+
+struct HalFileJsonReader {
+  explicit HalFileJsonReader(HalFile& f) : file(f) {}
+  HalFile& file;
+  uint8_t buf[512] = {};
+  size_t pos = 0;
+  size_t len = 0;
+
+  int read() {
+    if (pos >= len) {
+      const int n = file.read(buf, sizeof(buf));
+      if (n <= 0) return -1;
+      pos = 0;
+      len = static_cast<size_t>(n);
+    }
+    return buf[pos++];
+  }
+
+  size_t readBytes(char* dst, size_t count) {
+    size_t out = 0;
+    while (out < count) {
+      if (pos >= len) {
+        const int n = file.read(buf, sizeof(buf));
+        if (n <= 0) break;
+        pos = 0;
+        len = static_cast<size_t>(n);
+      }
+      const size_t take = std::min(count - out, len - pos);
+      std::memcpy(dst + out, buf + pos, take);
+      pos += take;
+      out += take;
+    }
+    return out;
+  }
+};
+
+void truncateFilteredJsonArrays(JsonDocument& doc, const int maxItems) {
+  if (maxItems <= 0) return;
+  const size_t limit = static_cast<size_t>(maxItems);
+  if (doc.is<JsonArray>()) {
+    JsonArray arr = doc.as<JsonArray>();
+    while (arr.size() > limit) arr.remove(arr.size() - 1);
+  } else if (doc.is<JsonObject>()) {
+    for (JsonPair kv : doc.as<JsonObject>()) {
+      if (kv.value().is<JsonArray>()) {
+        JsonArray arr = kv.value().as<JsonArray>();
+        while (arr.size() > limit) arr.remove(arr.size() - 1);
+      }
+    }
+  }
+}
+
+struct WifiModemWakeGuard {
+  WifiModemWakeGuard() {
+#ifndef SIMULATOR
+    WiFi.setSleep(false);
+#endif
+  }
+  ~WifiModemWakeGuard() {
+#ifndef SIMULATOR
+    if (WiFi.status() == WL_CONNECTED) {
+      WiFi.setSleep(true);
+    }
+#endif
+  }
+  WifiModemWakeGuard(const WifiModemWakeGuard&) = delete;
+  WifiModemWakeGuard& operator=(const WifiModemWakeGuard&) = delete;
+};
+
+bool parseContentRangeHeader(const std::string& val, uint64_t& startOut, uint64_t& totalOut) {
+  // Expected: "bytes <start>-<end>/<total|*>"
+  if (val.rfind("bytes ", 0) != 0) return false;
+  const char* p = val.c_str() + 6;
+  char* endPtr = nullptr;
+  const unsigned long long start = std::strtoull(p, &endPtr, 10);
+  if (!endPtr || *endPtr != '-') return false;
+  const size_t slash = val.find('/', static_cast<size_t>(endPtr - val.c_str()));
+  if (slash == std::string::npos || slash + 1 >= val.size()) return false;
+  startOut = static_cast<uint64_t>(start);
+  if (val[slash + 1] == '*') {
+    totalOut = 0;
+  } else {
+    totalOut = static_cast<uint64_t>(std::strtoull(val.c_str() + slash + 1, nullptr, 10));
+  }
+  return true;
+}
+
+bool readResumeMeta(const std::string& metaPath, std::string& outUrl, uint64_t& outTotal, std::string& outValidator) {
+  std::string raw;
+  if (!Storage.readFileToString("XTAPP", metaPath, 1024, raw) || raw.empty()) return false;
+  const size_t nl1 = raw.find('\n');
+  if (nl1 == std::string::npos) return false;
+  const size_t nl2 = raw.find('\n', nl1 + 1);
+  if (nl2 == std::string::npos) return false;
+  const size_t nl3 = raw.find('\n', nl2 + 1);
+  outUrl = raw.substr(0, nl1);
+  outTotal = static_cast<uint64_t>(std::strtoull(raw.substr(nl1 + 1, nl2 - nl1 - 1).c_str(), nullptr, 10));
+  outValidator = (nl3 == std::string::npos) ? raw.substr(nl2 + 1) : raw.substr(nl2 + 1, nl3 - nl2 - 1);
+  while (!outUrl.empty() && outUrl.back() == '\r') outUrl.pop_back();
+  while (!outValidator.empty() && outValidator.back() == '\r') outValidator.pop_back();
+  return !outUrl.empty();
+}
+
+const char* formatNameForImage(const neko::MangaImageFormat fmt) {
+  switch (fmt) {
+    case neko::MangaImageFormat::JPEG:
+      return "jpeg";
+    case neko::MangaImageFormat::PNG:
+      return "png";
+    case neko::MangaImageFormat::WEBP:
+      return "webp";
+    default:
+      return "unknown";
+  }
+}
 
 size_t computeXtAppLuaMemLimit() {
 #ifdef BOARD_HAS_PSRAM
@@ -509,41 +659,93 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
   }
 
   bool drawImageFile(const std::string& path, const int x, const int y, const int w, const int h) override {
-    if (!isAllowedPhotoPath(path) || w < 16 || h < 16 || !Storage.exists(path.c_str())) return false;
-    std::string bmpPath = path;
-    if (!FsHelpers::hasBmpExtension(path)) {
-      // Convert JPG/PNG once into a 1-bit dithered cache BMP sized to (w, h).
-      uint32_t hash = 2166136261u;
-      for (char c : path) {
-        hash ^= static_cast<uint8_t>(c);
-        hash *= 16777619u;
+    if (w < 16 || h < 16) return false;
+    std::string bmpPath;
+    const bool isDataPref = (path.rfind("data:", 0) == 0);
+    const bool isTmpPref = (path.rfind("tmp/", 0) == 0);
+
+    if (isDataPref || isTmpPref) {
+      std::string norm;
+      if (!xtapp::isValidMediaOrDownloadPath(path, norm)) return false;
+      const std::string resolved = resolveMediaReadPath(norm);
+      if (resolved.empty() || !Storage.exists(resolved.c_str())) return false;
+
+      // Check BMP magic directly so extensionless or .bmp files draw without reconversion.
+      bool isBmp = FsHelpers::hasBmpExtension(resolved);
+      if (!isBmp) {
+        HalFile probe;
+        if (Storage.openFileForRead("XTAPP", resolved, probe)) {
+          uint8_t sig[2] = {};
+          isBmp = (probe.read(sig, 2) == 2 && sig[0] == 'B' && sig[1] == 'M');
+          probe.close();
+        }
       }
-      char cacheBuf[96];
-      std::snprintf(cacheBuf, sizeof(cacheBuf), "/.crosspoint/cache/ls_%08lx_%dx%d.bmp",
-                    static_cast<unsigned long>(hash), w, h);
-      bmpPath = cacheBuf;
-      if (!Storage.exists(bmpPath.c_str())) {
-        Storage.ensureDirectoryExists("/.crosspoint/cache");
-        HalFile src;
-        HalFile dst;
-        const std::string tmpPath = bmpPath + ".tmp";
-        if (!Storage.openFileForRead("XTAPP", path, src)) return false;
-        if (!Storage.openFileForWrite("XTAPP", tmpPath, dst)) {
+      if (isBmp) {
+        bmpPath = resolved;
+      } else {
+        if (!ensureDirectoryPath(appTmpDir())) return false;
+        if (isTmpPref) {
+          bmpPath = appTmpDir() + "/_img_tmp.bmp";
+          Storage.remove(bmpPath.c_str());
+          if (!neko::convertImageTo1BitBmp(resolved, bmpPath, w, h)) return false;
+        } else {
+          uint32_t hash = 2166136261u;
+          for (char c : resolved) {
+            hash ^= static_cast<uint8_t>(c);
+            hash *= 16777619u;
+          }
+          size_t fileSz = 0;
+          HalFile sf;
+          if (Storage.openFileForRead("XTAPP", resolved, sf)) {
+            fileSz = sf.fileSize();
+            sf.close();
+          }
+          char cacheBuf[128];
+          std::snprintf(cacheBuf, sizeof(cacheBuf), "%s/_img_%08lx_%u_%dx%d.bmp", appTmpDir().c_str(),
+                        static_cast<unsigned long>(hash), static_cast<unsigned>(fileSz), w, h);
+          bmpPath = cacheBuf;
+          if (!Storage.exists(bmpPath.c_str())) {
+            if (!neko::convertImageTo1BitBmp(resolved, bmpPath, w, h)) return false;
+          }
+        }
+      }
+    } else {
+      if (!isAllowedPhotoPath(path) || !Storage.exists(path.c_str())) return false;
+      bmpPath = path;
+      if (!FsHelpers::hasBmpExtension(path)) {
+        // Convert JPG/PNG once into a 1-bit dithered cache BMP sized to (w, h).
+        uint32_t hash = 2166136261u;
+        for (char c : path) {
+          hash ^= static_cast<uint8_t>(c);
+          hash *= 16777619u;
+        }
+        char cacheBuf[96];
+        std::snprintf(cacheBuf, sizeof(cacheBuf), "/.crosspoint/cache/ls_%08lx_%dx%d.bmp",
+                      static_cast<unsigned long>(hash), w, h);
+        bmpPath = cacheBuf;
+        if (!Storage.exists(bmpPath.c_str())) {
+          Storage.ensureDirectoryExists("/.crosspoint/cache");
+          HalFile src;
+          HalFile dst;
+          const std::string tmpPath = bmpPath + ".tmp";
+          if (!Storage.openFileForRead("XTAPP", path, src)) return false;
+          if (!Storage.openFileForWrite("XTAPP", tmpPath, dst)) {
+            src.close();
+            return false;
+          }
+          bool ok = false;
+          if (FsHelpers::hasJpgExtension(path)) {
+            ok = JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(src, dst, w, h, true);
+          } else if (FsHelpers::hasPngExtension(path)) {
+            ok = PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(src, dst, w, h, true);
+          }
           src.close();
-          return false;
-        }
-        bool ok = false;
-        if (FsHelpers::hasJpgExtension(path)) {
-          ok = JpegToBmpConverter::jpegFileTo1BitBmpStreamWithSize(src, dst, w, h, true);
-        } else if (FsHelpers::hasPngExtension(path)) {
-          ok = PngToBmpConverter::pngFileTo1BitBmpStreamWithSize(src, dst, w, h, true);
-        }
-        src.close();
-        dst.flush();
-        dst.close();
-        if (!ok || !Storage.replaceFile(tmpPath.c_str(), bmpPath.c_str())) {
-          Storage.remove(tmpPath.c_str());
-          return false;
+          dst.flush();
+          dst.close();
+          if (!ok || !Storage.replaceFile(tmpPath.c_str(), bmpPath.c_str())) {
+            Storage.remove(tmpPath.c_str());
+            return false;
+          }
         }
       }
     }
@@ -680,7 +882,8 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
     xtapp::XtBatteryInfo b;
     b.percent = static_cast<int>(powerManager.getBatteryPercentage());
     b.charging = gpio.isUsbConnectedCached();
-    b.voltageMv = 3700 + (b.percent * 5);
+    const uint16_t mv = powerManager.getBatteryMillivolts();
+    b.voltageMv = (mv > 0) ? static_cast<int>(mv) : (3700 + (b.percent * 5));
     b.temperatureC = 25;
     return b;
   }
@@ -991,37 +1194,798 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
     return true;
   }
 
+  void reclaimFirmwareCaches() {
+    if (auto* fcm = renderer_.getFontCacheManager()) {
+      fcm->releaseSdFontCaches();
+    }
+    freeink::MemoryManager::instance().ensureFree(static_cast<size_t>(-1));
+    AppRegistry::instance().clearXtCache();
+  }
+
+  void drawProgressBanner(const std::string& title, const std::string& detail, const uint64_t done,
+                          const uint64_t total) {
+    const int boxW = std::max(160, viewW_ - 32);
+    const int boxH = (total > 0) ? 94 : 76;
+    const int bx = offsetX_ + (viewW_ - boxW) / 2;
+    const int by = offsetY_ + viewH_ - boxH - 18;
+
+    renderer_.setClipRect(offsetX_, offsetY_, viewW_, viewH_);
+    renderer_.fillRoundedRect(bx, by, boxW, boxH, 8, Color::White);
+    renderer_.drawRoundedRect(bx, by, boxW, boxH, 2, 8, true);
+
+    const std::string safeTitle =
+        renderer_.truncatedText(UI_10_FONT_ID, title.empty() ? "Downloading..." : title.c_str(), boxW - 24);
+    renderer_.drawText(UI_10_FONT_ID, bx + 12, by + 10, safeTitle.c_str(), true, EpdFontFamily::BOLD);
+
+    const std::string safeDetail = renderer_.truncatedText(SMALL_FONT_ID, detail.c_str(), boxW - 24);
+    renderer_.drawText(SMALL_FONT_ID, bx + 12, by + 36, safeDetail.c_str(), true);
+
+    if (total > 0) {
+      const int barX = bx + 12;
+      const int barY = by + 60;
+      const int barW = boxW - 24;
+      const int barH = 10;
+      renderer_.drawRoundedRect(barX, barY, barW, barH, 1, 3, true);
+      const uint64_t clamped = std::min(done, total);
+      const int fillW = static_cast<int>((clamped * static_cast<uint64_t>(barW - 4)) / total);
+      if (fillW > 0) {
+        renderer_.fillRect(barX + 2, barY + 2, fillW, barH - 4, true);
+      }
+      renderer_.drawText(SMALL_FONT_ID, bx + 12, by + 74, "Back: Cancel", true);
+    } else {
+      renderer_.drawText(SMALL_FONT_ID, bx + 12, by + 56, "Back: Cancel", true);
+    }
+    renderer_.setClipRect(0, 0, renderer_.getScreenWidth(), renderer_.getScreenHeight());
+    renderer_.displayBuffer(HalDisplay::FAST_REFRESH);
+  }
+
+  bool ensureNetworkReadyForUrl(const std::string& url, std::string& errOut) {
+#ifndef SIMULATOR
+    reclaimFirmwareCaches();
+    if (WiFi.status() != WL_CONNECTED && !connectWifi(12000u)) {
+      if (WIFI_STORE.getCredentialCount() == 0) {
+        errOut = "no_saved_wifi";
+      } else {
+#ifndef BOARD_HAS_PSRAM
+        errOut = (ESP.getFreeHeap() < 20 * 1024u) ? "low_memory" : "wifi_timeout";
+#else
+        errOut = "wifi_timeout";
+#endif
+      }
+      return false;
+    }
+    if (url.rfind("https://", 0) == 0) {
+      const uint32_t freeHeap = ESP.getFreeHeap();
+      const uint32_t maxAlloc = ESP.getMaxAllocHeap();
+      if (freeHeap < HttpDownloader::MIN_TLS_FREE_HEAP || maxAlloc < HttpDownloader::MIN_TLS_MAX_ALLOC) {
+        LOG_ERR("XTAPP", "[%s] Low heap for HTTPS (%u free, %u max, need %u/%u): %s", manifest_.id.c_str(),
+                static_cast<unsigned>(freeHeap), static_cast<unsigned>(maxAlloc),
+                static_cast<unsigned>(HttpDownloader::MIN_TLS_FREE_HEAP),
+                static_cast<unsigned>(HttpDownloader::MIN_TLS_MAX_ALLOC), url.c_str());
+        errOut = "low_memory";
+        return false;
+      }
+    }
+    return true;
+#else
+    (void)url;
+    errOut = "no_network";
+    return false;
+#endif
+  }
+
   bool httpRequest(const xtapp::XtHttpRequest& req, xtapp::XtHttpResponse& resp) override {
     if (!manifest_.permNet) {
       resp.error = "permission_denied";
       return false;
     }
-    if (WiFi.status() != WL_CONNECTED) {
-      resp.error = "no_network";
+    if (!ensureNetworkReadyForUrl(req.url, resp.error)) {
       return false;
     }
+
+    // Streaming SD-backed path for filtered JSON requests (up to 256 KB raw without C3 DRAM spike).
+    if (!req.jsonFilterJson.empty()) {
+      if (!ensureDirectoryPath(XTAPP_TMP_ROOT)) {
+        resp.error = "io_error";
+        return false;
+      }
+      Storage.remove(XTAPP_HTTP_TMP_PATH);
+
+      int status = -1;
+      bool writeOk = true;
+      bool overflow = false;
+      bool complete = false;
+      pluginhttp::Headers respHeaders;
+
+      // Scoped HTTP client so TLS buffers are fully released before ArduinoJson parses the SD file.
+      {
+        WifiModemWakeGuard wakeGuard;
+        freeink::SecureHttpClient http;
+        http.setUserAgent("CrossPoint-ESP32-" CROSSPOINT_VERSION);
+        tlstrust::configureClient(http);
+        http.setTimeout(static_cast<uint32_t>(std::clamp(req.timeoutMs, 2000, 60000)));
+        http.setFollowRedirects(XTAPP_DOWNLOAD_MAX_REDIRECTS);
+        if (!http.begin(pluginhttp::escapeUrl(req.url)) || !http.connect()) {
+          resp.error = "request_failed";
+          return false;
+        }
+        for (const auto& h : req.headers) http.addHeader(h.first, h.second);
+
+        HalFile tmpFile;
+        if (!Storage.openFileForWrite("XTAPP", XTAPP_HTTP_TMP_PATH, tmpFile)) {
+          resp.error = "io_error";
+          return false;
+        }
+        size_t written = 0;
+        status = http.sendRequest(
+            req.method.c_str(), reinterpret_cast<const uint8_t*>(req.body.data()), req.body.size(),
+            [&](const uint8_t* data, size_t len) {
+              if (written + len > XTAPP_HTTP_FILTERED_RAW_MAX_BYTES) {
+                overflow = true;
+                return false;
+              }
+              if (tmpFile.write(data, len) != len) {
+                writeOk = false;
+                return false;
+              }
+              written += len;
+              return true;
+            });
+        tmpFile.flush();
+        tmpFile.close();
+        respHeaders = http.getHeaders();
+        complete = (status >= 0 && http.responseComplete());
+      }
+
+      if (!writeOk || overflow || !complete) {
+        Storage.remove(XTAPP_HTTP_TMP_PATH);
+        resp.error = overflow ? "response_too_large" : "request_failed";
+        return false;
+      }
+
+      resp.status = status;
+      resp.headers = std::move(respHeaders);
+
+      JsonDocument filterDoc;
+      if (deserializeJson(filterDoc, req.jsonFilterJson.c_str(), req.jsonFilterJson.size()) !=
+          DeserializationError::Ok) {
+        Storage.remove(XTAPP_HTTP_TMP_PATH);
+        resp.error = "invalid_filter";
+        return false;
+      }
+
+      HalFile readFile;
+      if (!Storage.openFileForRead("XTAPP", XTAPP_HTTP_TMP_PATH, readFile)) {
+        Storage.remove(XTAPP_HTTP_TMP_PATH);
+        resp.error = "io_error";
+        return false;
+      }
+      JsonDocument doc;
+      HalFileJsonReader reader{readFile};
+      const auto err = deserializeJson(doc, reader, DeserializationOption::Filter(filterDoc));
+      readFile.close();
+      Storage.remove(XTAPP_HTTP_TMP_PATH);
+
+      if (err != DeserializationError::Ok) {
+        if (status >= 200 && status < 300) {
+          resp.error = (err == DeserializationError::NoMemory) ? "low_memory" : "json_parse_failed";
+          return false;
+        }
+        return true;
+      }
+
+      if (req.maxItems > 0) {
+        truncateFilteredJsonArrays(doc, req.maxItems);
+      }
+      resp.body.clear();
+      serializeJson(doc, resp.body);
+      return true;
+    }
+
     String bodyOut;
     pluginhttp::Headers respHeaders;
-    const int status = pluginhttp::request(nullptr, req.url, req.method, req.body, req.headers, bodyOut,
-                                           XTAPP_HTTP_MAX_BYTES, &respHeaders);
+    int status = -1;
+    {
+      WifiModemWakeGuard wakeGuard;
+      status = pluginhttp::request(nullptr, req.url, req.method, req.body, req.headers, bodyOut,
+                                   XTAPP_HTTP_MAX_BYTES, &respHeaders);
+    }
     if (status < 0) {
       resp.error = "request_failed";
       return false;
     }
     resp.status = status;
     resp.body.assign(bodyOut.c_str(), bodyOut.length());
+    bodyOut = String();
     resp.headers = std::move(respHeaders);
     return true;
   }
 
+  bool httpDownload(const xtapp::XtDownloadRequest& req, xtapp::XtDownloadResult& res) override {
+    res = xtapp::XtDownloadResult{};
+    res.path = req.dest;
+    if (!manifest_.permNet) {
+      res.error = "permission_denied";
+      return false;
+    }
+
+    const std::string resolvedDest = resolveMediaWritePath(req.dest);
+    if (resolvedDest.empty() || !ensureParentDirs(resolvedDest)) {
+      res.error = "io_error";
+      return false;
+    }
+
+    reclaimFirmwareCaches();
+
+    // Free SD space check against requested reserve_mb.
+    if (req.reserveMb > 0) {
+      const uint64_t totalBytes = Storage.sdTotalBytes();
+      uint64_t usedBytes = 0;
+      if (totalBytes > 0 && Storage.sdUsedBytes(usedBytes)) {
+        const uint64_t freeBytes = (totalBytes > usedBytes) ? (totalBytes - usedBytes) : 0ULL;
+        const uint64_t reserveBytes = static_cast<uint64_t>(req.reserveMb) * 1024ULL * 1024ULL;
+        if (freeBytes < reserveBytes) {
+          res.error = "low_storage";
+          return false;
+        }
+      }
+    }
+
+    if (!ensureNetworkReadyForUrl(req.url, res.error)) {
+      return false;
+    }
+
+    const std::string partPath = resolvedDest + ".part";
+    const std::string metaPath = resolvedDest + ".part.meta";
+
+    uint64_t resumeOffset = 0;
+    uint64_t metaTotalBytes = 0;
+    std::string metaValidator;
+    if (req.resume && Storage.exists(partPath.c_str()) && Storage.exists(metaPath.c_str())) {
+      std::string metaUrl;
+      if (readResumeMeta(metaPath, metaUrl, metaTotalBytes, metaValidator) && metaUrl == req.url) {
+        HalFile existing;
+        if (Storage.openFileForRead("XTAPP", partPath, existing)) {
+          const uint64_t existingSz = existing.fileSize64();
+          existing.close();
+          if (existingSz > 0 && (metaTotalBytes == 0 || existingSz < metaTotalBytes)) {
+            resumeOffset = existingSz;
+          }
+        }
+      }
+    }
+    if (resumeOffset == 0) {
+      Storage.remove(partPath.c_str());
+      Storage.remove(metaPath.c_str());
+      metaTotalBytes = 0;
+      metaValidator.clear();
+    }
+
+    WifiModemWakeGuard wakeGuard;
+    PowerEstimator::loadDeviceProfile();
+    PowerEstimator powerEst;
+    const uint32_t transferStartMs = ::millis();
+    powerEst.reset(transferStartMs);
+    powerEst.sampleNow();
+
+    std::string currentUrl = req.url;
+    const std::string startOrigin = freeink::fetchOrigin(req.url);
+    bool cancelled = false;
+    bool writeFailed = false;
+    bool tooLarge = false;
+    bool httpComplete = false;
+    int finalStatus = 0;
+    uint64_t bytesWritten = resumeOffset;
+    uint64_t totalBytes = metaTotalBytes;
+    bool resumed = false;
+    uint32_t lastBannerMs = 0;
+    int lastBannerPct = -10;
+    bool retriedFromZero = false;
+
+    auto paintProgress = [&](const bool force) {
+      const uint32_t now = ::millis();
+      powerEst.sampleNow();
+      int pct = -1;
+      if (totalBytes > 0) {
+        pct = static_cast<int>(std::min<uint64_t>(100ULL, (bytesWritten * 100ULL) / totalBytes));
+      }
+      const bool pctJump = (pct >= 0 && (pct - lastBannerPct) >= 10);
+      const bool timeDue = (now - lastBannerMs) >= 600u;
+      if (!force && !pctJump && !timeDue) return;
+      if (req.label.empty() && !force && (now - transferStartMs) < 600u) return;
+
+      lastBannerMs = now;
+      if (pct >= 0) lastBannerPct = pct;
+
+      char detail[96];
+      const uint64_t doneKb = (bytesWritten + 512ULL) / 1024ULL;
+      if (totalBytes > 0) {
+        const uint64_t totKb = std::max<uint64_t>(1ULL, (totalBytes + 512ULL) / 1024ULL);
+        char battBuf[32] = {};
+        const uint64_t elapsedMs = std::max<uint64_t>(1ULL, static_cast<uint64_t>(now - transferStartMs));
+        const uint64_t sessionBytes = (bytesWritten > resumeOffset) ? (bytesWritten - resumeOffset) : 0ULL;
+        const uint64_t bps = (sessionBytes * 1000ULL) / elapsedMs;
+        PowerEstimator::Estimate est{};
+        if (powerEst.estimateForTransfer(bytesWritten, totalBytes, bps, est)) {
+          PowerEstimator::formatCost(est.estPctTenths, battBuf, sizeof(battBuf));
+        }
+        if (battBuf[0]) {
+          std::snprintf(detail, sizeof(detail), "%llu / %llu KB (%d%%)  %s",
+                        static_cast<unsigned long long>(doneKb), static_cast<unsigned long long>(totKb), pct, battBuf);
+        } else {
+          std::snprintf(detail, sizeof(detail), "%llu / %llu KB (%d%%)",
+                        static_cast<unsigned long long>(doneKb), static_cast<unsigned long long>(totKb), pct);
+        }
+      } else {
+        std::snprintf(detail, sizeof(detail), "%llu KB downloaded", static_cast<unsigned long long>(doneKb));
+      }
+      drawProgressBanner(req.label.empty() ? "Downloading..." : req.label, detail, bytesWritten, totalBytes);
+    };
+
+    if (!req.label.empty()) {
+      paintProgress(/*force=*/true);
+    }
+
+    for (int hop = 0; hop <= XTAPP_DOWNLOAD_MAX_REDIRECTS; ++hop) {
+      if (pollCancelButton()) {
+        cancelled = true;
+        break;
+      }
+
+      freeink::SecureHttpClient http;
+      http.setUserAgent("CrossPoint-ESP32-" CROSSPOINT_VERSION);
+      tlstrust::configureClient(http);
+      http.setTimeout(static_cast<uint32_t>(std::clamp(req.timeoutMs, 2000, 120000)));
+      http.setReserveFullRecord(true);
+
+      if (!http.begin(pluginhttp::escapeUrl(currentUrl))) {
+        finalStatus = 0;
+        res.error = "bad_url";
+        break;
+      }
+
+      auto abortFn = [&]() -> bool {
+        if (!cancelled && pollCancelButton()) cancelled = true;
+        return cancelled;
+      };
+
+      if (!http.connect(abortFn)) {
+        if (http.aborted()) cancelled = true;
+        finalStatus = 0;
+        break;
+      }
+
+      if (freeink::fetchOrigin(currentUrl) == startOrigin) {
+        for (const auto& h : req.headers) http.addHeader(h.first, h.second);
+      }
+      if (resumeOffset > 0) {
+        http.addHeader("Range", "bytes=" + std::to_string(resumeOffset) + "-");
+        if (!metaValidator.empty()) {
+          http.addHeader("If-Range", metaValidator);
+        }
+      }
+
+      HalFile partFile;
+      bool fileOpened = false;
+      bool gotRedirect = false;
+
+      finalStatus = http.GET(
+          [&](const uint8_t* data, size_t len) -> bool {
+            const int st = http.getStatus();
+            if (st == 301 || st == 302 || st == 303 || st == 307 || st == 308) {
+              gotRedirect = true;
+              return true;  // drain redirect body
+            }
+            if (st < 200 || st >= 300) {
+              return true;  // drain error body
+            }
+            if (!fileOpened) {
+              std::string validator = http.getHeader("etag");
+              if (validator.rfind("W/", 0) == 0) validator.clear();
+              if (validator.empty()) validator = http.getHeader("last-modified");
+
+              if (st == 206 && resumeOffset > 0) {
+                uint64_t rangeStart = 0;
+                uint64_t rangeTotal = 0;
+                if (parseContentRangeHeader(http.getHeader("content-range"), rangeStart, rangeTotal) &&
+                    rangeStart == resumeOffset) {
+                  totalBytes = (rangeTotal > 0) ? rangeTotal
+                                                : (http.hasContentLength() ? resumeOffset + http.getContentLength() : 0);
+                  resumed = true;
+                  bytesWritten = resumeOffset;
+                  if (req.resume) {
+                    const std::string meta =
+                        req.url + "\n" + std::to_string(totalBytes) + "\n" + validator + "\n";
+                    writeAtomicFile(metaPath, meta);
+                  }
+                  partFile = Storage.open(partPath.c_str(), O_RDWR | O_CREAT);
+                  if (!partFile || !partFile.seek64(resumeOffset) || !partFile.truncate(resumeOffset)) {
+                    if (partFile) partFile.close();
+                    writeFailed = true;
+                    return false;
+                  }
+                  fileOpened = true;
+                } else {
+                  writeFailed = true;
+                  return false;
+                }
+              } else {
+                resumeOffset = 0;
+                resumed = false;
+                bytesWritten = 0;
+                totalBytes = http.hasContentLength() ? http.getContentLength() : 0;
+                if (req.resume) {
+                  const std::string meta = req.url + "\n" + std::to_string(totalBytes) + "\n" + validator + "\n";
+                  writeAtomicFile(metaPath, meta);
+                }
+                if (!Storage.openFileForWrite("XTAPP", partPath, partFile)) {
+                  writeFailed = true;
+                  return false;
+                }
+                fileOpened = true;
+              }
+            }
+
+            if (bytesWritten + len > req.maxBytes) {
+              tooLarge = true;
+              return false;
+            }
+            if (partFile.write(data, len) != len) {
+              writeFailed = true;
+              return false;
+            }
+            bytesWritten += len;
+            paintProgress(/*force=*/false);
+            if (pollCancelButton()) {
+              cancelled = true;
+              return false;
+            }
+            return true;
+          },
+          abortFn);
+
+      if (fileOpened && partFile.isOpen()) {
+        partFile.flush();
+        partFile.close();
+      }
+      if (http.aborted()) cancelled = true;
+      httpComplete = http.responseComplete();
+
+      if (cancelled || writeFailed || tooLarge) break;
+
+      if (finalStatus == 301 || finalStatus == 302 || finalStatus == 303 || finalStatus == 307 || finalStatus == 308) {
+        const std::string location = http.getHeader("location");
+        std::string nextUrl;
+        if (location.empty() || !freeink::SecureHttpClient::resolveUrl(currentUrl, location, nextUrl)) {
+          break;
+        }
+        currentUrl = std::move(nextUrl);
+        continue;
+      }
+      (void)gotRedirect;
+
+      // If a stale Range offset triggered 416, wipe partial file and retry cleanly from byte 0 once.
+      if (finalStatus == 416 && resumeOffset > 0 && !retriedFromZero) {
+        retriedFromZero = true;
+        resumeOffset = 0;
+        bytesWritten = 0;
+        totalBytes = 0;
+        metaValidator.clear();
+        Storage.remove(partPath.c_str());
+        Storage.remove(metaPath.c_str());
+        --hop;  // don't consume a redirect hop for the Range reset
+        continue;
+      }
+      break;
+    }
+
+    res.status = (finalStatus > 0) ? finalStatus : 0;
+    res.bytes = bytesWritten;
+    res.totalBytes = totalBytes;
+    res.resumed = resumed;
+    res.cancelled = cancelled;
+
+    if (cancelled) {
+      res.error = "cancelled";
+      if (!req.resume) {
+        Storage.remove(partPath.c_str());
+        Storage.remove(metaPath.c_str());
+      }
+      return false;
+    }
+    if (tooLarge) {
+      Storage.remove(partPath.c_str());
+      Storage.remove(metaPath.c_str());
+      res.error = "too_large";
+      return false;
+    }
+    if (writeFailed) {
+      if (!req.resume) {
+        Storage.remove(partPath.c_str());
+        Storage.remove(metaPath.c_str());
+      }
+      res.error = "io_error";
+      return false;
+    }
+    if (finalStatus < 200 || finalStatus >= 300) {
+      if (!req.resume || (finalStatus >= 400 && finalStatus < 500)) {
+        Storage.remove(partPath.c_str());
+        Storage.remove(metaPath.c_str());
+      }
+      if (res.error.empty()) {
+        res.error = (finalStatus > 0) ? ("http_" + std::to_string(finalStatus)) : "network_error";
+      }
+      return false;
+    }
+    if (!httpComplete || (totalBytes > 0 && bytesWritten < totalBytes)) {
+      if (!req.resume) {
+        Storage.remove(partPath.c_str());
+        Storage.remove(metaPath.c_str());
+      }
+      res.error = "incomplete";
+      return false;
+    }
+    if (bytesWritten < req.minBytes) {
+      Storage.remove(partPath.c_str());
+      Storage.remove(metaPath.c_str());
+      res.error = "too_small";
+      return false;
+    }
+    if (req.verifyZip && !xtapp::verifyZipFileOnStorage(partPath)) {
+      Storage.remove(partPath.c_str());
+      Storage.remove(metaPath.c_str());
+      res.error = "invalid_zip";
+      return false;
+    }
+    if (!Storage.replaceFile(partPath.c_str(), resolvedDest.c_str())) {
+      Storage.remove(partPath.c_str());
+      Storage.remove(metaPath.c_str());
+      res.error = "commit_failed";
+      return false;
+    }
+    Storage.remove(metaPath.c_str());
+
+    if (resolvedDest.rfind("/Books/", 0) == 0 || resolvedDest.rfind("/Manga/", 0) == 0) {
+      library::markLibraryIndexDirty();
+    }
+
+    res.ok = true;
+    res.totalBytes = (totalBytes > 0) ? totalBytes : bytesWritten;
+    return true;
+  }
+
+  // --- ctx.library platform implementation ---
+
+  std::vector<xtapp::XtLibraryEntry> libraryList(const std::string& dir) override {
+    std::vector<xtapp::XtLibraryEntry> out;
+    if (!Storage.exists(dir.c_str())) return out;
+    HalFile d = Storage.open(dir.c_str(), O_RDONLY);
+    if (!d || !d.isDirectory()) return out;
+
+    const bool checkReadState = (dir == "/Manga" || dir.rfind("/Manga/", 0) == 0);
+    neko::NekoReadStore readStore;
+    if (checkReadState) readStore.load();
+
+    for (int guard = 0; guard < 256; ++guard) {
+      HalFile entry = d.openNextFile();
+      if (!entry) break;
+      const bool isDir = entry.isDirectory();
+      char nameBuf[128] = {};
+      entry.getName(nameBuf, sizeof(nameBuf));
+      const uint64_t sz = isDir ? 0ULL : entry.fileSize64();
+      entry.close();
+
+      if (!nameBuf[0] || nameBuf[0] == '.') continue;
+      xtapp::XtLibraryEntry item;
+      item.name = nameBuf;
+      item.path = dir + "/" + item.name;
+      item.isDir = isDir;
+      item.size = sz;
+      if (!isDir && checkReadState) {
+        item.isRead = readStore.isReadPath(item.path);
+      }
+      out.push_back(std::move(item));
+    }
+    d.close();
+
+    std::sort(out.begin(), out.end(), [](const xtapp::XtLibraryEntry& a, const xtapp::XtLibraryEntry& b) {
+      if (a.isDir != b.isDir) return a.isDir;
+      return a.name < b.name;
+    });
+    return out;
+  }
+
+  bool libraryExists(const std::string& path) override { return Storage.exists(path.c_str()); }
+
+  xtapp::XtLibraryStat libraryStat(const std::string& path) override {
+    xtapp::XtLibraryStat st;
+    if (!Storage.exists(path.c_str())) return st;
+    HalFile f = Storage.open(path.c_str(), O_RDONLY);
+    if (!f) return st;
+    st.exists = true;
+    st.isDir = f.isDirectory();
+    st.size = st.isDir ? 0ULL : f.fileSize64();
+    f.close();
+    if (!st.isDir && path.rfind("/Manga/", 0) == 0) {
+      neko::NekoReadStore readStore;
+      if (readStore.load()) {
+        st.isRead = readStore.isReadPath(path);
+      }
+    }
+    return st;
+  }
+
+  bool libraryRemove(const std::string& path) override {
+    if (!Storage.exists(path.c_str())) return false;
+    bool isDir = false;
+    {
+      HalFile f = Storage.open(path.c_str(), O_RDONLY);
+      if (!f) return false;
+      isDir = f.isDirectory();
+      f.close();
+    }
+    const bool ok = isDir ? Storage.removeDir(path.c_str()) : Storage.remove(path.c_str());
+    if (ok) library::markLibraryIndexDirty();
+    return ok;
+  }
+
+  bool libraryMkdir(const std::string& dir) override { return ensureDirectoryPath(dir); }
+
+  bool libraryMarkRead(const std::string& path, const bool isRead) override {
+    if (isRead) {
+      return neko::NekoReadStore::markReadAndSave(path);
+    }
+    const std::string key = neko::extractMangaKey(path);
+    if (key.empty()) return false;
+    neko::NekoReadStore store;
+    const bool filePresent =
+        Storage.exists(neko::NekoReadStore::kFilePath) || Storage.exists(neko::NekoReadStore::kBakPath);
+    if (!store.load()) {
+      return !filePresent;
+    }
+    if (!store.setReadKey(key, false)) return true;
+    return store.save();
+  }
+
+  uint32_t libraryFreeMb() const override {
+    const uint64_t totalBytes = Storage.sdTotalBytes();
+    uint64_t usedBytes = 0;
+    if (totalBytes > 0 && Storage.sdUsedBytes(usedBytes) && totalBytes > usedBytes) {
+      return static_cast<uint32_t>((totalBytes - usedBytes) / (1024ULL * 1024ULL));
+    }
+    return 0;
+  }
+
+  xtapp::XtImageProbe libraryProbeImage(const std::string& path) override {
+    xtapp::XtImageProbe out;
+    out.format = "unknown";
+    const std::string resolved = resolveMediaReadPath(path);
+    if (resolved.empty() || !Storage.exists(resolved.c_str())) return out;
+    const neko::MangaImageProbe p = neko::probeImageFile(resolved);
+    out.format = formatNameForImage(p.format);
+    out.width = p.width;
+    out.height = p.height;
+    out.decodable = p.decodable;
+    out.fullRes = p.fullResDecodable;
+    out.oversized = p.oversizedForFastDownload;
+    out.ok = (p.format != neko::MangaImageFormat::UNKNOWN && p.width > 0 && p.height > 0);
+    return out;
+  }
+
+  bool libraryConvertPageBmp(const std::string& src, const std::string& dst, const int maxW, const int maxH) override {
+    const std::string srcResolved = resolveMediaReadPath(src);
+    const std::string dstResolved = resolveMediaWritePath(dst);
+    if (srcResolved.empty() || dstResolved.empty() || !Storage.exists(srcResolved.c_str())) return false;
+    if (!ensureParentDirs(dstResolved)) return false;
+    auto cancelCb = [](void* ctx) -> bool {
+      auto* self = static_cast<SharedEsp32Platform*>(ctx);
+      return self && self->pollCancelButton();
+    };
+    return neko::convertImageTo1BitBmp(srcResolved, dstResolved, maxW, maxH, cancelCb, this);
+  }
+
+  bool libraryBuildXtc(const xtapp::XtXtcBuildRequest& req, xtapp::XtXtcBuildResult& res) override {
+    res = xtapp::XtXtcBuildResult{};
+    res.path = req.output;
+    if (req.pages.empty() || req.output.empty()) {
+      res.error = "invalid_argument";
+      return false;
+    }
+
+    reclaimFirmwareCaches();
+    if (!ensureParentDirs(req.output) || !ensureDirectoryPath(appTmpDir())) {
+      res.error = "io_error";
+      return false;
+    }
+
+    std::vector<std::string> resolvedPages;
+    resolvedPages.reserve(req.pages.size());
+    for (const auto& p : req.pages) {
+      const std::string rp = resolveMediaReadPath(p);
+      if (rp.empty() || !Storage.exists(rp.c_str())) {
+        res.error = "missing_page";
+        return false;
+      }
+      resolvedPages.push_back(rp);
+    }
+
+    const int baseW = std::max(16, renderer_.getScreenWidth());
+    const int baseH = std::max(16, renderer_.getScreenHeight());
+    uint16_t pageW = static_cast<uint16_t>(baseW);
+    uint16_t pageH = static_cast<uint16_t>(baseH);
+    if (req.width > 0 && req.height > 0) {
+      pageW = req.width;
+      pageH = req.height;
+    } else if (req.hd) {
+      pageW = static_cast<uint16_t>(std::min(baseW * 2, 1600));
+      pageH = static_cast<uint16_t>(std::min(baseH * 2, 1600));
+    }
+
+    const std::string tempBmp = appTmpDir() + "/_xtc_page.bmp";
+    Storage.remove(tempBmp.c_str());
+
+    struct BuildCtx {
+      SharedEsp32Platform* self = nullptr;
+      bool cancelled = false;
+    } bctx{this, false};
+
+    uint32_t lastBannerMs = 0;
+    int lastBannerPct = -10;
+    const std::string bannerTitle = req.title.empty() ? "Building chapter..." : ("Packing " + req.title);
+
+    auto onProgress = [&](size_t done, size_t total) {
+      const uint32_t now = ::millis();
+      const int pct = (total > 0) ? static_cast<int>((done * 100u) / total) : 0;
+      if (done == 0 || done == total || (now - lastBannerMs) >= 600u || (pct - lastBannerPct) >= 10) {
+        lastBannerMs = now;
+        lastBannerPct = pct;
+        char detail[64];
+        std::snprintf(detail, sizeof(detail), "Page %u / %u (%d%%)", static_cast<unsigned>(done),
+                      static_cast<unsigned>(total), pct);
+        drawProgressBanner(bannerTitle, detail, done, total);
+      }
+    };
+
+    auto shouldCancel = [](void* ctx) -> bool {
+      auto* bc = static_cast<BuildCtx*>(ctx);
+      if (!bc || !bc->self) return false;
+      if (!bc->cancelled && bc->self->pollCancelButton()) bc->cancelled = true;
+      return bc->cancelled;
+    };
+
+    size_t packedPages = 0;
+    const bool ok = neko::buildChapterXtc(resolvedPages, tempBmp, req.output, req.title, req.author, pageW, pageH,
+                                          onProgress, &bctx.cancelled, &packedPages, shouldCancel, &bctx);
+    Storage.remove(tempBmp.c_str());
+
+    res.pages = packedPages;
+    res.cancelled = bctx.cancelled;
+    if (!ok) {
+      res.error = bctx.cancelled ? "cancelled" : "build_failed";
+      return false;
+    }
+    library::markLibraryIndexDirty();
+    res.ok = true;
+    return true;
+  }
+
+  bool libraryXtcComplete(const std::string& path, const uint16_t expectedPages, const uint16_t minWidth) override {
+    return neko::isOfflineChapterComplete(path, expectedPages, minWidth);
+  }
+
   xtapp::XtWifiStatus wifiStatus() const override {
     xtapp::XtWifiStatus ws;
+    if (WIFI_STORE.getCredentialCount() == 0) {
+      WIFI_STORE.loadFromFile();
+    }
+#ifndef SIMULATOR
     ws.connected = (WiFi.status() == WL_CONNECTED);
     if (ws.connected) {
       ws.ssid = WiFi.SSID().c_str();
       ws.rssi = WiFi.RSSI();
       ws.ip = WiFi.localIP().toString().c_str();
     }
+#endif
     const auto summaries = WIFI_STORE.getCredentialSummaries();
     ws.savedSsids.reserve(summaries.size());
     for (const auto& s : summaries) {
@@ -1032,11 +1996,31 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
 
   bool connectWifi(const uint32_t timeoutMs) override {
     if (!manifest_.permNet) return false;
+#ifndef SIMULATOR
+    reclaimFirmwareCaches();
     if (WiFi.status() == WL_CONNECTED) return true;
+    if (WIFI_STORE.getCredentialCount() == 0) {
+      WIFI_STORE.loadFromFile();
+    }
     const size_t count = WIFI_STORE.getCredentialCount();
-    if (count == 0) return false;
+    if (count == 0) {
+      LOG_INF("XTAPP", "[%s] Wi-Fi connect skipped: no saved credentials", manifest_.id.c_str());
+      return false;
+    }
+
+    // Stop BLE page-turner if active to reclaim ~40 KB SRAM and avoid 2.4 GHz coexistence stalls.
+    bleturner::stopNow(1000);
+
+#ifndef BOARD_HAS_PSRAM
+    if (ESP.getFreeHeap() < 20 * 1024u) {
+      LOG_ERR("XTAPP", "[%s] Wi-Fi connect aborted: low heap (%u free, %u max)", manifest_.id.c_str(),
+              static_cast<unsigned>(ESP.getFreeHeap()), static_cast<unsigned>(ESP.getMaxAllocHeap()));
+      return false;
+    }
+#endif
 
     std::vector<WifiCredential> ordered;
+    ordered.reserve(count);
     const std::string lastSsid = WIFI_STORE.getLastConnectedSsid();
     if (!lastSsid.empty()) {
       if (auto c = WIFI_STORE.findCredential(lastSsid)) ordered.push_back(*c);
@@ -1048,28 +2032,78 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
     }
     if (ordered.empty()) return false;
 
+    // Match WifiSelectionActivity::attemptConnection(): use WIFI_FAST_SCAN so the
+    // first responding 2.4 GHz AP is selected immediately. WIFI_ALL_CHANNEL_SCAN
+    // triggers band-steering on dual-band routers sharing an SSID across 2.4/5 GHz,
+    // redirecting the ESP32-C3 to 5 GHz (which it cannot join) and causing timeouts.
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
+    WiFi.setScanMethod(WIFI_FAST_SCAN);
+    WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SECURITY);
     wifiActivatedByApp_ = true;
-    const uint32_t deadline = ::millis() + std::min<uint32_t>(timeoutMs, 12000u);
-    for (const auto& cred : ordered) {
-      if (static_cast<int32_t>(deadline - ::millis()) <= 0) break;
+
+    const uint32_t totalBudgetMs = (timeoutMs == 0) ? 12000u : std::min<uint32_t>(timeoutMs, 15000u);
+    const uint32_t startMs = ::millis();
+
+    for (size_t idx = 0; idx < ordered.size(); ++idx) {
+      const auto& cred = ordered[idx];
+      const uint32_t elapsedMs = ::millis() - startMs;
+      if (elapsedMs >= totalBudgetMs) break;
+      const uint32_t remainingMs = totalBudgetMs - elapsedMs;
+      const uint32_t remainingNets = static_cast<uint32_t>(ordered.size() - idx);
+      const uint32_t capMs = (remainingNets == 1u)
+                                 ? remainingMs
+                                 : ((idx == 0) ? std::min<uint32_t>(10000u, remainingMs)
+                                               : std::max<uint32_t>(5000u, remainingMs / remainingNets));
+      const uint32_t attemptBudgetMs = std::min<uint32_t>(remainingMs, capMs);
+
+      LOG_INF("XTAPP", "[%s] Joining Wi-Fi '%s' (%ums, free=%uKB, max=%uKB)", manifest_.id.c_str(),
+              cred.ssid.c_str(), static_cast<unsigned>(attemptBudgetMs),
+              static_cast<unsigned>(ESP.getFreeHeap() / 1024u),
+              static_cast<unsigned>(ESP.getMaxAllocHeap() / 1024u));
+      // Keep STA radio ON (wifioff=false) while aborting prior attempts & clearing NVS SSID.
+      WiFi.disconnect(false, true);
+      delay(80);
       if (cred.password.empty()) {
         WiFi.begin(cred.ssid.c_str());
       } else {
         WiFi.begin(cred.ssid.c_str(), cred.password.c_str());
       }
-      const uint32_t attemptEnd = std::min<uint32_t>(deadline, ::millis() + 6500u);
-      while (WiFi.status() != WL_CONNECTED && static_cast<int32_t>(attemptEnd - ::millis()) > 0) {
-        delay(120);
+      const uint32_t attemptStartMs = ::millis();
+      wl_status_t st = WiFi.status();
+      while (st != WL_CONNECTED && (::millis() - attemptStartMs) < attemptBudgetMs) {
+        if (ordered.size() > 1u && (st == WL_NO_SSID_AVAIL || st == WL_CONNECT_FAILED) &&
+            (::millis() - attemptStartMs) >= 3000u) {
+          break;
+        }
+        delay(80);
+        st = WiFi.status();
       }
-      if (WiFi.status() == WL_CONNECTED) {
+      if (st == WL_CONNECTED) {
+        // Default to modem sleep while idle between XTApp requests; httpRequest()
+        // disables sleep transiently during active transfers for peak throughput.
+        WiFi.setSleep(true);
         WIFI_STORE.setLastConnectedSsid(cred.ssid);
+        LOG_INF("XTAPP", "[%s] Wi-Fi connected to '%s' (status=%d, RSSI=%d, free=%uKB)", manifest_.id.c_str(),
+                cred.ssid.c_str(), static_cast<int>(st), static_cast<int>(WiFi.RSSI()),
+                static_cast<unsigned>(ESP.getFreeHeap() / 1024u));
         return true;
       }
+      LOG_INF("XTAPP", "[%s] Wi-Fi join '%s' failed (status=%d, RSSI=%d, free=%uKB)", manifest_.id.c_str(),
+              cred.ssid.c_str(), static_cast<int>(st), static_cast<int>(WiFi.RSSI()),
+              static_cast<unsigned>(ESP.getFreeHeap() / 1024u));
       WiFi.disconnect(false);
     }
+    if (wifiActivatedByApp_) {
+      WiFi.disconnect(false);
+      WiFi.mode(WIFI_OFF);
+      wifiActivatedByApp_ = false;
+    }
     return false;
+#else
+    (void)timeoutMs;
+    return false;
+#endif
   }
 
   xtapp::XtReaderSummary readerSummary() const override {
@@ -1238,6 +2272,15 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
 
   void logMessage(const std::string& msg) override { LOG_INF("XTAPP", "[%s] %s", manifest_.id.c_str(), msg.c_str()); }
 
+  virtual bool pollCancelButton() { return false; }
+
+  bool aiYieldAndCheckCancel() override {
+    delay(1);
+    return false;
+  }
+
+  uint32_t freeHeapKb() const override { return static_cast<uint32_t>(ESP.getFreeHeap() / 1024u); }
+
  protected:
   GfxRenderer& renderer_;
   xtapp::XtAppManifest manifest_;
@@ -1257,6 +2300,30 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
 
   std::string filesDir() const { return manifest_.rootDir + "/files"; }
   std::string dataDir() const { return manifest_.rootDir + "/data"; }
+  std::string appTmpDir() const { return std::string(XTAPP_TMP_ROOT) + "/xtapp_" + manifest_.id; }
+
+  std::string resolveMediaReadPath(const std::string& logical) const {
+    if (logical.rfind("data:", 0) == 0) {
+      const std::string name = logical.substr(5);
+      const std::string writable = filesDir() + "/" + name;
+      if (Storage.exists(writable.c_str())) return writable;
+      return dataDir() + "/" + name;
+    }
+    if (logical.rfind("tmp/", 0) == 0) {
+      return appTmpDir() + "/" + logical.substr(4);
+    }
+    return logical;
+  }
+
+  std::string resolveMediaWritePath(const std::string& logical) const {
+    if (logical.rfind("data:", 0) == 0) {
+      return filesDir() + "/" + logical.substr(5);
+    }
+    if (logical.rfind("tmp/", 0) == 0) {
+      return appTmpDir() + "/" + logical.substr(4);
+    }
+    return logical;
+  }
 };
 
 }  // namespace
@@ -1265,7 +2332,9 @@ class XtAppActivity::Esp32Platform final : public SharedEsp32Platform {
  public:
   Esp32Platform(XtAppActivity& owner, GfxRenderer& renderer, const xtapp::XtAppManifest& manifest, int viewW, int viewH,
                 int offsetX, int offsetY, bool pointerCap)
-      : SharedEsp32Platform(renderer, manifest, viewW, viewH, offsetX, offsetY, pointerCap), owner_(owner) {}
+      : SharedEsp32Platform(renderer, manifest, viewW, viewH, offsetX, offsetY, pointerCap,
+                            /*disconnectWifiOnDestroy=*/true),
+        owner_(owner) {}
 
   void requestTextInput(const std::string& title, const std::string& initialText, const size_t maxBytes,
                         const int token) override {
@@ -1281,8 +2350,40 @@ class XtAppActivity::Esp32Platform final : public SharedEsp32Platform {
     owner_.toastUntilMs_ = ::millis() + TOAST_DURATION_MS;
   }
 
+  bool libraryOpen(const std::string& path) override {
+    if (!Storage.exists(path.c_str())) return false;
+    HalFile f = Storage.open(path.c_str(), O_RDONLY);
+    if (!f) return false;
+    const bool isDir = f.isDirectory();
+    f.close();
+    if (isDir) return false;
+    library::markLibraryIndexDirty();
+    owner_.pendingOpenBookPath_ = path;
+    return true;
+  }
+
+  bool pollCancelButton() override {
+    const unsigned long now = ::millis();
+    if (now - lastAiPollMs_ >= 25u) {
+      lastAiPollMs_ = now;
+      owner_.mappedInput.update(/*deferHomeButtonAction=*/true);
+      if (owner_.mappedInput.wasPressed(MappedInputManager::Button::Back) ||
+          owner_.mappedInput.isPressed(MappedInputManager::Button::Back)) {
+        owner_.mappedInput.suppressNextBackRelease();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool aiYieldAndCheckCancel() override {
+    delay(1);
+    return pollCancelButton();
+  }
+
  private:
   XtAppActivity& owner_;
+  unsigned long lastAiPollMs_ = 0;
 };
 
 XtAppActivity::XtAppActivity(GfxRenderer& renderer, MappedInputManager& mappedInput, xtapp::XtAppManifest manifest)
@@ -1330,6 +2431,7 @@ void XtAppActivity::onEnter() {
   confirmLongHandled_ = false;
   touchActive_ = false;
   fatalError_.clear();
+  pendingOpenBookPath_.clear();
   if (useCursorUi) {
     toastMsg_ = "Power: Cursor / Swipe  ·  Hold Back: Quit";
     toastUntilMs_ = ::millis() + TOAST_DURATION_MS;
@@ -1376,6 +2478,13 @@ void XtAppActivity::onExit() {
     host_.reset();
   }
   platform_.reset();
+  const std::string appTmp = std::string(XTAPP_TMP_ROOT) + "/xtapp_" + manifest_.id;
+  if (Storage.exists(appTmp.c_str())) {
+    Storage.removeDir(appTmp.c_str());
+  }
+  if (Storage.exists(XTAPP_HTTP_TMP_PATH)) {
+    Storage.remove(XTAPP_HTTP_TMP_PATH);
+  }
   Activity::onExit();
 }
 
@@ -1396,6 +2505,13 @@ void XtAppActivity::launchPendingPrompts() {
       if (!res.isCancelled && std::holds_alternative<KeyboardResult>(res.data)) {
         out = std::get<KeyboardResult>(res.data).text;
       }
+      // KeyboardEntryActivity is already destroyed by ActivityManager::exitActivity();
+      // release any SD font/memory caches it populated before running the Lua callback.
+      if (auto* fcm = renderer.getFontCacheManager()) {
+        fcm->releaseSdFontCaches();
+      }
+      freeink::MemoryManager::instance().ensureFree(static_cast<size_t>(-1));
+      AppRegistry::instance().clearXtCache();
       if (host_) {
         RenderLock lock(*this);
         host_->deliverTextResult(token, !res.isCancelled, out);
@@ -1416,6 +2532,11 @@ void XtAppActivity::launchPendingPrompts() {
     }
     const int token = p.token;
     startActivityForResult(std::move(dlg), [this, token](const ActivityResult& res) {
+      if (auto* fcm = renderer.getFontCacheManager()) {
+        fcm->releaseSdFontCaches();
+      }
+      freeink::MemoryManager::instance().ensureFree(static_cast<size_t>(-1));
+      AppRegistry::instance().clearXtCache();
       if (host_) {
         RenderLock lock(*this);
         host_->deliverConfirmResult(token, !res.isCancelled);
@@ -1781,6 +2902,8 @@ void XtAppActivity::loop() {
   }
 
   bool needsRender = false;
+  bool shouldQuit = false;
+  std::string openBookPath;
   {
     RenderLock lock(*this);
     if (handleTouchInput()) {
@@ -1798,8 +2921,11 @@ void XtAppActivity::loop() {
         needsRender = true;
       }
       if (host_->quitRequested()) {
-        finish();
-        return;
+        shouldQuit = true;
+        if (!pendingOpenBookPath_.empty()) {
+          openBookPath = std::move(pendingOpenBookPath_);
+          pendingOpenBookPath_.clear();
+        }
       }
     }
     if (!toastMsg_.empty() && ::millis() >= toastUntilMs_) {
@@ -1807,6 +2933,15 @@ void XtAppActivity::loop() {
       cursorOnlyRedraw_ = false;
       needsRender = true;
     }
+  }
+
+  if (shouldQuit) {
+    if (!openBookPath.empty()) {
+      activityManager.goToReader(std::move(openBookPath));
+    } else {
+      finish();
+    }
+    return;
   }
 
   if (pendingText_.active || pendingConfirm_.active) {
@@ -2066,6 +3201,9 @@ bool renderActiveXtAppLockscreen(GfxRenderer& renderer, const bool isTimerWake, 
 
   // Scoped platform + VM: destroyed immediately after draw() so heap stays spotless during sleep.
   // disconnectWifiOnDestroy=true ensures any midnight background weather fetch tears Wi-Fi back down cleanly.
+  if (WIFI_STORE.getCredentialCount() == 0) {
+    WIFI_STORE.loadFromFile();
+  }
   SharedEsp32Platform platform(renderer, manifest, viewW, viewH, offsetX, offsetY, /*pointerCap=*/false,
                                /*disconnectWifiOnDestroy=*/true);
   xtapp::XtHostLimits limits;

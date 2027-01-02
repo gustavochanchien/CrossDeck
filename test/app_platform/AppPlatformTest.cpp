@@ -63,7 +63,7 @@ TEST(AppStoreTest, ConfigPersistenceRoundTrip) {
 
 TEST(UnifiedStoreTest, CuratedCrossDeckCatalogAndLitClockHours) {
   const auto pkgs = apps::curatedCrossDeckPackages();
-  ASSERT_EQ(pkgs.size(), 21u);
+  ASSERT_EQ(pkgs.size(), 33u);
 
   const auto it = std::find_if(pkgs.begin(), pkgs.end(), [](const apps::StorePackage& p) { return p.id == "litclock"; });
   ASSERT_NE(it, pkgs.end());
@@ -209,7 +209,7 @@ TEST(UnifiedStoreTest, ParsePluginHubCatalogFilteringAndCompatibility) {
 
 TEST(UnifiedStoreTest, SearchAndFilterAcrossUnifiedPackages) {
   auto all = apps::curatedCrossDeckPackages();
-  ASSERT_EQ(all.size(), 21u);
+  ASSERT_EQ(all.size(), 33u);
   EXPECT_EQ(all[0].id, "lockstudio");
   EXPECT_TRUE(all[0].isFeatured);
   EXPECT_TRUE(all[0].isLockscreen);
@@ -243,12 +243,12 @@ TEST(UnifiedStoreTest, SearchAndFilterAcrossUnifiedPackages) {
   touchPkg.usesTouch = true;
   all.push_back(touchPkg);
 
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::All, "").size(), 23u);
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::CrossDeckApps, "").size(), 21u);
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::All, "").size(), 35u);
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::CrossDeckApps, "").size(), 33u);
   EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::LicoriceApps, "").size(), 1u);
   EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::CrossPointPlugins, "").size(), 1u);
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Lockscreens, "").size(), 9u);
-  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Featured, "").size(), 18u);  // lockstudio + magic8ball + 9 featured ports
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Lockscreens, "").size(), 14u);
+  EXPECT_EQ(apps::filterStorePackages(all, apps::StoreFilter::Featured, "").size(), 30u);
 
   // Case-insensitive search matches title, id, and description.
   const auto byTitle = apps::filterStorePackages(all, apps::StoreFilter::All, "WALLA");
@@ -260,8 +260,9 @@ TEST(UnifiedStoreTest, SearchAndFilterAcrossUnifiedPackages) {
   EXPECT_EQ(all[byId[0]].title, "Literary Clock");
 
   const auto byDesc = apps::filterStorePackages(all, apps::StoreFilter::Lockscreens, "COMIC");
-  ASSERT_EQ(byDesc.size(), 1u);
-  EXPECT_EQ(all[byDesc[0]].id, "xkcd");
+  ASSERT_EQ(byDesc.size(), 2u);
+  EXPECT_EQ(all[byDesc[0]].id, "cd_comics");
+  EXPECT_EQ(all[byDesc[1]].id, "xkcd");
 
   // Licorice apps remain tagged as touch-oriented and searchable by "licorice".
   const auto byLicorice = apps::filterStorePackages(all, apps::StoreFilter::All, "licorice");
@@ -475,7 +476,7 @@ TEST(AppIconTest, AllCuratedCrossDeckPackagesHaveValidFilesAndIcons) {
 
   const std::string base(dirEnv);
   const auto pkgs = apps::curatedCrossDeckPackages();
-  ASSERT_EQ(pkgs.size(), 21u);
+  ASSERT_EQ(pkgs.size(), 33u);
 
   for (const auto& pkg : pkgs) {
     SCOPED_TRACE("Package: " + pkg.id);
@@ -494,5 +495,313 @@ TEST(AppIconTest, AllCuratedCrossDeckPackagesHaveValidFilesAndIcons) {
       }
     }
     EXPECT_TRUE(checkedIco) << "Missing favicon.ico in file list for " << pkg.id;
+  }
+}
+
+TEST(UnifiedStoreTest, CompareSemverAndIsVersionNewer) {
+  EXPECT_EQ(apps::compareSemver("1.0.0", "1.0.0"), 0);
+  EXPECT_EQ(apps::compareSemver("v1.1.0", "1.1.0"), 0);
+  EXPECT_EQ(apps::compareSemver("V1.1", "1.1.0"), 0);
+  EXPECT_EQ(apps::compareSemver("2", "2.0.0"), 0);
+  EXPECT_EQ(apps::compareSemver("  1.2.3 ", "1.2.3"), 0);
+
+  EXPECT_GT(apps::compareSemver("1.1.0", "1.0.0"), 0);
+  EXPECT_LT(apps::compareSemver("1.0.0", "1.1.0"), 0);
+  EXPECT_GT(apps::compareSemver("1.10.0", "1.2.0"), 0);
+  EXPECT_GT(apps::compareSemver("2.0.0", "1.99.99"), 0);
+  EXPECT_GT(apps::compareSemver("1.2", "1.1.9"), 0);
+  EXPECT_GT(apps::compareSemver("1.1.0", "1.1.0-beta"), 0);
+  EXPECT_LT(apps::compareSemver("1.1.0-alpha", "1.1.0-beta"), 0);
+  EXPECT_EQ(apps::compareSemver("1.1.0+build1", "1.1.0+build2"), 0);
+
+  EXPECT_EQ(apps::compareSemver("", ""), 0);
+  EXPECT_EQ(apps::compareSemver(nullptr, ""), 0);
+  EXPECT_GT(apps::compareSemver("1.0.0", ""), 0);
+  EXPECT_LT(apps::compareSemver("invalid", "1.0.0"), 0);
+
+  EXPECT_TRUE(apps::isVersionNewer("1.0.0", "1.1.0"));
+  EXPECT_TRUE(apps::isVersionNewer("1.1", "v1.2.0"));
+  EXPECT_TRUE(apps::isVersionNewer("1.2.0", "1.10.0"));
+  EXPECT_TRUE(apps::isVersionNewer("1.1.0-rc1", "1.1.0"));
+  EXPECT_TRUE(apps::isVersionNewer("", "1.0.0"));
+
+  EXPECT_FALSE(apps::isVersionNewer("1.1.0", "1.1.0"));
+  EXPECT_FALSE(apps::isVersionNewer("1.2.0", "1.1.0"));
+  EXPECT_FALSE(apps::isVersionNewer("1.1.0", "1.1"));
+  EXPECT_FALSE(apps::isVersionNewer("1.0.0", ""));
+  EXPECT_FALSE(apps::isVersionNewer("1.0.0", "not-a-version"));
+  EXPECT_FALSE(apps::isVersionNewer("", ""));
+}
+
+TEST(UnifiedStoreTest, CrossDeckCatalogVersionStreamingAndSdCacheRoundTrip) {
+  fake_storage::clear();
+
+  constexpr const char* kCatalogJson = R"json({
+    "name": "CrossDeck Apps",
+    "schema_version": 1,
+    "base_url": "https://raw.githubusercontent.com/gustavochanchien/crossdeck-apps/main/apps/",
+    "apps": [
+      {
+        "id": "lockstudio",
+        "title": "Lockscreen Studio",
+        "description": "Custom lockscreen builder",
+        "version": "1.1.0",
+        "author": "CrossDeck",
+        "files": ["manifest.json", "index.lua", "lockscreen.lua", "lib/cfg.lua"]
+      },
+      {
+        "id": "../evil",
+        "version": "9.9.9"
+      },
+      {
+        "id": "weather",
+        "title": "Weather",
+        "version": "1.2.0",
+        "files": ["manifest.json", "index.lua"]
+      },
+      {
+        "id": "tasks",
+        "version": "1.6.0",
+        "badge": "X3 PORT"
+      },
+      {
+        "id": "weather",
+        "version": "1.2.5"
+      }
+    ]
+  })json";
+
+  apps::CrossDeckCatalogCache parsed;
+  ASSERT_TRUE(apps::parseCrossDeckCatalogVersions(kCatalogJson, std::strlen(kCatalogJson), parsed));
+  ASSERT_EQ(parsed.entries.size(), 3u);
+  EXPECT_EQ(apps::remoteVersionForApp(parsed, "lockstudio"), "1.1.0");
+  EXPECT_EQ(apps::remoteVersionForApp(parsed, "weather"), "1.2.5");
+  EXPECT_EQ(apps::remoteVersionForApp(parsed, "tasks"), "1.6.0");
+  EXPECT_TRUE(apps::remoteVersionForApp(parsed, "../evil").empty());
+  EXPECT_TRUE(apps::remoteVersionForApp(parsed, "nonexistent").empty());
+
+  parsed.updatedAt = 1735776000ULL;
+  ASSERT_TRUE(apps::saveCrossDeckCatalogVersions(parsed));
+  EXPECT_TRUE(Storage.exists(apps::CROSSDECK_CATALOG_CACHE_FILE));
+
+  apps::CrossDeckCatalogCache loaded;
+  ASSERT_TRUE(apps::loadCrossDeckCatalogVersions(loaded));
+  EXPECT_EQ(loaded.updatedAt, 1735776000ULL);
+  ASSERT_EQ(loaded.entries.size(), 3u);
+  EXPECT_EQ(apps::remoteVersionForApp(loaded, "lockstudio"), "1.1.0");
+  EXPECT_EQ(apps::remoteVersionForApp(loaded, "weather"), "1.2.5");
+  EXPECT_EQ(apps::remoteVersionForApp(loaded, "tasks"), "1.6.0");
+
+  // Applying cached versions populates CrossDeck packages without disturbing Plugin versions.
+  auto pkgs = apps::curatedCrossDeckPackages();
+  auto plugins = apps::curatedSuggestedPlugins();
+  pkgs.push_back(plugins.front());
+  const std::string origPluginVer = pkgs.back().version;
+  apps::applyCrossDeckCatalogVersions(pkgs, loaded);
+
+  auto findPkg = [&](const char* id) {
+    return std::find_if(pkgs.begin(), pkgs.end(), [&](const apps::StorePackage& p) { return p.id == id; });
+  };
+  ASSERT_NE(findPkg("lockstudio"), pkgs.end());
+  EXPECT_EQ(findPkg("lockstudio")->version, "1.1.0");
+  EXPECT_EQ(findPkg("tasks")->version, "1.6.0");
+  EXPECT_EQ(pkgs.back().version, origPluginVer);
+
+  // Backup recovery when primary cache file is missing.
+  const std::string bakPath = std::string(apps::CROSSDECK_CATALOG_CACHE_FILE) + ".bak";
+  ASSERT_TRUE(Storage.rename(apps::CROSSDECK_CATALOG_CACHE_FILE, bakPath.c_str()));
+  apps::CrossDeckCatalogCache recovered;
+  ASSERT_TRUE(apps::loadCrossDeckCatalogVersions(recovered));
+  EXPECT_EQ(recovered.updatedAt, 1735776000ULL);
+  EXPECT_EQ(apps::remoteVersionForApp(recovered, "lockstudio"), "1.1.0");
+}
+
+TEST(UnifiedStoreTest, InvalidateXtAppBytecodeCachesPreservesUserFiles) {
+  fake_storage::clear();
+
+  // Standard /xtapps/<id> install with root, lib/, .cache/, and user files/.
+  Storage.ensureDirectoryExists("/xtapps");
+  Storage.ensureDirectoryExists("/xtapps/lockstudio");
+  Storage.ensureDirectoryExists("/xtapps/lockstudio/lib");
+  Storage.ensureDirectoryExists("/xtapps/lockstudio/.cache");
+  Storage.ensureDirectoryExists("/xtapps/lockstudio/files");
+
+  Storage.writeFile("/xtapps/lockstudio/manifest.json", String("{\"version\":\"1.1.0\"}"));
+  Storage.writeFile("/xtapps/lockstudio/index.lua", String("return 1"));
+  Storage.writeFile("/xtapps/lockstudio/index.luac", String("stale_root_bytecode"));
+  Storage.writeFile("/xtapps/lockstudio/lockscreen.lua", String("return 2"));
+  Storage.writeFile("/xtapps/lockstudio/lockscreen.luac", String("stale_lock_bytecode"));
+  Storage.writeFile("/xtapps/lockstudio/lib/cfg.lua", String("return {}"));
+  Storage.writeFile("/xtapps/lockstudio/lib/cfg.luac", String("stale_lib_bytecode"));
+  Storage.writeFile("/xtapps/lockstudio/.cache/index.lua.luac", String("stale_cache_1"));
+  Storage.writeFile("/xtapps/lockstudio/.cache/lib__cfg.lua.luac", String("stale_cache_2"));
+  Storage.writeFile("/xtapps/lockstudio/files/config.json", String("{\"city\":\"NYC\"}"));
+  Storage.writeFile("/xtapps/lockstudio/files/keep_even_if.luac", String("user_data"));
+
+  const size_t removed = apps::invalidateXtAppBytecodeCaches(
+      "/xtapps/lockstudio", {"manifest.json", "index.lua", "lockscreen.lua", "lib/cfg.lua"});
+  EXPECT_EQ(removed, 5u);
+
+  // All stale .luac caches in root, lib/, and .cache/ must be gone.
+  EXPECT_FALSE(Storage.exists("/xtapps/lockstudio/index.luac"));
+  EXPECT_FALSE(Storage.exists("/xtapps/lockstudio/lockscreen.luac"));
+  EXPECT_FALSE(Storage.exists("/xtapps/lockstudio/lib/cfg.luac"));
+  EXPECT_FALSE(Storage.exists("/xtapps/lockstudio/.cache/index.lua.luac"));
+  EXPECT_FALSE(Storage.exists("/xtapps/lockstudio/.cache/lib__cfg.lua.luac"));
+  EXPECT_FALSE(Storage.exists("/xtapps/lockstudio/.cache"));
+
+  // Source .lua scripts and manifest must remain intact.
+  EXPECT_TRUE(Storage.exists("/xtapps/lockstudio/manifest.json"));
+  EXPECT_TRUE(Storage.exists("/xtapps/lockstudio/index.lua"));
+  EXPECT_TRUE(Storage.exists("/xtapps/lockstudio/lib/cfg.lua"));
+
+  // User data under files/ must NEVER be deleted.
+  EXPECT_TRUE(Storage.exists("/xtapps/lockstudio/files/config.json"));
+  EXPECT_EQ(Storage.readFile("/xtapps/lockstudio/files/config.json"), String("{\"city\":\"NYC\"}"));
+  EXPECT_TRUE(Storage.exists("/xtapps/lockstudio/files/keep_even_if.luac"));
+
+  // Hidden /.xtapps/<id> layout also preserves files/ while removing stale .luac.
+  Storage.ensureDirectoryExists("/.xtapps");
+  Storage.ensureDirectoryExists("/.xtapps/weather");
+  Storage.ensureDirectoryExists("/.xtapps/weather/files");
+  Storage.writeFile("/.xtapps/weather/index.lua", String("return 1"));
+  Storage.writeFile("/.xtapps/weather/index.luac", String("stale"));
+  Storage.writeFile("/.xtapps/weather/files/saved.json", String("{\"ok\":true}"));
+
+  EXPECT_EQ(apps::invalidateXtAppBytecodeCaches("/.xtapps/weather", {"index.lua"}), 1u);
+  EXPECT_FALSE(Storage.exists("/.xtapps/weather/index.luac"));
+  EXPECT_TRUE(Storage.exists("/.xtapps/weather/files/saved.json"));
+}
+
+TEST(UnifiedStoreTest, RealCrossDeckCatalogVersionsWhenConfigured) {
+  const char* realPath = std::getenv("CROSSDECK_CATALOG_JSON");
+  if (!realPath || !realPath[0]) GTEST_SKIP() << "Set CROSSDECK_CATALOG_JSON to test real CrossDeck catalog";
+
+  std::ifstream ifs(realPath, std::ios::binary);
+  ASSERT_TRUE(ifs.good());
+  std::ostringstream oss;
+  oss << ifs.rdbuf();
+  const std::string raw = oss.str();
+  ASSERT_GT(raw.size(), 1000u);
+
+  fake_storage::clear();
+  ASSERT_TRUE(Storage.writeFile("/.crosspoint/crossdeck_raw.json", String(raw.c_str())));
+
+  apps::CrossDeckCatalogCache parsed;
+  std::string err;
+  ASSERT_TRUE(apps::parseCrossDeckCatalogVersionsFile("/.crosspoint/crossdeck_raw.json", parsed, &err)) << err;
+  EXPECT_GE(parsed.entries.size(), 21u);
+  EXPECT_FALSE(apps::remoteVersionForApp(parsed, "lockstudio").empty());
+  EXPECT_FALSE(apps::remoteVersionForApp(parsed, "tasks").empty());
+  EXPECT_TRUE(apps::isVersionNewer("1.0.0", apps::remoteVersionForApp(parsed, "tasks")));
+
+  parsed.updatedAt = 1735776000ULL;
+  ASSERT_TRUE(apps::saveCrossDeckCatalogVersions(parsed));
+
+  apps::CrossDeckCatalogCache loaded;
+  ASSERT_TRUE(apps::loadCrossDeckCatalogVersions(loaded));
+  EXPECT_EQ(loaded.entries.size(), parsed.entries.size());
+  EXPECT_EQ(apps::remoteVersionForApp(loaded, "tasks"), apps::remoteVersionForApp(parsed, "tasks"));
+}
+
+TEST(UnifiedStoreTest, InstalledTabUpdateDetectionAndBatchUpdatePreservation) {
+  fake_storage::clear();
+
+  // Save a CrossDeck catalog version cache simulating Check for Updates output.
+  apps::CrossDeckCatalogCache cache;
+  cache.updatedAt = 1735800000ULL;
+  cache.entries = {
+      {"lockstudio", "1.2.0"},
+      {"tasks", "1.6.0"},
+      {"weather", "1.1.0"},
+      {"notes", "1.0.0"},
+  };
+  ASSERT_TRUE(apps::saveCrossDeckCatalogVersions(cache));
+
+  apps::CrossDeckCatalogCache loaded;
+  ASSERT_TRUE(apps::loadCrossDeckCatalogVersions(loaded));
+
+  auto storePkgs = apps::curatedCrossDeckPackages();
+  apps::applyCrossDeckCatalogVersions(storePkgs, loaded);
+
+  // Simulate installed XTApps: 2 outdated (lockstudio, tasks), 1 current (weather), 1 ahead (notes), 1 custom.
+  struct InstalledMock {
+    std::string id;
+    std::string version;
+  };
+  const std::vector<InstalledMock> installed = {
+      {"lockstudio", "1.1.0"},
+      {"tasks", "1.5.0"},
+      {"weather", "1.1.0"},
+      {"notes", "1.0.1"},
+      {"custom_local", "0.9.0"},
+  };
+
+  std::vector<apps::StorePackage> updatable;
+  for (const auto& inst : installed) {
+    const std::string remote = apps::remoteVersionForApp(loaded, inst.id);
+    if (!remote.empty() && apps::isVersionNewer(inst.version, remote)) {
+      const auto it = std::find_if(storePkgs.begin(), storePkgs.end(),
+                                   [&](const apps::StorePackage& p) { return p.id == inst.id; });
+      ASSERT_NE(it, storePkgs.end());
+      updatable.push_back(*it);
+    }
+  }
+
+  // >= 2 updatable apps triggers Update All (2) on the Installed tab.
+  ASSERT_EQ(updatable.size(), 2u);
+  EXPECT_EQ(updatable[0].id, "lockstudio");
+  EXPECT_EQ(updatable[0].version, "1.2.0");
+  EXPECT_EQ(updatable[1].id, "tasks");
+  EXPECT_EQ(updatable[1].version, "1.6.0");
+
+  // Simulate Update All iterating across both XTApps: verify files/ is preserved
+  // and stale .luac caches are invalidated on every app in the batch.
+  for (const auto& pkg : updatable) {
+    const std::string dir = "/xtapps/" + pkg.id;
+    Storage.ensureDirectoryExists("/xtapps");
+    Storage.ensureDirectoryExists(dir.c_str());
+    Storage.ensureDirectoryExists((dir + "/lib").c_str());
+    Storage.ensureDirectoryExists((dir + "/files").c_str());
+    Storage.writeFile((dir + "/index.lua").c_str(), String("return 1"));
+    Storage.writeFile((dir + "/index.luac").c_str(), String("stale_root"));
+    Storage.writeFile((dir + "/lib/helper.luac").c_str(), String("stale_lib"));
+    Storage.writeFile((dir + "/files/user_state.json").c_str(), String("{\"keep\":true}"));
+
+    const auto files = apps::resolvePackageFiles(pkg);
+    ASSERT_FALSE(files.empty());
+    for (const auto& rel : files) {
+      EXPECT_TRUE(apps::isSafeCatalogRelPath(rel));
+      EXPECT_NE(rel, "files");
+      EXPECT_NE(rel.rfind("files/", 0), 0u);
+    }
+
+    const size_t removed = apps::invalidateXtAppBytecodeCaches(dir, files);
+    EXPECT_EQ(removed, 2u);
+    EXPECT_FALSE(Storage.exists((dir + "/index.luac").c_str()));
+    EXPECT_FALSE(Storage.exists((dir + "/lib/helper.luac").c_str()));
+    EXPECT_TRUE(Storage.exists((dir + "/files/user_state.json").c_str()));
+    EXPECT_EQ(Storage.readFile((dir + "/files/user_state.json").c_str()), String("{\"keep\":true}"));
+  }
+}
+
+TEST(AppRegistryTest, NekoLiteRemovedFromBuiltinNativeTools) {
+  const std::string repoRoot(CROSSDECK_REPO_ROOT);
+  {
+    std::ifstream regFile(repoRoot + "/src/apps/AppRegistry.cpp");
+    ASSERT_TRUE(regFile.good());
+    std::ostringstream ss;
+    ss << regFile.rdbuf();
+    const std::string src = ss.str();
+    EXPECT_EQ(src.find("neko_lite"), std::string::npos);
+    EXPECT_EQ(src.find("NekoLiteActivity"), std::string::npos);
+    EXPECT_NE(src.find("\"reading_stats\""), std::string::npos);
+    EXPECT_NE(src.find("\"display_bench\""), std::string::npos);
+  }
+  {
+    std::ifstream hFile(repoRoot + "/src/apps/NekoLiteActivity.h");
+    std::ifstream cppFile(repoRoot + "/src/apps/NekoLiteActivity.cpp");
+    EXPECT_FALSE(hFile.good()) << "NekoLiteActivity.h should be removed";
+    EXPECT_FALSE(cppFile.good()) << "NekoLiteActivity.cpp should be removed";
   }
 }

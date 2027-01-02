@@ -61,6 +61,8 @@ struct XtHttpRequest {
   std::string body;
   std::vector<std::pair<std::string, std::string>> headers;
   int timeoutMs = 15000;
+  std::string jsonFilterJson;
+  int maxItems = 0;
 };
 
 struct XtHttpResponse {
@@ -69,6 +71,84 @@ struct XtHttpResponse {
   std::vector<std::pair<std::string, std::string>> headers;
   std::string error;
 };
+
+struct XtDownloadRequest {
+  std::string url;
+  std::string dest;  // /Books/..., /Manga/..., data:<plain_name>, or tmp/<plain_name>
+  std::vector<std::pair<std::string, std::string>> headers;
+  int timeoutMs = 30000;
+  bool resume = false;
+  bool verifyZip = false;
+  uint64_t minBytes = 1;
+  uint64_t maxBytes = 64ULL * 1024ULL * 1024ULL;
+  uint32_t reserveMb = 16;
+  std::string label;
+};
+
+struct XtDownloadResult {
+  bool ok = false;
+  int status = 0;
+  uint64_t bytes = 0;
+  uint64_t totalBytes = 0;
+  std::string path;
+  bool resumed = false;
+  bool cancelled = false;
+  std::string error;
+};
+
+struct XtLibraryEntry {
+  std::string name;
+  std::string path;
+  bool isDir = false;
+  uint64_t size = 0;
+  bool isRead = false;
+};
+
+struct XtLibraryStat {
+  bool exists = false;
+  bool isDir = false;
+  uint64_t size = 0;
+  bool isRead = false;
+};
+
+struct XtImageProbe {
+  bool ok = false;
+  std::string format;  // "jpeg", "png", "webp", "bmp", "unknown"
+  int width = 0;
+  int height = 0;
+  bool decodable = false;
+  bool fullRes = false;
+  bool oversized = false;
+};
+
+struct XtXtcBuildRequest {
+  std::vector<std::string> pages;
+  std::string output;
+  std::string title;
+  std::string author;
+  uint16_t width = 0;
+  uint16_t height = 0;
+  bool hd = false;
+};
+
+struct XtXtcBuildResult {
+  bool ok = false;
+  size_t pages = 0;
+  std::string path;
+  bool cancelled = false;
+  std::string error;
+};
+
+// Path sandboxing validators shared between XtAppHost, XtAppActivity, and host tests.
+// Library paths accept /Books or /Manga roots (when allowRoot == true) or safe subpaths under them.
+bool isValidLibraryPath(const std::string& path, bool allowRoot, std::string& normalizedOut);
+// Download/media paths accept /Books/<subpath>, /Manga/<subpath>, data:<plain_name>, or tmp/<plain_name>.
+bool isValidMediaOrDownloadPath(const std::string& path, std::string& normalizedOut);
+// Applies an optional ArduinoJson Filter JSON + optional maxItems truncation to rawJson.
+bool filterJsonString(const std::string& rawJson, const std::string& filterJson, int maxItems,
+                      std::string& outCompactJson);
+// Verifies a ZIP file on HalStorage starts with PK\x03\x04 and contains PK\x05\x06 EOCD in its final 66 KB.
+bool verifyZipFileOnStorage(const std::string& path);
 
 struct XtReaderBook {
   std::string id;
@@ -246,6 +326,25 @@ class XtAppPlatform {
     resp.error = "no_network";
     return false;
   }
+  virtual bool httpDownload(const XtDownloadRequest&, XtDownloadResult& res) {
+    res.error = "no_network";
+    return false;
+  }
+  virtual bool libraryOpen(const std::string&) { return false; }
+  virtual std::vector<XtLibraryEntry> libraryList(const std::string&) { return {}; }
+  virtual bool libraryExists(const std::string&) { return false; }
+  virtual XtLibraryStat libraryStat(const std::string&) { return {}; }
+  virtual bool libraryRemove(const std::string&) { return false; }
+  virtual bool libraryMkdir(const std::string&) { return false; }
+  virtual bool libraryMarkRead(const std::string&, bool) { return false; }
+  virtual uint32_t libraryFreeMb() const { return 0; }
+  virtual XtImageProbe libraryProbeImage(const std::string&) { return {}; }
+  virtual bool libraryConvertPageBmp(const std::string&, const std::string&, int, int) { return false; }
+  virtual bool libraryBuildXtc(const XtXtcBuildRequest&, XtXtcBuildResult& res) {
+    res.error = "unsupported";
+    return false;
+  }
+  virtual bool libraryXtcComplete(const std::string&, uint16_t, uint16_t) { return false; }
   virtual XtWifiStatus wifiStatus() const { return {}; }
   virtual bool connectWifi(uint32_t timeoutMs) {
     (void)timeoutMs;
@@ -272,6 +371,8 @@ class XtAppPlatform {
   }
   virtual void setOrientation(const std::string&) {}
   virtual void logMessage(const std::string&) {}
+  virtual bool aiYieldAndCheckCancel() { return false; }
+  virtual uint32_t freeHeapKb() const { return 0; }
 };
 
 class XtAppHost final {
@@ -474,6 +575,19 @@ class XtAppHost final {
   static int l_net_status(lua_State* L);
   static int l_net_connect(lua_State* L);
   static int l_net_request(lua_State* L);
+  static int l_net_download(lua_State* L);
+  static int l_library_open(lua_State* L);
+  static int l_library_list(lua_State* L);
+  static int l_library_exists(lua_State* L);
+  static int l_library_stat(lua_State* L);
+  static int l_library_remove(lua_State* L);
+  static int l_library_mkdir(lua_State* L);
+  static int l_library_mark_read(lua_State* L);
+  static int l_library_free_mb(lua_State* L);
+  static int l_library_probe_image(lua_State* L);
+  static int l_library_convert_page_bmp(lua_State* L);
+  static int l_library_build_xtc(lua_State* L);
+  static int l_library_xtc_complete(lua_State* L);
   static int l_lockscreen_set_default(lua_State* L);
   static int l_lockscreen_clear_default(lua_State* L);
   static int l_lockscreen_is_default(lua_State* L);
@@ -500,6 +614,9 @@ class XtAppHost final {
   static int l_system_open(lua_State* L);
   static int l_system_list_photos(lua_State* L);
   static int l_system_read_notes(lua_State* L);
+  static int l_ai_list_models(lua_State* L);
+  static int l_ai_search(lua_State* L);
+  static int l_ai_generate(lua_State* L);
 };
 
 }  // namespace xtapp

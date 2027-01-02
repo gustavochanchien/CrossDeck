@@ -60,6 +60,13 @@ bool isSafePluginUninstallDir(const std::string& name, const std::string& dir) {
   return false;
 }
 
+std::string stripLeadingV(const std::string& ver) {
+  if (!ver.empty() && (ver[0] == 'v' || ver[0] == 'V')) {
+    return ver.substr(1);
+  }
+  return ver;
+}
+
 std::string trimWhitespace(const std::string& s) {
   size_t start = 0;
   while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
@@ -78,13 +85,33 @@ AppDrawerActivity::AppDrawerActivity(GfxRenderer& renderer, MappedInputManager& 
   tabPillMaxPad = 12;
 }
 
-const char* AppDrawerActivity::headerTitle() const { return tr(STR_APPS); }
+const char* AppDrawerActivity::headerTitle() const {
+  return headerTitleBuf.empty() ? tr(STR_APPS) : headerTitleBuf.c_str();
+}
 
 const char* AppDrawerActivity::tabLabel(const int index) const {
   return (index == TAB_STORE) ? "Store" : tr(STR_INSTALLED);
 }
 
 int AppDrawerActivity::listCount() const { return static_cast<int>(rowItems.size()); }
+
+int AppDrawerActivity::installedEntryIndexForRow(const int index) const {
+  const int rel = index - installedRowOffset();
+  if (rel < 0 || rel >= static_cast<int>(installedEntries.size())) return -1;
+  return rel;
+}
+
+std::vector<StorePackage> AppDrawerActivity::collectUpdatableXtApps() const {
+  std::vector<StorePackage> out;
+  for (const auto& inst : installedEntries) {
+    if (inst.kind != InstalledKind::XtApp || !inst.hasUpdate) continue;
+    const StorePackage* pkg = findCrossDeckStorePackage(inst.itemId);
+    if (pkg != nullptr) {
+      out.push_back(*pkg);
+    }
+  }
+  return out;
+}
 
 bool AppDrawerActivity::isStoreSyncRow(const int index) const {
   if (!hasPluginHubCache) return index == 2;
@@ -100,6 +127,7 @@ int AppDrawerActivity::storePackageIndexForRow(const int index) const {
 void AppDrawerActivity::onEnter() {
   RenderLock lock(*this);
   activeTabIndex = initialTab;
+  triedOnlineCatalogRefresh = false;
   optionPopup.dismiss();
   UiTabListActivity::onEnter();
   AppRegistry::instance().ensureInitialized();
@@ -124,6 +152,7 @@ void AppDrawerActivity::reloadAllDataLocked() {
 
   xtapp::XtLockscreenSelection lockSel;
   activeLockscreenId = xtapp::loadLockscreenSelection(lockSel) ? lockSel.appId : "";
+  loadCrossDeckCatalogVersions(crossDeckVersions);
 
   installedEntries.clear();
   hasHiddenBuiltinTools = false;
@@ -139,6 +168,7 @@ void AppDrawerActivity::reloadAllDataLocked() {
     e.pinId = d->id;
     e.itemId = m->id;
     e.title = m->displayName;
+    e.installedVersion = m->version;
     const bool isX3Port = (m->author == "CrossDeck X3 PORT");
     const bool isLicoriceTouch = (m->author != "CrossDeck" && !isX3Port);
     const std::string baseDesc =
@@ -242,13 +272,55 @@ void AppDrawerActivity::reloadAllDataLocked() {
     for (auto& p : suggestedPlugins) storePackages.push_back(std::move(p));
   }
 
-  refreshStoreInstalledFlagsLocked();
+  refreshVersionStateLocked();
   applyStoreFilterLocked();
   rebuildRowItemsLocked();
 }
 
+void AppDrawerActivity::refreshVersionStateLocked() {
+  applyCrossDeckCatalogVersions(storePackages, crossDeckVersions);
+
+  xtAppUpdateCount = 0;
+  updatablePackageCount = 0;
+  for (auto& inst : installedEntries) {
+    inst.remoteVersion.clear();
+    inst.hasUpdate = false;
+    if (inst.kind != InstalledKind::XtApp) continue;
+    inst.remoteVersion = remoteVersionForApp(crossDeckVersions, inst.itemId);
+    if (!inst.remoteVersion.empty() && isVersionNewer(inst.installedVersion, inst.remoteVersion)) {
+      inst.hasUpdate = true;
+      ++xtAppUpdateCount;
+      if (findCrossDeckStorePackage(inst.itemId) != nullptr) {
+        ++updatablePackageCount;
+      }
+    }
+  }
+
+  if (xtAppUpdateCount > 0) {
+    char buf[48];
+    std::snprintf(buf, sizeof(buf), "%s · %u %s", tr(STR_APPS), static_cast<unsigned>(xtAppUpdateCount),
+                  (xtAppUpdateCount == 1) ? "update" : "updates");
+    headerTitleBuf = buf;
+  } else {
+    headerTitleBuf.clear();
+  }
+
+  refreshStoreInstalledFlagsLocked();
+}
+
+const StorePackage* AppDrawerActivity::findCrossDeckStorePackage(const std::string& xtId) const {
+  for (const auto& pkg : storePackages) {
+    if (pkg.kind == StorePackageKind::CrossDeckXtApp && pkg.id == xtId) {
+      return &pkg;
+    }
+  }
+  return nullptr;
+}
+
 void AppDrawerActivity::refreshStoreInstalledFlagsLocked() {
   storeInstalled.assign(storePackages.size(), false);
+  storeInstalledVersion.assign(storePackages.size(), std::string{});
+  storeHasUpdate.assign(storePackages.size(), false);
   for (size_t i = 0; i < storePackages.size(); ++i) {
     const auto& pkg = storePackages[i];
     const InstalledKind wantedKind =
@@ -256,6 +328,11 @@ void AppDrawerActivity::refreshStoreInstalledFlagsLocked() {
     for (const auto& inst : installedEntries) {
       if (inst.kind == wantedKind && inst.itemId == pkg.id) {
         storeInstalled[i] = true;
+        storeInstalledVersion[i] = inst.installedVersion;
+        if (pkg.kind == StorePackageKind::CrossDeckXtApp && !pkg.version.empty() &&
+            isVersionNewer(inst.installedVersion, pkg.version)) {
+          storeHasUpdate[i] = true;
+        }
         break;
       }
     }
@@ -281,18 +358,55 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
 
   if (activeTabIndex == TAB_INSTALLED) {
     const size_t n = installedEntries.size();
-    rowLabels.reserve(n);
-    rowSubtitles.reserve(n);
-    rowValues.reserve(n);
-    rowIcons.reserve(n);
-    rowHasIcon.reserve(n);
-    rowItems.reserve(n);
+    const size_t utilRows = hasUpdateAllRow() ? 2u : 1u;
+    const size_t total = utilRows + n;
+    rowLabels.reserve(total);
+    rowSubtitles.reserve(total);
+    rowValues.reserve(total);
+    rowIcons.reserve(total);
+    rowHasIcon.reserve(total);
+    rowItems.reserve(total);
+
+    // Row 0: Fast CrossDeck app update check (skips full Plugin Hub download).
+    rowLabels.emplace_back("Check for Updates");
+    if (xtAppUpdateCount > 0) {
+      char subBuf[64];
+      std::snprintf(subBuf, sizeof(subBuf), "%u update%s ready · Recheck via Wi-Fi",
+                    static_cast<unsigned>(xtAppUpdateCount), xtAppUpdateCount == 1 ? "" : "s");
+      rowSubtitles.emplace_back(subBuf);
+    } else if (!crossDeckVersions.entries.empty()) {
+      rowSubtitles.emplace_back("Up to date · Check CrossDeck apps via Wi-Fi");
+    } else {
+      rowSubtitles.emplace_back("Check CrossDeck app versions via Wi-Fi");
+    }
+    rowValues.emplace_back("Wi-Fi");
+    rowIcons.emplace_back();
+    rowHasIcon.push_back(false);
+
+    // Row 1 (when >= 2 installed XTApps have updates): one-tap batch Update All.
+    if (hasUpdateAllRow()) {
+      char allBuf[40];
+      std::snprintf(allBuf, sizeof(allBuf), "Update All (%u)", static_cast<unsigned>(updatablePackageCount));
+      rowLabels.emplace_back(allBuf);
+      rowSubtitles.emplace_back("Update all outdated apps (keeps saved files)");
+      rowValues.emplace_back("Wi-Fi");
+      rowIcons.emplace_back();
+      rowHasIcon.push_back(false);
+    }
 
     for (size_t i = 0; i < n; ++i) {
       const auto& e = installedEntries[i];
       rowLabels.push_back(reg.isPinned(e.pinId) ? ("* " + e.title) : e.title);
-      rowSubtitles.push_back(e.subtitle);
-      rowValues.push_back(e.badge);
+      if (e.hasUpdate) {
+        const std::string verDiff = !e.installedVersion.empty()
+                                        ? ("Update " + e.installedVersion + " -> " + e.remoteVersion)
+                                        : ("Update -> " + e.remoteVersion);
+        rowSubtitles.push_back(e.subtitle.empty() ? verDiff : (verDiff + " · " + e.subtitle));
+        rowValues.push_back("[Update] " + e.remoteVersion);
+      } else {
+        rowSubtitles.push_back(e.subtitle);
+        rowValues.push_back(e.badge);
+      }
       rowIcons.push_back(e.icon);
       rowHasIcon.push_back(true);
     }
@@ -328,10 +442,10 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
     rowIcons.emplace_back();
     rowHasIcon.push_back(false);
 
-    // Row 2 (when uncached): Sync full CrossPoint Plugin Hub
+    // Row 2 (when uncached): Sync Store & CrossPoint Plugin Hub
     if (!hasPluginHubCache) {
-      rowLabels.emplace_back("Sync Full Plugin Hub");
-      rowSubtitles.emplace_back("Fetch all 60+ CrossPoint plugins over Wi-Fi");
+      rowLabels.emplace_back("Sync Store & Plugin Hub");
+      rowSubtitles.emplace_back("Check CrossDeck updates & fetch 60+ plugins");
       rowValues.emplace_back("Wi-Fi");
       rowIcons.emplace_back();
       rowHasIcon.push_back(false);
@@ -341,6 +455,7 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
     for (const size_t idx : filteredStoreIndices) {
       const auto& pkg = storePackages[idx];
       const bool installed = (idx < storeInstalled.size()) && storeInstalled[idx];
+      const bool hasUpdate = (idx < storeHasUpdate.size()) && storeHasUpdate[idx];
       rowLabels.push_back(pkg.title);
       std::string tag;
       if (pkg.kind == StorePackageKind::LicoriceXtApp) {
@@ -353,7 +468,13 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
         tag = "[Plugin] ";
       }
       rowSubtitles.push_back(tag + pkg.description);
-      if (installed) {
+      if (hasUpdate) {
+        if (idx < storeInstalledVersion.size() && !storeInstalledVersion[idx].empty()) {
+          rowValues.push_back("Update (" + storeInstalledVersion[idx] + "->" + pkg.version + ")");
+        } else {
+          rowValues.push_back("Update (" + pkg.version + ")");
+        }
+      } else if (installed) {
         rowValues.emplace_back("Installed");
       } else if (pkg.kind == StorePackageKind::CrossPointPlugin) {
         rowValues.emplace_back("Plugin");
@@ -387,13 +508,13 @@ void AppDrawerActivity::rebuildRowItemsLocked() {
       rowHasIcon.push_back(true);
     }
 
-    // Bottom row (when cached): compact Refresh Plugin Hub row
+    // Bottom row (when cached): compact Refresh Store & Plugin Hub row
     if (hasPluginHubCache) {
       char refreshBuf[48];
-      std::snprintf(refreshBuf, sizeof(refreshBuf), "Refresh Plugin Hub (%u)",
+      std::snprintf(refreshBuf, sizeof(refreshBuf), "Refresh Store & Hub (%u)",
                     static_cast<unsigned>(pluginHubCachedCount));
       rowLabels.emplace_back(refreshBuf);
-      rowSubtitles.emplace_back("Check GitHub for new CrossPoint plugins");
+      rowSubtitles.emplace_back("Check CrossDeck app updates & new plugins");
       rowValues.emplace_back("Wi-Fi");
       rowIcons.emplace_back();
       rowHasIcon.push_back(false);
@@ -446,10 +567,16 @@ void AppDrawerActivity::releaseDataForChild() {
   RenderLock lock(*this);
   installedEntries.clear();
   installedEntries.shrink_to_fit();
+  crossDeckVersions.entries.clear();
+  crossDeckVersions.entries.shrink_to_fit();
   storePackages.clear();
   storePackages.shrink_to_fit();
   storeInstalled.clear();
   storeInstalled.shrink_to_fit();
+  storeInstalledVersion.clear();
+  storeInstalledVersion.shrink_to_fit();
+  storeHasUpdate.clear();
+  storeHasUpdate.shrink_to_fit();
   filteredStoreIndices.clear();
   filteredStoreIndices.shrink_to_fit();
   rowLabels.clear();
@@ -541,10 +668,12 @@ void AppDrawerActivity::launchInstalledEntry(const InstalledEntry& entry) {
   }
 }
 
-void AppDrawerActivity::launchStoreInstall(const StorePackage& pkg) {
+void AppDrawerActivity::launchStoreInstall(const StorePackage& pkg, const bool returnToInstalled) {
   StorePackage pkgCopy = pkg;
   releaseDataForChild();
-  auto installer = makeUniqueNoThrow<UnifiedStoreInstallActivity>(renderer, mappedInput, std::move(pkgCopy));
+  const auto retTab = returnToInstalled ? UnifiedStoreInstallActivity::ReturnTab::Installed
+                                        : UnifiedStoreInstallActivity::ReturnTab::Store;
+  auto installer = makeUniqueNoThrow<UnifiedStoreInstallActivity>(renderer, mappedInput, std::move(pkgCopy), retTab);
   if (!installer) {
     LOG_ERR("APPS", "OOM: UnifiedStoreInstallActivity");
     reloadAllData();
@@ -552,6 +681,45 @@ void AppDrawerActivity::launchStoreInstall(const StorePackage& pkg) {
   }
   app.clearTapFlash();
   startActivityForResult(std::move(installer), [this](const ActivityResult&) {
+    reloadAllData();
+    requestUpdate();
+  });
+}
+
+void AppDrawerActivity::launchCheckAppUpdates() {
+  releaseDataForChild();
+  auto checker = makeUniqueNoThrow<UnifiedStoreInstallActivity>(
+      renderer, mappedInput, UnifiedStoreInstallActivity::Mode::CheckAppUpdates,
+      UnifiedStoreInstallActivity::ReturnTab::Installed);
+  if (!checker) {
+    LOG_ERR("APPS", "OOM: UnifiedStoreInstallActivity check updates");
+    reloadAllData();
+    return;
+  }
+  app.clearTapFlash();
+  startActivityForResult(std::move(checker), [this](const ActivityResult&) {
+    reloadAllData();
+    requestUpdate();
+  });
+}
+
+void AppDrawerActivity::launchUpdateAllApps() {
+  auto pkgs = collectUpdatableXtApps();
+  if (pkgs.empty()) return;
+  if (pkgs.size() == 1) {
+    launchStoreInstall(pkgs.front(), /*returnToInstalled=*/true);
+    return;
+  }
+  releaseDataForChild();
+  auto updater = makeUniqueNoThrow<UnifiedStoreInstallActivity>(
+      renderer, mappedInput, std::move(pkgs), UnifiedStoreInstallActivity::ReturnTab::Installed);
+  if (!updater) {
+    LOG_ERR("APPS", "OOM: UnifiedStoreInstallActivity update all");
+    reloadAllData();
+    return;
+  }
+  app.clearTapFlash();
+  startActivityForResult(std::move(updater), [this](const ActivityResult&) {
     reloadAllData();
     requestUpdate();
   });
@@ -641,16 +809,47 @@ void AppDrawerActivity::confirmUninstallPlugin(const std::string& pluginName, co
   });
 }
 
-void AppDrawerActivity::showInstalledOptions(const int rowIndex) {
-  if (rowIndex < 0 || rowIndex >= static_cast<int>(installedEntries.size())) return;
-  const InstalledEntry entry = installedEntries[static_cast<size_t>(rowIndex)];
+void AppDrawerActivity::showInstalledOptions(const int entryIndex) {
+  if (entryIndex < 0 || entryIndex >= static_cast<int>(installedEntries.size())) return;
+  const InstalledEntry entry = installedEntries[static_cast<size_t>(entryIndex)];
   const bool pinned = AppRegistry::instance().isPinned(entry.pinId);
+  const StorePackage* updatePkgPtr =
+      (entry.kind == InstalledKind::XtApp && entry.hasUpdate) ? findCrossDeckStorePackage(entry.itemId) : nullptr;
+  const bool canUpdate = (updatePkgPtr != nullptr);
+  StorePackage updatePkgCopy;
+  if (canUpdate) updatePkgCopy = *updatePkgPtr;
 
-  enum class Opt : uint8_t { Open, ToggleLockscreen, TogglePin, Hide, Uninstall, RestoreTools };
+  enum class Opt : uint8_t {
+    Update,
+    UpdateAll,
+    Open,
+    CheckUpdates,
+    ToggleLockscreen,
+    TogglePin,
+    Hide,
+    Uninstall,
+    RestoreTools
+  };
   std::vector<Opt> opts;
   std::vector<const char*> labels;
-  opts.reserve(5);
-  labels.reserve(5);
+  opts.reserve(8);
+  labels.reserve(8);
+
+  std::string updateLabel;
+  if (canUpdate) {
+    updateLabel = "Update to v" + stripLeadingV(entry.remoteVersion);
+    opts.push_back(Opt::Update);
+    labels.push_back(updateLabel.c_str());
+  }
+
+  std::string updateAllLabel;
+  if (hasUpdateAllRow()) {
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), "Update All (%u)", static_cast<unsigned>(updatablePackageCount));
+    updateAllLabel = buf;
+    opts.push_back(Opt::UpdateAll);
+    labels.push_back(updateAllLabel.c_str());
+  }
 
   opts.push_back(Opt::Open);
   labels.push_back("Open");
@@ -662,6 +861,9 @@ void AppDrawerActivity::showInstalledOptions(const int rowIndex) {
 
   opts.push_back(Opt::TogglePin);
   labels.push_back(pinned ? "Unpin" : "Pin to Top");
+
+  opts.push_back(Opt::CheckUpdates);
+  labels.push_back("Check for Updates");
 
   if (entry.kind == InstalledKind::BuiltinTool) {
     opts.push_back(Opt::Hide);
@@ -677,11 +879,20 @@ void AppDrawerActivity::showInstalledOptions(const int rowIndex) {
   }
 
   optionPopup.show(entry.title.c_str(), labels.data(), static_cast<int>(labels.size()), 0,
-                   [this, opts, entry](const int choice) {
+                   [this, opts, entry, updatePkgCopy](const int choice) {
                      if (choice < 0 || choice >= static_cast<int>(opts.size())) return;
                      switch (opts[static_cast<size_t>(choice)]) {
+                       case Opt::Update:
+                         launchStoreInstall(updatePkgCopy, /*returnToInstalled=*/true);
+                         return;
+                       case Opt::UpdateAll:
+                         launchUpdateAllApps();
+                         return;
                        case Opt::Open:
                          launchInstalledEntry(entry);
+                         return;
+                       case Opt::CheckUpdates:
+                         launchCheckAppUpdates();
                          return;
                        case Opt::ToggleLockscreen:
                          if (entry.isActiveLockscreen) {
@@ -730,15 +941,29 @@ void AppDrawerActivity::showInstalledOptions(const int rowIndex) {
 void AppDrawerActivity::showStorePackageOptions(const size_t pkgIdx) {
   if (pkgIdx >= storePackages.size()) return;
   const StorePackage pkg = storePackages[pkgIdx];
-  static constexpr const char* kOpts[] = {"Open", "Reinstall", "Uninstall"};
-  optionPopup.show(pkg.title.c_str(), kOpts, 3, 0, [this, pkg](const int choice) {
-    if (choice == 0) {
+  const bool hasUpdate = (pkgIdx < storeHasUpdate.size()) && storeHasUpdate[pkgIdx] && !pkg.version.empty();
+  std::string updateLabel;
+  const char* opts[3];
+  if (hasUpdate) {
+    updateLabel = "Update to v" + stripLeadingV(pkg.version);
+    opts[0] = updateLabel.c_str();
+    opts[1] = "Open";
+    opts[2] = "Uninstall";
+  } else {
+    opts[0] = "Open";
+    opts[1] = "Reinstall";
+    opts[2] = "Uninstall";
+  }
+  optionPopup.show(pkg.title.c_str(), opts, 3, 0, [this, pkg, hasUpdate](const int choice) {
+    const int openChoice = hasUpdate ? 1 : 0;
+    const int installChoice = hasUpdate ? 0 : 1;
+    if (choice == openChoice) {
       if (pkg.kind == StorePackageKind::CrossPointPlugin) {
         launchCrossPointPlugin(pkg.id);
       } else {
         launchXtAppById(pkg.id);
       }
-    } else if (choice == 1) {
+    } else if (choice == installChoice) {
       launchStoreInstall(pkg);
     } else if (choice == 2) {
       if (pkg.kind == StorePackageKind::CrossPointPlugin) {
@@ -757,8 +982,17 @@ void AppDrawerActivity::activateIndex(const int index) {
   if (index < 0 || index >= listCount()) return;
 
   if (activeTabIndex == TAB_INSTALLED) {
-    if (index < static_cast<int>(installedEntries.size())) {
-      const InstalledEntry entry = installedEntries[static_cast<size_t>(index)];
+    if (isInstalledCheckUpdatesRow(index)) {
+      launchCheckAppUpdates();
+      return;
+    }
+    if (isInstalledUpdateAllRow(index)) {
+      launchUpdateAllApps();
+      return;
+    }
+    const int entryIdx = installedEntryIndexForRow(index);
+    if (entryIdx >= 0) {
+      const InstalledEntry entry = installedEntries[static_cast<size_t>(entryIdx)];
       launchInstalledEntry(entry);
     }
     return;
@@ -787,7 +1021,11 @@ void AppDrawerActivity::activateIndex(const int index) {
   const int pkgIdx = storePackageIndexForRow(index);
   if (pkgIdx < 0 || static_cast<size_t>(pkgIdx) >= storePackages.size()) return;
   const size_t idx = static_cast<size_t>(pkgIdx);
-  if (idx < storeInstalled.size() && storeInstalled[idx]) {
+  const bool hasUpdate = (idx < storeHasUpdate.size()) && storeHasUpdate[idx];
+  if (hasUpdate) {
+    const StorePackage pkg = storePackages[idx];
+    launchStoreInstall(pkg);
+  } else if (idx < storeInstalled.size() && storeInstalled[idx]) {
     showStorePackageOptions(idx);
   } else {
     const StorePackage pkg = storePackages[idx];
@@ -799,7 +1037,18 @@ void AppDrawerActivity::onRowLongPress(const int index) {
   if (index < 0 || index >= listCount()) return;
 
   if (activeTabIndex == TAB_INSTALLED) {
-    showInstalledOptions(index);
+    if (isInstalledCheckUpdatesRow(index)) {
+      launchCheckAppUpdates();
+      return;
+    }
+    if (isInstalledUpdateAllRow(index)) {
+      launchUpdateAllApps();
+      return;
+    }
+    const int entryIdx = installedEntryIndexForRow(index);
+    if (entryIdx >= 0) {
+      showInstalledOptions(entryIdx);
+    }
     return;
   }
 
@@ -853,6 +1102,22 @@ bool AppDrawerActivity::handleCustomInput() {
   if (AppRegistry::instance().generation() != seenGeneration) {
     reloadAllData();
     requestUpdate();
+  }
+
+  // Opportunistic version refresh when entering Store while Wi-Fi is already connected.
+  // fetchCrossDeckCatalogVersions() is an instant no-op when Wi-Fi is disconnected.
+  if (activeTabIndex == TAB_STORE && !triedOnlineCatalogRefresh) {
+    triedOnlineCatalogRefresh = true;
+    CrossDeckCatalogCache refreshed;
+    if (fetchCrossDeckCatalogVersions(refreshed)) {
+      {
+        RenderLock lock(*this);
+        crossDeckVersions = std::move(refreshed);
+        refreshVersionStateLocked();
+        rebuildRowItemsLocked();
+      }
+      requestUpdate();
+    }
   }
 
   return false;
@@ -961,7 +1226,16 @@ void AppDrawerActivity::drawHoldHelp() const {
   if (ringPos() == 0) {
     help = "Select: Switch Tab";
   } else if (activeTabIndex == TAB_INSTALLED && listCount() > 0) {
-    help = "Select: Open · Hold: Manage";
+    const int row = ringPos() - 1;
+    if (isInstalledCheckUpdatesRow(row)) {
+      help = "Select: Check CrossDeck app updates";
+    } else if (isInstalledUpdateAllRow(row)) {
+      help = "Select: Update all outdated apps";
+    } else {
+      const int entryIdx = installedEntryIndexForRow(row);
+      const bool hasUpd = entryIdx >= 0 && installedEntries[static_cast<size_t>(entryIdx)].hasUpdate;
+      help = hasUpd ? "Select: Open · Hold: Update/Manage" : "Select: Open · Hold: Manage";
+    }
   } else if (activeTabIndex == TAB_STORE) {
     const int row = ringPos() - 1;
     if (row == 0 && !storeQuery.empty()) {
@@ -969,7 +1243,10 @@ void AppDrawerActivity::drawHoldHelp() const {
     } else if (row == 1) {
       help = "Select: Cycle filter";
     } else {
-      help = "Select: Install · Hold: Options";
+      const int pkgIdx = storePackageIndexForRow(row);
+      const bool hasUpd = pkgIdx >= 0 && static_cast<size_t>(pkgIdx) < storeHasUpdate.size() &&
+                          storeHasUpdate[static_cast<size_t>(pkgIdx)];
+      help = hasUpd ? "Select: Update · Hold: Options" : "Select: Install · Hold: Options";
     }
   }
   if (!help) return;
@@ -995,7 +1272,14 @@ void AppDrawerActivity::drawFooter() {
   if (onTabs) {
     confirmLabel = (activeTabIndex == TAB_INSTALLED) ? "Store" : tr(STR_INSTALLED);
   } else if (activeTabIndex == TAB_INSTALLED) {
-    confirmLabel = tr(STR_OPEN);
+    const int row = ringPos() - 1;
+    if (isInstalledCheckUpdatesRow(row)) {
+      confirmLabel = "Check";
+    } else if (isInstalledUpdateAllRow(row)) {
+      confirmLabel = tr(STR_UPDATE_ALL);
+    } else {
+      confirmLabel = tr(STR_OPEN);
+    }
   } else {
     const int row = ringPos() - 1;
     if (row == 0) {
@@ -1006,9 +1290,11 @@ void AppDrawerActivity::drawFooter() {
       confirmLabel = "Sync";
     } else {
       const int pkgIdx = storePackageIndexForRow(row);
+      const bool hasUpd = pkgIdx >= 0 && static_cast<size_t>(pkgIdx) < storeHasUpdate.size() &&
+                          storeHasUpdate[static_cast<size_t>(pkgIdx)];
       const bool inst = pkgIdx >= 0 && static_cast<size_t>(pkgIdx) < storeInstalled.size() &&
                         storeInstalled[static_cast<size_t>(pkgIdx)];
-      confirmLabel = inst ? "Options" : tr(STR_INSTALL);
+      confirmLabel = hasUpd ? "Update" : (inst ? "Options" : tr(STR_INSTALL));
     }
   }
 

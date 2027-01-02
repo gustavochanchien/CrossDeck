@@ -564,6 +564,7 @@ void UsbSerialTransferActivity::buildTransferScreen(UiScreen& screen) const {
   const char* message = nullptr;
   const char* detail = nullptr;
   const char* link = nullptr;
+  const char* disclaimer = nullptr;
   char statsLine[96] = {};
 
   auto formatStats = [&]() {
@@ -578,6 +579,7 @@ void UsbSerialTransferActivity::buildTransferScreen(UiScreen& screen) const {
       message = tr(STR_USB_TRANSFER_WAITING);
       detail = tr(STR_USB_TRANSFER_HINT);
       link = WEB_STUDIO_URL;
+      disclaimer = tr(STR_USB_TRANSFER_DISCLAIMER);
       if (ui_.filesWritten > 0 || ui_.totalKbWritten > 0) {
         formatStats();
       }
@@ -616,6 +618,8 @@ void UsbSerialTransferActivity::buildTransferScreen(UiScreen& screen) const {
   auto linkStyle = detailStyle;
   linkStyle.bold = true;
   linkStyle.maxLines = 2;
+  auto disclaimerStyle = detailStyle;
+  disclaimerStyle.maxLines = 7;
 
   const fui::Rect body = screen.body();
   const int16_t messageHeight = fui::measureWrappedText(screen.target(), message, messageStyle, body.width).height;
@@ -624,11 +628,14 @@ void UsbSerialTransferActivity::buildTransferScreen(UiScreen& screen) const {
   const int16_t linkHeight = link ? fui::measureWrappedText(screen.target(), link, linkStyle, body.width).height : 0;
   const int16_t secondaryHeight =
       secondaryDetail ? fui::measureWrappedText(screen.target(), secondaryDetail, detailStyle, body.width).height : 0;
+  const int16_t disclaimerHeight =
+      disclaimer ? fui::measureWrappedText(screen.target(), disclaimer, disclaimerStyle, body.width).height : 0;
   const int16_t gap = detail ? screen.theme().spaceMd : 0;
   const int16_t linkGap = link ? screen.theme().spaceSm : 0;
   const int16_t secondaryGap = secondaryDetail ? screen.theme().spaceMd : 0;
+  const int16_t disclaimerGap = disclaimer ? screen.theme().spaceLg : 0;
   const int16_t totalHeight = static_cast<int16_t>(messageHeight + gap + detailHeight + linkGap + linkHeight +
-                                                   secondaryGap + secondaryHeight);
+                                                   secondaryGap + secondaryHeight + disclaimerGap + disclaimerHeight);
   if (body.height > totalHeight) screen.spacer(static_cast<int16_t>((body.height - totalHeight) / 2));
 
   screen.target().text(screen.takeTop(messageHeight, gap), message, messageStyle);
@@ -636,10 +643,13 @@ void UsbSerialTransferActivity::buildTransferScreen(UiScreen& screen) const {
     screen.target().text(screen.takeTop(detailHeight, link ? linkGap : secondaryGap), detail, detailStyle);
   }
   if (link) {
-    screen.target().text(screen.takeTop(linkHeight, secondaryGap), link, linkStyle);
+    screen.target().text(screen.takeTop(linkHeight, secondaryDetail ? secondaryGap : disclaimerGap), link, linkStyle);
   }
   if (secondaryDetail) {
-    screen.target().text(screen.takeTop(secondaryHeight), secondaryDetail, detailStyle);
+    screen.target().text(screen.takeTop(secondaryHeight, disclaimerGap), secondaryDetail, detailStyle);
+  }
+  if (disclaimer) {
+    screen.target().text(screen.takeTop(disclaimerHeight), disclaimer, disclaimerStyle);
   }
 }
 

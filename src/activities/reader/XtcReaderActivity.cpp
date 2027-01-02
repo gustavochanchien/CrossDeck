@@ -598,7 +598,7 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint32_t pageIndex, const bo
     }
     renderer.displayGrayBuffer();
     renderer.setRenderMode(GfxRenderer::BW);
-    pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+    pagesUntilFullRefresh = SETTINGS.getEffectiveRefreshFrequency();
     xtc->closePageStream();
     LOG_DBG("XTR", "Rendered high-res page %lu/%lu (1x direct 4-level grayscale from %ux%u)", pageIndex + 1,
             xtc->getPageCount(), srcW, srcH);
@@ -621,7 +621,7 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint32_t pageIndex, const bo
       markPageRendered();
       return true;
     }
-    pagesUntilFullRefresh = needCleanBase ? SETTINGS.getRefreshFrequency() : (pagesUntilFullRefresh - 1);
+    pagesUntilFullRefresh = needCleanBase ? SETTINGS.getEffectiveRefreshFrequency() : (pagesUntilFullRefresh - 1);
   } else if (needCleanBase) {
     if (renderer.grayscaleCapabilities().base == HalDisplay::GrayscaleBase::Combined) {
       renderer.displayGrayscaleBase(HalDisplay::HALF_REFRESH);
@@ -629,7 +629,7 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint32_t pageIndex, const bo
       renderer.displayBuffer(HalDisplay::HALF_REFRESH);
       renderer.preconditionGrayscale();
     }
-    pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+    pagesUntilFullRefresh = SETTINGS.getEffectiveRefreshFrequency();
   } else {
     renderer.displayGrayscaleBase(HalDisplay::FAST_REFRESH);
     pagesUntilFullRefresh--;
@@ -672,7 +672,7 @@ bool XtcReaderActivity::renderHighRes1BitPage(const uint32_t pageIndex, const bo
 }
 
 void XtcReaderActivity::renderPage() {
-  const ReaderUtils::ReaderRefreshScope readerRefresh;
+  const ReaderUtils::ReaderRefreshScope readerRefresh(renderer);
   const uint32_t pageIndex = currentPage;
   const bool isZoomed = zoomState.zoomed;
   const uint8_t activeZone = zoomState.zone;
@@ -782,7 +782,7 @@ void XtcReaderActivity::renderPage() {
       }
       renderer.displayGrayBuffer();
       renderer.setRenderMode(GfxRenderer::BW);
-      pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+      pagesUntilFullRefresh = SETTINGS.getEffectiveRefreshFrequency();
       free(pageBuffer);
       LOG_DBG("XTR", "Rendered page %lu/%lu (direct 2-bit grayscale, zoom=%d)", pageIndex + 1, xtc->getPageCount(),
               isZoomed);
@@ -808,7 +808,7 @@ void XtcReaderActivity::renderPage() {
         renderer.displayBuffer(HalDisplay::HALF_REFRESH);
         renderer.preconditionGrayscale();
       }
-      pagesUntilFullRefresh = SETTINGS.getRefreshFrequency();
+      pagesUntilFullRefresh = SETTINGS.getEffectiveRefreshFrequency();
     } else {
       renderer.displayGrayscaleBase(HalDisplay::FAST_REFRESH);
       pagesUntilFullRefresh--;

@@ -3,12 +3,14 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <sstream>
 #include <string>
 #include <vector>
 
+#include "apps/PocketAiEngine.h"
 #include "apps/XtAppHost.h"
 #include "apps/XtAppStore.h"
 
@@ -47,6 +49,23 @@ class MockXtPlatform : public XtAppPlatform {
   std::vector<std::string> logs;
   std::vector<std::string> toasts;
   std::vector<XtHttpRequest> httpRequests;
+  std::vector<XtDownloadRequest> downloadRequests;
+  std::vector<std::string> openedBooks;
+  std::vector<std::string> removedLibPaths;
+  std::vector<std::string> mkdirLibPaths;
+  std::vector<std::pair<std::string, bool>> markReadCalls;
+  std::vector<std::string> probedImagePaths;
+  std::vector<std::pair<std::string, std::string>> convertedBmpCalls;
+  std::vector<XtXtcBuildRequest> xtcBuildRequests;
+  std::vector<std::string> imageFilePaths;
+  uint32_t freeMbValue = 1024;
+  bool nextDownloadOk = true;
+  int nextDownloadStatus = 200;
+  uint64_t nextDownloadBytes = 4096;
+  uint64_t nextDownloadTotal = 4096;
+  bool nextDownloadResumed = false;
+  bool nextDownloadCancelled = false;
+  std::string nextDownloadError;
   int lastTextToken = 0;
   int lastConfirmToken = 0;
   std::string lastTextTitle;
@@ -97,6 +116,7 @@ class MockXtPlatform : public XtAppPlatform {
   bool drawImageFile(const std::string& path, int, int, int, int) override {
     if (path.empty()) return false;
     ++imageFileCalls;
+    imageFilePaths.push_back(path);
     return true;
   }
 
@@ -181,6 +201,66 @@ class MockXtPlatform : public XtAppPlatform {
     resp.headers.emplace_back("content-type", "application/json");
     return true;
   }
+  bool httpDownload(const XtDownloadRequest& req, XtDownloadResult& res) override {
+    downloadRequests.push_back(req);
+    res.ok = nextDownloadOk;
+    res.status = nextDownloadStatus;
+    res.bytes = nextDownloadBytes;
+    res.totalBytes = nextDownloadTotal;
+    res.path = req.dest;
+    res.resumed = nextDownloadResumed;
+    res.cancelled = nextDownloadCancelled;
+    res.error = nextDownloadError;
+    return res.ok;
+  }
+  bool libraryOpen(const std::string& path) override {
+    openedBooks.push_back(path);
+    return true;
+  }
+  std::vector<XtLibraryEntry> libraryList(const std::string& dir) override {
+    return {
+        {"SeriesA", dir + "/SeriesA", true, 0, false},
+        {"ch01.xtc", dir + "/ch01.xtc", false, 12345, true},
+    };
+  }
+  bool libraryExists(const std::string& path) override { return path == "/Books/dune.epub" || path == "/Manga"; }
+  XtLibraryStat libraryStat(const std::string& path) override {
+    if (path == "/Manga/SeriesA/ch01.xtc") return {true, false, 12345, true};
+    if (path == "/Books") return {true, true, 0, false};
+    return {};
+  }
+  bool libraryRemove(const std::string& path) override {
+    removedLibPaths.push_back(path);
+    return true;
+  }
+  bool libraryMkdir(const std::string& dir) override {
+    mkdirLibPaths.push_back(dir);
+    return true;
+  }
+  bool libraryMarkRead(const std::string& path, bool isRead) override {
+    markReadCalls.emplace_back(path, isRead);
+    return true;
+  }
+  uint32_t libraryFreeMb() const override { return freeMbValue; }
+  XtImageProbe libraryProbeImage(const std::string& path) override {
+    probedImagePaths.push_back(path);
+    return {true, "jpeg", 960, 1400, true, true, false};
+  }
+  bool libraryConvertPageBmp(const std::string& src, const std::string& dst, int, int) override {
+    convertedBmpCalls.emplace_back(src, dst);
+    return true;
+  }
+  bool libraryBuildXtc(const XtXtcBuildRequest& req, XtXtcBuildResult& res) override {
+    xtcBuildRequests.push_back(req);
+    res.ok = true;
+    res.pages = req.pages.size();
+    res.path = req.output;
+    res.cancelled = false;
+    return true;
+  }
+  bool libraryXtcComplete(const std::string& path, uint16_t expectedPages, uint16_t minWidth) override {
+    return path == "/Manga/SeriesA/ch01.xtc" && expectedPages <= 20 && minWidth <= 960;
+  }
   XtWifiStatus wifiStatus() const override {
     return {wifiConnected, wifiConnected ? "Fios-CC" : "", wifiConnected ? -58 : 0, wifiConnected ? "192.168.1.42" : "",
             savedSsids};
@@ -251,6 +331,13 @@ class MockXtPlatform : public XtAppPlatform {
     return true;
   }
   void logMessage(const std::string& msg) override { logs.push_back(msg); }
+  int aiYieldCalls = 0;
+  bool aiYieldAndCheckCancel() override {
+    ++aiYieldCalls;
+    nowMs += 2;
+    return false;
+  }
+  uint32_t freeHeapKb() const override { return 142u; }
 };
 
 bool readHostFile(const std::string& path, std::string& out) {
@@ -1162,6 +1249,8 @@ TEST(XtAppRuntimeTest, RealCrossDeckOriginalAppsWhenConfigured) {
   const std::string base(dirEnv);
   const std::vector<std::string> appIds = {
       "battleship", "tictactoe", "mastermind", "chessplay", "calculator", "dailyquotes", "qrwallet",
+      "cd_tasks",   "cd_notes",  "cd_weather", "cd_clocks", "cd_sudoku",  "cd_2048",     "cd_mines",
+      "cd_comics",  "cd_chess",  "cd_puzzles", "freebooks", "neko_lite",
   };
 
   auto sendKey = [](XtAppHost& host, const char* key, const char* phase = "down") -> bool {
@@ -1185,6 +1274,25 @@ TEST(XtAppRuntimeTest, RealCrossDeckOriginalAppsWhenConfigured) {
 
     MockXtPlatform plat;
     plat.scripts[m.entry] = indexRaw;
+    const std::filesystem::path appDir = std::filesystem::path(base) / id;
+    if (std::filesystem::is_directory(appDir / "lib")) {
+      for (const auto& entry : std::filesystem::directory_iterator(appDir / "lib")) {
+        if (!entry.is_regular_file()) continue;
+        std::string content;
+        if (readHostFile(entry.path().string(), content)) {
+          plat.scripts["lib/" + entry.path().filename().string()] = std::move(content);
+        }
+      }
+    }
+    if (std::filesystem::is_directory(appDir / "data")) {
+      for (const auto& entry : std::filesystem::directory_iterator(appDir / "data")) {
+        if (!entry.is_regular_file()) continue;
+        std::string content;
+        if (readHostFile(entry.path().string(), content)) {
+          plat.packageFiles[entry.path().filename().string()] = std::move(content);
+        }
+      }
+    }
     plat.clock = {true, 2026, 12, 29, 2, 12, 15, 0, 1798546500, 1798546500, false};
 
     XtHostLimits lim;
@@ -1194,20 +1302,27 @@ TEST(XtAppRuntimeTest, RealCrossDeckOriginalAppsWhenConfigured) {
     ASSERT_TRUE(host.draw()) << host.lastError();
     EXPECT_GE(plat.totalDrawCommands(), 5) << "App drew too little";
 
-    EXPECT_TRUE(sendKey(host, "right")) << host.lastError();
+    auto pressKey = [&](const char* key) -> bool {
+      const bool d = sendKey(host, key, "down");
+      const bool u = sendKey(host, key, "up");
+      return d || u;
+    };
+
+    EXPECT_TRUE(pressKey("right")) << host.lastError();
     ASSERT_TRUE(host.draw()) << host.lastError();
-    EXPECT_TRUE(sendKey(host, "down")) << host.lastError();
+    EXPECT_TRUE(pressKey("down")) << host.lastError();
     ASSERT_TRUE(host.draw()) << host.lastError();
-    EXPECT_TRUE(sendKey(host, "left")) << host.lastError();
+    EXPECT_TRUE(pressKey("left")) << host.lastError();
     ASSERT_TRUE(host.draw()) << host.lastError();
-    EXPECT_TRUE(sendKey(host, "up")) << host.lastError();
+    EXPECT_TRUE(pressKey("up")) << host.lastError();
     ASSERT_TRUE(host.draw()) << host.lastError();
-    EXPECT_TRUE(sendKey(host, "ok")) << host.lastError();
+    EXPECT_TRUE(pressKey("ok")) << host.lastError();
     ASSERT_TRUE(host.draw()) << host.lastError();
 
     // Exercise Back
     sendKey(host, "back", "up");
     ASSERT_TRUE(host.draw()) << host.lastError();
+    EXPECT_LE(host.memoryPeak(), 112u * 1024u) << "64-bit peak exceeded 112 KB for " << id;
     host.stop();
 
     if (m.lockscreenEnabled) {
@@ -1223,6 +1338,549 @@ TEST(XtAppRuntimeTest, RealCrossDeckOriginalAppsWhenConfigured) {
       lockHost.stop();
     }
   }
+}
+
+std::string buildTinyValidTtb2() {
+  pocketai::TT2Header h{};
+  h.magic = pocketai::kTt2Magic;
+  h.version = pocketai::kTt2Version;
+  h.vocab_size = 256;
+  h.d_model = 64;
+  h.n_heads = 2;
+  h.n_kv_heads = 2;
+  h.d_ff = 128;
+  h.n_prelude = 0;
+  h.n_core = 1;
+  h.n_coda = 0;
+  h.default_k_loops = 1;
+  h.max_k_loops = 2;
+  h.n_loop_params = 1;
+  h.rope_theta = 10000.0f;
+  h.rms_eps = 1e-6f;
+  h.num_mtp_heads = 0;
+  h.mtp_d_ff = 0;
+  h.eos_id = 255;
+  h.end_id = 254;
+  h.reserved0 = 0;
+
+  const size_t totalBytes = pocketai::PocketAiEngine::expectedModelBytes(h);
+  std::string blob(totalBytes, '\0');
+  auto writeU32 = [&](size_t off, uint32_t v) {
+    blob[off + 0] = static_cast<char>(v & 0xFFu);
+    blob[off + 1] = static_cast<char>((v >> 8) & 0xFFu);
+    blob[off + 2] = static_cast<char>((v >> 16) & 0xFFu);
+    blob[off + 3] = static_cast<char>((v >> 24) & 0xFFu);
+  };
+  auto writeF32 = [&](size_t off, float f) {
+    uint32_t u = 0;
+    std::memcpy(&u, &f, sizeof(u));
+    writeU32(off, u);
+  };
+  writeU32(0, h.magic);
+  writeU32(4, h.version);
+  writeU32(8, h.vocab_size);
+  writeU32(12, h.d_model);
+  writeU32(16, h.n_heads);
+  writeU32(20, h.n_kv_heads);
+  writeU32(24, h.d_ff);
+  writeU32(28, h.n_prelude);
+  writeU32(32, h.n_core);
+  writeU32(36, h.n_coda);
+  writeU32(40, h.default_k_loops);
+  writeU32(44, h.max_k_loops);
+  writeU32(48, h.n_loop_params);
+  writeF32(52, h.rope_theta);
+  writeF32(56, h.rms_eps);
+  writeU32(60, h.num_mtp_heads);
+  writeU32(64, h.mtp_d_ff);
+  writeU32(68, h.eos_id);
+  writeU32(72, h.end_id);
+  writeU32(76, h.reserved0);
+
+  // Fill non-zero Q4_0 scales & nibbles in wte (offset 80) so logits prefer printable ASCII tokens.
+  const uint16_t scaleF16 = pocketai::PocketAiEngine::fp32ToFp16(0.08f);
+  for (uint32_t row = 0; row < h.vocab_size; ++row) {
+    const size_t rowOff = 80u + static_cast<size_t>(row) * pocketai::kTt2Q4BlockBytes;
+    blob[rowOff + 0] = static_cast<char>(scaleF16 & 0xFFu);
+    blob[rowOff + 1] = static_cast<char>((scaleF16 >> 8) & 0xFFu);
+    const uint8_t nib = static_cast<uint8_t>((row % 7u) + 9u);
+    const uint8_t packed = static_cast<uint8_t>((nib & 0x0Fu) | ((nib & 0x0Fu) << 4));
+    for (size_t b = 2; b < pocketai::kTt2Q4BlockBytes; ++b) {
+      blob[rowOff + b] = static_cast<char>(packed);
+    }
+  }
+  return blob;
+}
+
+TEST(XtAppRuntimeTest, NativeCtxAiListSearchAndGenerate) {
+  fake_storage::clear();
+  Storage.ensureDirectoryExists("/.crossink");
+  Storage.ensureDirectoryExists("/.crossink/ai");
+  Storage.ensureDirectoryExists("/.crossink/ai/notes");
+  Storage.ensureDirectoryExists("/.crosspoint");
+  Storage.ensureDirectoryExists("/.crosspoint/clippings");
+  Storage.ensureDirectoryExists("/.crossink/apps");
+  Storage.ensureDirectoryExists("/.crossink/apps/pocketai");
+  Storage.ensureDirectoryExists("/.crossink/apps/pocketai/data");
+  Storage.ensureDirectoryExists("/.crossink/apps/pocketai/data/notes");
+
+  const std::string tinyModel = buildTinyValidTtb2();
+  Storage.writeFile("/.crossink/ai/TinyTools-2-1.5M-Test.ttb2", tinyModel);
+  Storage.writeFile("/.crossink/ai/notes/x3.md",
+                    "Xteink X3 e-reader uses an ESP32-C3 with 380 KB SRAM and streams Q4 weights from SD.");
+  Storage.writeFile("/.crosspoint/clippings/focus.txt",
+                    "Deep reading focus works best with Wi-Fi turned off in Efficient Mode.");
+  Storage.writeFile("/.crossink/apps/pocketai/data/notes/meridian.txt",
+                    "Project Meridian-7 launches from Kyoto relay on frequency 144.390 MHz checksum COBALT-7492.");
+
+  MockXtPlatform plat;
+  XtAppManifest m;
+  m.id = "pocketai_test";
+  m.displayName = "PocketAI Test";
+  m.apiMajor = 2;
+  m.apiMinor = 9;
+  m.rootDir = "/xtapps/pocketai";
+
+  plat.scripts["index.lua"] = R"(
+    function on_load(ctx)
+      assert(ctx.capabilities.ai == true)
+      assert(type(ctx.ai) == "table")
+
+      local models = ctx.ai:list_models()
+      assert(#models == 1, "expected 1 model")
+      assert(models[1].name == "TinyTools-2-1.5M-Test.ttb2")
+      assert(models[1].path == "/.crossink/ai/TinyTools-2-1.5M-Test.ttb2")
+      assert(models[1].size_kb >= 1)
+
+      local hits = ctx.ai:search("Project Meridian Kyoto frequency", 2)
+      assert(#hits >= 1, "expected vault hit")
+      assert(hits[1].title == "meridian.txt")
+      assert(hits[1].score > 0)
+
+      local res = ctx.ai:generate({
+        model = models[1].name,
+        prompt = "What did my notes say about Project Meridian?",
+        k_loops = 2,
+        max_tokens = 6,
+        use_vault = true,
+        temperature = 0.0,
+      })
+      assert(type(res) == "table")
+      assert(res.err == nil, "unexpected err: " .. tostring(res.err))
+      assert(res.model == "TinyTools-2-1.5M-Test.ttb2")
+      assert(res.k_loops == 2)
+      assert(res.tokens >= 1 and res.tokens <= 6)
+      assert(res.heap_kb >= 1)
+      assert(res.free_heap_kb == 142)
+      assert(type(res.vault) == "string" and res.vault:find("COBALT%-7492") ~= nil)
+      assert(type(res.tok_s) == "number")
+      assert(type(res.elapsed_ms) == "number")
+
+      local missing = ctx.ai:generate({
+        model = "nonexistent.ttb2",
+        prompt = "Project Meridian",
+        k_loops = 1,
+        max_tokens = 4,
+        use_vault = true,
+      })
+      assert(missing.err == "no_model")
+      assert(type(missing.vault) == "string" and #missing.vault > 0)
+
+      ctx.state.ok = true
+      ctx.state.tokens = res.tokens
+    end
+    function on_draw(ctx, g)
+      g:clear(0)
+      g:text(10, 10, "AI OK")
+    end
+  )";
+
+  XtAppHost host(plat, m);
+  ASSERT_TRUE(host.start()) << host.lastError();
+  ASSERT_TRUE(host.draw()) << host.lastError();
+  EXPECT_GT(plat.aiYieldCalls, 0);
+  host.stop();
+  EXPECT_NE(plat.stateJson.find("\"ok\":true"), std::string::npos);
+}
+
+TEST(XtAppRuntimeTest, RealPocketAiXtAppEndToEndAndLuaFallback) {
+  const char* envDir = std::getenv("XTAPP_POCKETAI_DIR");
+  const std::string base = (envDir && envDir[0]) ? std::string(envDir)
+                                                 : std::string("/home/scotty/Projects/crossdeck-apps/apps/pocketai");
+  std::string manifestRaw, indexRaw, promptsRaw, note1Raw, note2Raw, note3Raw;
+  if (!readHostFile(base + "/manifest.json", manifestRaw) || !readHostFile(base + "/index.lua", indexRaw)) {
+    GTEST_SKIP() << "PocketAI XTApp not found at " << base;
+  }
+  ASSERT_TRUE(readHostFile(base + "/data/prompts.txt", promptsRaw));
+  ASSERT_TRUE(readHostFile(base + "/data/notes/xteink_x3_setup.md", note1Raw));
+  ASSERT_TRUE(readHostFile(base + "/data/notes/reading_workflow.md", note2Raw));
+  ASSERT_TRUE(readHostFile(base + "/data/notes/project_meridian.txt", note3Raw));
+
+  XtAppManifest m;
+  ASSERT_TRUE(parseManifestJson(manifestRaw.c_str(), manifestRaw.size(), "pocketai", "/xtapps/pocketai", m));
+  EXPECT_EQ(m.id, "pocketai");
+  EXPECT_EQ(m.displayName, "PocketAI");
+  EXPECT_EQ(m.apiMajor, 2);
+  EXPECT_EQ(m.apiMinor, 9);
+
+  fake_storage::clear();
+  Storage.ensureDirectoryExists("/.crossink");
+  Storage.ensureDirectoryExists("/.crossink/ai");
+  Storage.ensureDirectoryExists("/.crossink/ai/notes");
+  Storage.writeFile("/.crossink/ai/TinyTools-2-1.5M-Base.ttb2", buildTinyValidTtb2());
+  Storage.writeFile("/.crossink/ai/notes/project_meridian.txt", note3Raw);
+
+  MockXtPlatform plat;
+  plat.scripts["index.lua"] = indexRaw;
+  plat.packageFiles["prompts.txt"] = promptsRaw;
+  plat.packageFiles["notes/xteink_x3_setup.md"] = note1Raw;
+  plat.packageFiles["notes/reading_workflow.md"] = note2Raw;
+  plat.packageFiles["notes/project_meridian.txt"] = note3Raw;
+
+  auto sendKey = [](XtAppHost& host, const char* key, const char* phase = "down") -> bool {
+    XtInputEvent ev;
+    ev.type = XtInputEvent::Type::Key;
+    ev.phase = phase;
+    ev.key = key;
+    return host.handleInput(ev);
+  };
+
+  XtHostLimits lim;
+  lim.memoryLimitBytes = 256 * 1024;
+  XtAppHost host(plat, m, lim);
+  ASSERT_TRUE(host.start()) << host.lastError();
+  ASSERT_TRUE(host.draw()) << host.lastError();
+  EXPECT_GE(plat.totalDrawCommands(), 8);
+
+  // Toggle K=1 -> K=2 via Left, cycle model via Right, navigate down to Project Meridian prompt (#3)
+  EXPECT_TRUE(sendKey(host, "left")) << host.lastError();
+  EXPECT_TRUE(sendKey(host, "right")) << host.lastError();
+  EXPECT_TRUE(sendKey(host, "down")) << host.lastError();
+  EXPECT_TRUE(sendKey(host, "down")) << host.lastError();
+  ASSERT_TRUE(host.draw()) << host.lastError();
+
+  // Press OK -> switches to Result view & schedules ctx:after generation
+  EXPECT_TRUE(sendKey(host, "ok")) << host.lastError();
+  ASSERT_TRUE(host.draw()) << host.lastError();
+
+  // Fire scheduled timer -> runs real ctx.ai:generate(...)
+  plat.nowMs += 30;
+  ASSERT_TRUE(host.pollTimers()) << host.lastError();
+  plat.resetDrawCounters();
+  ASSERT_TRUE(host.draw()) << host.lastError();
+
+  bool sawVault = false;
+  bool sawDone = false;
+  for (const auto& t : plat.drawnTexts) {
+    if (t.find("COBALT-7492") != std::string::npos || t.find("Meridian") != std::string::npos) sawVault = true;
+    if (t == "Done") sawDone = true;
+  }
+  EXPECT_TRUE(sawVault) << "Expected Vault Match snippet to render";
+  EXPECT_TRUE(sawDone) << "Expected Done status pill after native generation";
+
+  // Back returns from result view to prompt picker; second Back quits
+  EXPECT_TRUE(sendKey(host, "back", "up")) << host.lastError();
+  EXPECT_FALSE(host.quitRequested());
+  EXPECT_FALSE(sendKey(host, "back", "up")) << host.lastError();
+  EXPECT_TRUE(host.quitRequested());
+  host.stop();
+
+  // Verify pure-Lua BM25 fallback when ctx.ai is absent on older firmware
+  plat.scripts["index.lua"] = "local _orig_on_load\n" + indexRaw +
+                              "\n_orig_on_load = on_load\nfunction on_load(c) c.ai = nil; _orig_on_load(c) end\n";
+  plat.resetDrawCounters();
+  XtAppHost fallbackHost(plat, m, lim);
+  ASSERT_TRUE(fallbackHost.start()) << fallbackHost.lastError();
+  EXPECT_TRUE(sendKey(fallbackHost, "down")) << fallbackHost.lastError();
+  EXPECT_TRUE(sendKey(fallbackHost, "down")) << fallbackHost.lastError();
+  EXPECT_TRUE(sendKey(fallbackHost, "ok")) << fallbackHost.lastError();
+  plat.nowMs += 30;
+  ASSERT_TRUE(fallbackHost.pollTimers()) << fallbackHost.lastError();
+  plat.resetDrawCounters();
+  ASSERT_TRUE(fallbackHost.draw()) << fallbackHost.lastError();
+  bool sawFallback = false;
+  for (const auto& t : plat.drawnTexts) {
+    if (t == "Fallback" || t.find("Lua BM25") != std::string::npos) sawFallback = true;
+  }
+  EXPECT_TRUE(sawFallback) << "Expected graceful pure-Lua BM25 fallback";
+  fallbackHost.stop();
+}
+
+TEST(XtAppRuntimeTest, NetRequestJsonFilterAndMaxItems) {
+  MockXtPlatform plat;
+  plat.httpResponsesBySubstr["gutendex"] = R"json({
+    "count": 100,
+    "next": "https://gutendex.com/books/?page=2",
+    "unused_blob": "huge ignored string",
+    "results": [
+      {"id": 1, "title": "Book One", "subjects": ["a","b"], "authors": [{"name": "Alice", "birth_year": 1800}]},
+      {"id": 2, "title": "Book Two", "subjects": ["c"], "authors": [{"name": "Bob", "birth_year": 1850}]},
+      {"id": 3, "title": "Book Three", "subjects": ["d"], "authors": [{"name": "Cara", "birth_year": 1900}]}
+    ]
+  })json";
+  plat.httpResponsesBySubstr["toparray"] = R"json([
+    {"id": 10, "extra": "drop1"},
+    {"id": 20, "extra": "drop2"},
+    {"id": 30, "extra": "drop3"}
+  ])json";
+
+  XtAppManifest m;
+  m.id = "filter_test";
+  m.apiMajor = 2;
+  m.apiMinor = 33;
+  m.permNet = true;
+  plat.scripts["index.lua"] = R"(
+    function on_load(c)
+      c.net:request({
+        url = "https://gutendex.com/books/?search=test",
+        json_filter = {
+          count = true,
+          results = { { id = true, title = true, authors = { { name = true } } } }
+        },
+        max_items = 2,
+      }, function(ctx, res)
+        assert(res.ok == true)
+        local data = ctx.json:decode(res.body)
+        assert(data.count == 100)
+        assert(data.unused_blob == nil)
+        assert(#data.results == 2)
+        assert(data.results[1].title == "Book One")
+        assert(data.results[1].subjects == nil)
+        assert(data.results[1].authors[1].name == "Alice")
+        assert(data.results[1].authors[1].birth_year == nil)
+        assert(data.results[2].id == 2)
+        ctx:log("obj_filter_ok")
+      end)
+
+      c.net:request({
+        url = "https://api.example.com/toparray",
+        json_filter = { { id = true } },
+        max_items = 1,
+      }, function(ctx, res)
+        assert(res.ok == true)
+        local arr = ctx.json:decode(res.body)
+        assert(#arr == 1)
+        assert(arr[1].id == 10)
+        assert(arr[1].extra == nil)
+        ctx:log("arr_filter_ok")
+      end)
+    end
+  )";
+
+  XtAppHost host(plat, m);
+  ASSERT_TRUE(host.start()) << host.lastError();
+  ASSERT_EQ(plat.httpRequests.size(), 2u);
+  EXPECT_FALSE(plat.httpRequests[0].jsonFilterJson.empty());
+  EXPECT_EQ(plat.httpRequests[0].maxItems, 2);
+  EXPECT_FALSE(plat.httpRequests[1].jsonFilterJson.empty());
+  EXPECT_EQ(plat.httpRequests[1].maxItems, 1);
+  ASSERT_EQ(plat.logs.size(), 2u);
+  EXPECT_EQ(plat.logs[0], "obj_filter_ok");
+  EXPECT_EQ(plat.logs[1], "arr_filter_ok");
+  host.stop();
+}
+
+TEST(XtAppRuntimeTest, NetDownloadPathValidationDefaultsAndCallback) {
+  MockXtPlatform plat;
+  XtAppManifest m;
+  m.id = "dl_test";
+  m.apiMajor = 2;
+  m.apiMinor = 33;
+  m.permNet = true;
+
+  plat.scripts["index.lua"] = R"(
+    function on_load(c)
+      -- Valid /Books path + callback invoked alongside return value
+      local cb_ok = false
+      local r1 = c.net:download({
+        url = "https://example.com/book.epub",
+        dest = "/Books/Frank/dune.epub",
+        resume = true,
+        verify_zip = true,
+        timeout_ms = 500,
+        label = "Dune",
+      }, function(ctx, res)
+        assert(res.ok == true and res.status == 200 and res.bytes == 4096)
+        assert(res.path == "/Books/Frank/dune.epub")
+        cb_ok = true
+      end)
+      assert(cb_ok == true and r1.ok == true and r1.total_bytes == 4096)
+
+      -- Valid data: and tmp/ paths get default reserve_mb = 2
+      local r2 = c.net:download({ url = "https://example.com/cover.jpg", dest = "data:cover_1.jpg" })
+      assert(r2.ok == true and r2.path == "data:cover_1.jpg")
+      local r3 = c.net:download({ url = "https://example.com/p1.jpg", dest = "tmp/page_01.jpg", timeout_ms = 999999 })
+      assert(r3.ok == true and r3.path == "tmp/page_01.jpg")
+
+      -- Invalid destinations & schemes must be rejected before calling platform
+      local bad_dests = {
+        "/Books", "/Manga", "/Books/", "/etc/passwd", "/Books/../secret.txt",
+        "data:sub/file.jpg", "data:.hidden", "tmp/a/b.jpg", "tmp/..bad",
+        "/Books/bad\nname.epub", "/Manga/foo//bar.xtc"
+      }
+      for _, d in ipairs(bad_dests) do
+        local rb = c.net:download({ url = "https://example.com/x", dest = d })
+        assert(rb.ok == false and rb.error == "invalid_argument", "should reject " .. d)
+      end
+
+      local bad_scheme = c.net:download({ url = "ftp://example.com/x.epub", dest = "/Books/x.epub" })
+      assert(bad_scheme.ok == false and bad_scheme.error == "invalid_argument")
+
+      c:log("download_tests_ok")
+    end
+  )";
+
+  XtAppHost host(plat, m);
+  ASSERT_TRUE(host.start()) << host.lastError();
+  ASSERT_EQ(plat.downloadRequests.size(), 3u);
+  EXPECT_EQ(plat.downloadRequests[0].dest, "/Books/Frank/dune.epub");
+  EXPECT_EQ(plat.downloadRequests[0].reserveMb, 16u);
+  EXPECT_EQ(plat.downloadRequests[0].timeoutMs, 2000);  // clamped min
+  EXPECT_TRUE(plat.downloadRequests[0].resume);
+  EXPECT_TRUE(plat.downloadRequests[0].verifyZip);
+  EXPECT_EQ(plat.downloadRequests[0].label, "Dune");
+
+  EXPECT_EQ(plat.downloadRequests[1].dest, "data:cover_1.jpg");
+  EXPECT_EQ(plat.downloadRequests[1].reserveMb, 2u);
+
+  EXPECT_EQ(plat.downloadRequests[2].dest, "tmp/page_01.jpg");
+  EXPECT_EQ(plat.downloadRequests[2].reserveMb, 2u);
+  EXPECT_EQ(plat.downloadRequests[2].timeoutMs, 120000);  // clamped max
+
+  ASSERT_EQ(plat.logs.size(), 1u);
+  EXPECT_EQ(plat.logs[0], "download_tests_ok");
+  host.stop();
+}
+
+TEST(XtAppRuntimeTest, VerifyZipFileOnStorageChecksMagicAndEocd) {
+  fake_storage::clear();
+
+  // Valid minimal ZIP: PK\x03\x04 local header + payload + PK\x05\x06 + 18 EOCD bytes
+  std::string validZip("PK\x03\x04", 4);
+  validZip.append(32, '\x01');
+  validZip.append("PK\x05\x06", 4);
+  validZip.append(18, '\x00');
+  Storage.writeFile("/Books/good.epub.part", validZip);
+  EXPECT_TRUE(verifyZipFileOnStorage("/Books/good.epub.part"));
+
+  // Truncated ZIP missing EOCD
+  std::string truncZip("PK\x03\x04", 4);
+  truncZip.append(64, '\x02');
+  Storage.writeFile("/Books/trunc.epub.part", truncZip);
+  EXPECT_FALSE(verifyZipFileOnStorage("/Books/trunc.epub.part"));
+
+  // Non-ZIP HTML error page
+  Storage.writeFile("/Books/html.epub.part", "<html><body>404 Not Found</body></html>");
+  EXPECT_FALSE(verifyZipFileOnStorage("/Books/html.epub.part"));
+}
+
+TEST(XtAppRuntimeTest, LibraryNamespaceSandboxingMethodsAndImageFile) {
+  MockXtPlatform plat;
+  XtAppManifest m;
+  m.id = "lib_test";
+  m.apiMajor = 2;
+  m.apiMinor = 33;
+  m.permNet = false;
+
+  plat.scripts["index.lua"] = R"(
+    function on_load(c)
+      assert(c.capabilities.library == true)
+      assert(c.library:free_mb() == 1024)
+      assert(c.library:exists("/Books/dune.epub") == true)
+      assert(c.library:exists("/Manga") == true)
+      assert(c.library:exists("/etc/passwd") == false)
+      assert(c.library:exists("/Books/../secret") == false)
+
+      local st = c.library:stat("/Manga/SeriesA/ch01.xtc")
+      assert(st.exists == true and st.is_dir == false and st.size == 12345 and st.is_read == true)
+      local badSt = c.library:stat("/.crosspoint/wifi.bin")
+      assert(badSt.exists == false)
+
+      local items = c.library:list("/Manga")
+      assert(#items == 2)
+      assert(items[1].name == "SeriesA" and items[1].is_dir == true)
+      assert(items[2].name == "ch01.xtc" and items[2].is_read == true and items[2].size == 12345)
+      assert(#c.library:list("/etc") == 0)
+
+      assert(c.library:mkdir("/Manga/NewSeries") == true)
+      assert(c.library:mkdir("/etc/evil") == false)
+
+      -- remove must NEVER allow /Books or /Manga roots
+      assert(c.library:remove("/Books") == false)
+      assert(c.library:remove("/Manga") == false)
+      assert(c.library:remove("/Manga/") == false)
+      assert(c.library:remove("/etc/passwd") == false)
+      assert(c.library:remove("/Manga/SeriesA/ch01.xtc") == true)
+
+      assert(c.library:mark_read("/Manga/SeriesA/ch01.xtc", true) == true)
+      assert(c.library:mark_read("/Manga/SeriesA/ch01.xtc", false) == true)
+      assert(c.library:mark_read("/Manga", true) == false)
+
+      local p1 = c.library:probe_image("tmp/page1.jpg")
+      assert(p1.ok == true and p1.format == "jpeg" and p1.width == 960 and p1.height == 1400 and p1.decodable == true and p1.full_res == true and p1.oversized == false)
+      local p2 = c.library:probe_image("data:cover.jpg")
+      assert(p2.ok == true)
+      local pBad = c.library:probe_image("/etc/passwd")
+      assert(pBad.ok == false)
+
+      assert(c.library:convert_page_bmp("tmp/page1.jpg", "tmp/page1.bmp", 480, 800) == true)
+      assert(c.library:convert_page_bmp("/etc/a", "tmp/b.bmp", 480, 800) == false)
+
+      local bOk = c.library:build_xtc({
+        pages = { "tmp/page1.jpg", "data:page2.jpg" },
+        output = "/Manga/SeriesA/ch02.xtc",
+        title = "Ch. 2",
+        author = "Author",
+        hd = true,
+      })
+      assert(bOk.ok == true and bOk.pages == 2 and bOk.path == "/Manga/SeriesA/ch02.xtc" and bOk.cancelled == false)
+
+      local bBadOut = c.library:build_xtc({ pages = { "tmp/page1.jpg" }, output = "/etc/evil.xtc" })
+      assert(bBadOut.ok == false and bBadOut.error == "invalid_output")
+      local bBadPage = c.library:build_xtc({ pages = { "/etc/passwd" }, output = "/Manga/SeriesA/x.xtc" })
+      assert(bBadPage.ok == false and bBadPage.error == "invalid_page_path")
+
+      assert(c.library:xtc_complete("/Manga/SeriesA/ch01.xtc", 20, 480) == true)
+      assert(c.library:xtc_complete("/Manga/SeriesA/ch01.xtc", 99, 480) == false)
+      assert(c.library:xtc_complete("/etc/passwd", 1) == false)
+
+      -- open rejects root and invalid paths, sets quitRequested on valid book
+      assert(c.library:open("/Books") == false)
+      assert(c.library:open("/etc/passwd") == false)
+      assert(c.library:open("/Books/dune.epub") == true)
+      c:log("library_tests_ok")
+    end
+    function on_draw(c, g)
+      assert(g:image_file("data:cover.jpg", 0, 0, 120, 160) == true)
+      assert(g:image_file("tmp/page1.bmp", 0, 0, 480, 800) == true)
+    end
+  )";
+
+  XtAppHost host(plat, m);
+  ASSERT_TRUE(host.start()) << host.lastError();
+  EXPECT_TRUE(host.quitRequested());
+  ASSERT_TRUE(host.draw()) << host.lastError();
+
+  ASSERT_EQ(plat.openedBooks.size(), 1u);
+  EXPECT_EQ(plat.openedBooks[0], "/Books/dune.epub");
+  ASSERT_EQ(plat.removedLibPaths.size(), 1u);
+  EXPECT_EQ(plat.removedLibPaths[0], "/Manga/SeriesA/ch01.xtc");
+  ASSERT_EQ(plat.mkdirLibPaths.size(), 1u);
+  EXPECT_EQ(plat.mkdirLibPaths[0], "/Manga/NewSeries");
+  ASSERT_EQ(plat.markReadCalls.size(), 2u);
+  EXPECT_TRUE(plat.markReadCalls[0].second);
+  EXPECT_FALSE(plat.markReadCalls[1].second);
+  ASSERT_EQ(plat.probedImagePaths.size(), 2u);
+  ASSERT_EQ(plat.convertedBmpCalls.size(), 1u);
+  ASSERT_EQ(plat.xtcBuildRequests.size(), 1u);
+  EXPECT_TRUE(plat.xtcBuildRequests[0].hd);
+  EXPECT_EQ(plat.xtcBuildRequests[0].pages.size(), 2u);
+  ASSERT_EQ(plat.imageFilePaths.size(), 2u);
+  EXPECT_EQ(plat.imageFilePaths[0], "data:cover.jpg");
+  EXPECT_EQ(plat.imageFilePaths[1], "tmp/page1.bmp");
+  ASSERT_EQ(plat.logs.size(), 1u);
+  EXPECT_EQ(plat.logs[0], "library_tests_ok");
+  host.stop();
 }
 
 }  // namespace

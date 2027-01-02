@@ -57,6 +57,9 @@ class AppDrawerActivity final : public UiTabListActivity {
     std::string title;
     std::string subtitle;
     std::string badge;
+    std::string installedVersion;
+    std::string remoteVersion;
+    bool hasUpdate = false;
     std::string pluginDir;
     std::string iconDir;
     AppIconBitmap icon;
@@ -74,10 +77,17 @@ class AppDrawerActivity final : public UiTabListActivity {
   std::vector<InstalledEntry> installedEntries;
   std::string activeLockscreenId;
   bool hasHiddenBuiltinTools = false;
+  CrossDeckCatalogCache crossDeckVersions;
+  size_t xtAppUpdateCount = 0;
+  size_t updatablePackageCount = 0;
+  std::string headerTitleBuf;
+  bool triedOnlineCatalogRefresh = false;
 
   // Tab 1 (Store) state
   std::vector<StorePackage> storePackages;
   std::vector<bool> storeInstalled;
+  std::vector<std::string> storeInstalledVersion;
+  std::vector<bool> storeHasUpdate;
   std::vector<size_t> filteredStoreIndices;
   bool hasPluginHubCache = false;
   size_t pluginHubCachedCount = 0;
@@ -100,10 +110,20 @@ class AppDrawerActivity final : public UiTabListActivity {
   void reloadAllData();
   void reloadAllDataLocked();
   void releaseDataForChild();
+  void refreshVersionStateLocked();
   void refreshStoreInstalledFlagsLocked();
+  const StorePackage* findCrossDeckStorePackage(const std::string& xtId) const;
   void applyStoreFilterLocked();
   void rebuildRowItemsLocked();
   void switchTabTo(int targetTab);
+
+  // Installed row mapping (Row 0 = Check for Updates; Row 1 = Update All when >= 2 updates)
+  bool hasUpdateAllRow() const { return updatablePackageCount >= 2; }
+  int installedRowOffset() const { return hasUpdateAllRow() ? 2 : 1; }
+  bool isInstalledCheckUpdatesRow(int index) const { return index == 0; }
+  bool isInstalledUpdateAllRow(int index) const { return hasUpdateAllRow() && index == 1; }
+  int installedEntryIndexForRow(int index) const;
+  std::vector<StorePackage> collectUpdatableXtApps() const;
 
   // Store row mapping
   int storePackageRowOffset() const { return hasPluginHubCache ? 2 : 3; }
@@ -115,10 +135,12 @@ class AppDrawerActivity final : public UiTabListActivity {
   void launchXtAppById(const std::string& xtId);
   void launchCrossPointPlugin(const std::string& pluginName);
   void launchBuiltinTool(const std::string& toolId);
-  void launchStoreInstall(const StorePackage& pkg);
+  void launchStoreInstall(const StorePackage& pkg, bool returnToInstalled = false);
+  void launchCheckAppUpdates();
+  void launchUpdateAllApps();
   void launchPluginHubSync();
   void openStoreSearch();
-  void showInstalledOptions(int rowIndex);
+  void showInstalledOptions(int entryIndex);
   void showStorePackageOptions(size_t pkgIdx);
   void confirmUninstallXtApp(const std::string& xtId, const std::string& title);
   void confirmUninstallPlugin(const std::string& pluginName, const std::string& pluginDir, const std::string& title);

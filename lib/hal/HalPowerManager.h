@@ -21,8 +21,10 @@ class HalPowerManager {
   int normalFreq = 0;  // MHz
   bool isLowPower = false;
 
-  mutable int _batteryCachedPercent = 0;         // Last read battery percentage (0-100)
-  mutable unsigned long _batteryLastPollMs = 0;  // Timestamp of last battery read in milliseconds
+  mutable int _batteryCachedPercent = 0;          // Last read battery percentage (0-100)
+  mutable unsigned long _batteryLastPollMs = 0;   // Timestamp of last battery read in milliseconds
+  mutable uint16_t _batteryCachedMv = 0;          // Last valid battery voltage (mV)
+  mutable unsigned long _batteryMvLastPollMs = 0; // Timestamp of last mV poll in milliseconds
 
   uint32_t lockCount = 0;                 // Overlapping jobs keep full speed until the last lock ends.
   bool inBusyWait = false;                // True while panel BUSY wait allows lower CPU clock.
@@ -75,6 +77,13 @@ class HalPowerManager {
   // One fresh reading. False when the battery cannot be read, which
   // getBatteryPercentage() reports as its last value or 0.
   bool readBatteryPercentage(uint16_t& percent) const;
+
+  // Get battery voltage in millivolts (cached/smoothed; 0 when unreadable).
+  uint16_t getBatteryMillivolts() const;
+
+  // One fresh battery voltage reading in millivolts. Returns false when
+  // unreadable or out of plausible 1S Li-ion range, leaving `mv` unchanged.
+  bool readBatteryMillivolts(uint16_t& mv) const;
 
   // RAII helper class to manage power saving locks
   // Usage: create an instance of Lock in a scope to disable power saving, for example when running a task that needs

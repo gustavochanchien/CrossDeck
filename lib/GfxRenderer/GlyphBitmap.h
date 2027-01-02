@@ -132,27 +132,45 @@ inline uint8_t smoothGlyphInk(const uint8_t* bitmap, const int width, const int 
 //   both grays, LSB paints dark gray only. 1bpp glyphs paint ink with state on
 //   every plane (unless smoothText synthesizes 2bpp grayscale levels).
 // Clipping happens before pixel decoding, so fully hidden glyphs cost nothing.
+// Compute per-plane ink level bitmasks for 2bpp (and Smooth View) glyphs.
+// crispness: 0=Fast/Soft, 1=Balanced (default), 2=Crisp, 3=Max Crisp.
+//   - Soft (0): full soft coverage; retains 25% fringe even in 1-bit crispBw mode (0x0e).
+//   - Balanced (1): default behavior (BW 0x0e with AA / 0x0c without AA, MSB 0x06, LSB 0x04).
+//   - Crisp (2): white-floor clamp — snaps 25% light-gray fringe to pure white (BW 0x0c,
+//                MSB 0x04, LSB 0x04) while keeping 50% dark-gray edges and pure-black stems.
+//   - Max Crisp (3): full high-contrast B/W clamp — snaps 25% fringe to pure white and
+//                    promotes 50% stem shoulders to pure black (BW 0x0c, MSB 0x00, LSB 0x00).
+inline uint8_t levelsForPlane(const Plane plane, const bool crispBw, const uint8_t crispness) {
+  if (plane == Plane::BW) {
+    if (crispness >= 2) return 0x0c;
+    if (crispness == 0) return 0x0e;
+    return crispBw ? 0x0c : 0x0e;
+  }
+  if (crispness >= 3) return 0x00;
+  if (plane == Plane::GrayMSB) {
+    return crispness >= 2 ? 0x04 : 0x06;
+  }
+  return 0x04;
+}
+
 template <bool paired>
 inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, Plane plane, bool state,
                      const Target& target, Clip clip, uint8_t* secondBuffer, bool crispBw = false,
-                     bool smoothText = false) {
+                     bool smoothText = false, uint8_t crispness = 1) {
   // Bit n of levels set means source value n is painted.
-  // In BW mode, default 0x0e inks >=25% coverage so a subsequent Overlay gray
-  // pass can nudge levels 1 and 2 lighter. When rendering pure 1-bit BW text
-  // without a gray pass (crispBw), 0x0c inks >=50% coverage so faint 25% AA
-  // fringe pixels do not bloat stems.
   const bool effectiveTwoBit = twoBit || smoothText;
   uint8_t levels = 0x02;
+  uint8_t secondLevels = 0x02;
   bool clearBits = state;
   if (effectiveTwoBit) {
-    levels = plane == Plane::BW ? (crispBw ? 0x0c : 0x0e) : plane == Plane::GrayMSB ? 0x06 : 0x04;
+    levels = levelsForPlane(plane, crispBw, crispness);
+    secondLevels = plane != Plane::BW ? levelsForPlane(Plane::GrayMSB, crispBw, crispness) : levels;
     if (plane != Plane::BW) clearBits = false;
   }
 
   const auto paintPixel = [&](int destination, uint8_t ink) __attribute__((always_inline)) {
     paint(target.buffer, destination, ink, levels, clearBits);
     if constexpr (paired) {
-      const uint8_t secondLevels = effectiveTwoBit && plane != Plane::BW ? 0x06 : levels;
       paint(secondBuffer, destination, ink, secondLevels, clearBits);
     }
   };
@@ -219,15 +237,16 @@ inline void drawImpl(const uint8_t* bitmap, int width, int height, bool twoBit, 
 }
 
 inline void draw(const uint8_t* bitmap, int width, int height, bool twoBit, Plane plane, bool state,
-                 const Target& target, Clip clip, bool crispBw = false, bool smoothText = false) {
-  drawImpl<false>(bitmap, width, height, twoBit, plane, state, target, clip, nullptr, crispBw, smoothText);
+                 const Target& target, Clip clip, bool crispBw = false, bool smoothText = false,
+                 uint8_t crispness = 1) {
+  drawImpl<false>(bitmap, width, height, twoBit, plane, state, target, clip, nullptr, crispBw, smoothText, crispness);
 }
 
 // Identical geometry and clipping for both planes; decode each source pixel once.
 inline void drawGrayPair(const uint8_t* bitmap, int width, int height, bool twoBit, bool absolute, bool state,
-                         const Target& lsb, uint8_t* msb, Clip clip, bool smoothText = false) {
+                         const Target& lsb, uint8_t* msb, Clip clip, bool smoothText = false, uint8_t crispness = 1) {
   drawImpl<true>(bitmap, width, height, twoBit, absolute ? Plane::BW : Plane::GrayLSB, state, lsb, clip, msb, false,
-                 smoothText);
+                 smoothText, crispness);
 }
 
 }  // namespace glyphBitmap

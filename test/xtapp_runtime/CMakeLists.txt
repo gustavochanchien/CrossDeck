@@ -39,6 +39,8 @@ add_executable(XtAppRuntimeTest
   XtAppRuntimeTest.cpp
   ${REPO_ROOT}/src/apps/XtAppStore.cpp
   ${REPO_ROOT}/src/apps/XtAppHost.cpp
+  ${REPO_ROOT}/src/apps/PocketAiEngine.cpp
+  ${REPO_ROOT}/src/apps/PocketAiAtlas.cpp
 )
 target_include_directories(XtAppRuntimeTest PRIVATE
   stubs

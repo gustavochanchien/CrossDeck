@@ -1,8 +1,13 @@
 #include "OtaUpdateActivity.h"
 
+#include <Arduino.h>
+#include <FontCacheManager.h>
 #include <GfxRenderer.h>
 #include <I18n.h>
+#include <Memory.h>
 #include <WiFi.h>
+
+#include <cstdio>
 
 #include "MappedInputManager.h"
 #include "SilentRestart.h"
@@ -14,18 +19,38 @@
 
 namespace {
 
-// Extra line under "Update failed" for errors the user can act on; nullptr
-// keeps the generic heading alone.
-const char* failureDetail(const OtaUpdater::OtaUpdaterError err) {
+// Actionable detail shown under "Update failed" so the user knows what failed
+// (HTTP status + Wi-Fi RSSI, free RAM, JSON parse error, verify mismatch, etc.).
+std::string formatFailureDetail(const OtaUpdater::OtaUpdaterError err, const OtaUpdater& updater) {
+  const std::string& raw = updater.lastErrorDetail();
   switch (err) {
     case OtaUpdater::WRONG_DEVICE_ERROR:
       return tr(STR_FIRMWARE_WRONG_DEVICE);
     case OtaUpdater::LOW_MEMORY_ERROR:
+    case OtaUpdater::OOM_ERROR:
+      if (!raw.empty()) return raw;
       return tr(STR_UPDATE_LOW_MEMORY);
     case OtaUpdater::VERIFY_ERROR:
+      if (!raw.empty()) return raw + " · Nothing installed";
       return tr(STR_UPDATE_VERIFY_FAILED);
+    case OtaUpdater::JSON_PARSE_ERROR:
+      return !raw.empty() ? raw : "Invalid release JSON";
+    case OtaUpdater::HTTP_ERROR: {
+      if (updater.lastHttpCode() == 404) {
+        return "HTTP 404 · No release yet";
+      }
+      const std::string base = !raw.empty() ? raw : "HTTP error";
+      if (WiFi.status() == WL_CONNECTED) {
+        char buf[96];
+        std::snprintf(buf, sizeof(buf), "%s · RSSI %ld dBm", base.c_str(), static_cast<long>(WiFi.RSSI()));
+        return buf;
+      }
+      return base;
+    }
+    case OtaUpdater::INTERNAL_UPDATE_ERROR:
+      return !raw.empty() ? raw : "Internal flash error";
     default:
-      return nullptr;
+      return raw;
   }
 }
 
@@ -43,41 +68,69 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
   {
     RenderLock lock(*this);
     state = CHECKING_FOR_UPDATE;
+    statusDetail.clear();
   }
   requestUpdateAndWait();
 
+  // Release rebuildable SD font caches before opening a TLS session so low-RAM
+  // boards have maximum contiguous heap.
+  if (auto* fcm = renderer.getFontCacheManager()) {
+    fcm->releaseSdFontCaches();
+  }
+
   const auto res = updater.checkForUpdate();
+  // HTTP 404 from releases/latest means the repository has no published release
+  // yet — show a clear status instead of an opaque "Update failed".
+  if (res == OtaUpdater::HTTP_ERROR && updater.lastHttpCode() == 404) {
+    LOG_INF("OTA", "No published GitHub release yet (HTTP 404)");
+    {
+      RenderLock lock(*this);
+      statusDetail = "No GitHub release published yet";
+      state = NO_UPDATE;
+    }
+    requestUpdate();
+    return;
+  }
   // NO_UPDATE here means the release carries no firmware asset for this board
   // (expected until per-board assets are published) — not a failure.
   if (res == OtaUpdater::NO_UPDATE) {
     LOG_DBG("OTA", "No firmware asset for this board in latest release");
     {
       RenderLock lock(*this);
+      statusDetail =
+          !updater.lastErrorDetail().empty() ? updater.lastErrorDetail() : "No firmware asset for this board";
       state = NO_UPDATE;
     }
+    requestUpdate();
     return;
   }
   if (res != OtaUpdater::OK) {
-    LOG_DBG("OTA", "Update check failed: %d", res);
+    LOG_DBG("OTA", "Update check failed: %d (%s)", res, updater.lastErrorDetail().c_str());
     {
       RenderLock lock(*this);
-      failedDetail = failureDetail(res);
+      statusDetail = formatFailureDetail(res, updater);
       state = FAILED;
     }
+    requestUpdate();
     return;
   }
 
   if (!updater.isUpdateNewer()) {
-    LOG_DBG("OTA", "No new update available");
+    LOG_DBG("OTA", "No new update available (latest=%s, current=%s)", updater.getLatestVersion().c_str(),
+            CROSSPOINT_VERSION);
     {
       RenderLock lock(*this);
+      statusDetail = updater.getLatestVersion().empty() ? "Already up to date"
+                                                        : ("Latest release: v" + updater.getLatestVersion());
       state = NO_UPDATE;
     }
+    requestUpdate();
     return;
   }
 
   {
     RenderLock lock(*this);
+    statusDetail.clear();
     state = WAITING_CONFIRMATION;
   }
   const char* options[] = {tr(STR_CANCEL), tr(STR_UPDATE)};
@@ -96,13 +149,32 @@ void OtaUpdateActivity::onWifiSelectionComplete(const bool success) {
 void OtaUpdateActivity::onEnter() {
   Activity::onEnter();
 
+  if (WiFi.status() == WL_CONNECTED && WiFi.localIP() != IPAddress(0, 0, 0, 0)) {
+    LOG_DBG("OTA", "WiFi already connected, checking for update");
+    onWifiSelectionComplete(true);
+    return;
+  }
+
   // Turn on WiFi immediately
   LOG_DBG("OTA", "Turning on WiFi...");
   WiFi.mode(WIFI_STA);
 
   // Launch WiFi selection subactivity
   LOG_DBG("OTA", "Launching WifiSelectionActivity...");
-  startActivityForResult(std::make_unique<WifiSelectionActivity>(renderer, mappedInput),
+  auto wifi = makeUniqueNoThrow<WifiSelectionActivity>(renderer, mappedInput);
+  if (!wifi) {
+    LOG_ERR("OTA", "OOM: WifiSelectionActivity");
+    {
+      RenderLock lock(*this);
+      char buf[48];
+      std::snprintf(buf, sizeof(buf), "Low memory (%uKB free)", static_cast<unsigned>(ESP.getFreeHeap() / 1024));
+      statusDetail = buf;
+      state = FAILED;
+    }
+    requestUpdate();
+    return;
+  }
+  startActivityForResult(std::move(wifi),
                          [this](const ActivityResult& result) { onWifiSelectionComplete(!result.isCancelled); });
 }
 
@@ -110,27 +182,17 @@ void OtaUpdateActivity::onExit() {
   Activity::onExit();
 
   // Success path reboots via the SHUTTING_DOWN state's plain ESP.restart()
-  // (loop() above) so the new firmware boots normally. Back-out paths land
-  // here with wifi still active; silent-restart to free the LWIP/mbedTLS
-  // fragmentation, same as the other wifi activities.
+  // (loop() below) so the new firmware boots normally. Back-out paths land
+  // here with wifi still active; silent-restart back to Settings to free the
+  // LWIP/mbedTLS fragmentation, same as the other wifi activities.
   if (WiFi.getMode() != WIFI_MODE_NULL) {
     WiFi.disconnect(false);
     delay(30);
-    silentRestart();
+    silentRestartToSettings();
   }
 }
 
 void OtaUpdateActivity::render(RenderLock&&) {
-  const auto& metrics = UITheme::getInstance().getMetrics();
-  const auto pageWidth = renderer.getScreenWidth();
-  const auto pageHeight = renderer.getScreenHeight();
-
-  renderer.clearScreen();
-
-  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_UPDATE));
-  const auto height = renderer.getLineHeight(UI_10_FONT_ID);
-  const auto top = (pageHeight - height) / 2;
-
   float updaterProgress = 0;
   if (state == UPDATE_IN_PROGRESS) {
     const size_t totalSize = updater.getTotalSize();
@@ -146,7 +208,19 @@ void OtaUpdateActivity::render(RenderLock&&) {
     }
   }
 
-  if (state == CHECKING_FOR_UPDATE) {
+  const auto& metrics = UITheme::getInstance().getMetrics();
+  const auto pageWidth = renderer.getScreenWidth();
+  const auto pageHeight = renderer.getScreenHeight();
+
+  renderer.clearScreen();
+
+  GUI.drawHeader(renderer, Rect{0, metrics.topPadding, pageWidth, metrics.headerHeight}, tr(STR_UPDATE));
+  const auto height = renderer.getLineHeight(UI_10_FONT_ID);
+  const auto top = (pageHeight - height) / 2;
+
+  if (state == WIFI_SELECTION) {
+    renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_CHECKING_WIFI));
+  } else if (state == CHECKING_FOR_UPDATE) {
     renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_CHECKING_UPDATE));
   } else if (state == WAITING_CONFIRMATION) {
     // Version info sits in the upper part of the screen so the centered
@@ -175,13 +249,29 @@ void OtaUpdateActivity::render(RenderLock&&) {
         UI_10_FONT_ID, y,
         (std::to_string(updater.getProcessedSize()) + " / " + std::to_string(updater.getTotalSize())).c_str());
   } else if (state == NO_UPDATE) {
-    renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_NO_UPDATE), true, EpdFontFamily::BOLD);
+    const int headingY = top - height;
+    renderer.drawCenteredText(UI_10_FONT_ID, headingY, tr(STR_NO_UPDATE), true, EpdFontFamily::BOLD);
+    const int verY = headingY + height + metrics.verticalSpacing;
+    renderer.drawCenteredText(UI_10_FONT_ID, verY,
+                              (std::string(tr(STR_CURRENT_VERSION)) + CROSSPOINT_VERSION).c_str());
+    if (!statusDetail.empty()) {
+      const int detailY = verY + height + metrics.verticalSpacing;
+      const Rect detailBounds{metrics.contentSidePadding, detailY, pageWidth - metrics.contentSidePadding * 2,
+                              pageHeight - detailY - metrics.buttonHintsHeight};
+      UITheme::drawCenteredWrappedText(renderer, detailBounds, UI_10_FONT_ID, statusDetail.c_str(), 3, true,
+                                       EpdFontFamily::REGULAR, UITheme::TextVerticalAlignment::TOP);
+    }
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   } else if (state == FAILED) {
-    renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_UPDATE_FAILED), true, EpdFontFamily::BOLD);
-    if (failedDetail != nullptr) {
-      renderer.drawCenteredText(UI_10_FONT_ID, top + height + metrics.verticalSpacing, failedDetail);
+    const int headingY = top - height / 2;
+    renderer.drawCenteredText(UI_10_FONT_ID, headingY, tr(STR_UPDATE_FAILED), true, EpdFontFamily::BOLD);
+    if (!statusDetail.empty()) {
+      const int detailY = headingY + height + metrics.verticalSpacing;
+      const Rect detailBounds{metrics.contentSidePadding, detailY, pageWidth - metrics.contentSidePadding * 2,
+                              pageHeight - detailY - metrics.buttonHintsHeight};
+      UITheme::drawCenteredWrappedText(renderer, detailBounds, UI_10_FONT_ID, statusDetail.c_str(), 3, true,
+                                       EpdFontFamily::REGULAR, UITheme::TextVerticalAlignment::TOP);
     }
     const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
     GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
@@ -189,9 +279,11 @@ void OtaUpdateActivity::render(RenderLock&&) {
     renderer.drawCenteredText(UI_10_FONT_ID, top, tr(STR_UPDATE_COMPLETE), true, EpdFontFamily::BOLD);
     const int hintY = top + height + metrics.verticalSpacing;
     const Rect hintBounds{metrics.contentSidePadding, hintY, pageWidth - metrics.contentSidePadding * 2,
-                          pageHeight - hintY};
+                          pageHeight - hintY - metrics.buttonHintsHeight};
     UITheme::drawCenteredWrappedText(renderer, hintBounds, UI_10_FONT_ID, tr(STR_POWER_ON_HINT), 3, true,
                                      EpdFontFamily::REGULAR, UITheme::TextVerticalAlignment::TOP);
+    const auto labels = mappedInput.mapLabels(tr(STR_BACK), "", "", "");
+    GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4);
   }
 
   renderer.displayBuffer();
@@ -201,9 +293,16 @@ void OtaUpdateActivity::runUpdateInstall() {
   LOG_DBG("OTA", "New update available, starting download...");
   {
     RenderLock lock(*this);
+    lastUpdaterPercentage = UNINITIALIZED_PERCENTAGE;
+    statusDetail.clear();
     state = UPDATE_IN_PROGRESS;
   }
   requestUpdateAndWait();
+
+  if (auto* fcm = renderer.getFontCacheManager()) {
+    fcm->releaseSdFontCaches();
+  }
+
   const auto res = updater.installUpdate(
       [](void* ctx) {
         // immediate=true notifies the render task directly. The default deferred path only
@@ -214,10 +313,10 @@ void OtaUpdateActivity::runUpdateInstall() {
       this);
 
   if (res != OtaUpdater::OK) {
-    LOG_DBG("OTA", "Update failed: %d", res);
+    LOG_DBG("OTA", "Update failed: %d (%s)", res, updater.lastErrorDetail().c_str());
     {
       RenderLock lock(*this);
-      failedDetail = failureDetail(res);
+      statusDetail = formatFailureDetail(res, updater);
       state = FAILED;
     }
     requestUpdate();
@@ -226,15 +325,10 @@ void OtaUpdateActivity::runUpdateInstall() {
 
   {
     RenderLock lock(*this);
+    finishedAtMs = millis();
     state = FINISHED;
   }
   requestUpdateAndWait();
-  // Hold the completion screen briefly so the user sees it, then restart.
-  delay(3000);
-  {
-    RenderLock lock(*this);
-    state = SHUTTING_DOWN;
-  }
 }
 
 void OtaUpdateActivity::loop() {
@@ -245,20 +339,23 @@ void OtaUpdateActivity::loop() {
     return;
   }
 
-  if (state == FAILED) {
+  if (state == FAILED || state == NO_UPDATE) {
     int x = 0;
     int y = 0;
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back) || mappedInput.wasScreenTapped(x, y)) {
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back) || mappedInput.wasScreenTapped(x, y)) {
       finish();
     }
     return;
   }
 
-  if (state == NO_UPDATE) {
+  if (state == FINISHED) {
     int x = 0;
     int y = 0;
-    if (mappedInput.wasPressed(MappedInputManager::Button::Back) || mappedInput.wasScreenTapped(x, y)) {
-      finish();
+    if (mappedInput.wasReleased(MappedInputManager::Button::Back) ||
+        mappedInput.wasReleased(MappedInputManager::Button::Confirm) || mappedInput.wasScreenTapped(x, y) ||
+        (millis() - finishedAtMs >= 3000)) {
+      RenderLock lock(*this);
+      state = SHUTTING_DOWN;
     }
     return;
   }

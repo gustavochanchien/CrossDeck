@@ -313,6 +313,36 @@ bool HalPowerManager::readBatteryPercentage(uint16_t& percent) const {
   return battery.readPercentageChecked(percent);
 }
 
+bool HalPowerManager::readBatteryMillivolts(uint16_t& mv) const {
+  static const BatteryMonitor battery;
+  const uint16_t raw = battery.readMillivolts();
+  if (raw < 2000 || raw > 5000) return false;
+  mv = raw;
+  return true;
+}
+
+uint16_t HalPowerManager::getBatteryMillivolts() const {
+  const unsigned long now = millis();
+  if (_batteryMvLastPollMs != 0 && (now - _batteryMvLastPollMs) < BATTERY_POLL_MS) {
+    return _batteryCachedMv;
+  }
+
+  _batteryMvLastPollMs = now;
+  uint16_t mv = 0;
+  if (!readBatteryMillivolts(mv)) {
+    return _batteryCachedMv;
+  }
+
+  if (BoardConfig::ACTIVE.batteryGauge.gaugeAddr != 0 || _batteryCachedMv == 0) {
+    _batteryCachedMv = mv;
+  } else {
+    // Light 3:1 IIR smoothing on ADC-divided boards to tame single-sample jitter
+    // while tracking real load voltage drift within a few seconds.
+    _batteryCachedMv = static_cast<uint16_t>((static_cast<uint32_t>(_batteryCachedMv) * 3u + mv + 2u) / 4u);
+  }
+  return _batteryCachedMv;
+}
+
 uint16_t HalPowerManager::getBatteryPercentage() const {
   static const BatteryMonitor battery;
   if (BoardConfig::ACTIVE.batteryGauge.gaugeAddr != 0) {

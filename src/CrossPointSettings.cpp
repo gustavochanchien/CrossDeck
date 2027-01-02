@@ -481,6 +481,21 @@ int CrossPointSettings::getRefreshFrequency() const {
   }
 }
 
+int CrossPointSettings::getEffectiveRefreshFrequency() const {
+  const int base = getRefreshFrequency();
+  if (base == std::numeric_limits<int>::max() || base <= 1) return base;
+  switch (readerCrispness) {
+    case CRISPNESS_CRISP:
+      return std::min(base, std::max(5, base / 2));
+    case CRISPNESS_MAX:
+      return std::min(base, std::max(3, base / 3));
+    case CRISPNESS_SOFT:
+    case CRISPNESS_BALANCED:
+    default:
+      return base;
+  }
+}
+
 void CrossPointSettings::clearSdFontFamily() {
   sdFontFamilyName[0] = '\0';
   fontPointSize =

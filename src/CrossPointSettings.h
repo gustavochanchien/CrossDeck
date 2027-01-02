@@ -262,6 +262,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   // UI Theme (append-only for persisted enum compatibility)
   enum UI_THEME { CLASSIC = 0, LYRA = 1, LYRA_3_COVERS = 2, ROUNDEDRAFF = 3, COVER_GRID = 4, HUB = 5, UI_THEME_COUNT };
 
+  // Personal Hub top-left header branding (across from battery %)
+  enum HUB_TOP_BAR {
+    HUB_TOP_BAR_FULL = 0,     // "CrossDeck v1.2"
+    HUB_TOP_BAR_VERSION = 1,  // Small "v1.2" only
+    HUB_TOP_BAR_OFF = 2,      // Nothing (battery % only)
+    HUB_TOP_BAR_COUNT
+  };
+
   // Image rendering in EPUB reader. IMAGES_DISPLAY_BW lays images out like
   // IMAGES_DISPLAY but draws them as a B/W dither, so image pages skip the
   // extra grayscale refresh.
@@ -461,6 +469,14 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
     TEXT_AA_COUNT = 3
   };
   uint8_t textAntiAliasing = TEXT_AA_STANDARD;
+  enum READER_CRISPNESS : uint8_t {
+    CRISPNESS_SOFT = 0,      // Fast / Soft: standard FAST_REFRESH, softest coverage
+    CRISPNESS_BALANCED = 1,  // Balanced: default contrast and refresh cadence
+    CRISPNESS_CRISP = 2,     // Crisp: white-floor clamp + non-flashing half scrub + tighter full refresh
+    CRISPNESS_MAX = 3,       // Max Crisp: pure B/W clamp + non-flashing half scrub + tightest full refresh
+    CRISPNESS_COUNT = 4
+  };
+  uint8_t readerCrispness = CRISPNESS_BALANCED;
   // Default short power-button click: Back / Home on button-driven X3/X4 boards.
   static uint8_t defaultShortPwrBtn() { return BoardConfig::hasTouch() ? IGNORE : PWR_BACK_HOME; }
   // Short power button click behaviour
@@ -600,6 +616,8 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   uint8_t longPressMenuFunction = LP_MENU_DISABLED;
   // UI Theme
   uint8_t uiTheme = HUB;
+  // Personal Hub top-left header style (0 = Logo + CrossDeck v1.2 by default)
+  uint8_t hubTopBar = HUB_TOP_BAR_FULL;
   // Sunlight fading compensation
   uint8_t fadingFix = 0;
   // The fading fix compensates the X4/X3 grayscale waveforms; other boards never get it.
@@ -818,6 +836,7 @@ class CrossPointSettings : public PersistableStore<CrossPointSettings> {
   float getReaderLineCompression() const;
   unsigned long getSleepTimeoutMs() const;
   int getRefreshFrequency() const;
+  int getEffectiveRefreshFrequency() const;
 };
 
 // Helper macro to access settings

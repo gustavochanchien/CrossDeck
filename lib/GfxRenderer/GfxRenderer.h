@@ -62,6 +62,7 @@ class GfxRenderer {
   mutable bool absoluteGrayPlanes = false;
   mutable bool crispBwText_ = false;
   mutable bool smoothText_ = false;
+  mutable uint8_t textCrispness_ = 1;  // 0=Soft, 1=Balanced (default), 2=Crisp, 3=Max Crisp
   bool ditherImagesInBw = false;
   Orientation orientation;
   bool fadingFix;
@@ -98,8 +99,13 @@ class GfxRenderer {
   static constexpr uint8_t ADAPTIVE_TILE_GRID = 16;
   static constexpr uint16_t ADAPTIVE_TILE_COUNT = ADAPTIVE_TILE_GRID * ADAPTIVE_TILE_GRID;
   static constexpr uint16_t ADAPTIVE_ULTRA_MAX_TILES = 64;  // 25% of screen area
+  // On X3 UC8253, run a non-flashing _half scrub after this many consecutive
+  // non-reader FAST_REFRESH menu frames so residual gray haze never accumulates.
+  static constexpr uint8_t X3_FAST_SCRUB_INTERVAL = 8;
   mutable bool adaptiveFastUi_ = false;
   mutable bool suppressFastUiNext_ = false;
+  mutable bool readerRefresh_ = false;
+  mutable uint8_t x3FastRefreshStreak_ = 0;
   mutable bool prevTileHashesValid_ = false;
   mutable std::array<uint16_t, ADAPTIVE_TILE_COUNT> prevTileHashes_{};
   mutable FrameBench lastFrameBench_{};
@@ -284,6 +290,7 @@ class GfxRenderer {
   // instead of the 6-frame _ultra UI LUT so full screen transitions clear cleanly
   // without waiting for the 1.2 s idle settle pass.
   void suppressFastUiForNextRefresh() const { suppressFastUiNext_ = true; }
+  void setReaderRefresh(bool reading) const { readerRefresh_ = reading; }
   void invalidateAdaptiveTiles() const { prevTileHashesValid_ = false; }
   // One-shot: the next displayBuffer(), displayBufferAsync(), or
   // displayGrayscaleBase() call uses `mode`
@@ -515,6 +522,16 @@ class GfxRenderer {
       renderer.setSmoothText(enabled);
     }
     ~SmoothTextScope() { renderer.setSmoothText(prev); }
+  };
+  void setTextCrispness(uint8_t level) const { textCrispness_ = level; }
+  uint8_t textCrispness() const { return textCrispness_; }
+  struct TextCrispnessScope {
+    const GfxRenderer& renderer;
+    uint8_t prev;
+    TextCrispnessScope(const GfxRenderer& r, uint8_t level) : renderer(r), prev(r.textCrispness()) {
+      renderer.setTextCrispness(level);
+    }
+    ~TextCrispnessScope() { renderer.setTextCrispness(prev); }
   };
   // Settle the full frame after displaying the B/W base and before writing
   // the grayscale planes (no-op on X4).

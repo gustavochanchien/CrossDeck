@@ -14,6 +14,7 @@
 // clang-format on
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -23,17 +24,37 @@
 
 namespace {
 
+std::string formatLowMemoryDetail(const uint32_t freeHeap) {
+  char buf[48];
+  std::snprintf(buf, sizeof(buf), "Low memory (%uKB free)", static_cast<unsigned>(freeHeap / 1024));
+  return buf;
+}
+
 // Same floor the other TLS screens use (HttpDownloader.h). Below it the TLS
 // session or its record buffer can fail mid-transfer, and with -fno-exceptions
 // an interior allocation failure aborts the device instead of returning.
-bool hasTlsHeadroom(const char* step) {
+bool hasTlsHeadroom(const char* step, std::string& detailOut) {
   const uint32_t freeHeap = ESP.getFreeHeap();
   const uint32_t maxAlloc = ESP.getMaxAllocHeap();
   if (freeHeap >= HttpDownloader::MIN_TLS_FREE_HEAP && maxAlloc >= HttpDownloader::MIN_TLS_MAX_ALLOC) return true;
+  detailOut = formatLowMemoryDetail(freeHeap);
   LOG_ERR("OTA", "%s: low heap for TLS (free %u, max block %u; need %u / %u)", step, static_cast<unsigned>(freeHeap),
           static_cast<unsigned>(maxAlloc), static_cast<unsigned>(HttpDownloader::MIN_TLS_FREE_HEAP),
           static_cast<unsigned>(HttpDownloader::MIN_TLS_MAX_ALLOC));
   return false;
+}
+
+std::string formatHttpFailureDetail(const int httpCode) {
+  if (httpCode == 404) {
+    return "HTTP 404 · No release yet";
+  }
+  if (httpCode > 0) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "HTTP %d", httpCode);
+    return buf;
+  }
+  const std::string& dlErr = HttpDownloader::lastErrorDetail();
+  return !dlErr.empty() ? dlErr : "Network / TLS error";
 }
 
 }  // namespace
@@ -42,7 +63,14 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   LOG_DBG("OTA", "Checking for update (current: %s)", CROSSPOINT_VERSION);
   updateAvailable = false;
   hasExpectedSha256 = false;
-  if (!hasTlsHeadroom("check")) return LOW_MEMORY_ERROR;
+  latestVersion.clear();
+  otaUrl.clear();
+  otaSize = 0;
+  totalSize = 0;
+  lastHttpCode_ = 0;
+  lastErrorDetail_.clear();
+
+  if (!hasTlsHeadroom("check", lastErrorDetail_)) return LOW_MEMORY_ERROR;
 
   // Stream the ~32KB release JSON straight into the parser as it arrives.
   // Buffering the whole body in a std::string would add a growing allocation
@@ -52,6 +80,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   // Heap-allocated: the parser embeds a 2 KB JSON token buffer.
   auto releaseParserPtr = makeUniqueNoThrow<ReleaseJsonParser>();
   if (!releaseParserPtr) {
+    lastErrorDetail_ = formatLowMemoryDetail(ESP.getFreeHeap());
     LOG_ERR("OTA", "OOM: release parser");
     return OOM_ERROR;
   }
@@ -63,26 +92,32 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
   // before the assets array.
   char assetName[48] = {};
   bool assetNameSet = false;
-  const bool ok = HttpDownloader::fetchUrl(ota_release::kLatestReleaseUrl, [&](const uint8_t* data, size_t len) {
-    size_t offset = 0;
-    while (!assetNameSet && offset < len) {
-      releaseParser.feed(reinterpret_cast<const char*>(data + offset), 1);
-      offset++;
-      if (releaseParser.foundTag()) {
-        if (!ota_release::firmwareAssetName(assetName, sizeof(assetName), board_tag::boardName(),
-                                            board_tag::boardNameLen(), releaseParser.getTagName())) {
-          LOG_ERR("OTA", "Cannot build asset name for tag %s", releaseParser.getTagName());
+  const std::vector<HttpDownloader::Header> headers = {{"Accept", "application/vnd.github+json"}};
+  const bool ok = HttpDownloader::fetchUrl(
+      ota_release::kLatestReleaseUrl,
+      [&](const uint8_t* data, size_t len) {
+        size_t offset = 0;
+        while (!assetNameSet && offset < len) {
+          releaseParser.feed(reinterpret_cast<const char*>(data + offset), 1);
+          offset++;
+          if (releaseParser.foundTag()) {
+            if (!ota_release::firmwareAssetName(assetName, sizeof(assetName), board_tag::boardName(),
+                                                board_tag::boardNameLen(), releaseParser.getTagName())) {
+              LOG_ERR("OTA", "Cannot build asset name for tag %s", releaseParser.getTagName());
+            }
+            // An empty name matches no asset, which reports NO_UPDATE below.
+            releaseParser.setFirmwareAssetName(assetName);
+            assetNameSet = true;
+          }
         }
-        // An empty name matches no asset, which reports NO_UPDATE below.
-        releaseParser.setFirmwareAssetName(assetName);
-        assetNameSet = true;
-      }
-    }
-    if (offset < len) releaseParser.feed(reinterpret_cast<const char*>(data + offset), len - offset);
-    return true;
-  });
+        if (offset < len) releaseParser.feed(reinterpret_cast<const char*>(data + offset), len - offset);
+        return true;
+      },
+      "", "", headers);
+  lastHttpCode_ = HttpDownloader::lastStatus();
   if (!ok) {
-    LOG_ERR("OTA", "Release check fetch failed");
+    lastErrorDetail_ = formatHttpFailureDetail(lastHttpCode_);
+    LOG_ERR("OTA", "Release check fetch failed (HTTP %d: %s)", lastHttpCode_, lastErrorDetail_.c_str());
     return HTTP_ERROR;
   }
 
@@ -90,27 +125,35 @@ OtaUpdater::OtaUpdaterError OtaUpdater::checkForUpdate() {
           releaseParser.foundFirmware() ? "yes" : "no");
 
   if (!releaseParser.foundTag()) {
+    lastErrorDetail_ = "Invalid release JSON";
     LOG_ERR("OTA", "No tag_name in release JSON");
     return JSON_PARSE_ERROR;
   }
 
+  // Release tags are "v<version>"; CROSSPOINT_VERSION has no prefix. Store the
+  // bare number so the confirmation / no-update screen shows both the same way.
+  latestVersion = ota_release::stripTagPrefix(releaseParser.getTagName());
+
   if (!releaseParser.foundFirmware()) {
+    char buf[80];
+    std::snprintf(buf, sizeof(buf), "No %.*s firmware in v%s", static_cast<int>(board_tag::boardNameLen()),
+                  board_tag::boardName(), latestVersion.c_str());
+    lastErrorDetail_ = buf;
     LOG_INF("OTA", "No %s asset in latest release", assetName);
     return NO_UPDATE;
   }
 
-  // Release tags are "v<version>"; CROSSPOINT_VERSION has no prefix. Store the
-  // bare number so the confirmation screen shows both the same way.
-  latestVersion = ota_release::stripTagPrefix(releaseParser.getTagName());
   otaUrl = releaseParser.getFirmwareUrl();
   otaSize = releaseParser.getFirmwareSize();
   totalSize = otaSize;
   if (!ota_release::isAllowedOtaUrl(otaUrl.c_str())) {
+    lastErrorDetail_ = "Untrusted OTA asset URL";
     LOG_ERR("OTA", "Rejected OTA asset URL outside GitHub allow-list: %s", otaUrl.c_str());
     return VERIFY_ERROR;
   }
   hasExpectedSha256 = ota_release::parseSha256Digest(releaseParser.getFirmwareDigest(), expectedSha256);
   if (!hasExpectedSha256) {
+    lastErrorDetail_ = "Missing SHA-256 digest";
     LOG_ERR("OTA", "Release asset is missing a valid sha256 digest; refusing unverified update");
     return VERIFY_ERROR;
   }
@@ -128,14 +171,19 @@ bool OtaUpdater::isUpdateNewer() const {
 const std::string& OtaUpdater::getLatestVersion() const { return latestVersion; }
 
 OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgress, void* ctx) {
+  lastHttpCode_ = 0;
+  lastErrorDetail_.clear();
+
   if (!isUpdateNewer()) {
+    lastErrorDetail_ = "No newer update";
     return UPDATE_OLDER_ERROR;
   }
   if (!ota_release::isAllowedOtaUrl(otaUrl.c_str()) || !hasExpectedSha256) {
+    lastErrorDetail_ = "Unverified OTA package";
     LOG_ERR("OTA", "Refusing install: unverified OTA URL or missing sha256 digest");
     return VERIFY_ERROR;
   }
-  if (!hasTlsHeadroom("install")) return LOW_MEMORY_ERROR;
+  if (!hasTlsHeadroom("install", lastErrorDetail_)) return LOW_MEMORY_ERROR;
 
   // esp_https_ota is hardwired to esp-tls/mbedTLS, whose precompiled build on this
   // package can't negotiate TLS 1.3 (see SecureClient.h). Drive the OTA partition
@@ -144,6 +192,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   // GitHub -> CDN hop.
   const esp_partition_t* updatePartition = esp_ota_get_next_update_partition(nullptr);
   if (!updatePartition) {
+    lastErrorDetail_ = "No OTA partition available";
     LOG_ERR("OTA", "No OTA partition available");
     return INTERNAL_UPDATE_ERROR;
   }
@@ -151,6 +200,7 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   esp_ota_handle_t otaHandle = 0;
   esp_err_t esp_err = esp_ota_begin(updatePartition, OTA_SIZE_UNKNOWN, &otaHandle);
   if (esp_err != ESP_OK) {
+    lastErrorDetail_ = "OTA flash begin failed";
     LOG_ERR("OTA", "esp_ota_begin failed: %s", esp_err_to_name(esp_err));
     return INTERNAL_UPDATE_ERROR;
   }
@@ -222,13 +272,16 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   mbedtls_sha256_free(&shaCtx);
 
   if (wrongChip || tagScanner.mismatch()) {
+    lastErrorDetail_ = "Wrong device firmware";
     LOG_ERR("OTA", "Firmware install aborted: wrong device");
     esp_ota_abort(otaHandle);
     return WRONG_DEVICE_ERROR;
   }
 
   if (!fetchOk || !flashOk) {
-    LOG_ERR("OTA", "Firmware install failed (%s)", flashOk ? "download" : "flash write");
+    lastHttpCode_ = HttpDownloader::lastStatus();
+    lastErrorDetail_ = flashOk ? formatHttpFailureDetail(lastHttpCode_) : "Flash write failed";
+    LOG_ERR("OTA", "Firmware install failed (%s: %s)", flashOk ? "download" : "flash write", lastErrorDetail_.c_str());
     esp_ota_abort(otaHandle);
     return flashOk ? HTTP_ERROR : INTERNAL_UPDATE_ERROR;
   }
@@ -236,11 +289,13 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
   // Verify before esp_ota_end()/set_boot_partition: until then the new image
   // sits in the inactive slot and can never boot, so a mismatch costs nothing.
   if (otaSize > 0 && processedSize != otaSize) {
+    lastErrorDetail_ = "Download size mismatch";
     LOG_ERR("OTA", "verify:size got %zu bytes, release lists %zu", processedSize, otaSize);
     esp_ota_abort(otaHandle);
     return VERIFY_ERROR;
   }
   if (!hasExpectedSha256 || memcmp(actualSha256, expectedSha256, sizeof(actualSha256)) != 0) {
+    lastErrorDetail_ = "SHA-256 checksum mismatch";
     LOG_ERR("OTA", "verify:sha256 download does not match the published digest");
     esp_ota_abort(otaHandle);
     return VERIFY_ERROR;
@@ -248,12 +303,14 @@ OtaUpdater::OtaUpdaterError OtaUpdater::installUpdate(ProgressCallback onProgres
 
   esp_err = esp_ota_end(otaHandle);  // verifies the written image
   if (esp_err != ESP_OK) {
+    lastErrorDetail_ = "Firmware image validation failed";
     LOG_ERR("OTA", "esp_ota_end failed: %s", esp_err_to_name(esp_err));
     return INTERNAL_UPDATE_ERROR;
   }
 
   esp_err = esp_ota_set_boot_partition(updatePartition);
   if (esp_err != ESP_OK) {
+    lastErrorDetail_ = "Set boot partition failed";
     LOG_ERR("OTA", "esp_ota_set_boot_partition failed: %s", esp_err_to_name(esp_err));
     return INTERNAL_UPDATE_ERROR;
   }

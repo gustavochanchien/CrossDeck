@@ -1,6 +1,7 @@
 #include "HubHomeUi.h"
 
 #include <Bitmap.h>
+#include <BoardConfig.h>
 #include <FreeInkUIGfxRenderer.h>
 #include <FreeInkUIIcon.h>
 #include <GfxRenderer.h>
@@ -13,8 +14,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <ctime>
 #include <string>
+
+#include "CrossPointSettings.h"
 
 #include "components/AppsGlyph.h"
 #include "components/UITheme.h"
@@ -25,11 +27,11 @@
 
 namespace {
 constexpr int OUTER_MARGIN_X = 16;
-constexpr int GLANCE_H = 34;
 constexpr int SECTION_GAP = 12;
 constexpr int TILE_GAP = 12;
 constexpr int HERO_RADIUS = 12;
 constexpr int TILE_RADIUS = 10;
+constexpr const char* CROSSDECK_VERSION_SHORT = "v1.2";
 
 bool containsPoint(const Rect& r, const int x, const int y) {
   return x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
@@ -112,19 +114,19 @@ HubHomeUi::TileAction HubHomeUi::tileActionAt(const int tileIndex) const {
 void HubHomeUi::computeLayout() {
   const auto& metrics = UITheme::getInstance().getMetrics();
   const Rect safe = UITheme::getInstance().getScreenSafeArea(renderer, true, false);
-  const Rect headerRect = UITheme::getInstance().getHeaderRect(renderer, true, false);
-  const int headerBottom = headerRect.y + headerRect.height;
+  const Rect content = UITheme::getInstance().getContentArea(renderer);
 
   const int contentX = safe.x + OUTER_MARGIN_X;
   const int contentW = std::max(120, safe.width - OUTER_MARGIN_X * 2);
-  const int contentTop = std::max(safe.y, headerBottom + 4);
   const int contentBottom = safe.y + safe.height - 10;
 
-  glanceRect = Rect{contentX, contentTop, contentW, GLANCE_H};
+  // Match BaseTheme::headerBand() status strip Y so the top-left brand sits
+  // directly across from the battery percentage on the top-right.
+  statusBandY = (safe.y - content.y) + BaseTheme::HEADER_STATUS_TOP + BoardConfig::ACTIVE.headerOffsetY;
+  const int heroTop = std::max(safe.y, statusBandY + BaseTheme::HEADER_STATUS_HEIGHT + 12);
 
-  const int heroTop = glanceRect.y + glanceRect.height + 10;
   const int remH = std::max(180, contentBottom - heroTop);
-  const int heroH = std::clamp((remH * 40) / 100, 150, 255);
+  const int heroH = std::clamp((remH * 40) / 100, 150, 285);
   heroRect = Rect{contentX, heroTop, contentW, heroH};
   lastHeroCoverHeight = std::max(80, heroH - 28);
 
@@ -152,32 +154,38 @@ void HubHomeUi::invalidateCoverCache() {
   cachedCoverPath.clear();
 }
 
-void HubHomeUi::drawGlanceStrip(const State& state) {
-  (void)state;
-  efficientui::drawStaticCard(renderer, glanceRect.x, glanceRect.y, glanceRect.width, glanceRect.height, 8, 1,
-                              /*fillWhite=*/true);
-
-  const int textH = renderer.getLineHeight(SMALL_FONT_ID);
-  const int textY = glanceRect.y + (glanceRect.height - textH) / 2;
-
-  char leftBuf[64] = {0};
-  const int leftPad = 12;
-  const int leftX = glanceRect.x + leftPad;
-
-  struct tm localTm = {};
-  const bool hasDate = halClock.isAvailable() && halClock.localTime(localTm) && (localTm.tm_year + 1900) >= 2024 &&
-                       std::strftime(leftBuf, sizeof(leftBuf), "%a, %b %d", &localTm) > 0;
-  if (!hasDate) {
-    std::snprintf(leftBuf, sizeof(leftBuf), "%s", tr(STR_HUB_PERSONAL_HUB));
+void HubHomeUi::drawTopLeftBrand() {
+  const uint8_t mode = SETTINGS.hubTopBar;
+  if (mode == CrossPointSettings::HUB_TOP_BAR_OFF) {
+    return;
   }
 
-  const char* rightBuf = "CrossDeck";
-  const int rightW = renderer.getTextWidth(SMALL_FONT_ID, rightBuf);
-  renderer.drawText(SMALL_FONT_ID, glanceRect.x + glanceRect.width - 12 - rightW, textY, rightBuf, true);
+  int top, right, bottom, left;
+  renderer.getOrientedViewableTRBL(&top, &right, &bottom, &left);
+  const int corner = BoardConfig::ACTIVE.cornerRadius;
+  const int edgeInset = BaseTheme::headerStatusInset() + std::max(0, corner - std::min(left, right));
+  int x = left + edgeInset;
 
-  const int maxLeftW = std::max(60, glanceRect.width - rightW - 34);
-  const std::string clippedLeft = renderer.truncatedText(SMALL_FONT_ID, leftBuf, maxLeftW);
-  renderer.drawText(SMALL_FONT_ID, leftX, textY, clippedLeft.c_str(), true);
+  // If the optional header clock is active on the far top-left, shift past it cleanly.
+  char clockBuf[10];
+  if (SETTINGS.clockShowInHeader && halClock.isAvailable() &&
+      halClock.formatTime(clockBuf, sizeof(clockBuf), SETTINGS.clockFormat == 1)) {
+    x += renderer.getTextWidth(SMALL_FONT_ID, clockBuf) + 12;
+  }
+
+  const int smallH = renderer.getLineHeight(SMALL_FONT_ID);
+  const int textY = statusBandY + (BaseTheme::HEADER_STATUS_HEIGHT - smallH) / 2;
+
+  if (mode == CrossPointSettings::HUB_TOP_BAR_VERSION) {
+    renderer.drawText(SMALL_FONT_ID, x, textY, CROSSDECK_VERSION_SHORT, true);
+    return;
+  }
+
+  // HUB_TOP_BAR_FULL (default): bold "CrossDeck" + small "v1.2"
+  const char* brand = "CrossDeck";
+  renderer.drawText(SMALL_FONT_ID, x, textY, brand, true, EpdFontFamily::BOLD);
+  x += renderer.getTextWidth(SMALL_FONT_ID, brand, EpdFontFamily::BOLD) + 6;
+  renderer.drawText(SMALL_FONT_ID, x, textY, CROSSDECK_VERSION_SHORT, true);
 }
 
 void HubHomeUi::drawHeroCard(const State& state, const bool selected) {
@@ -418,9 +426,9 @@ void HubHomeUi::drawTile(const int tileIndex, const TileSpec& spec, const bool s
 void HubHomeUi::render(const State& state) {
   computeLayout();
 
-  GUI.drawHeader(renderer, UITheme::getInstance().getHeaderRect(renderer, true, false), "CrossDeck", nullptr, false);
-
-  drawGlanceStrip(state);
+  // Untitled header band draws only the clean top status row (battery % on right, no underline).
+  GUI.drawHeader(renderer, UITheme::getInstance().getHeaderRect(renderer, true, false), nullptr, nullptr, false);
+  drawTopLeftBrand();
   drawHeroCard(state, state.selectorIndex == 0);
 
   char appsSub[40];
@@ -446,7 +454,7 @@ void HubHomeUi::render(const State& state) {
   const std::array<TileSpec, TILE_COUNT> tiles = {{
       {tr(STR_LIBRARY), "Books", TileAction::Library},
       {tr(STR_APPS), appsSub, TileAction::Apps},
-      {tr(STR_FILE_TRANSFER), "Wi-Fi & Hotspot", TileAction::FileTransfer},
+      {tr(STR_FILE_TRANSFER), "Wi-Fi & USB", TileAction::FileTransfer},
       {tr(STR_BROWSE_FILES), filesSub, TileAction::Files},
       {tr(STR_READING_STATS), "Streaks & time", TileAction::Stats},
       {tr(STR_SETTINGS_TITLE), "Device", TileAction::Settings},

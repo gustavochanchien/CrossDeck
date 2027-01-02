@@ -30,10 +30,14 @@ constexpr StrId LAYOUT_ROW_NAME_IDS[] = {
     StrId::STR_PARAGRAPH_INDENTATION, StrId::STR_ALIGNMENT,    StrId::STR_HORIZONTAL_MARGIN, StrId::STR_VERTICAL_MARGIN};
 constexpr StrId STYLE_ROW_NAME_IDS[] = {StrId::STR_FOCUS_READING, StrId::STR_HYPHENATION_NO_PREVIEW,
                                         StrId::STR_EMBEDDED_STYLE_NO_PREVIEW, StrId::STR_TEXT_AA_NO_PREVIEW,
+                                        StrId::STR_READER_CRISPNESS,
 #if CROSSPOINT_VECTOR_FONTS
                                         StrId::STR_PUBLISHER_FONTS
 #endif
 };
+constexpr StrId CRISPNESS_IDS[] = {StrId::STR_READER_CRISPNESS_SOFT, StrId::STR_READER_CRISPNESS_BALANCED,
+                                   StrId::STR_READER_CRISPNESS_CRISP, StrId::STR_READER_CRISPNESS_MAX};
+static_assert(std::size(CRISPNESS_IDS) == CrossPointSettings::CRISPNESS_COUNT);
 #if CROSSPOINT_VECTOR_FONTS
 constexpr StrId PUBLISHER_FONTS_IDS[] = {StrId::STR_STATE_OFF, StrId::STR_PUBLISHER_FONTS_ACCENTS,
                                          StrId::STR_PUBLISHER_FONTS_ALL};
@@ -242,6 +246,9 @@ void TextSettingsActivity::buildScreen(UiScreen& screen) {
         if (i == static_cast<int>(StyleRow::AntiAliasing)) {
           static constexpr const char* kAaNames[] = {"Off", "Standard", "Smooth"};
           rowValues_[i] = kAaNames[std::min<uint8_t>(SETTINGS.textAntiAliasing, CrossPointSettings::TEXT_AA_SMOOTH)];
+        } else if (i == static_cast<int>(StyleRow::Crispness)) {
+          rowValues_[i] = I18N.get(
+              CRISPNESS_IDS[std::min<uint8_t>(SETTINGS.readerCrispness, CrossPointSettings::CRISPNESS_MAX)]);
         }
 #if CROSSPOINT_VECTOR_FONTS
         else if (i == static_cast<int>(StyleRow::PublisherFonts)) {
@@ -285,6 +292,10 @@ const char* TextSettingsActivity::confirmLabelText() const {
     case Tab::Layout:
       return ringPos() - 1 == static_cast<int>(LayoutRow::ParaSpacing) ? tr(STR_TOGGLE) : tr(STR_SELECT);
     case Tab::Style:
+      if (ringPos() - 1 == static_cast<int>(StyleRow::AntiAliasing) ||
+          ringPos() - 1 == static_cast<int>(StyleRow::Crispness)) {
+        return tr(STR_SELECT);
+      }
 #if CROSSPOINT_VECTOR_FONTS
       if (ringPos() - 1 == static_cast<int>(StyleRow::PublisherFonts)) return tr(STR_SELECT);
 #endif
@@ -548,6 +559,18 @@ void TextSettingsActivity::confirmStyleRow(int row) {
         SETTINGS.textAntiAliasing = static_cast<uint8_t>(std::clamp(idx, 0, static_cast<int>(CrossPointSettings::TEXT_AA_SMOOTH)));
         SETTINGS.saveToFile();
       });
+      requestUpdate();
+      return;
+    }
+    case StyleRow::Crispness: {
+      const int cur = std::min<int>(SETTINGS.readerCrispness, CrossPointSettings::CRISPNESS_MAX);
+      optionPopup_.show(StrId::STR_READER_CRISPNESS, CRISPNESS_IDS, static_cast<int>(std::size(CRISPNESS_IDS)), cur,
+                        [this](int idx) {
+                          SETTINGS.readerCrispness =
+                              static_cast<uint8_t>(std::clamp(idx, 0, static_cast<int>(CrossPointSettings::CRISPNESS_MAX)));
+                          SETTINGS.saveToFile();
+                          renderer.suppressFastUiForNextRefresh();
+                        });
       requestUpdate();
       return;
     }

@@ -49,11 +49,19 @@ class HalFile {
   size_t dirCursor = 0;
 
   bool isDirectory() const { return openFlag && dirFlag; }
+  bool isOpen() const { return openFlag; }
 
   size_t size() const {
     if (!openFlag || dirFlag) return 0;
     auto it = fake_storage::files.find(path);
     return (it == fake_storage::files.end()) ? 0 : it->second.size();
+  }
+  size_t fileSize() const { return size(); }
+
+  bool seekSet(size_t offset) {
+    if (!openFlag || dirFlag) return false;
+    pos = offset;
+    return true;
   }
 
   void getName(char* buf, size_t len) const {
@@ -64,8 +72,8 @@ class HalFile {
     buf[len - 1] = '\0';
   }
 
-  int read(uint8_t* dst, size_t n) {
-    if (!openFlag || dirFlag) return -1;
+  int read(void* dst, size_t n) {
+    if (!openFlag || dirFlag || !dst) return -1;
     auto it = fake_storage::files.find(path);
     if (it == fake_storage::files.end() || pos >= it->second.size()) return 0;
     const size_t take = std::min(n, it->second.size() - pos);
@@ -166,6 +174,11 @@ class HalStorage {
     if (it == fake_storage::files.end() || it->second.size() > cap) return false;
     out = it->second;
     return true;
+  }
+
+  bool openFileForRead(const char*, const std::string& p, HalFile& f) {
+    f = open(p.c_str(), O_RDONLY);
+    return static_cast<bool>(f) && !f.isDirectory();
   }
 
   bool openFileForWrite(const char*, const std::string& p, HalFile& f) {

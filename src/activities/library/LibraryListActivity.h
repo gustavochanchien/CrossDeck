@@ -114,9 +114,24 @@ class LibraryListActivity final : public UiTabListActivity {
   // Long-press delete owns the gesture where grouping does not apply: the
   // Recent sort, degraded lists, and any active search result.
   bool deleteEligible() const;
-  // Resolves the row's path and title, then confirms via promptDeleteBookByPath.
+  // Resolves the row's path, title, and author; false for non-book rows.
+  bool resolveEntryBookInfo(int entry, std::string& path, std::string& title, std::string& author);
+  // Resolves the row's path and title, then offers Delete & Keep Stats vs Delete.
   void promptDeleteBook(int entry);
-  void promptDeleteBookByPath(const std::string& path, const std::string& title);
+  void showDeleteChoicePopup(int entry, const std::string& path, const std::string& title, const std::string& author);
+  void promptDeleteBookByPath(const std::string& path, const std::string& title, const std::string& author = {},
+                              bool keepStats = false);
+  // Multi-select mode
+  bool isEntrySelectable(int entry) const;
+  bool isEntrySelected(int entry) const;
+  void enterMultiSelectMode(int initialEntry = -1);
+  void exitMultiSelectMode();
+  void toggleEntrySelection(int entry);
+  void selectAllEntries();
+  void updateMultiSelectHeader();
+  void showMultiSelectActions();
+  void confirmBatchDelete(bool keepStats);
+  void batchSetReadStatus(bool markRead);
   bool collapseGroups(int bookEntry);
   void expandGroup(int groupEntry);
   void restoreExpandedList();
@@ -164,7 +179,7 @@ class LibraryListActivity final : public UiTabListActivity {
   // Ring 0 is the strip; the selected BOOK is ring - 1, with the strip keeping
   // row 0 as the working selection exactly as the pre-ring code did.
   int selectedEntry() const;
-  bool tabsFocused() const { return !degraded && !inSeriesFolder && ringPos() == 0; }
+  bool tabsFocused() const { return !degraded && !inSeriesFolder && !multiSelectMode && ringPos() == 0; }
 
   // --- pinned recently-opened overlay ---------------------------------------
   int pinnedCount() const;
@@ -228,6 +243,11 @@ class LibraryListActivity final : public UiTabListActivity {
 
   bool lockNextConfirmRelease = false;
   bool lockNextBackRelease = false;
+
+  // Multi-select state (sorted unique entry indices into the current list).
+  bool multiSelectMode = false;
+  std::vector<uint16_t> selectedEntries;
+  std::string multiSelectHeaderTitle;
 
   OptionPopup optionPopup;
 };
