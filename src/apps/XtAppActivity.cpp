@@ -283,7 +283,12 @@ class SharedEsp32Platform : public xtapp::XtAppPlatform {
   int screenWidth() const override { return viewW_; }
   int screenHeight() const override { return viewH_; }
 
-  void clear(const bool black) override { renderer_.fillRect(offsetX_, offsetY_, viewW_, viewH_, black); }
+  void clear(const bool black) override {
+    // Fill the entire physical screen (not just the centered letterbox) so
+    // Dark Mode / inverted lockscreens and legacy 480px apps never leave
+    // contrasting side bars on wider panels such as X3 (528x792).
+    renderer_.clearScreen(black ? 0x00 : 0xFF);
+  }
 
   void drawRect(const int x, const int y, const int w, const int h, const bool fill, const int thickness,
                 const bool black) override {
@@ -2401,6 +2406,14 @@ bool XtAppActivity::supportsVirtualCursor() const {
   return true;
 }
 
+bool useFullNativeViewport(const xtapp::XtAppManifest& manifest) {
+  // Ground-up CrossDeck apps and lockscreens read g:size() / ctx.device:display()
+  // dynamically and fill the full native display width/height (e.g. 528x792 on X3).
+  // Legacy Licorice / X3 PORT apps may hardcode 480x800 coordinates, so keep them
+  // centered inside a 480x800 logical canvas.
+  return manifest.author == "CrossDeck";
+}
+
 void XtAppActivity::onEnter() {
   Activity::onEnter();
   renderer.setOrientation(GfxRenderer::Orientation::Portrait);
@@ -2409,8 +2422,9 @@ void XtAppActivity::onEnter() {
   const int screenH = renderer.getScreenHeight();
   const bool useCursorUi = supportsVirtualCursor();
   const int bottomChrome = useCursorUi ? UITheme::getInstance().getMetrics().buttonHintsHeight : 0;
-  viewW_ = std::min(480, screenW);
-  viewH_ = std::min(800, std::max(200, screenH - bottomChrome));
+  const bool fullNative = useFullNativeViewport(manifest_);
+  viewW_ = fullNative ? screenW : std::min(480, screenW);
+  viewH_ = fullNative ? std::max(200, screenH - bottomChrome) : std::min(800, std::max(200, screenH - bottomChrome));
   offsetX_ = std::max(0, (screenW - viewW_) / 2);
   offsetY_ = std::max(0, (screenH - bottomChrome - viewH_) / 2);
   cursorX_ = viewW_ / 2;
@@ -3186,8 +3200,9 @@ bool renderActiveXtAppLockscreen(GfxRenderer& renderer, const bool isTimerWake, 
 
   const int screenW = renderer.getScreenWidth();
   const int screenH = renderer.getScreenHeight();
-  const int viewW = std::min(480, screenW);
-  const int viewH = std::min(800, screenH);
+  const bool fullNative = useFullNativeViewport(manifest);
+  const int viewW = fullNative ? screenW : std::min(480, screenW);
+  const int viewH = fullNative ? screenH : std::min(800, screenH);
   const int offsetX = std::max(0, (screenW - viewW) / 2);
   const int offsetY = std::max(0, (screenH - viewH) / 2);
 
