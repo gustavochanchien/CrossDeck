@@ -270,8 +270,7 @@ void UiListActivity::render(RenderLock&&) {
   const bool bigViewportJump = lastRenderedTop_ >= 0 && std::abs(curTop - lastRenderedTop_) >= 2;
   lastRenderedTop_ = curTop;
   if (bigViewportJump) {
-    renderer.displayBufferScrub();
-  } else {
-    renderer.displayBuffer(HalDisplay::FAST_REFRESH);
+    renderer.suppressFastUiForNextRefresh();
   }
+  renderer.displayBuffer(HalDisplay::FAST_REFRESH);
 }

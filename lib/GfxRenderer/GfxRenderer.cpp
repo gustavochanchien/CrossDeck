@@ -2195,51 +2195,41 @@ void GfxRenderer::displayBuffer(HalDisplay::RefreshMode refreshMode) const {
 
   const bool isUc8253 = display.getController() == HalDisplay::Controller::UC8253;
   const bool largeAdaptiveDelta = fastUiActive && adaptiveFastUi_ && changedTiles >= ADAPTIVE_ULTRA_MAX_TILES;
-  // On X3 UC8253, _fast under-drives B->W (18 frames vs 24 in _half) and pulses
-  // WW (0x20) on every subsequent FAST_REFRESH, causing faint grayish ghosting
-  // from previous screens and cursor bars to shift on every keypress (#150).
-  // Promote screen transitions (suppressRequested), large adaptive-UI repaints,
-  // and every X3_FAST_SCRUB_INTERVAL consecutive non-reader FAST_REFRESH frames
-  // to the non-flashing _half scrub (displayBufferScrub) so menus stay crisp
-  // without full-screen flashing or slowing down rapid key scrolling.
-  const bool periodicMenuScrub =
-      isUc8253 && !readerRefresh_ && refreshMode == HalDisplay::FAST_REFRESH &&
+  // On X3 UC8253 with Fast UI Refresh (_ultra), do NOT promote menu frames to
+  // _half (displayBufferScrub): _half's 24-frame unipolar WW=0xAA pulse causes
+  // gray splotching on already-white menu backgrounds. Instead, drop out of _ultra
+  // to clean _fast on screen transitions, large adaptive deltas, and periodically
+  // after X3_FAST_SCRUB_INTERVAL consecutive _ultra frames.
+  const bool periodicUltraClean =
+      isUc8253 && fastUiActive && !readerRefresh_ && refreshMode == HalDisplay::FAST_REFRESH &&
       (x3FastRefreshStreak_ + 1 >= X3_FAST_SCRUB_INTERVAL);
-  const bool promoteToX3Scrub =
-      isUc8253 && !readerRefresh_ && refreshMode == HalDisplay::FAST_REFRESH &&
-      (suppressRequested || largeAdaptiveDelta || periodicMenuScrub);
 
   // Only use the 6-frame _ultra UI LUT when the screen delta is small (in-screen
-  // cursor/selection move). Full screen transitions, tab switches, page flips, and
-  // popup open/close drop out of _ultra cleanly.
+  // cursor/selection move). Full screen transitions, tab switches, page flips,
+  // popup open/close, and periodic cleanup drop out of _ultra to clean _fast.
   const bool forceCleanFast =
-      fastUiActive && refreshMode == HalDisplay::FAST_REFRESH && (suppressRequested || largeAdaptiveDelta);
-  const bool usedUltra =
-      fastUiActive && refreshMode == HalDisplay::FAST_REFRESH && !forceCleanFast && !promoteToX3Scrub;
+      fastUiActive && refreshMode == HalDisplay::FAST_REFRESH &&
+      (suppressRequested || largeAdaptiveDelta || periodicUltraClean);
+  const bool usedUltra = fastUiActive && refreshMode == HalDisplay::FAST_REFRESH && !forceCleanFast;
 
-  if (forceCleanFast && !promoteToX3Scrub) {
+  if (forceCleanFast) {
     display.setFastUiMode(false);
   }
   const unsigned long epdStartUs = benchNowUs();
-  if (promoteToX3Scrub) {
-    display.displayBufferScrub(fadingFix);
-    x3FastRefreshStreak_ = 0;
+  display.displayBuffer(refreshMode, fadingFix);
+  if (usedUltra && isUc8253 && !readerRefresh_) {
+    ++x3FastRefreshStreak_;
   } else {
-    display.displayBuffer(refreshMode, fadingFix);
-    if (isUc8253 && !readerRefresh_ && refreshMode == HalDisplay::FAST_REFRESH) {
-      ++x3FastRefreshStreak_;
-    } else if (refreshMode != HalDisplay::FAST_REFRESH) {
-      x3FastRefreshStreak_ = 0;
-    }
+    x3FastRefreshStreak_ = 0;
   }
   const unsigned long epdUs = benchNowUs() - epdStartUs;
-  if (forceCleanFast && !promoteToX3Scrub) {
+  if (forceCleanFast) {
     display.setFastUiMode(true);
   }
 
   lastFrameBench_.drawUs = static_cast<uint32_t>(drawUs);
   lastFrameBench_.epdUs = static_cast<uint32_t>(epdUs);
-  lastFrameBench_.refreshMode = promoteToX3Scrub ? HalDisplay::HALF_REFRESH : refreshMode;
+  lastFrameBench_.refreshMode = refreshMode;
   lastFrameBench_.changedTiles = changedTiles;
   lastFrameBench_.usedUltra = usedUltra;
   ++lastFrameBench_.frameSeq;
