@@ -250,11 +250,10 @@ enum class BootResume : uint8_t {
 static bool deepSleepInProgress = false;
 static unsigned long lastInputTime = 0;
 
-// Deferred panel upkeep. Skip Uc8253X3Driver's 1.2 s idle _half settle pass on X3:
-// _half drives already-white pixels with 24 unipolar WW=0xAA frames, which turns
-// clean white menu backgrounds gray & splotchy ~1 second after a button press.
+// Deferred panel upkeep, today only the X3 Turbo UI settle scrub (~340 ms busy
+// wait) when opt-in Fast UI Refresh is enabled. It runs on the render task, not
+// here, so the main loop keeps sampling X3's polled ADC buttons.
 static void runDisplayMaintenanceWhileAwake(const bool userInput) {
-  if (gpio.deviceIsX3()) return;
   if (userInput || !display.hasPendingMaintenance() || gpio.rawInputActive()) return;
   activityManager.requestDisplayMaintenance();
 }
